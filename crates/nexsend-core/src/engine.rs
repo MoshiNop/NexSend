@@ -681,6 +681,22 @@ impl NexSendCore {
         Ok(events)
     }
 
+    /// Restores pre-verified chunk indices from a `ResumeJournal` into an active transfer session.
+    pub fn restore_verified_chunks(
+        &self,
+        transfer_id: &str,
+        bitmap: &BTreeMap<String, Vec<u32>>,
+    ) -> CoreResult<()> {
+        let mut guard = self.inner.lock().expect("core mutex poisoned");
+        let session = guard.transfers.get_mut(transfer_id).ok_or_else(|| {
+            CoreError::TransferNotFound {
+                transfer_id: transfer_id.to_string(),
+            }
+        })?;
+        session.restore_verified_chunks(bitmap);
+        Ok(())
+    }
+
     /// Ingests and verifies a chunk for an active transfer session, emitting progress and
     /// `TransferCompleted` once all chunks pass BLAKE3 verification.
     pub fn ingest_transfer_chunk(

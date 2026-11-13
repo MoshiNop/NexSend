@@ -3,11 +3,14 @@
 //! Links `nexsend-core` directly in-process and exposes zero-logic command handlers
 //! for the React Material 3 UI, state persistence, and Windows/Linux firewall helper commands.
 
+use nexsend_core::folder_scanner::scan_paths_for_transfer;
 use nexsend_core::identity::{DeviceFormFactor, DevicePlatform};
+use nexsend_core::net_transport::{send_files_over_lan, CompletedLanTransfer, OutgoingFileSpec};
 use nexsend_core::net_web_share::generate_qr_svg;
 use nexsend_core::runtime::{NexSendRuntime, RuntimeConfig};
 use nexsend_core::settings::AppSettings;
 use nexsend_core::{CoreCommand, CoreResult, CoreStateSnapshot, NexSendCore};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -91,6 +94,26 @@ impl DesktopShellState {
             let _ = self.core.save_to_dir(dir);
         }
         Ok(())
+    }
+
+    /// Scans one or more dropped files/folders and transmits them over an encrypted LAN session.
+    pub async fn send_paths_to_peer(
+        &self,
+        target_addr: SocketAddr,
+        paths: &[PathBuf],
+    ) -> Result<CompletedLanTransfer, String> {
+        let scanned = scan_paths_for_transfer(paths, 1024 * 1024)
+            .await
+            .map_err(|e| e.user_message())?;
+        let specs: Vec<OutgoingFileSpec> = scanned.into_iter().map(|(s, _)| s).collect();
+        let transfer_id = format!("tx-{}", now_ms());
+        let done = send_files_over_lan(&self.core, target_addr, transfer_id, &specs, 1024 * 1024)
+            .await
+            .map_err(|e| e.user_message())?;
+        if let Some(dir) = &self.data_dir {
+            let _ = self.core.save_to_dir(dir);
+        }
+        Ok(done)
     }
 
     /// Returns the platform-appropriate firewall allow rule command for private/home networks.

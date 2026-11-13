@@ -208,6 +208,19 @@ impl TransferSession {
         Ok(())
     }
 
+    /// Restores pre-verified chunk indices from a persistent `ResumeJournal` bitmap.
+    pub fn restore_verified_chunks(&mut self, bitmap: &BTreeMap<String, Vec<u32>>) {
+        for (file_id, indices) in bitmap {
+            let set = self.verified_chunks.entry(file_id.clone()).or_default();
+            for &idx in indices {
+                set.insert(idx);
+            }
+        }
+        if self.is_all_chunks_verified() {
+            self.status = TransferStatus::Completed;
+        }
+    }
+
     /// Exports the resume map (`file_id -> Vec<u32>`) so an interrupted transfer can resume
     /// from the exact unverified chunks without re-sending already verified data.
     pub fn export_resume_bitmap(&self) -> BTreeMap<String, Vec<u32>> {

@@ -6,9 +6,10 @@
 use crate::compression::{
     compress_if_beneficial, decompress_chunk, should_attempt_compression,
 };
-use crate::crypto::{compute_blake3_hex, verify_blake3_hex};
+use crate::crypto::compute_blake3_hex;
 use crate::engine::NexSendCore;
 use crate::error::{CoreError, CoreResult};
+use crate::folder_scanner::{scan_paths_for_transfer, stream_hash_file};
 use crate::identity::{
     derive_device_id, derive_sas_verification, verify_peer_signature, DeviceProfile,
     LocalDeviceIdentity, SasVerification,
@@ -328,17 +329,12 @@ pub async fn send_files_over_lan(
     };
     negotiate_version(selected_version, selected_version)?;
 
-    // 2. Build manifests from disk files
+    // 2. Build manifests from disk files using constant-RAM streaming BLAKE3
     let mut manifests = Vec::with_capacity(files.len());
     let mut total_bytes = 0u64;
     for spec in files {
         let clean_rel = sanitize_relative_path(&spec.relative_path)?;
-        let data = fs::read(&spec.local_disk_path)
-            .await
-            .map_err(|e| CoreError::IoError {
-                message: format!("Failed to read {}: {e}", spec.local_disk_path.display()),
-            })?;
-        let size_bytes = data.len() as u64;
+        let (size_bytes, full_file_blake3_hex) = stream_hash_file(&spec.local_disk_path).await?;
         total_bytes += size_bytes;
         let total_chunks = if size_bytes == 0 {
             1
@@ -352,7 +348,7 @@ pub async fn send_files_over_lan(
             mime_type: spec.mime_type.clone(),
             content_kind: spec.content_kind,
             total_chunks,
-            full_file_blake3_hex: compute_blake3_hex(&data),
+            full_file_blake3_hex,
             thumbnail_base64: None,
             is_executable_warning: false,
         });
@@ -391,7 +387,8 @@ pub async fn send_files_over_lan(
         });
     }
 
-    // 4. Stream unreceived chunks for each file
+    // 4. Stream unreceived chunks for each file using constant-RAM buffered reads
+    let mut chunk_buf = Vec::new();
     for (spec, manifest) in files.iter().zip(manifests.iter()) {
         let already_done: BTreeSet<u32> = completed_chunks_by_file
             .get(&spec.file_id)
@@ -400,7 +397,7 @@ pub async fn send_files_over_lan(
             .into_iter()
             .collect();
 
-        let data = fs::read(&spec.local_disk_path)
+        let mut disk_file = fs::File::open(&spec.local_disk_path)
             .await
             .map_err(|e| CoreError::IoError {
                 message: e.to_string(),
@@ -413,13 +410,26 @@ pub async fn send_files_over_lan(
             if already_done.contains(&chunk_index) {
                 continue;
             }
-            let offset = (chunk_index as usize) * (chunk_size_bytes as usize);
-            let end = (offset + (chunk_size_bytes as usize)).min(data.len());
-            let slice = if data.is_empty() {
-                &[][..]
-            } else {
-                &data[offset..end]
-            };
+            let offset = (chunk_index as u64) * (chunk_size_bytes as u64);
+            let end = (offset + (chunk_size_bytes as u64)).min(manifest.size_bytes);
+            let slice_len = (end - offset) as usize;
+
+            chunk_buf.resize(slice_len, 0);
+            if slice_len > 0 {
+                disk_file
+                    .seek(std::io::SeekFrom::Start(offset))
+                    .await
+                    .map_err(|e| CoreError::IoError {
+                        message: e.to_string(),
+                    })?;
+                disk_file
+                    .read_exact(&mut chunk_buf)
+                    .await
+                    .map_err(|e| CoreError::IoError {
+                        message: e.to_string(),
+                    })?;
+            }
+            let slice = &chunk_buf[..];
             let chunk_hash = compute_blake3_hex(slice);
             let (wire_payload, is_compressed) =
                 compress_if_beneficial(slice, allow_compress);
@@ -429,7 +439,7 @@ pub async fn send_files_over_lan(
                     transfer_id: tid.clone(),
                     file_id: spec.file_id.clone(),
                     chunk_index,
-                    offset_bytes: offset as u64,
+                    offset_bytes: offset,
                     blake3_hex: chunk_hash,
                     compressed: is_compressed,
                     payload_base64: BASE64.encode(&wire_payload),
@@ -472,6 +482,20 @@ pub async fn send_files_over_lan(
             message: "Receiver reported full-file integrity verification failure".to_string(),
         }),
     }
+}
+
+/// Recursively scans a folder and transfers all contained files to `target_addr` over an encrypted LAN session,
+/// preserving relative subfolder hierarchies on the receiver.
+pub async fn send_directory_over_lan(
+    sender_core: &NexSendCore,
+    target_addr: SocketAddr,
+    transfer_id: impl Into<String>,
+    root_dir: &Path,
+    chunk_size_bytes: u32,
+) -> CoreResult<CompletedLanTransfer> {
+    let scanned = scan_paths_for_transfer(&[root_dir.to_path_buf()], chunk_size_bytes).await?;
+    let specs: Vec<OutgoingFileSpec> = scanned.into_iter().map(|(spec, _)| spec).collect();
+    send_files_over_lan(sender_core, target_addr, transfer_id, &specs, chunk_size_bytes).await
 }
 
 /// Accepts one incoming encrypted LAN transfer on `listener`, writes verified chunks to `.nexsend.part`
@@ -565,6 +589,7 @@ pub async fn receive_once_over_lan(
         }
     }
     let merged_resume_bitmap = journal.to_decision_bitmap();
+    receiver_core.restore_verified_chunks(&transfer_id, &merged_resume_bitmap)?;
 
     // Pre-mark any resumed chunks in core
     channel
@@ -682,18 +707,16 @@ pub async fn receive_once_over_lan(
         }
     }
 
-    // 4. Verify full-file BLAKE3 root hashes and atomically rename `.nexsend.part` to final safe paths
+    // 4. Verify full-file BLAKE3 root hashes using streaming constant-RAM I/O and atomically rename `.nexsend.part`
     let mut saved_files = Vec::with_capacity(items.len());
     let mut existing_names = BTreeSet::new();
 
     for manifest in &items {
         let clean_rel = sanitize_relative_path(&manifest.relative_path)?;
         let part_path = save_dir.join(format!("{clean_rel}.nexsend.part"));
-        let full_bytes = fs::read(&part_path).await.map_err(|e| CoreError::IoError {
-            message: format!("Missing part file {}: {e}", part_path.display()),
-        })?;
+        let (_size, actual_hash) = stream_hash_file(&part_path).await?;
 
-        if !verify_blake3_hex(&full_bytes, &manifest.full_file_blake3_hex) {
+        if !actual_hash.eq_ignore_ascii_case(&manifest.full_file_blake3_hex) {
             channel
                 .send_frame(&ProtocolFrame::TransferVerified {
                     transfer_id: transfer_id.clone(),

@@ -1072,5 +1072,119 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
+
+    #[tokio::test]
+    async fn test_lan_recursive_folder_transfer_and_crash_resume() {
+        use crate::net_transport::{
+            receive_once_over_lan, send_directory_over_lan, send_files_over_lan, OutgoingFileSpec,
+        };
+        use crate::resume_journal::ResumeJournal;
+        use std::collections::BTreeMap;
+        use tokio::net::TcpListener;
+
+        let temp_root =
+            std::env::temp_dir().join(format!("nexsend_resume_test_{}", rand::random::<u32>()));
+        let folder_src = temp_root.join("Project");
+        let folder_dst = temp_root.join("FolderOut");
+        let resume_src = temp_root.join("ResumeSrc");
+        let resume_dst = temp_root.join("ResumeOut");
+
+        tokio::fs::create_dir_all(folder_src.join("src")).await.unwrap();
+        tokio::fs::create_dir_all(folder_src.join("assets")).await.unwrap();
+        tokio::fs::create_dir_all(&folder_dst).await.unwrap();
+        tokio::fs::create_dir_all(&resume_src).await.unwrap();
+        tokio::fs::create_dir_all(&resume_dst).await.unwrap();
+
+        tokio::fs::write(folder_src.join("src/lib.rs"), b"pub fn run() {}")
+            .await
+            .unwrap();
+        tokio::fs::write(folder_src.join("assets/banner.txt"), b"NexSend Asset")
+            .await
+            .unwrap();
+
+        let sender = NexSendCore::new(
+            AppSettings::default(),
+            DeviceFormFactor::Laptop,
+            DevicePlatform::Linux,
+            "127.0.0.1",
+            None,
+        );
+        let receiver = NexSendCore::new(
+            AppSettings::default(),
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "127.0.0.1",
+            None,
+        );
+
+        // 1. Recursive directory transfer over encrypted LAN
+        let listener1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr1 = listener1.local_addr().unwrap();
+        let recv_clone1 = receiver.clone();
+        let dst_clone1 = folder_dst.clone();
+        let recv_task1 = tokio::spawn(async move {
+            receive_once_over_lan(&recv_clone1, &listener1, &dst_clone1, BTreeMap::new()).await
+        });
+
+        send_directory_over_lan(&sender, addr1, "dir-tx-1", &folder_src, 4096)
+            .await
+            .unwrap();
+        let recv_done1 = recv_task1.await.unwrap().unwrap();
+        assert_eq!(recv_done1.saved_files.len(), 2);
+        let restored_rs = tokio::fs::read(folder_dst.join("Project/src/lib.rs"))
+            .await
+            .unwrap();
+        assert_eq!(restored_rs, b"pub fn run() {}");
+
+        // 2. Crash-recovery resume from on-disk `.nexsend.part` + `ResumeJournal`
+        let full_payload: Vec<u8> = (0..16_384u32).map(|i| ((i * 7) % 251) as u8).collect();
+        let src_file = resume_src.join("movie.bin");
+        tokio::fs::write(&src_file, &full_payload).await.unwrap();
+
+        // Pre-populate first 2 chunks (8192 bytes) in `.nexsend.part` and `ResumeJournal`
+        let part_file = resume_dst.join("movie.bin.nexsend.part");
+        tokio::fs::write(&part_file, &full_payload[..8192])
+            .await
+            .unwrap();
+        let mut journal = ResumeJournal::new(
+            "resume-tx-99",
+            &sender.local_identity().profile.device_id,
+            1000,
+        );
+        journal.record_verified_chunk("f-movie", 0);
+        journal.record_verified_chunk("f-movie", 1);
+        journal.save_to_dir(&resume_dst).await.unwrap();
+
+        let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let recv_clone2 = receiver.clone();
+        let dst_clone2 = resume_dst.clone();
+        let recv_task2 = tokio::spawn(async move {
+            receive_once_over_lan(&recv_clone2, &listener2, &dst_clone2, BTreeMap::new()).await
+        });
+
+        send_files_over_lan(
+            &sender,
+            addr2,
+            "resume-tx-99",
+            &[OutgoingFileSpec {
+                file_id: "f-movie".to_string(),
+                relative_path: "movie.bin".to_string(),
+                local_disk_path: src_file,
+                mime_type: "application/octet-stream".to_string(),
+                content_kind: TransferContentKind::File,
+            }],
+            4096,
+        )
+        .await
+        .unwrap();
+
+        let recv_done2 = recv_task2.await.unwrap().unwrap();
+        assert_eq!(recv_done2.total_bytes, 16_384);
+        let final_movie = tokio::fs::read(resume_dst.join("movie.bin")).await.unwrap();
+        assert_eq!(final_movie, full_payload);
+
+        let _ = tokio::fs::remove_dir_all(&temp_root).await;
+    }
 }
 
