@@ -5,6 +5,9 @@ _ref0.local.md
 *.local.*
 .local/
 
+# Local-only reference docs 
+/Audit-1.md
+
 # Rust / Cargo / Native Binaries
 /target/
 **/target/
