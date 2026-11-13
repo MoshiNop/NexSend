@@ -25,3 +25,4 @@
     "targets": ["msi", "nsis", "deb", "rpm", "appimage"]
   }
 }
+

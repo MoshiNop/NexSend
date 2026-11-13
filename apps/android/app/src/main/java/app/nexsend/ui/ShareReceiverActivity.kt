@@ -32,3 +32,4 @@ class ShareReceiverActivity : ComponentActivity() {
         // Dispatches `CoreCommand::SendItemsToDevices` to the active NexSendFfiHandle
     }
 }
+

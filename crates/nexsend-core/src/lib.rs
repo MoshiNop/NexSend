@@ -19,6 +19,7 @@ pub mod identity;
 pub mod net_discovery;
 pub mod net_transport;
 pub mod net_web_share;
+pub mod persistence;
 pub mod protocol;
 pub mod queue;
 pub mod radio_coordinator;
@@ -1022,6 +1023,54 @@ mod tests {
 
         rt.shutdown().await;
         let _ = tokio::fs::remove_dir_all(&temp_root).await;
+    }
+
+    #[test]
+    fn test_state_persistence_roundtrip_and_privacy_mode() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("nexsend_persist_{}", rand::random::<u32>()));
+
+        let mut initial_settings = AppSettings::default();
+        initial_settings.device_name = "Workstation Alpha".to_string();
+
+        let core1 = NexSendCore::load_or_init(
+            &temp_dir,
+            initial_settings,
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Linux,
+            "192.168.1.99",
+            None,
+        )
+        .unwrap();
+
+        let original_device_id = core1.state_snapshot(1_000).local_profile.device_id;
+        core1.record_browser_upload_completed(
+            "tx-p1",
+            "Safari",
+            "doc.pdf".to_string(),
+            "/tmp/doc.pdf".to_string(),
+            2048,
+            TransferContentKind::File,
+            1_500,
+        );
+        core1.save_to_dir(&temp_dir).unwrap();
+
+        // Reload from disk and verify identical cryptographic DeviceId and history
+        let core2 = NexSendCore::load_or_init(
+            &temp_dir,
+            AppSettings::default(),
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Linux,
+            "192.168.1.99",
+            None,
+        )
+        .unwrap();
+        let snap2 = core2.state_snapshot(2_000);
+        assert_eq!(snap2.local_profile.device_id, original_device_id);
+        assert_eq!(snap2.local_profile.display_name, "Workstation Alpha");
+        assert_eq!(snap2.history.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }
 

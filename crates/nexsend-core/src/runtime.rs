@@ -26,6 +26,18 @@ pub struct RuntimeConfig {
     pub heartbeat_interval: Duration,
 }
 
+impl Default for RuntimeConfig {
+    fn default() -> Self {
+        Self {
+            discovery_bind_addr: SocketAddr::from(([0, 0, 0, 0], 53318)),
+            transfer_bind_addr: SocketAddr::from(([0, 0, 0, 0], 53319)),
+            browser_share_bind_addr: SocketAddr::from(([0, 0, 0, 0], 53320)),
+            download_dir: std::env::temp_dir().join("NexSendDownloads"),
+            heartbeat_interval: Duration::from_secs(2),
+        }
+    }
+}
+
 /// Handle to a running `NexSendRuntime` daemon; dropping or calling `shutdown()` stops all background tasks.
 pub struct NexSendRuntime {
     pub discovery_addr: SocketAddr,

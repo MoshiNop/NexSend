@@ -110,6 +110,82 @@ pub use nexsend_core::boundary::NoopHardwareAdapter as DefaultFfiHardwareAdapter
 pub type FfiHotspotCredentials = HotspotCredentials;
 pub type FfiResult<T> = CoreResult<T>;
 
+use std::ffi::{CStr, CString};
+use std::os::raw::c_char;
+
+/// Allocates a new `NexSendFfiHandle` on the heap and returns an opaque pointer for C/JNI callers.
+#[no_mangle]
+pub unsafe extern "C" fn nexsend_ffi_create(
+    device_name_ptr: *const c_char,
+    is_tablet: bool,
+    lan_ip_ptr: *const c_char,
+) -> *mut NexSendFfiHandle {
+    let device_name = if device_name_ptr.is_null() {
+        "Android Device".to_string()
+    } else {
+        CStr::from_ptr(device_name_ptr).to_string_lossy().to_string()
+    };
+    let lan_ip = if lan_ip_ptr.is_null() {
+        "127.0.0.1".to_string()
+    } else {
+        CStr::from_ptr(lan_ip_ptr).to_string_lossy().to_string()
+    };
+
+    let handle = Box::new(NexSendFfiHandle::new(device_name, is_tablet, lan_ip, None));
+    Box::into_raw(handle)
+}
+
+/// Frees a `NexSendFfiHandle` previously allocated by `nexsend_ffi_create`.
+#[no_mangle]
+pub unsafe extern "C" fn nexsend_ffi_destroy(handle_ptr: *mut NexSendFfiHandle) {
+    if !handle_ptr.is_null() {
+        drop(Box::from_raw(handle_ptr));
+    }
+}
+
+/// Returns a newly allocated NUL-terminated JSON string containing the current `CoreStateSnapshot`.
+/// Caller must release the returned pointer using `nexsend_ffi_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn nexsend_ffi_get_snapshot_json(
+    handle_ptr: *const NexSendFfiHandle,
+) -> *mut c_char {
+    let Some(handle) = handle_ptr.as_ref() else {
+        return std::ptr::null_mut();
+    };
+    let json = handle.state_snapshot_json();
+    CString::new(json)
+        .map(CString::into_raw)
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// Dispatches a NUL-terminated `CoreCommand` JSON string and returns a newly allocated JSON response.
+/// Caller must release the returned pointer using `nexsend_ffi_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn nexsend_ffi_dispatch_command_json(
+    handle_ptr: *const NexSendFfiHandle,
+    command_json_ptr: *const c_char,
+) -> *mut c_char {
+    let (Some(handle), false) = (handle_ptr.as_ref(), command_json_ptr.is_null()) else {
+        return std::ptr::null_mut();
+    };
+    let cmd_str = CStr::from_ptr(command_json_ptr).to_string_lossy();
+    let payload = match handle.dispatch_command_json(&cmd_str) {
+        Ok(events_json) => events_json,
+        Err(err_msg) => serde_json::json!({ "error": err_msg }).to_string(),
+    };
+    CString::new(payload)
+        .map(CString::into_raw)
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// Releases a NUL-terminated string allocated by `nexsend-ffi`.
+#[no_mangle]
+pub unsafe extern "C" fn nexsend_ffi_free_string(str_ptr: *mut c_char) {
+    if !str_ptr.is_null() {
+        drop(CString::from_raw(str_ptr));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,6 +221,32 @@ mod tests {
 
         let snap = handle.state_snapshot_json();
         assert!(snap.contains("Galaxy S25"));
+    }
+
+    #[test]
+    fn test_c_abi_create_dispatch_snapshot_destroy() {
+        let name = CString::new("Pixel 9 Pro").unwrap();
+        let ip = CString::new("192.168.1.99").unwrap();
+
+        unsafe {
+            let ptr = nexsend_ffi_create(name.as_ptr(), false, ip.as_ptr());
+            assert!(!ptr.is_null());
+
+            let snap_ptr = nexsend_ffi_get_snapshot_json(ptr);
+            assert!(!snap_ptr.is_null());
+            let snap_str = CStr::from_ptr(snap_ptr).to_string_lossy().to_string();
+            assert!(snap_str.contains("Pixel 9 Pro"));
+            nexsend_ffi_free_string(snap_ptr);
+
+            let cmd = CString::new(r#"{"command":"enable_everyone_for_ten_minutes"}"#).unwrap();
+            let resp_ptr = nexsend_ffi_dispatch_command_json(ptr, cmd.as_ptr());
+            assert!(!resp_ptr.is_null());
+            let resp_str = CStr::from_ptr(resp_ptr).to_string_lossy().to_string();
+            assert!(resp_str.contains("visibility_changed"));
+            nexsend_ffi_free_string(resp_ptr);
+
+            nexsend_ffi_destroy(ptr);
+        }
     }
 }
 

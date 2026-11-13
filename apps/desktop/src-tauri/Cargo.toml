@@ -1,0 +1,22 @@
+[package]
+name = "nexsend-desktop"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "NexSend Tauri v2 Desktop Rust shell (Windows & Linux)"
+
+[lib]
+name = "nexsend_desktop_lib"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nexsend-desktop"
+path = "src/main.rs"
+
+[dependencies]
+nexsend-core = { path = "../../../crates/nexsend-core" }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

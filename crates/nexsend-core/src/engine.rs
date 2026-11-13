@@ -14,6 +14,7 @@ use crate::history::{HistoryEntry, HistoryQuery, HistoryStore};
 use crate::identity::{
     derive_sas_verification, DeviceFormFactor, DevicePlatform, DeviceProfile, LocalDeviceIdentity,
 };
+use crate::persistence::{PersistedCoreState, StatePersistenceManager};
 use crate::protocol::{ReceiverDecisionChoice, TransferControlAction};
 use crate::settings::AppSettings;
 use crate::transfer::{
@@ -94,6 +95,70 @@ impl NexSendCore {
             hardware: hardware_adapter,
             event_tx,
         }
+    }
+
+    /// Loads persisted identity, settings, trust store, and history from `data_dir`,
+    /// or initializes and saves a fresh instance if none exists.
+    pub fn load_or_init(
+        data_dir: &std::path::Path,
+        default_settings: AppSettings,
+        form_factor: DeviceFormFactor,
+        platform: DevicePlatform,
+        initial_lan_ip: impl Into<String>,
+        hardware: Option<Arc<dyn PlatformHardwareAdapter>>,
+    ) -> CoreResult<Self> {
+        let mgr = StatePersistenceManager::new(data_dir);
+        let lan_ip = initial_lan_ip.into();
+
+        if let Some((identity, persisted)) = mgr.load(form_factor, platform)? {
+            let discovery = DiscoveryRegistry::new(persisted.settings.visibility_mode);
+            let browser_share = BrowserShareController::new(
+                lan_ip,
+                persisted.settings.browser_share_port,
+                persisted.settings.browser_share_auto_start,
+            );
+            let hardware_adapter: Arc<dyn PlatformHardwareAdapter> =
+                hardware.unwrap_or_else(|| Arc::new(NoopHardwareAdapter));
+            let _ = hardware_adapter.set_multicast_lock(true);
+            let (event_tx, _) = broadcast::channel(256);
+
+            let inner = CoreInner {
+                identity,
+                settings: persisted.settings,
+                trust_store: persisted.trust_store,
+                rate_limiter: PeerRateLimiter::new(10, 10_000),
+                discovery,
+                transport_manager: TransportManager::default(),
+                transfers: BTreeMap::new(),
+                browser_share,
+                history: persisted.history,
+                transfer_counter: 0,
+            };
+
+            Ok(Self {
+                inner: Arc::new(Mutex::new(inner)),
+                hardware: hardware_adapter,
+                event_tx,
+            })
+        } else {
+            let core = Self::new(default_settings, form_factor, platform, lan_ip, hardware);
+            core.save_to_dir(data_dir)?;
+            Ok(core)
+        }
+    }
+
+    /// Atomically persists the local identity seed, settings, trust store, and history to `data_dir`.
+    pub fn save_to_dir(&self, data_dir: &std::path::Path) -> CoreResult<()> {
+        let state = {
+            let guard = self.inner.lock().expect("core mutex poisoned");
+            PersistedCoreState {
+                identity_secret_hex: hex::encode(guard.identity.secret_bytes()),
+                settings: guard.settings.clone(),
+                trust_store: guard.trust_store.clone(),
+                history: guard.history.clone(),
+            }
+        };
+        StatePersistenceManager::new(data_dir).save(state)
     }
 
     /// Subscribes to the live stream of `CoreEvent`s emitted by the Rust core.

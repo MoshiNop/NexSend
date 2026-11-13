@@ -27,3 +27,4 @@ class NexSendQuickTileService : TileService() {
         tile.updateTile()
     }
 }
+
