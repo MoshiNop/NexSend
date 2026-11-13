@@ -1,9 +1,20 @@
 package app.nexsend.ui
 
+import android.Manifest
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.service.RealAndroidHardwareAdapter
 
@@ -16,33 +27,98 @@ class MainActivity : ComponentActivity() {
 
         val hardware = RealAndroidHardwareAdapter(applicationContext)
         hardware.setMulticastLock(true)
-        bridge = NexSendAndroidBridge(hardware)
+        bridge = NexSendAndroidBridge(applicationContext, hardware)
 
-        val samplePeers = listOf(
-            "Workstation PC (Windows)" to "Same Wi-Fi • Instant",
-            "ThinkPad X1 Carbon (Linux)" to "Same Wi-Fi • Fast",
-            "Galaxy Tab S9 Ultra" to "Direct Wi-Fi • High Speed"
-        )
+        // Handle files or text shared into NexSend from external apps
+        handleIncomingShareIntent(intent)
 
         setContent {
-            NexSendComposeRoot(
-                deviceName = android.os.Build.MODEL ?: "Android Device",
-                visibilityLabel = "Everyone",
-                browserShareUrl = "http://192.168.1.50:53320",
-                browserShareCode = "482-910",
-                nearbyDeviceNames = samplePeers,
-                onSendCommandJson = { cmdJson ->
-                    if (cmdJson.contains("enable_everyone_for_ten_minutes")) {
-                        bridge.enableTenMinuteVisibility()
-                    } else if (cmdJson.contains("\"Dark\"")) {
-                        bridge.setThemeMode(1)
-                    } else if (cmdJson.contains("\"Light\"")) {
-                        bridge.setThemeMode(2)
-                    } else if (cmdJson.contains("\"System\"")) {
-                        bridge.setThemeMode(0)
-                    }
+            val uiState by bridge.uiState.collectAsState()
+
+            val permissionLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestMultiplePermissions()
+            ) { _ ->
+                bridge.scanNetwork()
+            }
+
+            val filePickerLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenMultipleDocuments()
+            ) { uris: List<Uri> ->
+                if (uris.isNotEmpty()) {
+                    bridge.stageContentUris(uris, "File")
                 }
+            }
+
+            val mediaPickerLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenMultipleDocuments()
+            ) { uris: List<Uri> ->
+                if (uris.isNotEmpty()) {
+                    bridge.stageContentUris(uris, "PhotoOrVideo")
+                }
+            }
+
+            LaunchedEffect(Unit) {
+                val perms = mutableListOf<String>()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    perms.add(Manifest.permission.NEARBY_WIFI_DEVICES)
+                    perms.add(Manifest.permission.POST_NOTIFICATIONS)
+                }
+                if (perms.isNotEmpty()) {
+                    permissionLauncher.launch(perms.toTypedArray())
+                }
+            }
+
+            NexSendComposeRoot(
+                state = uiState,
+                onPickFiles = { filePickerLauncher.launch(arrayOf("*/*")) },
+                onPickMedia = { mediaPickerLauncher.launch(arrayOf("image/*", "video/*")) },
+                onPasteClipboard = {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    val text = cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
+                    if (!text.isNullOrBlank()) {
+                        bridge.stageTextSnippet(text)
+                    } else {
+                        bridge.dispatchCommand(
+                            """{"command":"enable_everyone_for_ten_minutes"}""",
+                            "Clipboard is empty"
+                        )
+                    }
+                },
+                onStageText = { text -> bridge.stageTextSnippet(text) },
+                onStageApk = { bridge.stageInstalledApk() },
+                onScanNetwork = { bridge.scanNetwork() },
+                onSendToPeer = { peer -> bridge.sendStagedToPeer(peer) },
+                onDispatchCommand = { cmdJson, toast -> bridge.dispatchCommand(cmdJson, toast) },
+                onDismissToast = { bridge.clearToast() }
             )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIncomingShareIntent(intent)
+    }
+
+    private fun handleIncomingShareIntent(intent: Intent?) {
+        when (intent?.action) {
+            Intent.ACTION_SEND -> {
+                val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+                if (!text.isNullOrBlank()) {
+                    bridge.stageTextSnippet(text)
+                }
+                @Suppress("DEPRECATION")
+                val uri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                if (uri != null) {
+                    bridge.stageContentUris(listOf(uri), "File")
+                }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                @Suppress("DEPRECATION")
+                val uris = intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+                if (uris.isNotEmpty()) {
+                    bridge.stageContentUris(uris, "File")
+                }
+            }
         }
     }
 

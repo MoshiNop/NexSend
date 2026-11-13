@@ -3,7 +3,9 @@
  */
 
 export type VisibilityMode = "Everyone" | "ContactsOnly" | "Hidden";
-export type ThemePreference = "System" | "Light" | "Dark";
+export type ThemePreference = "System" | "Light" | "Dark" | "Amoled";
+export type QuickSaveMode = "Off" | "Favorites" | "On";
+export type SendMode = "SingleRecipient" | "MultipleRecipients" | "ShareViaLink";
 export type TrustLevel = "Unknown" | "Trusted" | "MyDevice" | "Blocked";
 export type TransportKind = "Lan" | "WifiDirect" | "Hotspot" | "Relay" | "Bluetooth";
 export type DeviceFormFactor = "Phone" | "Tablet" | "Laptop" | "Desktop" | "Browser" | "Tv";
@@ -51,20 +53,11 @@ export interface BrowserShareSnapshot {
   require_upload_approval: boolean;
 }
 
-export interface RoomDroppedItem {
-  item_id: string;
-  sender_id: string;
-  sender_name: string;
-  title: string;
+export interface StagedSendItem {
+  file_id: string;
+  name: string;
   size_bytes: number;
-  blake3_hex: string;
-}
-
-export interface GroupRoomSession {
-  room_code: string;
-  host_device_id: string;
-  members: Record<string, DeviceProfile>;
-  dropped_items: RoomDroppedItem[];
+  kind: "File" | "FolderItem" | "PhotoOrVideo" | "TextOrLink";
 }
 
 export type CoreCommand =
@@ -72,6 +65,28 @@ export type CoreCommand =
   | { command: "enable_everyone_for_ten_minutes" }
   | { command: "connect_by_manual_code"; code: string }
   | { command: "set_theme_preference"; theme: ThemePreference }
+  | { command: "set_device_alias"; alias: string }
+  | { command: "generate_random_alias" }
+  | { command: "set_quick_save_mode"; mode: QuickSaveMode }
+  | { command: "set_send_mode"; mode: SendMode }
+  | {
+      command: "update_network_config";
+      multicast_address: string;
+      discovery_port: number;
+      transfer_port: number;
+      browser_share_port: number;
+      ignore_vpn: boolean;
+      encryption_enabled: boolean;
+    }
+  | { command: "set_server_running"; running: boolean }
+  | { command: "regenerate_identity" }
+  | {
+      command: "add_manual_peer";
+      ip_address: string;
+      port: number;
+      alias: string | null;
+      is_favorite: boolean;
+    }
   | {
       command: "send_text_snippet";
       target_device_ids: string[];

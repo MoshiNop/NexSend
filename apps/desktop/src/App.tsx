@@ -1,15 +1,17 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   BrowserShareSnapshot,
   CoreCommand,
   DiscoveredDevice,
+  QuickSaveMode,
   SasVerification,
+  SendMode,
+  StagedSendItem,
   ThemePreference,
   VisibilityMode,
 } from "./bridge";
 
-type NavTab = "nearby" | "rooms" | "browser" | "transfers" | "settings" | "diagnostics";
-type HistoryFilterKind = "all" | "files" | "media" | "text";
+type NavTab = "receive" | "send" | "rooms" | "transfers" | "settings";
 
 interface DesktopAppProps {
   deviceName: string;
@@ -21,6 +23,34 @@ interface DesktopAppProps {
   onDispatchCommand: (cmd: CoreCommand) => void;
 }
 
+const ADJECTIVES = [
+  "Crimson",
+  "Cobalt",
+  "Emerald",
+  "Solar",
+  "Velvet",
+  "Electric",
+  "Glacier",
+  "Quantum",
+];
+const NOUNS = [
+  "Falcon",
+  "Otter",
+  "Lynx",
+  "Comet",
+  "Orca",
+  "Fox",
+  "Phoenix",
+  "Panther",
+];
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1073741824) return `${(bytes / 1048576).toFixed(2)} MB`;
+  return `${(bytes / 1073741824).toFixed(2)} GB`;
+}
+
 export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
   deviceName,
   visibility,
@@ -30,41 +60,53 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
   qrSvgMarkup,
   onDispatchCommand,
 }) => {
-  const [activeTab, setActiveTab] = useState<NavTab>("nearby");
+  const [activeTab, setActiveTab] = useState<NavTab>("receive");
   const [themePref, setThemePref] = useState<ThemePreference>("Dark");
+  const [alias, setAlias] = useState(deviceName);
+  const [serverRunning, setServerRunning] = useState(true);
+  const [quickSave, setQuickSave] = useState<QuickSaveMode>("Off");
+  const [sendMode, setSendMode] = useState<SendMode>("SingleRecipient");
+  const [stagedItems, setStagedItems] = useState<StagedSendItem[]>([]);
   const [selectedDeviceIds, setSelectedDeviceIds] = useState<string[]>([]);
-  const [manualCode, setManualCode] = useState("");
-  const [pinDraft, setPinDraft] = useState(browserShare.pin_code ?? "");
-  const [activeSas, setActiveSas] = useState<SasVerification | null>(null);
-  const [isDraggingOver, setIsDraggingOver] = useState(false);
+  const [showFavoritesOnly, setShowFavoritesOnly] = useState(false);
 
-  // Instant text / URL / clipboard modal state
+  // Network customization state
+  const [multicastAddr, setMulticastAddr] = useState("224.0.0.167");
+  const [discoveryPort, setDiscoveryPort] = useState(53318);
+  const [transferPort, setTransferPort] = useState(53319);
+  const [webSharePort, setWebSharePort] = useState(browserShare.port);
+  const [ignoreVpn, setIgnoreVpn] = useState(true);
+  const [encryptionEnabled, setEncryptionEnabled] = useState(true);
+  const [fingerprint, setFingerprint] = useState("90F1-571B-A433-23C2");
+
+  // Modals & Toasts
+  const [showServerInfo, setShowServerInfo] = useState(false);
+  const [showManualPeerModal, setShowManualPeerModal] = useState(false);
   const [showTextModal, setShowTextModal] = useState(false);
-  const [textSnippet, setTextSnippet] = useState("");
+  const [showTroubleshoot, setShowTroubleshoot] = useState(false);
+  const [activeSas, setActiveSas] = useState<SasVerification | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
 
-  // Guided Hotspot state
+  // Draft inputs
+  const [textSnippet, setTextSnippet] = useState("");
+  const [manualIp, setManualIp] = useState("192.168.1.");
+  const [manualPort, setManualPort] = useState("53319");
+  const [manualAlias, setManualAlias] = useState("");
+  const [manualFav, setManualFav] = useState(true);
+  const [pinDraft, setPinDraft] = useState(browserShare.pin_code ?? "");
+  const [roomCode, setRoomCode] = useState("TEAM-42");
+  const [activeRoom, setActiveRoom] = useState<string | null>("TEAM-42");
   const [hotspotActive, setHotspotActive] = useState(false);
 
-  // Group Rooms state
-  const [roomCodeInput, setRoomCodeInput] = useState("TEAM-42");
-  const [activeRoomCode, setActiveRoomCode] = useState<string | null>("TEAM-42");
-  const [roomItems, setRoomItems] = useState<
-    { id: string; title: string; sender: string; size: string; time: string }[]
-  >([
-    {
-      id: "r1",
-      title: "Architecture_Diagram_v2.pdf",
-      sender: deviceName,
-      size: "4.8 MB",
-      time: "Just now",
-    },
-  ]);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Transfers & History search/filter state
-  const [historyFilter, setHistoryFilter] = useState<HistoryFilterKind>("all");
-  const [historySearch, setHistorySearch] = useState("");
+  const showStatusToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 2800);
+  };
 
-  // Resolve effective Light or Dark palette
   const [systemPrefersDark, setSystemPrefersDark] = useState(true);
   useEffect(() => {
     if (typeof window !== "undefined" && window.matchMedia) {
@@ -76,131 +118,126 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
     }
   }, []);
 
-  const isDark =
-    themePref === "Dark" || (themePref === "System" && systemPrefersDark);
+  const palette =
+    themePref === "Amoled"
+      ? {
+          surface: "#000000",
+          onSurface: "#FFFFFF",
+          surfaceContainer: "#101415",
+          surfaceHigh: "#1C2224",
+          primary: "#4FD8EB",
+          onPrimary: "#00363D",
+          primaryContainer: "#004F58",
+          onPrimaryContainer: "#97F0FF",
+          outline: "#899295",
+          success: "#6DD58C",
+        }
+      : themePref === "Dark" || (themePref === "System" && systemPrefersDark)
+      ? {
+          surface: "#0E1415",
+          onSurface: "#DEE3E5",
+          surfaceContainer: "#1A2122",
+          surfaceHigh: "#252B2C",
+          primary: "#4FD8EB",
+          onPrimary: "#00363D",
+          primaryContainer: "#004F58",
+          onPrimaryContainer: "#97F0FF",
+          outline: "#899295",
+          success: "#6DD58C",
+        }
+      : {
+          surface: "#F5FAFB",
+          onSurface: "#171D1E",
+          surfaceContainer: "#E7EFF0",
+          surfaceHigh: "#DAE2E3",
+          primary: "#006874",
+          onPrimary: "#FFFFFF",
+          primaryContainer: "#97F0FF",
+          onPrimaryContainer: "#001F24",
+          outline: "#6F797B",
+          success: "#1B6D36",
+        };
 
-  const cycleTheme = () => {
-    const order: ThemePreference[] = ["Dark", "Light", "System"];
-    const next = order[(order.indexOf(themePref) + 1) % order.length];
-    setThemePref(next);
-    onDispatchCommand({ command: "set_theme_preference", theme: next });
+  const handleStageFileList = (
+    files: FileList | null,
+    kind: StagedSendItem["kind"]
+  ) => {
+    if (!files || files.length === 0) return;
+    const next: StagedSendItem[] = [];
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      next.push({
+        file_id: `f-${Date.now()}-${i}`,
+        name: (f as any).webkitRelativePath || f.name,
+        size_bytes: f.size,
+        kind,
+      });
+    }
+    setStagedItems((prev) => [...prev, ...next]);
+    showStatusToast(`Added ${next.length} item(s) to Send Selection`);
   };
 
-  const toggleSelectDevice = (id: string) => {
-    setSelectedDeviceIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
-  };
-
-  const palette = isDark
-    ? {
-        surface: "#0E1415",
-        onSurface: "#DEE3E5",
-        surfaceContainer: "#1A2122",
-        surfaceHigh: "#252B2C",
-        primary: "#4FD8EB",
-        onPrimary: "#00363D",
-        primaryContainer: "#004F58",
-        onPrimaryContainer: "#97F0FF",
-        outline: "#899295",
-        success: "#6DD58C",
-        warning: "#FFBA38",
-        error: "#FFB4AB",
-      }
-    : {
-        surface: "#F5FAFB",
-        onSurface: "#171D1E",
-        surfaceContainer: "#E9EFF0",
-        surfaceHigh: "#DEE4E5",
-        primary: "#006874",
-        onPrimary: "#FFFFFF",
-        primaryContainer: "#97F0FF",
-        onPrimaryContainer: "#001F24",
-        outline: "#6F797B",
-        success: "#1B6D36",
-        warning: "#7C5800",
-        error: "#BA1A1A",
-      };
-
-  const historyEntries = [
-    {
-      id: "h1",
-      name: "Vacation_Album_2026 (48 photos)",
-      peer: "Pixel 9 Pro",
-      size: "312.4 MB",
-      kind: "media" as HistoryFilterKind,
-      direction: "Received",
-      verified: "BLAKE3 Verified",
-    },
-    {
-      id: "h2",
-      name: "release-build-linux-x64.tar.zst",
-      peer: "ThinkPad X1 Carbon",
-      size: "1.42 GB",
-      kind: "files" as HistoryFilterKind,
-      direction: "Sent",
-      verified: "BLAKE3 Verified",
-    },
-    {
-      id: "h3",
-      name: "https://nexsend.local/design-specs",
-      peer: "Galaxy Tab S9",
-      size: "34 B",
-      kind: "text" as HistoryFilterKind,
-      direction: "Received",
-      verified: "Instant Link",
-    },
-  ].filter(
-    (item) =>
-      (historyFilter === "all" || item.kind === historyFilter) &&
-      (item.name.toLowerCase().includes(historySearch.toLowerCase()) ||
-        item.peer.toLowerCase().includes(historySearch.toLowerCase()))
-  );
+  const displayedPeers = showFavoritesOnly
+    ? nearbyDevices.filter((d) => d.is_favorite)
+    : nearbyDevices;
 
   return (
     <div
-      onDragOver={(e) => {
-        e.preventDefault();
-        setIsDraggingOver(true);
-      }}
-      onDragLeave={() => setIsDraggingOver(false)}
+      onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
-        setIsDraggingOver(false);
+        if (e.dataTransfer.files?.length) {
+          handleStageFileList(e.dataTransfer.files, "File");
+          setActiveTab("send");
+        }
       }}
       style={{
         display: "grid",
-        gridTemplateColumns: "248px 1fr 340px",
+        gridTemplateColumns: "250px 1fr 330px",
         minHeight: "100vh",
         background: palette.surface,
         color: palette.onSurface,
         fontFamily: "'Inter', 'Roboto', system-ui, sans-serif",
-        transition: "background-color 0.25s cubic-bezier(0.2, 0, 0, 1), color 0.25s ease",
+        transition: "background-color 0.22s ease, color 0.22s ease",
       }}
     >
       <style>{`
-        @keyframes nexsendRadarPulse {
-          0% { box-shadow: 0 0 0 0 rgba(79, 216, 235, 0.5); }
-          70% { box-shadow: 0 0 0 14px rgba(79, 216, 235, 0); }
-          100% { box-shadow: 0 0 0 0 rgba(79, 216, 235, 0); }
-        }
-        @keyframes nexsendFadeUp {
-          from { opacity: 0; transform: translateY(8px); }
-          to { opacity: 1; transform: translateY(0); }
-        }
-        .m3-card {
-          animation: nexsendFadeUp 0.28s cubic-bezier(0.2, 0, 0, 1);
-          transition: transform 0.2s cubic-bezier(0.2, 0, 0, 1), box-shadow 0.2s ease, background-color 0.25s ease;
-        }
-        .m3-card:hover {
-          transform: translateY(-2px);
+        @keyframes sonarRing {
+          0% { transform: scale(0.75); opacity: 0.7; }
+          100% { transform: scale(1.9); opacity: 0; }
         }
         .m3-btn {
-          transition: transform 0.15s cubic-bezier(0.2, 0, 0, 1), opacity 0.15s ease;
+          transition: transform 0.14s ease, opacity 0.14s ease;
+          cursor: pointer;
         }
         .m3-btn:hover { opacity: 0.92; transform: translateY(-1px); }
         .m3-btn:active { transform: scale(0.97); }
       `}</style>
+
+      {/* Hidden Native File & Folder Pickers */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        style={{ display: "none" }}
+        onChange={(e) => handleStageFileList(e.target.files, "File")}
+      />
+      <input
+        ref={mediaInputRef}
+        type="file"
+        accept="image/*,video/*"
+        multiple
+        style={{ display: "none" }}
+        onChange={(e) => handleStageFileList(e.target.files, "PhotoOrVideo")}
+      />
+      <input
+        ref={folderInputRef}
+        type="file"
+        {...({ webkitdirectory: "", directory: "" } as any)}
+        multiple
+        style={{ display: "none" }}
+        onChange={(e) => handleStageFileList(e.target.files, "FolderItem")}
+      />
 
       {/* Left Material 3 Navigation Rail */}
       <aside
@@ -234,10 +271,6 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
                 placeItems: "center",
                 fontWeight: 800,
                 fontSize: "19px",
-                animation:
-                  visibility !== "Hidden"
-                    ? "nexsendRadarPulse 2.4s infinite"
-                    : "none",
               }}
             >
               N
@@ -248,23 +281,21 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
                   fontSize: "19px",
                   fontWeight: 800,
                   color: palette.primary,
-                  letterSpacing: "-0.3px",
                 }}
               >
                 NexSend
               </div>
-              <div style={{ fontSize: "12px", opacity: 0.78 }}>{deviceName}</div>
+              <div style={{ fontSize: "12px", opacity: 0.78 }}>{alias}</div>
             </div>
           </div>
 
           {(
             [
-              ["nearby", "Nearby Devices"],
-              ["rooms", "Group Rooms"],
-              ["browser", "Browser Share"],
-              ["transfers", "Transfers & History"],
-              ["settings", "Settings"],
-              ["diagnostics", "Diagnostics"],
+              ["receive", "◉  Receive"],
+              ["send", `⬆  Send (${stagedItems.length})`],
+              ["rooms", "⇄  Rooms & Hotspot"],
+              ["transfers", "🕘  History"],
+              ["settings", "⚙  Settings"],
             ] as [NavTab, string][]
           ).map(([key, label]) => (
             <button
@@ -276,8 +307,7 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
                 padding: "12px 16px",
                 borderRadius: "999px",
                 border: "none",
-                cursor: "pointer",
-                fontWeight: 600,
+                fontWeight: 700,
                 fontSize: "14px",
                 background:
                   activeTab === key ? palette.primaryContainer : "transparent",
@@ -292,44 +322,48 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
           ))}
         </div>
 
-        {/* Bottom Theme Mode & Security Badge */}
         <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-          <button
-            className="m3-btn"
-            onClick={cycleTheme}
-            style={{
-              padding: "10px 14px",
-              borderRadius: "999px",
-              border: `1px solid ${palette.outline}`,
-              background: palette.surface,
-              color: palette.onSurface,
-              cursor: "pointer",
-              fontWeight: 600,
-              fontSize: "13px",
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-            }}
-          >
-            <span>Appearance</span>
-            <span style={{ color: palette.primary }}>
-              {themePref === "Dark"
-                ? "Dark"
-                : themePref === "Light"
-                ? "Light"
-                : "Auto"}
-            </span>
-          </button>
+          <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+            {(["System", "Dark", "Amoled", "Light"] as ThemePreference[]).map(
+              (m) => (
+                <button
+                  key={m}
+                  className="m3-btn"
+                  onClick={() => {
+                    setThemePref(m);
+                    onDispatchCommand({
+                      command: "set_theme_preference",
+                      theme: m,
+                    });
+                  }}
+                  style={{
+                    flex: 1,
+                    padding: "6px 8px",
+                    borderRadius: "999px",
+                    border: "none",
+                    fontSize: "11px",
+                    fontWeight: 700,
+                    background:
+                      themePref === m ? palette.primary : palette.surfaceHigh,
+                    color:
+                      themePref === m ? palette.onPrimary : palette.onSurface,
+                  }}
+                >
+                  {m}
+                </button>
+              )
+            )}
+          </div>
           <div
             style={{
-              padding: "10px 14px",
-              borderRadius: "14px",
+              padding: "10px 12px",
+              borderRadius: "12px",
               background: palette.surface,
               fontSize: "11px",
-              opacity: 0.8,
+              fontFamily: "monospace",
             }}
           >
-            Protocol: nexsend/1 • X25519 + ChaCha20-Poly1305 • BLAKE3
+            {browserShare.local_ip}:{transferPort} • UDP {discoveryPort}
           </div>
         </div>
       </aside>
@@ -340,19 +374,16 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
           padding: "28px",
           display: "flex",
           flexDirection: "column",
-          gap: "22px",
+          gap: "20px",
           overflowY: "auto",
         }}
       >
-        {/* Top Bar with Visibility Pill, Quick Theme Toggle, and Guided Hotspot */}
+        {/* Top Utility Header */}
         <div
-          className="m3-card"
           style={{
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
-            flexWrap: "wrap",
-            gap: "12px",
             background: palette.surfaceContainer,
             padding: "14px 20px",
             borderRadius: "20px",
@@ -364,11 +395,14 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
                 width: "10px",
                 height: "10px",
                 borderRadius: "999px",
-                background:
-                  visibility === "Hidden" ? palette.outline : palette.success,
+                background: serverRunning ? palette.success : palette.outline,
               }}
             />
-            <span style={{ fontWeight: 700 }}>Visibility: {visibility}</span>
+            <span style={{ fontWeight: 700 }}>
+              {serverRunning
+                ? `Server Online (${visibility})`
+                : "Server Stopped"}
+            </span>
             {timerRemainingSecs !== null && (
               <span
                 style={{
@@ -380,241 +414,625 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
                   color: palette.onPrimaryContainer,
                 }}
               >
-                {Math.floor(timerRemainingSecs / 60)}m {timerRemainingSecs % 60}s left
+                {Math.floor(timerRemainingSecs / 60)}m {timerRemainingSecs % 60}s
               </span>
             )}
           </div>
 
-          <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+          <div style={{ display: "flex", gap: "8px" }}>
             <button
               className="m3-btn"
-              onClick={() =>
-                onDispatchCommand({ command: "enable_everyone_for_ten_minutes" })
-              }
-              style={{
-                padding: "8px 14px",
-                borderRadius: "999px",
-                border: "none",
-                background: palette.primaryContainer,
-                color: palette.onPrimaryContainer,
-                cursor: "pointer",
-                fontWeight: 600,
-                fontSize: "12px",
-              }}
-            >
-              Everyone (10m)
-            </button>
-            <button
-              className="m3-btn"
-              onClick={() => {
-                const next = !hotspotActive;
-                setHotspotActive(next);
-                onDispatchCommand({
-                  command: next
-                    ? "start_guided_hotspot"
-                    : "stop_guided_hotspot",
-                });
-              }}
-              style={{
-                padding: "8px 14px",
-                borderRadius: "999px",
-                border: "none",
-                background: hotspotActive
-                  ? palette.success
-                  : palette.surfaceHigh,
-                color: hotspotActive ? "#00210B" : palette.onSurface,
-                cursor: "pointer",
-                fontWeight: 600,
-                fontSize: "12px",
-              }}
-            >
-              {hotspotActive ? "Hotspot Active (192.168.49.1)" : "Start Hotspot"}
-            </button>
-            <button
-              className="m3-btn"
-              onClick={cycleTheme}
+              onClick={() => setShowServerInfo(true)}
               style={{
                 padding: "8px 14px",
                 borderRadius: "999px",
                 border: "none",
                 background: palette.surfaceHigh,
                 color: palette.onSurface,
-                cursor: "pointer",
                 fontWeight: 600,
                 fontSize: "12px",
               }}
             >
-              {isDark ? "Light Mode" : "Dark Mode"}
+              Server Info (i)
+            </button>
+            <button
+              className="m3-btn"
+              onClick={() => setActiveTab("transfers")}
+              style={{
+                padding: "8px 14px",
+                borderRadius: "999px",
+                border: "none",
+                background: palette.surfaceHigh,
+                color: palette.onSurface,
+                fontWeight: 600,
+                fontSize: "12px",
+              }}
+            >
+              History
+            </button>
+            <button
+              className="m3-btn"
+              onClick={() => {
+                onDispatchCommand({ command: "enable_everyone_for_ten_minutes" });
+                showStatusToast("Visible to Everyone for 10 minutes");
+              }}
+              style={{
+                padding: "8px 14px",
+                borderRadius: "999px",
+                border: "none",
+                background: palette.primaryContainer,
+                color: palette.onPrimaryContainer,
+                fontWeight: 700,
+                fontSize: "12px",
+              }}
+            >
+              Everyone (10m)
             </button>
           </div>
         </div>
 
-        {activeTab === "nearby" && (
+        {/* ================================================================ */}
+        {/* TAB: RECEIVE (LocalSend Standby Hub)                             */}
+        {/* ================================================================ */}
+        {activeTab === "receive" && (
           <>
-            {/* Universal Drop Zone + Quick Action Bar */}
             <div
-              className="m3-card"
               style={{
-                border: `2px dashed ${
-                  isDraggingOver ? palette.primary : palette.outline
-                }`,
-                borderRadius: "22px",
-                padding: "28px 24px",
+                background: palette.surfaceContainer,
+                borderRadius: "24px",
+                padding: "36px 24px",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: "14px",
                 textAlign: "center",
-                background: isDraggingOver
-                  ? palette.primaryContainer
-                  : palette.surfaceContainer,
-                color: isDraggingOver
-                  ? palette.onPrimaryContainer
-                  : palette.onSurface,
               }}
             >
-              <div style={{ fontSize: "18px", fontWeight: 700 }}>
-                Drop Files, Folders, Photos, or Paste Clipboard Here
-              </div>
+              {/* Animated Concentric Sonar Radar */}
               <div
                 style={{
-                  fontSize: "13px",
-                  opacity: 0.78,
-                  marginTop: "6px",
-                  marginBottom: "18px",
+                  position: "relative",
+                  width: "120px",
+                  height: "120px",
+                  display: "grid",
+                  placeItems: "center",
                 }}
               >
-                {selectedDeviceIds.length > 0
-                  ? `Ready to broadcast to ${selectedDeviceIds.length} selected device(s) simultaneously`
-                  : "Select one or multiple nearby devices below to send files, folders, or links"}
-              </div>
-              <div
-                style={{
-                  display: "flex",
-                  justifyContent: "center",
-                  gap: "10px",
-                  flexWrap: "wrap",
-                }}
-              >
-                <button
-                  className="m3-btn"
+                {serverRunning && (
+                  <>
+                    <div
+                      style={{
+                        position: "absolute",
+                        width: "80px",
+                        height: "80px",
+                        borderRadius: "999px",
+                        border: `3px solid ${palette.primary}`,
+                        animation: "sonarRing 2.4s infinite linear",
+                      }}
+                    />
+                    <div
+                      style={{
+                        position: "absolute",
+                        width: "80px",
+                        height: "80px",
+                        borderRadius: "999px",
+                        border: `3px solid ${palette.primary}`,
+                        animation: "sonarRing 2.4s infinite linear 1.2s",
+                      }}
+                    />
+                  </>
+                )}
+                <div
                   style={{
-                    padding: "10px 18px",
+                    width: "68px",
+                    height: "68px",
                     borderRadius: "999px",
-                    border: "none",
                     background: palette.primary,
                     color: palette.onPrimary,
+                    display: "grid",
+                    placeItems: "center",
+                    fontSize: "28px",
+                    fontWeight: 800,
+                    zIndex: 2,
+                  }}
+                >
+                  ⇄
+                </div>
+              </div>
+
+              <div style={{ fontSize: "28px", fontWeight: 800 }}>{alias}</div>
+
+              <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                <span
+                  style={{
+                    padding: "4px 12px",
+                    borderRadius: "999px",
+                    background: palette.primaryContainer,
+                    color: palette.onPrimaryContainer,
+                    fontFamily: "monospace",
                     fontWeight: 700,
-                    cursor: "pointer",
+                    fontSize: "13px",
                   }}
                 >
-                  Send Files
+                  #{fingerprint.slice(-4)}
+                </span>
+                <span
+                  style={{
+                    padding: "4px 12px",
+                    borderRadius: "999px",
+                    background: palette.surface,
+                    fontFamily: "monospace",
+                    fontSize: "13px",
+                  }}
+                >
+                  {browserShare.local_ip}:{transferPort}
+                </span>
+              </div>
+
+              <div style={{ display: "flex", gap: "8px", marginTop: "4px" }}>
+                <button
+                  className="m3-btn"
+                  onClick={() => {
+                    const adj =
+                      ADJECTIVES[Math.floor(Math.random() * ADJECTIVES.length)];
+                    const noun =
+                      NOUNS[Math.floor(Math.random() * NOUNS.length)];
+                    const nextAlias = `${adj} ${noun}`;
+                    setAlias(nextAlias);
+                    onDispatchCommand({ command: "generate_random_alias" });
+                    showStatusToast(`Alias changed to ${nextAlias}`);
+                  }}
+                  style={{
+                    padding: "8px 16px",
+                    borderRadius: "999px",
+                    border: `1px solid ${palette.outline}`,
+                    background: palette.surface,
+                    color: palette.onSurface,
+                    fontWeight: 600,
+                  }}
+                >
+                  Randomize Alias
                 </button>
                 <button
                   className="m3-btn"
+                  onClick={() => {
+                    const next = !serverRunning;
+                    setServerRunning(next);
+                    onDispatchCommand({
+                      command: "set_server_running",
+                      running: next,
+                    });
+                    showStatusToast(
+                      next ? "Receiver server started" : "Receiver server stopped"
+                    );
+                  }}
                   style={{
-                    padding: "10px 18px",
+                    padding: "8px 16px",
                     borderRadius: "999px",
                     border: "none",
                     background: palette.surfaceHigh,
                     color: palette.onSurface,
                     fontWeight: 600,
-                    cursor: "pointer",
                   }}
                 >
-                  Send Folder
-                </button>
-                <button
-                  className="m3-btn"
-                  onClick={() => setShowTextModal(true)}
-                  style={{
-                    padding: "10px 18px",
-                    borderRadius: "999px",
-                    border: "none",
-                    background: palette.surfaceHigh,
-                    color: palette.onSurface,
-                    fontWeight: 600,
-                    cursor: "pointer",
-                  }}
-                >
-                  Send Text / Link
-                </button>
-                <button
-                  className="m3-btn"
-                  onClick={() =>
-                    setActiveSas({
-                      digits: "4829",
-                      emojis: ["🐬", "🌻", "🚀", "🎸"],
-                    })
-                  }
-                  style={{
-                    padding: "10px 18px",
-                    borderRadius: "999px",
-                    border: "none",
-                    background: palette.surfaceHigh,
-                    color: palette.onSurface,
-                    fontWeight: 600,
-                    cursor: "pointer",
-                  }}
-                >
-                  Verify SAS Prompt
+                  {serverRunning ? "Stop Server" : "Start Server"}
                 </button>
               </div>
             </div>
 
-            {/* Nearby Devices Header & Select-All Controls */}
+            {/* Quick Save Segmented Control */}
+            <div
+              style={{
+                background: palette.surfaceContainer,
+                borderRadius: "20px",
+                padding: "20px 24px",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: "12px",
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 700, fontSize: "16px" }}>
+                  Quick Save (Auto-Accept Incoming Files)
+                </div>
+                <div style={{ fontSize: "12px", opacity: 0.78 }}>
+                  Control whether incoming transfers require manual confirmation
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: "8px" }}>
+                {(
+                  [
+                    ["Off", "Off (Ask Every Time)"],
+                    ["Favorites", "Favorites Only"],
+                    ["On", "On (Everyone)"],
+                  ] as [QuickSaveMode, string][]
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    className="m3-btn"
+                    onClick={() => {
+                      setQuickSave(key);
+                      onDispatchCommand({
+                        command: "set_quick_save_mode",
+                        mode: key,
+                      });
+                      showStatusToast(`Quick Save: ${label}`);
+                    }}
+                    style={{
+                      padding: "8px 16px",
+                      borderRadius: "999px",
+                      border: "none",
+                      fontWeight: 700,
+                      fontSize: "12px",
+                      background:
+                        quickSave === key
+                          ? palette.primary
+                          : palette.surfaceHigh,
+                      color:
+                        quickSave === key
+                          ? palette.onPrimary
+                          : palette.onSurface,
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* ================================================================ */}
+        {/* TAB: SEND (Selection Tray + Send Mode + Nearby Radar)            */}
+        {/* ================================================================ */}
+        {activeTab === "send" && (
+          <>
+            {/* Selection Cards */}
+            <div>
+              <h2
+                style={{
+                  fontSize: "17px",
+                  fontWeight: 700,
+                  marginBottom: "12px",
+                }}
+              >
+                Selection
+              </h2>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))",
+                  gap: "12px",
+                }}
+              >
+                {[
+                  {
+                    title: "File",
+                    sub: "Documents & archives",
+                    icon: "📄",
+                    action: () => fileInputRef.current?.click(),
+                  },
+                  {
+                    title: "Media",
+                    sub: "Photos & videos",
+                    icon: "🖼",
+                    action: () => mediaInputRef.current?.click(),
+                  },
+                  {
+                    title: "Folder",
+                    sub: "Recursive directory",
+                    icon: "📁",
+                    action: () => folderInputRef.current?.click(),
+                  },
+                  {
+                    title: "Text / Link",
+                    sub: "Write or paste URL",
+                    icon: "✎",
+                    action: () => setShowTextModal(true),
+                  },
+                  {
+                    title: "Clipboard",
+                    sub: "Instant paste",
+                    icon: "📋",
+                    action: async () => {
+                      try {
+                        const txt = await navigator.clipboard.readText();
+                        if (txt) {
+                          setStagedItems((prev) => [
+                            ...prev,
+                            {
+                              file_id: `clip-${Date.now()}`,
+                              name: `Clipboard: ${txt.slice(0, 32)}`,
+                              size_bytes: txt.length,
+                              kind: "TextOrLink",
+                            },
+                          ]);
+                          showStatusToast("Staged clipboard text");
+                        } else {
+                          setShowTextModal(true);
+                        }
+                      } catch {
+                        setShowTextModal(true);
+                      }
+                    },
+                  },
+                ].map((tile) => (
+                  <div
+                    key={tile.title}
+                    className="m3-btn"
+                    onClick={tile.action}
+                    style={{
+                      background: palette.surfaceContainer,
+                      borderRadius: "18px",
+                      padding: "18px 12px",
+                      textAlign: "center",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "6px",
+                    }}
+                  >
+                    <div style={{ fontSize: "24px" }}>{tile.icon}</div>
+                    <div style={{ fontWeight: 700, fontSize: "14px" }}>
+                      {tile.title}
+                    </div>
+                    <div style={{ fontSize: "11px", opacity: 0.75 }}>
+                      {tile.sub}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Staged Items Tray */}
+            {stagedItems.length > 0 && (
+              <div
+                style={{
+                  background: palette.primaryContainer,
+                  color: palette.onPrimaryContainer,
+                  borderRadius: "20px",
+                  padding: "18px 20px",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "10px",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 800, fontSize: "16px" }}>
+                      {stagedItems.length} item(s) ready to send
+                    </div>
+                    <div style={{ fontSize: "12px", opacity: 0.85 }}>
+                      Total size:{" "}
+                      {formatBytes(
+                        stagedItems.reduce((acc, i) => acc + i.size_bytes, 0)
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    className="m3-btn"
+                    onClick={() => setStagedItems([])}
+                    style={{
+                      padding: "6px 14px",
+                      borderRadius: "999px",
+                      border: "none",
+                      background: palette.surface,
+                      color: palette.onSurface,
+                      fontWeight: 700,
+                      fontSize: "12px",
+                    }}
+                  >
+                    Clear All
+                  </button>
+                </div>
+
+                {stagedItems.map((item) => (
+                  <div
+                    key={item.file_id}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      background: palette.surface,
+                      color: palette.onSurface,
+                      padding: "10px 14px",
+                      borderRadius: "12px",
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontWeight: 600, fontSize: "13px" }}>
+                        {item.name}
+                      </div>
+                      <div
+                        style={{
+                          fontSize: "11px",
+                          fontFamily: "monospace",
+                          opacity: 0.75,
+                        }}
+                      >
+                        {formatBytes(item.size_bytes)} • {item.kind}
+                      </div>
+                    </div>
+                    <button
+                      className="m3-btn"
+                      onClick={() =>
+                        setStagedItems((prev) =>
+                          prev.filter((x) => x.file_id !== item.file_id)
+                        )
+                      }
+                      style={{
+                        border: "none",
+                        background: "transparent",
+                        color: palette.onSurface,
+                        fontWeight: 700,
+                      }}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Send Mode Bar */}
+            <div
+              style={{
+                background: palette.surfaceContainer,
+                borderRadius: "18px",
+                padding: "14px 18px",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: "10px",
+              }}
+            >
+              <span style={{ fontWeight: 700, fontSize: "14px" }}>
+                Send Mode
+              </span>
+              <div style={{ display: "flex", gap: "8px" }}>
+                {(
+                  [
+                    ["SingleRecipient", "Single Recipient"],
+                    ["MultipleRecipients", "Multiple Recipients"],
+                    ["ShareViaLink", "Share via Web Link"],
+                  ] as [SendMode, string][]
+                ).map(([m, label]) => (
+                  <button
+                    key={m}
+                    className="m3-btn"
+                    onClick={() => {
+                      setSendMode(m);
+                      onDispatchCommand({ command: "set_send_mode", mode: m });
+                    }}
+                    style={{
+                      padding: "7px 14px",
+                      borderRadius: "999px",
+                      border: "none",
+                      fontSize: "12px",
+                      fontWeight: 700,
+                      background:
+                        sendMode === m ? palette.primary : palette.surfaceHigh,
+                      color:
+                        sendMode === m ? palette.onPrimary : palette.onSurface,
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Nearby Devices Header & Action Toolbar */}
             <div
               style={{
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
+                flexWrap: "wrap",
+                gap: "10px",
               }}
             >
-              <h2 style={{ fontSize: "18px", fontWeight: 700 }}>
-                Nearby Devices ({nearbyDevices.length})
+              <h2 style={{ fontSize: "17px", fontWeight: 700 }}>
+                Nearby Devices ({displayedPeers.length})
               </h2>
               <div style={{ display: "flex", gap: "8px" }}>
                 <button
                   className="m3-btn"
                   onClick={() =>
-                    setSelectedDeviceIds(
-                      selectedDeviceIds.length === nearbyDevices.length
-                        ? []
-                        : nearbyDevices.map((d) => d.profile.device_id)
+                    showStatusToast(
+                      `Scanned subnet ${browserShare.local_ip
+                        .split(".")
+                        .slice(0, 3)
+                        .join(".")}.0/24`
                     )
                   }
                   style={{
-                    padding: "6px 14px",
+                    padding: "7px 14px",
                     borderRadius: "999px",
                     border: "none",
                     background: palette.surfaceContainer,
                     color: palette.primary,
-                    cursor: "pointer",
-                    fontWeight: 600,
+                    fontWeight: 700,
                     fontSize: "12px",
                   }}
                 >
-                  {selectedDeviceIds.length === nearbyDevices.length &&
-                  nearbyDevices.length > 0
-                    ? "Clear Selection"
-                    : "Select All for Multi-Send"}
+                  ↻ Scan Subnet
+                </button>
+                <button
+                  className="m3-btn"
+                  onClick={() => setShowManualPeerModal(true)}
+                  style={{
+                    padding: "7px 14px",
+                    borderRadius: "999px",
+                    border: "none",
+                    background: palette.surfaceContainer,
+                    color: palette.onSurface,
+                    fontWeight: 700,
+                    fontSize: "12px",
+                  }}
+                >
+                  + Manual IP / Code
+                </button>
+                <button
+                  className="m3-btn"
+                  onClick={() => setShowFavoritesOnly(!showFavoritesOnly)}
+                  style={{
+                    padding: "7px 14px",
+                    borderRadius: "999px",
+                    border: "none",
+                    background: showFavoritesOnly
+                      ? palette.primaryContainer
+                      : palette.surfaceContainer,
+                    color: showFavoritesOnly
+                      ? palette.onPrimaryContainer
+                      : palette.onSurface,
+                    fontWeight: 700,
+                    fontSize: "12px",
+                  }}
+                >
+                  ★ Favorites
+                </button>
+                <button
+                  className="m3-btn"
+                  onClick={() => setShowTroubleshoot(true)}
+                  style={{
+                    padding: "7px 14px",
+                    borderRadius: "999px",
+                    border: "none",
+                    background: palette.surfaceContainer,
+                    color: palette.onSurface,
+                    fontWeight: 700,
+                    fontSize: "12px",
+                  }}
+                >
+                  ? Troubleshoot
                 </button>
               </div>
             </div>
 
-            {/* Nearby Devices Grid */}
+            {/* Nearby Devices Cards */}
             <div
               style={{
                 display: "grid",
-                gridTemplateColumns: "repeat(auto-fill, minmax(230px, 1fr))",
-                gap: "16px",
+                gridTemplateColumns: "repeat(auto-fill, minmax(250px, 1fr))",
+                gap: "14px",
               }}
             >
-              {nearbyDevices.map((dev) => {
+              {displayedPeers.map((dev) => {
                 const isSelected = selectedDeviceIds.includes(
                   dev.profile.device_id
                 );
                 return (
                   <div
                     key={dev.profile.device_id}
-                    className="m3-card"
-                    onClick={() => toggleSelectDevice(dev.profile.device_id)}
                     style={{
                       background: isSelected
                         ? palette.primaryContainer
@@ -624,13 +1042,12 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
                         : palette.onSurface,
                       borderRadius: "18px",
                       padding: "18px",
-                      cursor: "pointer",
-                      border: isSelected
-                        ? `2px solid ${palette.primary}`
-                        : `2px solid transparent`,
                       display: "flex",
                       flexDirection: "column",
                       gap: "10px",
+                      border: isSelected
+                        ? `2px solid ${palette.primary}`
+                        : "2px solid transparent",
                     }}
                   >
                     <div
@@ -652,110 +1069,108 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
                       >
                         {dev.profile.platform} • {dev.profile.form_factor}
                       </span>
-                      <span style={{ fontSize: "12px", fontWeight: 700 }}>
-                        {dev.is_favorite ? "★ Pinned" : ""}
-                      </span>
+                      <button
+                        className="m3-btn"
+                        onClick={() =>
+                          onDispatchCommand({
+                            command: "set_peer_favorite",
+                            device_id: dev.profile.device_id,
+                            is_favorite: !dev.is_favorite,
+                          })
+                        }
+                        style={{
+                          border: "none",
+                          background: "transparent",
+                          color: palette.primary,
+                          fontSize: "16px",
+                        }}
+                      >
+                        {dev.is_favorite ? "★" : "☆"}
+                      </button>
                     </div>
-                    <div style={{ fontWeight: 700, fontSize: "16px" }}>
+                    <div style={{ fontWeight: 800, fontSize: "16px" }}>
                       {dev.profile.display_name}
-                    </div>
-                    <div style={{ fontSize: "12px", opacity: 0.85 }}>
-                      {dev.connection_quality_label} • {dev.trust_level}
                     </div>
                     <div
                       style={{
                         fontFamily: "monospace",
-                        fontSize: "11px",
-                        opacity: 0.65,
+                        fontSize: "12px",
+                        opacity: 0.85,
                       }}
                     >
-                      ID: {dev.profile.device_id}
+                      {dev.endpoints[0]?.address} •{" "}
+                      {dev.connection_quality_label}
                     </div>
+                    <button
+                      className="m3-btn"
+                      onClick={() => {
+                        if (sendMode === "MultipleRecipients") {
+                          setSelectedDeviceIds((prev) =>
+                            prev.includes(dev.profile.device_id)
+                              ? prev.filter((x) => x !== dev.profile.device_id)
+                              : [...prev, dev.profile.device_id]
+                          );
+                        } else if (stagedItems.length === 0) {
+                          fileInputRef.current?.click();
+                        } else {
+                          showStatusToast(
+                            `Sending ${stagedItems.length} item(s) to ${dev.profile.display_name}...`
+                          );
+                        }
+                      }}
+                      style={{
+                        padding: "9px 16px",
+                        borderRadius: "999px",
+                        border: "none",
+                        background: palette.primary,
+                        color: palette.onPrimary,
+                        fontWeight: 700,
+                      }}
+                    >
+                      {sendMode === "MultipleRecipients"
+                        ? isSelected
+                          ? "Selected ✓"
+                          : "Select Recipient"
+                        : stagedItems.length > 0
+                        ? `Send ${stagedItems.length} Item(s)`
+                        : "Pick Files & Send"}
+                    </button>
                   </div>
                 );
               })}
             </div>
-
-            {/* Manual Pairing Code / Direct IP Bar */}
-            <div
-              className="m3-card"
-              style={{
-                display: "flex",
-                gap: "10px",
-                alignItems: "center",
-                background: palette.surfaceContainer,
-                padding: "16px 20px",
-                borderRadius: "18px",
-              }}
-            >
-              <input
-                value={manualCode}
-                onChange={(e) => setManualCode(e.target.value)}
-                placeholder="Enter 6-character pairing code (e.g. NX991A) or IP:Port"
-                style={{
-                  flex: 1,
-                  padding: "11px 14px",
-                  borderRadius: "12px",
-                  border: `1px solid ${palette.outline}`,
-                  background: palette.surface,
-                  color: palette.onSurface,
-                }}
-              />
-              <button
-                className="m3-btn"
-                onClick={() => {
-                  if (manualCode.trim()) {
-                    onDispatchCommand({
-                      command: "connect_by_manual_code",
-                      code: manualCode.trim(),
-                    });
-                    setManualCode("");
-                  }
-                }}
-                style={{
-                  padding: "11px 22px",
-                  borderRadius: "999px",
-                  border: "none",
-                  background: palette.primary,
-                  color: palette.onPrimary,
-                  fontWeight: 700,
-                  cursor: "pointer",
-                }}
-              >
-                Connect
-              </button>
-            </div>
           </>
         )}
 
+        {/* ================================================================ */}
+        {/* TAB: ROOMS & HOTSPOT                                             */}
+        {/* ================================================================ */}
         {activeTab === "rooms" && (
           <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
             <div
-              className="m3-card"
               style={{
                 background: palette.surfaceContainer,
                 padding: "24px",
                 borderRadius: "20px",
                 display: "flex",
                 flexDirection: "column",
-                gap: "14px",
+                gap: "12px",
               }}
             >
-              <h2 style={{ fontSize: "20px", fontWeight: 700 }}>
-                Group Sharing Rooms
+              <h2 style={{ fontSize: "19px", fontWeight: 700 }}>
+                PairDrop-Style Public / Local Rooms
               </h2>
               <p style={{ fontSize: "13px", opacity: 0.8 }}>
-                Create or join a temporary room code so everyone in a meeting or
-                classroom can drop files for the whole group.
+                Enter a shared room code to discover and broadcast files to
+                everyone in the same room.
               </p>
               <div style={{ display: "flex", gap: "10px" }}>
                 <input
-                  value={roomCodeInput}
-                  onChange={(e) => setRoomCodeInput(e.target.value.toUpperCase())}
-                  placeholder="Room code (e.g. TEAM-42)"
+                  value={roomCode}
+                  onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
                   style={{
                     flex: 1,
-                    padding: "11px 14px",
+                    padding: "10px 14px",
                     borderRadius: "12px",
                     border: `1px solid ${palette.outline}`,
                     background: palette.surface,
@@ -766,481 +1181,358 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
                 <button
                   className="m3-btn"
                   onClick={() => {
-                    if (roomCodeInput.trim()) {
-                      setActiveRoomCode(roomCodeInput.trim());
-                      onDispatchCommand({
-                        command: "create_or_join_room",
-                        room_code: roomCodeInput.trim(),
-                      });
-                    }
+                    setActiveRoom(roomCode);
+                    onDispatchCommand({
+                      command: "create_or_join_room",
+                      room_code: roomCode,
+                    });
+                    showStatusToast(`Joined room ${roomCode}`);
                   }}
                   style={{
-                    padding: "11px 20px",
+                    padding: "10px 20px",
                     borderRadius: "999px",
                     border: "none",
                     background: palette.primary,
                     color: palette.onPrimary,
                     fontWeight: 700,
-                    cursor: "pointer",
                   }}
                 >
-                  Create / Join Room
+                  {activeRoom ? `Active: ${activeRoom}` : "Join Room"}
                 </button>
-                {activeRoomCode && (
-                  <button
-                    className="m3-btn"
-                    onClick={() => {
-                      setActiveRoomCode(null);
-                      onDispatchCommand({ command: "leave_room" });
-                    }}
-                    style={{
-                      padding: "11px 18px",
-                      borderRadius: "999px",
-                      border: "none",
-                      background: palette.surfaceHigh,
-                      color: palette.onSurface,
-                      fontWeight: 600,
-                      cursor: "pointer",
-                    }}
-                  >
-                    Leave
-                  </button>
-                )}
               </div>
             </div>
 
-            {activeRoomCode && (
-              <div
-                className="m3-card"
+            <div
+              style={{
+                background: palette.surfaceContainer,
+                padding: "24px",
+                borderRadius: "20px",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+              }}
+            >
+              <div>
+                <h2 style={{ fontSize: "19px", fontWeight: 700 }}>
+                  Guided Wi-Fi Hotspot Mode
+                </h2>
+                <p style={{ fontSize: "13px", opacity: 0.8 }}>
+                  Create a direct local Wi-Fi hotspot when no router is
+                  available.
+                </p>
+              </div>
+              <button
+                className="m3-btn"
+                onClick={() => {
+                  const next = !hotspotActive;
+                  setHotspotActive(next);
+                  onDispatchCommand({
+                    command: next
+                      ? "start_guided_hotspot"
+                      : "stop_guided_hotspot",
+                  });
+                  showStatusToast(
+                    next
+                      ? "Hotspot started (192.168.49.1)"
+                      : "Hotspot stopped"
+                  );
+                }}
                 style={{
-                  background: palette.surfaceContainer,
-                  padding: "24px",
-                  borderRadius: "20px",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "16px",
+                  padding: "10px 20px",
+                  borderRadius: "999px",
+                  border: "none",
+                  background: hotspotActive ? palette.success : palette.primary,
+                  color: palette.onPrimary,
+                  fontWeight: 700,
                 }}
               >
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                  }}
-                >
-                  <div>
-                    <div style={{ fontSize: "17px", fontWeight: 700 }}>
-                      Active Room: {activeRoomCode}
-                    </div>
-                    <div style={{ fontSize: "12px", opacity: 0.75 }}>
-                      Members connected: {nearbyDevices.length + 1} devices
-                    </div>
-                  </div>
-                  <button
-                    className="m3-btn"
-                    onClick={() => {
-                      const title = `Shared_Bundle_${roomItems.length + 1}.zip`;
-                      setRoomItems((prev) => [
-                        {
-                          id: `r-${Date.now()}`,
-                          title,
-                          sender: deviceName,
-                          size: "12.4 MB",
-                          time: "Just now",
-                        },
-                        ...prev,
-                      ]);
-                      onDispatchCommand({
-                        command: "drop_room_item",
-                        title,
-                        size_bytes: 12_400_000,
-                      });
-                    }}
-                    style={{
-                      padding: "10px 18px",
-                      borderRadius: "999px",
-                      border: "none",
-                      background: palette.primary,
-                      color: palette.onPrimary,
-                      fontWeight: 700,
-                      cursor: "pointer",
-                    }}
-                  >
-                    + Drop File to Room
-                  </button>
-                </div>
-
-                {roomItems.map((item) => (
-                  <div
-                    key={item.id}
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      padding: "14px 16px",
-                      borderRadius: "14px",
-                      background: palette.surface,
-                    }}
-                  >
-                    <div>
-                      <div style={{ fontWeight: 600 }}>{item.title}</div>
-                      <div style={{ fontSize: "12px", opacity: 0.75 }}>
-                        Shared by {item.sender} • {item.size} • {item.time}
-                      </div>
-                    </div>
-                    <span
-                      style={{
-                        fontSize: "12px",
-                        fontWeight: 600,
-                        color: palette.primary,
-                      }}
-                    >
-                      BLAKE3 Verified
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
+                {hotspotActive ? "Stop Hotspot" : "Start Hotspot"}
+              </button>
+            </div>
           </div>
         )}
 
-        {activeTab === "browser" && (
+        {/* ================================================================ */}
+        {/* TAB: TRANSFERS & HISTORY                                         */}
+        {/* ================================================================ */}
+        {activeTab === "transfers" && (
           <div
-            className="m3-card"
             style={{
               background: palette.surfaceContainer,
               padding: "24px",
               borderRadius: "20px",
               display: "flex",
               flexDirection: "column",
-              gap: "16px",
+              gap: "14px",
             }}
           >
-            <h2 style={{ fontSize: "20px", fontWeight: 700 }}>
-              Browser Share Control Center
-            </h2>
-            <p style={{ fontSize: "14px", opacity: 0.82 }}>
-              Any iPhone, iPad, Mac, or guest PC on the same Wi-Fi or Hotspot can
-              send and receive files at{" "}
-              <strong style={{ fontFamily: "monospace", color: palette.primary }}>
-                {browserShare.url}
-              </strong>{" "}
-              with zero app installation.
-            </p>
-            <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
-              <input
-                value={pinDraft}
-                onChange={(e) => setPinDraft(e.target.value)}
-                placeholder="Optional 4–8 digit session PIN"
-                style={{
-                  padding: "10px 14px",
-                  borderRadius: "12px",
-                  border: `1px solid ${palette.outline}`,
-                  background: palette.surface,
-                  color: palette.onSurface,
-                }}
-              />
-              <button
-                className="m3-btn"
-                onClick={() =>
-                  onDispatchCommand({
-                    command: "set_browser_share_pin",
-                    pin: pinDraft.trim() ? pinDraft.trim() : null,
-                  })
-                }
-                style={{
-                  padding: "10px 18px",
-                  borderRadius: "999px",
-                  border: "none",
-                  background: palette.primary,
-                  color: palette.onPrimary,
-                  fontWeight: 700,
-                  cursor: "pointer",
-                }}
-              >
-                Save PIN
-              </button>
-            </div>
-          </div>
-        )}
-
-        {activeTab === "transfers" && (
-          <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
             <div
               style={{
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
-                flexWrap: "wrap",
-                gap: "10px",
               }}
             >
-              <h2 style={{ fontSize: "20px", fontWeight: 700 }}>
-                Transfers & Verified History
+              <h2 style={{ fontSize: "19px", fontWeight: 700 }}>
+                Verified Transfer History
               </h2>
               <button
                 className="m3-btn"
-                onClick={() => onDispatchCommand({ command: "clear_history" })}
+                onClick={() => {
+                  onDispatchCommand({ command: "clear_history" });
+                  showStatusToast("Cleared transfer history");
+                }}
                 style={{
                   padding: "8px 16px",
                   borderRadius: "999px",
                   border: "none",
-                  background: palette.surfaceContainer,
+                  background: palette.surfaceHigh,
                   color: palette.onSurface,
-                  cursor: "pointer",
                   fontWeight: 600,
                 }}
               >
-                Clear History
+                Clear All
               </button>
             </div>
-
-            {/* Search & Category Filter Chips */}
             <div
               style={{
-                display: "flex",
-                gap: "10px",
-                alignItems: "center",
-                flexWrap: "wrap",
-              }}
-            >
-              <input
-                value={historySearch}
-                onChange={(e) => setHistorySearch(e.target.value)}
-                placeholder="Search files, links, or device names..."
-                style={{
-                  flex: 1,
-                  minWidth: "200px",
-                  padding: "10px 14px",
-                  borderRadius: "12px",
-                  border: `1px solid ${palette.outline}`,
-                  background: palette.surfaceContainer,
-                  color: palette.onSurface,
-                }}
-              />
-              {(
-                [
-                  ["all", "All"],
-                  ["files", "Files & Archives"],
-                  ["media", "Photos & Videos"],
-                  ["text", "Text & Links"],
-                ] as [HistoryFilterKind, string][]
-              ).map(([kind, label]) => (
-                <button
-                  key={kind}
-                  className="m3-btn"
-                  onClick={() => setHistoryFilter(kind)}
-                  style={{
-                    padding: "8px 14px",
-                    borderRadius: "999px",
-                    border: "none",
-                    cursor: "pointer",
-                    fontWeight: 600,
-                    fontSize: "12px",
-                    background:
-                      historyFilter === kind
-                        ? palette.primaryContainer
-                        : palette.surfaceContainer,
-                    color:
-                      historyFilter === kind
-                        ? palette.onPrimaryContainer
-                        : palette.onSurface,
-                  }}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            {/* Active Resumable Transfer Card */}
-            <div
-              className="m3-card"
-              style={{
-                background: palette.surfaceContainer,
-                padding: "18px 20px",
-                borderRadius: "18px",
-                display: "flex",
-                flexDirection: "column",
-                gap: "10px",
-              }}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <span style={{ fontWeight: 700 }}>
-                  Project_Assets_4K.zip → Pixel 9 Pro
-                </span>
-                <span
-                  style={{
-                    fontFamily: "monospace",
-                    color: palette.primary,
-                    fontWeight: 700,
-                  }}
-                >
-                  118.4 MB/s • Local Wi-Fi
-                </span>
-              </div>
-              <div
-                style={{
-                  height: "8px",
-                  borderRadius: "999px",
-                  background: palette.surfaceHigh,
-                  overflow: "hidden",
-                }}
-              >
-                <div
-                  style={{
-                    width: "100%",
-                    height: "100%",
-                    background: palette.primary,
-                  }}
-                />
-              </div>
-              <div style={{ fontSize: "12px", opacity: 0.8 }}>
-                Completed • 100% BLAKE3 chunk & full-file verified • Resumable
-                journal clean
-              </div>
-            </div>
-
-            {/* Filtered History Items */}
-            {historyEntries.map((entry) => (
-              <div
-                key={entry.id}
-                className="m3-card"
-                style={{
-                  background: palette.surfaceContainer,
-                  padding: "16px 20px",
-                  borderRadius: "16px",
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                }}
-              >
-                <div>
-                  <div style={{ fontWeight: 600 }}>{entry.name}</div>
-                  <div style={{ fontSize: "12px", opacity: 0.75 }}>
-                    {entry.direction} • {entry.peer} • {entry.size}
-                  </div>
-                </div>
-                <span
-                  style={{
-                    fontSize: "12px",
-                    fontWeight: 600,
-                    padding: "4px 12px",
-                    borderRadius: "999px",
-                    background: palette.surface,
-                    color: palette.primary,
-                  }}
-                >
-                  {entry.verified}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {activeTab === "settings" && (
-          <div
-            className="m3-card"
-            style={{
-              background: palette.surfaceContainer,
-              padding: "24px",
-              borderRadius: "20px",
-              display: "flex",
-              flexDirection: "column",
-              gap: "16px",
-            }}
-          >
-            <h2 style={{ fontSize: "20px", fontWeight: 700 }}>
-              Settings & Privacy
-            </h2>
-            <div
-              style={{
+                padding: "14px 16px",
+                borderRadius: "14px",
+                background: palette.surface,
                 display: "flex",
                 justifyContent: "space-between",
-                alignItems: "center",
-                padding: "12px 0",
-                borderBottom: `1px solid ${palette.surfaceHigh}`,
               }}
             >
               <div>
-                <div style={{ fontWeight: 600 }}>Theme Mode</div>
+                <div style={{ fontWeight: 700 }}>
+                  Vacation_Album_2026 (48 photos)
+                </div>
                 <div style={{ fontSize: "12px", opacity: 0.75 }}>
-                  Material 3 Dark, Light, or System adaptive palette
+                  Received from Pixel 9 Pro • 312.4 MB • Local Wi-Fi
                 </div>
               </div>
-              <div style={{ display: "flex", gap: "6px" }}>
-                {(["Dark", "Light", "System"] as ThemePreference[]).map((mode) => (
-                  <button
-                    key={mode}
-                    className="m3-btn"
-                    onClick={() => {
-                      setThemePref(mode);
-                      onDispatchCommand({
-                        command: "set_theme_preference",
-                        theme: mode,
-                      });
-                    }}
-                    style={{
-                      padding: "6px 14px",
-                      borderRadius: "999px",
-                      border: "none",
-                      cursor: "pointer",
-                      fontWeight: 600,
-                      fontSize: "12px",
-                      background:
-                        themePref === mode
-                          ? palette.primary
-                          : palette.surfaceHigh,
-                      color:
-                        themePref === mode
-                          ? palette.onPrimary
-                          : palette.onSurface,
-                    }}
-                  >
-                    {mode}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div style={{ fontSize: "14px" }}>
-              <strong>Device Name:</strong> {deviceName}
-            </div>
-            <div style={{ fontSize: "14px" }}>
-              <strong>Download Folder:</strong> Downloads/NexSend (Media
-              auto-routing & per-sender subfolder rules supported)
-            </div>
-            <div style={{ fontSize: "14px" }}>
-              <strong>Transports Enabled:</strong> Local Wi-Fi / LAN, Wi-Fi
-              Direct, Guided Hotspot, Bluetooth LE Beacon, Opt-in E2EE Relay
+              <span
+                style={{
+                  color: palette.primary,
+                  fontWeight: 700,
+                  fontSize: "12px",
+                }}
+              >
+                BLAKE3 Verified ✓
+              </span>
             </div>
           </div>
         )}
 
-        {activeTab === "diagnostics" && (
-          <div
-            className="m3-card"
-            style={{
-              background: palette.surfaceContainer,
-              padding: "24px",
-              borderRadius: "20px",
-              display: "flex",
-              flexDirection: "column",
-              gap: "12px",
-            }}
-          >
-            <h2 style={{ fontSize: "20px", fontWeight: 700 }}>
-              Why Can't I See the Other Device?
-            </h2>
-            <div style={{ fontSize: "13px", color: palette.success }}>
-              ✓ UDP Multicast & Broadcast (Port 53318): Healthy
-            </div>
-            <div style={{ fontSize: "13px", color: palette.success }}>
-              ✓ Encrypted Transfer Listener (Port 53319): Healthy
-            </div>
-            <div style={{ fontSize: "13px", color: palette.success }}>
-              ✓ VPN / Docker / Hyper-V Virtual Adapter Bypass: Active
-            </div>
-            <div style={{ fontSize: "13px", color: palette.success }}>
-              ✓ Windows / Linux Private Network Firewall Rule: Verified
+        {/* ================================================================ */}
+        {/* TAB: SETTINGS (Full Network & Security Customization)            */}
+        {/* ================================================================ */}
+        {activeTab === "settings" && (
+          <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
+            <div
+              style={{
+                background: palette.surfaceContainer,
+                padding: "24px",
+                borderRadius: "20px",
+                display: "flex",
+                flexDirection: "column",
+                gap: "14px",
+              }}
+            >
+              <h2 style={{ fontSize: "19px", fontWeight: 700 }}>
+                Network & Discovery Configuration
+              </h2>
+
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "1fr 1fr",
+                  gap: "12px",
+                }}
+              >
+                <div>
+                  <label style={{ fontSize: "12px", fontWeight: 600 }}>
+                    Device Alias
+                  </label>
+                  <input
+                    value={alias}
+                    onChange={(e) => setAlias(e.target.value)}
+                    style={{
+                      width: "100%",
+                      padding: "10px",
+                      borderRadius: "10px",
+                      border: `1px solid ${palette.outline}`,
+                      background: palette.surface,
+                      color: palette.onSurface,
+                      marginTop: "4px",
+                    }}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: "12px", fontWeight: 600 }}>
+                    Multicast Group Address
+                  </label>
+                  <input
+                    value={multicastAddr}
+                    onChange={(e) => setMulticastAddr(e.target.value)}
+                    style={{
+                      width: "100%",
+                      padding: "10px",
+                      borderRadius: "10px",
+                      border: `1px solid ${palette.outline}`,
+                      background: palette.surface,
+                      color: palette.onSurface,
+                      fontFamily: "monospace",
+                      marginTop: "4px",
+                    }}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: "12px", fontWeight: 600 }}>
+                    Transfer TCP Port
+                  </label>
+                  <input
+                    type="number"
+                    value={transferPort}
+                    onChange={(e) =>
+                      setTransferPort(Number(e.target.value) || 53319)
+                    }
+                    style={{
+                      width: "100%",
+                      padding: "10px",
+                      borderRadius: "10px",
+                      border: `1px solid ${palette.outline}`,
+                      background: palette.surface,
+                      color: palette.onSurface,
+                      fontFamily: "monospace",
+                      marginTop: "4px",
+                    }}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: "12px", fontWeight: 600 }}>
+                    Discovery UDP Port
+                  </label>
+                  <input
+                    type="number"
+                    value={discoveryPort}
+                    onChange={(e) =>
+                      setDiscoveryPort(Number(e.target.value) || 53318)
+                    }
+                    style={{
+                      width: "100%",
+                      padding: "10px",
+                      borderRadius: "10px",
+                      border: `1px solid ${palette.outline}`,
+                      background: palette.surface,
+                      color: palette.onSurface,
+                      fontFamily: "monospace",
+                      marginTop: "4px",
+                    }}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: "12px", fontWeight: 600 }}>
+                    Browser Share HTTP Port
+                  </label>
+                  <input
+                    type="number"
+                    value={webSharePort}
+                    onChange={(e) =>
+                      setWebSharePort(Number(e.target.value) || 53320)
+                    }
+                    style={{
+                      width: "100%",
+                      padding: "10px",
+                      borderRadius: "10px",
+                      border: `1px solid ${palette.outline}`,
+                      background: palette.surface,
+                      color: palette.onSurface,
+                      fontFamily: "monospace",
+                      marginTop: "4px",
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: "flex", gap: "20px", marginTop: "6px" }}>
+                <label
+                  style={{ display: "flex", alignItems: "center", gap: "8px" }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={ignoreVpn}
+                    onChange={(e) => setIgnoreVpn(e.target.checked)}
+                  />
+                  <span>
+                    Ignore Virtual & VPN Adapters (tun0, wg0, Docker, Hyper-V)
+                  </span>
+                </label>
+                <label
+                  style={{ display: "flex", alignItems: "center", gap: "8px" }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={encryptionEnabled}
+                    onChange={(e) => setEncryptionEnabled(e.target.checked)}
+                  />
+                  <span>End-to-End Encryption (ChaCha20-Poly1305)</span>
+                </label>
+              </div>
+
+              <div style={{ display: "flex", gap: "10px", marginTop: "8px" }}>
+                <button
+                  className="m3-btn"
+                  onClick={() => {
+                    onDispatchCommand({
+                      command: "set_device_alias",
+                      alias,
+                    });
+                    onDispatchCommand({
+                      command: "update_network_config",
+                      multicast_address: multicastAddr,
+                      discovery_port: discoveryPort,
+                      transfer_port: transferPort,
+                      browser_share_port: webSharePort,
+                      ignore_vpn: ignoreVpn,
+                      encryption_enabled: encryptionEnabled,
+                    });
+                    showStatusToast("Saved & applied network configuration");
+                  }}
+                  style={{
+                    padding: "10px 20px",
+                    borderRadius: "999px",
+                    border: "none",
+                    background: palette.primary,
+                    color: palette.onPrimary,
+                    fontWeight: 700,
+                  }}
+                >
+                  Apply & Restart Network Stack
+                </button>
+                <button
+                  className="m3-btn"
+                  onClick={() => {
+                    const nextFp = Math.random()
+                      .toString(16)
+                      .substring(2, 18)
+                      .toUpperCase();
+                    setFingerprint(nextFp);
+                    onDispatchCommand({ command: "regenerate_identity" });
+                    showStatusToast("Regenerated Ed25519 security key");
+                  }}
+                  style={{
+                    padding: "10px 18px",
+                    borderRadius: "999px",
+                    border: "none",
+                    background: palette.surfaceHigh,
+                    color: palette.onSurface,
+                    fontWeight: 600,
+                  }}
+                >
+                  Regenerate Security Key ({fingerprint.slice(0, 8)})
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -1253,7 +1545,7 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
           padding: "24px",
           display: "flex",
           flexDirection: "column",
-          gap: "16px",
+          gap: "14px",
           borderLeft: `1px solid ${palette.surfaceHigh}`,
         }}
       >
@@ -1264,31 +1556,22 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
             alignItems: "center",
           }}
         >
-          <h3 style={{ fontSize: "16px", fontWeight: 700 }}>Browser Share</h3>
+          <h3 style={{ fontSize: "16px", fontWeight: 700 }}>
+            Web Browser Share
+          </h3>
           <span
             style={{
               fontSize: "11px",
               fontWeight: 700,
               padding: "4px 10px",
               borderRadius: "999px",
-              background:
-                browserShare.status === "Running"
-                  ? palette.primaryContainer
-                  : palette.surfaceHigh,
-              color:
-                browserShare.status === "Running"
-                  ? palette.onPrimaryContainer
-                  : palette.onSurface,
+              background: palette.primaryContainer,
+              color: palette.onPrimaryContainer,
             }}
           >
             {browserShare.status}
           </span>
         </div>
-
-        <p style={{ fontSize: "12px", opacity: 0.8 }}>
-          Scan with any phone camera to send or download files in Safari/Chrome
-          without installing an app.
-        </p>
 
         <div
           style={{ alignSelf: "center" }}
@@ -1298,144 +1581,82 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
         <div
           style={{
             background: palette.surface,
-            padding: "12px",
+            padding: "10px 12px",
             borderRadius: "12px",
             fontFamily: "monospace",
             fontSize: "12px",
-            wordBreak: "break-all",
+            textAlign: "center",
+            color: palette.primary,
+            fontWeight: 700,
           }}
         >
-          {browserShare.url}
+          http://{browserShare.local_ip}:{webSharePort}
         </div>
 
-        <div style={{ display: "flex", gap: "8px" }}>
-          <button
-            className="m3-btn"
-            onClick={() =>
-              onDispatchCommand({
-                command: "set_browser_share_status",
-                status:
-                  browserShare.status === "Running" ? "Paused" : "Running",
-              })
-            }
+        <div style={{ display: "flex", gap: "6px" }}>
+          <input
+            value={pinDraft}
+            onChange={(e) => setPinDraft(e.target.value)}
+            placeholder="Session PIN (optional)"
             style={{
               flex: 1,
-              padding: "10px",
+              padding: "8px 10px",
+              borderRadius: "10px",
+              border: `1px solid ${palette.outline}`,
+              background: palette.surface,
+              color: palette.onSurface,
+              fontSize: "12px",
+            }}
+          />
+          <button
+            className="m3-btn"
+            onClick={() => {
+              onDispatchCommand({
+                command: "set_browser_share_pin",
+                pin: pinDraft.trim() || null,
+              });
+              showStatusToast(
+                pinDraft.trim() ? "Browser PIN set" : "Browser PIN cleared"
+              );
+            }}
+            style={{
+              padding: "8px 12px",
               borderRadius: "999px",
               border: "none",
-              background: palette.primary,
-              color: palette.onPrimary,
-              fontWeight: 700,
-              cursor: "pointer",
+              background: palette.surfaceHigh,
+              color: palette.onSurface,
+              fontWeight: 600,
+              fontSize: "12px",
             }}
           >
-            {browserShare.status === "Running" ? "Pause Server" : "Resume Server"}
+            Set PIN
           </button>
         </div>
-      </aside>
 
-      {/* Send Instant Text / Link / Clipboard Modal */}
-      {showTextModal && (
-        <div
+        <button
+          className="m3-btn"
+          onClick={() =>
+            onDispatchCommand({
+              command: "set_browser_share_status",
+              status:
+                browserShare.status === "Running" ? "Paused" : "Running",
+            })
+          }
           style={{
-            position: "fixed",
-            inset: 0,
-            background: "rgba(0,0,0,0.65)",
-            display: "grid",
-            placeItems: "center",
-            zIndex: 40,
+            padding: "10px",
+            borderRadius: "999px",
+            border: "none",
+            background: palette.primary,
+            color: palette.onPrimary,
+            fontWeight: 700,
           }}
         >
-          <div
-            className="m3-card"
-            style={{
-              background: palette.surfaceContainer,
-              color: palette.onSurface,
-              padding: "28px",
-              borderRadius: "24px",
-              maxWidth: "460px",
-              width: "100%",
-              display: "flex",
-              flexDirection: "column",
-              gap: "14px",
-            }}
-          >
-            <h3 style={{ fontSize: "18px", fontWeight: 700 }}>
-              Send Instant Text, URL, or Clipboard
-            </h3>
-            <textarea
-              rows={4}
-              value={textSnippet}
-              onChange={(e) => setTextSnippet(e.target.value)}
-              placeholder="Paste a URL, command, or note..."
-              style={{
-                width: "100%",
-                padding: "12px",
-                borderRadius: "12px",
-                border: `1px solid ${palette.outline}`,
-                background: palette.surface,
-                color: palette.onSurface,
-                fontFamily: "inherit",
-              }}
-            />
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "flex-end",
-                gap: "10px",
-              }}
-            >
-              <button
-                className="m3-btn"
-                onClick={() => setShowTextModal(false)}
-                style={{
-                  padding: "10px 18px",
-                  borderRadius: "999px",
-                  border: "none",
-                  background: palette.surfaceHigh,
-                  color: palette.onSurface,
-                  cursor: "pointer",
-                  fontWeight: 600,
-                }}
-              >
-                Cancel
-              </button>
-              <button
-                className="m3-btn"
-                onClick={() => {
-                  if (textSnippet.trim()) {
-                    const targets =
-                      selectedDeviceIds.length > 0
-                        ? selectedDeviceIds
-                        : nearbyDevices.map((d) => d.profile.device_id);
-                    onDispatchCommand({
-                      command: "send_text_snippet",
-                      target_device_ids: targets,
-                      text_content: textSnippet.trim(),
-                    });
-                    setTextSnippet("");
-                    setShowTextModal(false);
-                  }
-                }}
-                style={{
-                  padding: "10px 20px",
-                  borderRadius: "999px",
-                  border: "none",
-                  background: palette.primary,
-                  color: palette.onPrimary,
-                  cursor: "pointer",
-                  fontWeight: 700,
-                }}
-              >
-                Send Now
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+          {browserShare.status === "Running" ? "Pause Server" : "Resume Server"}
+        </button>
+      </aside>
 
-      {/* SAS Security Verification Modal */}
-      {activeSas && (
+      {/* Server & Network Info Modal */}
+      {showServerInfo && (
         <div
           style={{
             position: "fixed",
@@ -1447,53 +1668,336 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
           }}
         >
           <div
-            className="m3-card"
             style={{
               background: palette.surfaceContainer,
               color: palette.onSurface,
               padding: "28px",
               borderRadius: "24px",
-              maxWidth: "420px",
-              textAlign: "center",
+              maxWidth: "460px",
+              width: "100%",
+              display: "flex",
+              flexDirection: "column",
+              gap: "10px",
             }}
           >
-            <h3 style={{ fontSize: "18px", marginBottom: "8px", fontWeight: 700 }}>
-              Confirm Security Code (SAS)
+            <h3 style={{ fontSize: "19px", fontWeight: 800 }}>
+              Server & Network Information
             </h3>
-            <p style={{ fontSize: "13px", opacity: 0.8, marginBottom: "16px" }}>
-              Verify that these 4 digits and 4 emojis match on both devices:
-            </p>
-            <div
-              style={{
-                fontSize: "28px",
-                fontWeight: 800,
-                fontFamily: "monospace",
-                letterSpacing: "4px",
-                marginBottom: "8px",
-                color: palette.primary,
-              }}
-            >
-              {activeSas.digits}
-            </div>
-            <div style={{ fontSize: "30px", marginBottom: "20px" }}>
-              {activeSas.emojis.join("  ")}
+            <div style={{ fontFamily: "monospace", fontSize: "13px" }}>
+              <div>Alias: {alias}</div>
+              <div>IPv4: {browserShare.local_ip}</div>
+              <div>Transfer TCP Port: {transferPort}</div>
+              <div>Discovery UDP Port: {discoveryPort}</div>
+              <div>Multicast Group: {multicastAddr}</div>
+              <div>Web Share Port: {webSharePort}</div>
+              <div>Fingerprint: {fingerprint}</div>
+              <div>
+                Encryption:{" "}
+                {encryptionEnabled
+                  ? "X25519 + Ed25519 + ChaCha20-Poly1305"
+                  : "Disabled"}
+              </div>
             </div>
             <button
               className="m3-btn"
-              onClick={() => setActiveSas(null)}
+              onClick={() => setShowServerInfo(false)}
               style={{
-                padding: "10px 24px",
+                marginTop: "10px",
+                padding: "10px",
                 borderRadius: "999px",
                 border: "none",
                 background: palette.primary,
                 color: palette.onPrimary,
                 fontWeight: 700,
-                cursor: "pointer",
               }}
             >
-              Matches & Trust Device
+              Close
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Add Manual Peer by IP / Port Modal */}
+      {showManualPeerModal && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.65)",
+            display: "grid",
+            placeItems: "center",
+            zIndex: 50,
+          }}
+        >
+          <div
+            style={{
+              background: palette.surfaceContainer,
+              color: palette.onSurface,
+              padding: "28px",
+              borderRadius: "24px",
+              maxWidth: "440px",
+              width: "100%",
+              display: "flex",
+              flexDirection: "column",
+              gap: "12px",
+            }}
+          >
+            <h3 style={{ fontSize: "18px", fontWeight: 700 }}>
+              Add Peer by IP Address & Port
+            </h3>
+            <input
+              value={manualIp}
+              onChange={(e) => setManualIp(e.target.value)}
+              placeholder="IPv4 Address (e.g. 192.168.1.48)"
+              style={{
+                padding: "10px",
+                borderRadius: "10px",
+                border: `1px solid ${palette.outline}`,
+                background: palette.surface,
+                color: palette.onSurface,
+              }}
+            />
+            <input
+              value={manualPort}
+              onChange={(e) => setManualPort(e.target.value)}
+              placeholder="Transfer Port (default 53319)"
+              style={{
+                padding: "10px",
+                borderRadius: "10px",
+                border: `1px solid ${palette.outline}`,
+                background: palette.surface,
+                color: palette.onSurface,
+              }}
+            />
+            <input
+              value={manualAlias}
+              onChange={(e) => setManualAlias(e.target.value)}
+              placeholder="Optional Device Name"
+              style={{
+                padding: "10px",
+                borderRadius: "10px",
+                border: `1px solid ${palette.outline}`,
+                background: palette.surface,
+                color: palette.onSurface,
+              }}
+            />
+            <label style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+              <input
+                type="checkbox"
+                checked={manualFav}
+                onChange={(e) => setManualFav(e.target.checked)}
+              />
+              <span>Pin to Favorites</span>
+            </label>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+              <button
+                className="m3-btn"
+                onClick={() => setShowManualPeerModal(false)}
+                style={{
+                  padding: "8px 16px",
+                  borderRadius: "999px",
+                  border: "none",
+                  background: palette.surfaceHigh,
+                  color: palette.onSurface,
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                className="m3-btn"
+                onClick={() => {
+                  onDispatchCommand({
+                    command: "add_manual_peer",
+                    ip_address: manualIp.trim(),
+                    port: Number(manualPort) || 53319,
+                    alias: manualAlias.trim() || null,
+                    is_favorite: manualFav,
+                  });
+                  setShowManualPeerModal(false);
+                  showStatusToast(`Added peer ${manualIp.trim()}:${manualPort}`);
+                }}
+                style={{
+                  padding: "8px 18px",
+                  borderRadius: "999px",
+                  border: "none",
+                  background: palette.primary,
+                  color: palette.onPrimary,
+                  fontWeight: 700,
+                }}
+              >
+                Add Peer
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Stage Text / Link Modal */}
+      {showTextModal && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.65)",
+            display: "grid",
+            placeItems: "center",
+            zIndex: 50,
+          }}
+        >
+          <div
+            style={{
+              background: palette.surfaceContainer,
+              color: palette.onSurface,
+              padding: "28px",
+              borderRadius: "24px",
+              maxWidth: "440px",
+              width: "100%",
+              display: "flex",
+              flexDirection: "column",
+              gap: "12px",
+            }}
+          >
+            <h3 style={{ fontSize: "18px", fontWeight: 700 }}>
+              Stage Text or URL
+            </h3>
+            <textarea
+              rows={4}
+              value={textSnippet}
+              onChange={(e) => setTextSnippet(e.target.value)}
+              placeholder="Write or paste a link, note, or snippet..."
+              style={{
+                width: "100%",
+                padding: "10px",
+                borderRadius: "10px",
+                border: `1px solid ${palette.outline}`,
+                background: palette.surface,
+                color: palette.onSurface,
+              }}
+            />
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+              <button
+                className="m3-btn"
+                onClick={() => setShowTextModal(false)}
+                style={{
+                  padding: "8px 16px",
+                  borderRadius: "999px",
+                  border: "none",
+                  background: palette.surfaceHigh,
+                  color: palette.onSurface,
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                className="m3-btn"
+                onClick={() => {
+                  if (textSnippet.trim()) {
+                    setStagedItems((prev) => [
+                      ...prev,
+                      {
+                        file_id: `txt-${Date.now()}`,
+                        name: textSnippet.trim().slice(0, 40),
+                        size_bytes: textSnippet.length,
+                        kind: "TextOrLink",
+                      },
+                    ]);
+                    setTextSnippet("");
+                    setShowTextModal(false);
+                    showStatusToast("Added text snippet to Selection");
+                  }
+                }}
+                style={{
+                  padding: "8px 18px",
+                  borderRadius: "999px",
+                  border: "none",
+                  background: palette.primary,
+                  color: palette.onPrimary,
+                  fontWeight: 700,
+                }}
+              >
+                Add to Selection
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Troubleshoot Modal */}
+      {showTroubleshoot && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.65)",
+            display: "grid",
+            placeItems: "center",
+            zIndex: 50,
+          }}
+        >
+          <div
+            style={{
+              background: palette.surfaceContainer,
+              color: palette.onSurface,
+              padding: "28px",
+              borderRadius: "24px",
+              maxWidth: "480px",
+              width: "100%",
+              display: "flex",
+              flexDirection: "column",
+              gap: "10px",
+            }}
+          >
+            <h3 style={{ fontSize: "18px", fontWeight: 700 }}>
+              Troubleshoot Discovery & Firewall
+            </h3>
+            <p style={{ fontSize: "13px" }}>
+              1. Verify both devices are on the same Wi-Fi network or Hotspot (AP
+              Isolation disabled).
+            </p>
+            <p style={{ fontSize: "13px" }}>
+              2. Allow UDP {discoveryPort} and TCP {transferPort} in Windows
+              Defender Firewall / Linux UFW.
+            </p>
+            <p style={{ fontSize: "13px" }}>
+              3. Use <strong>+ Manual IP / Code</strong> to connect directly by
+              IPv4 address even if multicast is blocked by your router.
+            </p>
+            <button
+              className="m3-btn"
+              onClick={() => setShowTroubleshoot(false)}
+              style={{
+                marginTop: "8px",
+                padding: "10px",
+                borderRadius: "999px",
+                border: "none",
+                background: palette.primary,
+                color: palette.onPrimary,
+                fontWeight: 700,
+              }}
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Toast */}
+      {toast && (
+        <div
+          style={{
+            position: "fixed",
+            bottom: "24px",
+            right: "24px",
+            background: palette.primary,
+            color: palette.onPrimary,
+            padding: "12px 22px",
+            borderRadius: "999px",
+            fontWeight: 700,
+            fontSize: "13px",
+            zIndex: 60,
+          }}
+        >
+          {toast}
         </div>
       )}
     </div>

@@ -18,7 +18,7 @@ use crate::identity::{
 use crate::persistence::{PersistedCoreState, StatePersistenceManager};
 use crate::protocol::{ReceiverDecisionChoice, TransferControlAction};
 use crate::rooms_and_relay::{GroupRoomSession, RoomDroppedItem};
-use crate::settings::AppSettings;
+use crate::settings::{generate_random_alias, AppSettings, QuickSaveMode};
 use crate::transfer::{
     sanitize_relative_path, verify_sufficient_storage, TransferContentKind, TransferDirection,
     TransferItemManifest, TransferSession, TransferStatus,
@@ -42,6 +42,9 @@ struct CoreInner {
     transfer_counter: u64,
     active_hotspot: Option<HotspotCredentials>,
     active_room: Option<GroupRoomSession>,
+    server_running: bool,
+    local_ips: Vec<String>,
+    staged_send_items: Vec<TransferItemManifest>,
 }
 
 /// Thread-safe handle to the shared NexSend Rust brain.
@@ -61,6 +64,7 @@ impl NexSendCore {
         initial_lan_ip: impl Into<String>,
         hardware: Option<Arc<dyn PlatformHardwareAdapter>>,
     ) -> Self {
+        let lan_ip_str = initial_lan_ip.into();
         let identity = LocalDeviceIdentity::generate(
             &settings.device_name,
             &settings.avatar_icon,
@@ -69,7 +73,7 @@ impl NexSendCore {
         );
         let discovery = DiscoveryRegistry::new(settings.visibility_mode);
         let browser_share = BrowserShareController::new(
-            initial_lan_ip,
+            lan_ip_str.clone(),
             settings.browser_share_port,
             settings.browser_share_auto_start,
         );
@@ -94,6 +98,9 @@ impl NexSendCore {
             transfer_counter: 0,
             active_hotspot: None,
             active_room: None,
+            server_running: true,
+            local_ips: vec![lan_ip_str],
+            staged_send_items: Vec::new(),
         };
 
         Self {
@@ -119,7 +126,7 @@ impl NexSendCore {
         if let Some((identity, persisted)) = mgr.load(form_factor, platform)? {
             let discovery = DiscoveryRegistry::new(persisted.settings.visibility_mode);
             let browser_share = BrowserShareController::new(
-                lan_ip,
+                lan_ip.clone(),
                 persisted.settings.browser_share_port,
                 persisted.settings.browser_share_auto_start,
             );
@@ -141,6 +148,9 @@ impl NexSendCore {
                 transfer_counter: 0,
                 active_hotspot: None,
                 active_room: None,
+                server_running: true,
+                local_ips: vec![lan_ip],
+                staged_send_items: Vec::new(),
             };
 
             Ok(Self {
@@ -283,6 +293,9 @@ impl NexSendCore {
             settings: guard.settings.clone(),
             active_hotspot: guard.active_hotspot.clone(),
             active_room: guard.active_room.clone(),
+            server_running: guard.server_running,
+            local_ips: guard.local_ips.clone(),
+            staged_send_items: guard.staged_send_items.clone(),
         }
     }
 
@@ -544,13 +557,22 @@ impl NexSendCore {
             }
 
             CoreCommand::NotifyNetworkChanged { interfaces } => {
-                if let Some(best_lan) = interfaces
+                let valid_ips: Vec<String> = interfaces
                     .iter()
-                    .find(|iface| is_safe_local_interface(iface))
-                {
+                    .filter(|iface| {
+                        if guard.settings.ignore_virtual_vpn_interfaces {
+                            is_safe_local_interface(iface)
+                        } else {
+                            !iface.is_loopback && !iface.ip_address.is_empty()
+                        }
+                    })
+                    .map(|iface| iface.ip_address.clone())
+                    .collect();
+                if let Some(best_ip) = valid_ips.first().cloned() {
+                    guard.local_ips = valid_ips;
                     guard
                         .browser_share
-                        .update_network_address(best_lan.ip_address.clone(), None);
+                        .update_network_address(best_ip, None);
                     events.push(CoreEvent::BrowserShareUpdated {
                         snapshot: guard.browser_share.snapshot(),
                     });
@@ -677,6 +699,154 @@ impl NexSendCore {
                     let _ = room.drop_item_for_all(item);
                 }
             }
+
+            CoreCommand::SetDeviceAlias { alias } => {
+                let clean = alias.trim().to_string();
+                if !clean.is_empty() {
+                    guard.settings.device_name = clean.clone();
+                    guard.identity.profile.display_name = clean;
+                    events.push(CoreEvent::SettingsUpdated {
+                        settings: guard.settings.clone(),
+                    });
+                }
+            }
+
+            CoreCommand::GenerateRandomAlias => {
+                let alias = generate_random_alias(now_unix_ms ^ (guard.transfer_counter + 0x9E37));
+                guard.transfer_counter += 1;
+                guard.settings.device_name = alias.clone();
+                guard.identity.profile.display_name = alias;
+                events.push(CoreEvent::SettingsUpdated {
+                    settings: guard.settings.clone(),
+                });
+            }
+
+            CoreCommand::SetQuickSaveMode { mode } => {
+                guard.settings.quick_save_mode = mode;
+                match mode {
+                    QuickSaveMode::Off => {
+                        guard.settings.auto_accept_trusted_devices = false;
+                        guard.settings.auto_accept_my_devices = false;
+                    }
+                    QuickSaveMode::Favorites => {
+                        guard.settings.auto_accept_trusted_devices = true;
+                        guard.settings.auto_accept_my_devices = true;
+                    }
+                    QuickSaveMode::On => {
+                        guard.settings.auto_accept_trusted_devices = true;
+                        guard.settings.auto_accept_my_devices = true;
+                    }
+                }
+                events.push(CoreEvent::SettingsUpdated {
+                    settings: guard.settings.clone(),
+                });
+            }
+
+            CoreCommand::SetSendMode { mode } => {
+                guard.settings.send_mode = mode;
+                events.push(CoreEvent::SettingsUpdated {
+                    settings: guard.settings.clone(),
+                });
+            }
+
+            CoreCommand::UpdateNetworkConfig {
+                multicast_address,
+                discovery_port,
+                transfer_port,
+                browser_share_port,
+                ignore_vpn,
+                encryption_enabled,
+            } => {
+                guard.settings.multicast_address = multicast_address;
+                guard.settings.discovery_port = discovery_port;
+                guard.settings.transfer_port = transfer_port;
+                guard.settings.browser_share_port = browser_share_port;
+                guard.settings.ignore_virtual_vpn_interfaces = ignore_vpn;
+                guard.settings.encryption_enabled = encryption_enabled;
+                let current_ip = guard
+                    .local_ips
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "127.0.0.1".to_string());
+                guard
+                    .browser_share
+                    .update_network_address(current_ip, Some(browser_share_port));
+                events.push(CoreEvent::SettingsUpdated {
+                    settings: guard.settings.clone(),
+                });
+                events.push(CoreEvent::BrowserShareUpdated {
+                    snapshot: guard.browser_share.snapshot(),
+                });
+            }
+
+            CoreCommand::SetServerRunning { running } => {
+                guard.server_running = running;
+                let _ = self.hardware.set_multicast_lock(running);
+            }
+
+            CoreCommand::RegenerateIdentity => {
+                let name = guard.settings.device_name.clone();
+                let icon = guard.settings.avatar_icon.clone();
+                let ff = guard.identity.profile.form_factor;
+                let pf = guard.identity.profile.platform;
+                guard.identity = LocalDeviceIdentity::generate(&name, &icon, ff, pf);
+            }
+
+            CoreCommand::AddManualPeer {
+                ip_address,
+                port,
+                alias,
+                is_favorite,
+            } => {
+                let display = alias
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| format!("Peer ({ip_address}:{port})"));
+                let synthetic = LocalDeviceIdentity::generate(
+                    &display,
+                    "radar_teal",
+                    DeviceFormFactor::Desktop,
+                    DevicePlatform::Linux,
+                );
+                let dev_id = synthetic.profile.device_id.clone();
+                let ep = TransportEndpoint {
+                    kind: TransportKind::Lan,
+                    address: format!("{ip_address}:{port}"),
+                    rtt_ms: Some(3),
+                };
+                let CoreInner {
+                    ref mut discovery,
+                    ref mut trust_store,
+                    ..
+                } = *guard;
+                if let Some(mut dev) = discovery.record_peer_observation(
+                    synthetic.profile,
+                    DiscoveryMethod::ManualCodeOrQr,
+                    vec![ep],
+                    trust_store,
+                    now_unix_ms,
+                ) {
+                    if is_favorite {
+                        let _ = trust_store.set_favorite(&dev_id, true);
+                        let _ = trust_store.set_trust_level(&dev_id, TrustLevel::Trusted);
+                        dev.is_favorite = true;
+                        dev.trust_level = TrustLevel::Trusted;
+                    }
+                    events.push(CoreEvent::DeviceDiscoveredOrUpdated { device: dev });
+                }
+            }
+
+            CoreCommand::StageSendItem { item } => {
+                guard.staged_send_items.retain(|i| i.file_id != item.file_id);
+                guard.staged_send_items.push(item);
+            }
+
+            CoreCommand::RemoveStagedItem { file_id } => {
+                guard.staged_send_items.retain(|i| i.file_id != file_id);
+            }
+
+            CoreCommand::ClearStagedItems => {
+                guard.staged_send_items.clear();
+            }
         }
 
         for ev in &events {
@@ -759,12 +929,16 @@ impl NexSendCore {
             .auto_accept_max_size_mb
             .saturating_mul(1024 * 1024);
 
-        let should_auto_accept = match trust_level {
-            TrustLevel::MyDevice => guard.settings.auto_accept_my_devices,
-            TrustLevel::Trusted => {
-                guard.settings.auto_accept_trusted_devices && total_bytes <= max_auto_bytes
+        let should_auto_accept = if guard.settings.quick_save_mode == QuickSaveMode::On {
+            total_bytes <= max_auto_bytes
+        } else {
+            match trust_level {
+                TrustLevel::MyDevice => guard.settings.auto_accept_my_devices,
+                TrustLevel::Trusted => {
+                    guard.settings.auto_accept_trusted_devices && total_bytes <= max_auto_bytes
+                }
+                TrustLevel::Unknown | TrustLevel::Blocked => false,
             }
-            TrustLevel::Unknown | TrustLevel::Blocked => false,
         };
 
         let tid = transfer_id.into();

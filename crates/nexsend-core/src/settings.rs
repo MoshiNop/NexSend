@@ -8,6 +8,44 @@ pub enum ThemePreference {
     System,
     Light,
     Dark,
+    Amoled,
+}
+
+/// LocalSend-style Quick Save mode for incoming transfers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum QuickSaveMode {
+    /// Always prompt the user to Accept or Decline incoming files.
+    Off,
+    /// Automatically accept files only from Favorite / Trusted / MyDevice peers.
+    Favorites,
+    /// Automatically accept incoming files from everyone on the local network.
+    On,
+}
+
+/// LocalSend-style Send Mode controlling how staged items are distributed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SendMode {
+    /// Send to a single tapped recipient.
+    SingleRecipient,
+    /// Broadcast to multiple selected recipients simultaneously.
+    MultipleRecipients,
+    /// Host staged items on the embedded HTTP server and display a QR code + URL link.
+    ShareViaLink,
+}
+
+/// Generates a memorable LocalSend-style `"Adjective Noun"` device alias.
+pub fn generate_random_alias(seed: u64) -> String {
+    const ADJECTIVES: &[&str] = &[
+        "Crimson", "Cobalt", "Emerald", "Solar", "Velvet", "Electric", "Cosmic", "Amber",
+        "Glacier", "Swift", "Silent", "Luminous", "Radiant", "Quantum", "Nordic", "Jade",
+    ];
+    const NOUNS: &[&str] = &[
+        "Falcon", "Otter", "Lynx", "Comet", "Orca", "Fox", "Puma", "Heron", "Badger", "Dolphin",
+        "Raven", "Phoenix", "Tiger", "Narwhal", "Condor", "Panther",
+    ];
+    let adj = ADJECTIVES[(seed as usize) % ADJECTIVES.len()];
+    let noun = NOUNS[((seed >> 8) as usize) % NOUNS.len()];
+    format!("{adj} {noun}")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +142,13 @@ pub struct AppSettings {
     pub preferred_network_interface: Option<String>,
     pub discovery_port: u16,
     pub transfer_port: u16,
+    pub multicast_address: String,
+    pub quick_save_mode: QuickSaveMode,
+    pub send_mode: SendMode,
+    pub encryption_enabled: bool,
+    pub save_to_gallery: bool,
+    pub auto_finish_transfers: bool,
+    pub ignore_virtual_vpn_interfaces: bool,
     pub browser_share_auto_start: bool,
     pub browser_share_auto_open_desktop_window: bool,
     pub browser_share_port: u16,
@@ -138,6 +183,13 @@ impl Default for AppSettings {
             preferred_network_interface: None,
             discovery_port: DEFAULT_DISCOVERY_PORT,
             transfer_port: DEFAULT_TRANSFER_PORT,
+            multicast_address: "224.0.0.167".to_string(),
+            quick_save_mode: QuickSaveMode::Off,
+            send_mode: SendMode::SingleRecipient,
+            encryption_enabled: true,
+            save_to_gallery: true,
+            auto_finish_transfers: true,
+            ignore_virtual_vpn_interfaces: true,
             browser_share_auto_start: true,
             browser_share_auto_open_desktop_window: false,
             browser_share_port: DEFAULT_BROWSER_SHARE_PORT,

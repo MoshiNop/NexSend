@@ -11,7 +11,7 @@ use crate::history::{HistoryEntry, HistoryQuery};
 use crate::identity::{DeviceId, DeviceProfile, SasVerification};
 use crate::protocol::{ReceiverDecisionChoice, TransferControlAction};
 use crate::rooms_and_relay::GroupRoomSession;
-use crate::settings::{AppSettings, ThemePreference};
+use crate::settings::{AppSettings, QuickSaveMode, SendMode, ThemePreference};
 use crate::transfer::{TransferItemManifest, TransferProgressSnapshot};
 use crate::web_share::{
     BrowserShareSnapshot, BrowserShareStatus, BrowserSharedItem, BrowserUploadRequest,
@@ -121,6 +121,51 @@ pub enum CoreCommand {
 
     /// Drops a shared file or snippet into the active Group Room for all members.
     DropRoomItem { title: String, size_bytes: u64 },
+
+    /// Updates the device display alias advertised on the network.
+    SetDeviceAlias { alias: String },
+
+    /// Generates a random LocalSend-style `"Adjective Noun"` alias for this device.
+    GenerateRandomAlias,
+
+    /// Sets the Quick Save behavior (`Off`, `Favorites`, `On`) for incoming transfers.
+    SetQuickSaveMode { mode: QuickSaveMode },
+
+    /// Sets the Send Mode (`SingleRecipient`, `MultipleRecipients`, `ShareViaLink`).
+    SetSendMode { mode: SendMode },
+
+    /// Updates advanced network parameters (multicast group, ports, VPN filtering, encryption).
+    UpdateNetworkConfig {
+        multicast_address: String,
+        discovery_port: u16,
+        transfer_port: u16,
+        browser_share_port: u16,
+        ignore_vpn: bool,
+        encryption_enabled: bool,
+    },
+
+    /// Starts, stops, or restarts the local discovery & transfer server.
+    SetServerRunning { running: bool },
+
+    /// Regenerates the local Ed25519 cryptographic identity and fingerprint.
+    RegenerateIdentity,
+
+    /// Adds a manual IP:Port peer (and optionally pins it as a Favorite) for cross-subnet or Tailscale/VPN transfers.
+    AddManualPeer {
+        ip_address: String,
+        port: u16,
+        alias: Option<String>,
+        is_favorite: bool,
+    },
+
+    /// Adds a file, media item, folder entry, or text snippet to the Send Selection Tray.
+    StageSendItem { item: TransferItemManifest },
+
+    /// Removes an item from the Send Selection Tray.
+    RemoveStagedItem { file_id: String },
+
+    /// Clears all items from the Send Selection Tray.
+    ClearStagedItems,
 }
 
 /// Events emitted from `nexsend-core` to subscribed UI shells.
@@ -200,6 +245,9 @@ pub struct CoreStateSnapshot {
     pub settings: AppSettings,
     pub active_hotspot: Option<HotspotCredentials>,
     pub active_room: Option<GroupRoomSession>,
+    pub server_running: bool,
+    pub local_ips: Vec<String>,
+    pub staged_send_items: Vec<TransferItemManifest>,
 }
 
 /// Hotspot credentials created by the OS hardware adapter when entering Guided Hotspot Mode.
