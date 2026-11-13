@@ -1,0 +1,243 @@
+//! Clean, stable boundary between `nexsend-core` (the brain) and the thin native UI shells.
+//!
+//! Commands flow in (`CoreCommand`), events flow out (`CoreEvent`), and OS-gated hardware
+//! capabilities are supplied through `PlatformHardwareAdapter`.
+
+use crate::crypto::{TrustLevel, TrustRecord};
+use crate::diagnostics::{DiagnosticProbeInput, DiagnosticReport};
+use crate::discovery::{DiscoveredDevice, NetworkInterfaceInfo, VisibilityMode};
+use crate::error::CoreResult;
+use crate::history::{HistoryEntry, HistoryQuery};
+use crate::identity::{DeviceId, DeviceProfile, SasVerification};
+use crate::protocol::{ReceiverDecisionChoice, TransferControlAction};
+use crate::settings::AppSettings;
+use crate::transfer::{TransferItemManifest, TransferProgressSnapshot};
+use crate::web_share::{
+    BrowserShareSnapshot, BrowserShareStatus, BrowserSharedItem, BrowserUploadRequest,
+};
+use serde::{Deserialize, Serialize};
+
+/// Commands sent from a native UI shell (Android Compose, Windows/Linux Tauri) into `nexsend-core`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "command", rename_all = "snake_case")]
+pub enum CoreCommand {
+    /// Changes the permanent visibility mode (`Everyone`, `ContactsOnly`, `Hidden`).
+    SetVisibilityMode { mode: VisibilityMode },
+
+    /// Turns on "Visible to everyone for 10 minutes" with automatic revert to `ContactsOnly`.
+    EnableEveryoneForTenMinutes,
+
+    /// Connects to a peer using a 6-character pairing code or scanned QR code.
+    ConnectByManualCode { code: String },
+
+    /// Initiates sending one or more items (files, folders, text/clipboard) to one or more target devices.
+    SendItemsToDevices {
+        target_device_ids: Vec<DeviceId>,
+        items: Vec<TransferItemManifest>,
+        text_preview: Option<String>,
+    },
+
+    /// Accepts, always-accepts, or declines an incoming transfer request.
+    RespondToIncomingTransfer {
+        transfer_id: String,
+        decision: ReceiverDecisionChoice,
+    },
+
+    /// Pauses, resumes, cancels, or upgrades an active transfer.
+    ControlTransfer {
+        transfer_id: String,
+        action: TransferControlAction,
+    },
+
+    /// Updates the trust level (`Unknown`, `Trusted`, `MyDevice`, `Blocked`) of a peer.
+    SetPeerTrust {
+        device_id: DeviceId,
+        trust_level: TrustLevel,
+    },
+
+    /// Pins or unpins a device as a favorite at the top of the nearby list.
+    SetPeerFavorite {
+        device_id: DeviceId,
+        is_favorite: bool,
+    },
+
+    /// Controls the embedded Browser Sharing server (`Running`, `Paused`, `Stopped`).
+    SetBrowserShareStatus { status: BrowserShareStatus },
+
+    /// Sets or clears the optional PIN code protecting the Browser Sharing page.
+    SetBrowserSharePin { pin: Option<String> },
+
+    /// Adds an item to the Browser Sharing download list.
+    AddBrowserSharedItem { item: BrowserSharedItem },
+
+    /// Removes an item from the Browser Sharing download list.
+    RemoveBrowserSharedItem { item_id: String },
+
+    /// Approves or declines an incoming browser upload request.
+    RespondToBrowserUpload {
+        request_id: String,
+        approve: bool,
+        trust_session: bool,
+    },
+
+    /// Applies updated user settings.
+    UpdateSettings { settings: AppSettings },
+
+    /// Deletes a single item from transfer history.
+    RemoveHistoryEntry { transfer_id: String },
+
+    /// Clears all transfer history.
+    ClearHistory,
+
+    /// Runs connection diagnostics using platform probe data.
+    RunDiagnostics { probe: DiagnosticProbeInput },
+
+    /// Notifies the Rust core that the OS network interfaces changed (e.g., joined Wi-Fi or started Hotspot).
+    NotifyNetworkChanged {
+        interfaces: Vec<NetworkInterfaceInfo>,
+    },
+}
+
+/// Events emitted from `nexsend-core` to subscribed UI shells.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum CoreEvent {
+    /// A nearby device appeared or its connection quality / metadata changed.
+    DeviceDiscoveredOrUpdated { device: DiscoveredDevice },
+
+    /// A nearby device went offline or left range.
+    DeviceLost { device_id: DeviceId },
+
+    /// Visibility mode or 10-minute countdown timer changed.
+    VisibilityChanged {
+        effective_mode: VisibilityMode,
+        remaining_timer_secs: Option<u64>,
+    },
+
+    /// First-time pairing requires the user to verify a 6-digit code / 4-emoji SAS sequence.
+    SasPairingVerificationRequired {
+        peer_profile: DeviceProfile,
+        sas: SasVerification,
+    },
+
+    /// Another device wants to send files/folders/text and needs receiver consent.
+    IncomingTransferRequest {
+        transfer_id: String,
+        sender: DeviceProfile,
+        items: Vec<TransferItemManifest>,
+        total_bytes: u64,
+        text_preview: Option<String>,
+        sas: Option<SasVerification>,
+    },
+
+    /// Live progress update for an active transfer (speed, ETA, transport status, chunk count).
+    TransferProgressUpdated { progress: TransferProgressSnapshot },
+
+    /// A transfer finished and passed full-file BLAKE3 integrity verification.
+    TransferCompleted {
+        transfer_id: String,
+        history_entry: HistoryEntry,
+    },
+
+    /// A transfer was declined, cancelled, or failed with a plain-language explanation.
+    TransferFailed {
+        transfer_id: String,
+        user_message: String,
+    },
+
+    /// Browser Sharing state, URL, QR code, or shared item list changed.
+    BrowserShareUpdated { snapshot: BrowserShareSnapshot },
+
+    /// A browser visitor requested to upload files to this device.
+    BrowserUploadApprovalRequested { request: BrowserUploadRequest },
+
+    /// User settings were updated.
+    SettingsUpdated { settings: AppSettings },
+
+    /// Self-service diagnostic report completed.
+    DiagnosticReportReady { report: DiagnosticReport },
+
+    /// Friendly error notification for the UI banner/toast.
+    ErrorBanner { user_message: String },
+}
+
+/// Full atomic state snapshot so any UI screen can render immediately on mount or resume.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CoreStateSnapshot {
+    pub local_profile: DeviceProfile,
+    pub effective_visibility: VisibilityMode,
+    pub visibility_timer_remaining_secs: Option<u64>,
+    pub nearby_devices: Vec<DiscoveredDevice>,
+    pub active_transfers: Vec<TransferProgressSnapshot>,
+    pub browser_share: BrowserShareSnapshot,
+    pub trusted_devices: Vec<TrustRecord>,
+    pub history: Vec<HistoryEntry>,
+    pub settings: AppSettings,
+}
+
+/// Hotspot credentials created by the OS hardware adapter when entering Guided Hotspot Mode.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HotspotCredentials {
+    pub ssid: String,
+    pub passphrase: String,
+    pub gateway_ip: String,
+    pub wifi_qr_string: String,
+}
+
+/// Trait implemented by thin OS-native hardware adapters (Android Kotlin via UniFFI, Windows/Linux native)
+/// for capabilities where the OS requires a platform API.
+pub trait PlatformHardwareAdapter: Send + Sync {
+    /// Acquires or releases the Android `WifiManager.MulticastLock` (no-op on desktop).
+    fn set_multicast_lock(&self, enabled: bool) -> CoreResult<()>;
+
+    /// Starts or stops Bluetooth Low Energy beacon advertising and scanning.
+    fn set_ble_discovery(&self, enabled: bool, payload_bytes: &[u8]) -> CoreResult<()>;
+
+    /// Starts a local Wi-Fi Hotspot for high-speed offline sharing and returns its credentials.
+    fn start_local_hotspot(&self) -> CoreResult<HotspotCredentials>;
+
+    /// Stops a previously created local Wi-Fi Hotspot.
+    fn stop_local_hotspot(&self) -> CoreResult<()>;
+
+    /// Queries free available disk space in bytes for the target save directory.
+    fn query_available_storage_bytes(&self, path: &str) -> CoreResult<u64>;
+}
+
+/// Default no-op hardware adapter used in headless tests and on platforms before native adapters attach.
+#[derive(Debug, Default)]
+pub struct NoopHardwareAdapter;
+
+impl PlatformHardwareAdapter for NoopHardwareAdapter {
+    fn set_multicast_lock(&self, _enabled: bool) -> CoreResult<()> {
+        Ok(())
+    }
+
+    fn set_ble_discovery(&self, _enabled: bool, _payload_bytes: &[u8]) -> CoreResult<()> {
+        Ok(())
+    }
+
+    fn start_local_hotspot(&self) -> CoreResult<HotspotCredentials> {
+        let ssid = format!("NexSend-{}", rand::random::<u16>());
+        let pass = format!("{:08}", rand::random::<u32>() % 100_000_000);
+        let qr = format!("WIFI:T:WPA;S:{ssid};P:{pass};;");
+        Ok(HotspotCredentials {
+            ssid,
+            passphrase: pass,
+            gateway_ip: "192.168.49.1".to_string(),
+            wifi_qr_string: qr,
+        })
+    }
+
+    fn stop_local_hotspot(&self) -> CoreResult<()> {
+        Ok(())
+    }
+
+    fn query_available_storage_bytes(&self, _path: &str) -> CoreResult<u64> {
+        // Default 100 GiB in headless/mock mode
+        Ok(100 * 1024 * 1024 * 1024)
+    }
+}
+
+/// Simple helper for querying history from the UI boundary.
+pub type HistoryFilter = HistoryQuery;
+

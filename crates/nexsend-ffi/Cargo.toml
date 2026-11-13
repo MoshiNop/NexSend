@@ -1,0 +1,15 @@
+[package]
+name = "nexsend-ffi"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "UniFFI / Native FFI bridge exposing nexsend-core to Android (Kotlin)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+nexsend-core = { path = "../nexsend-core" }
+serde.workspace = true
+serde_json.workspace = true
+

@@ -1,0 +1,334 @@
+//! Multi-method device discovery, visibility timers, VPN/interface filtering, and QR/code pairing.
+
+use crate::crypto::{TrustLevel, TrustStore};
+use crate::error::{CoreError, CoreResult};
+use crate::identity::{DeviceId, DeviceProfile};
+use crate::transport::{TransportEndpoint, TransportKind};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+/// Default UDP broadcast/multicast discovery port.
+pub const DEFAULT_DISCOVERY_PORT: u16 = 53318;
+
+/// Default transfer & protocol port.
+pub const DEFAULT_TRANSFER_PORT: u16 = 53319;
+
+/// Duration of the "Visible to everyone for 10 minutes" mode in milliseconds.
+pub const TEN_MINUTES_MS: u64 = 10 * 60 * 1_000;
+
+/// Stale device timeout in milliseconds (devices silent longer than 6s are pruned).
+pub const STALE_DEVICE_TIMEOUT_MS: u64 = 6_000;
+
+/// User-controlled visibility modes (Section 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VisibilityMode {
+    /// Visible to every nearby NexSend device.
+    Everyone,
+    /// Visible only to remembered/trusted devices.
+    ContactsOnly,
+    /// Invisible to automatic discovery; only accepts connections via QR code or pairing code.
+    Hidden,
+}
+
+/// How a nearby device was discovered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DiscoveryMethod {
+    Mdns,
+    UdpBroadcast,
+    SubnetScan,
+    BluetoothLe,
+    ManualCodeOrQr,
+}
+
+/// Network interface metadata supplied by the OS / runtime.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkInterfaceInfo {
+    pub name: String,
+    pub ip_address: String,
+    pub is_loopback: bool,
+    pub is_up: bool,
+    pub is_vpn_or_tunnel: bool,
+}
+
+/// Filters out loopback, down, VPN, and virtual tunnel interfaces so discovery never leaks
+/// onto a public VPN or container bridge (Section 4).
+pub fn is_safe_local_interface(iface: &NetworkInterfaceInfo) -> bool {
+    if !iface.is_up || iface.is_loopback || iface.is_vpn_or_tunnel {
+        return false;
+    }
+
+    let lower = iface.name.to_ascii_lowercase();
+    let blocked_prefixes = [
+        "tun",
+        "tap",
+        "wg",
+        "utun",
+        "tailscale",
+        "zerotier",
+        "proton",
+        "nordlynx",
+        "docker",
+        "veth",
+        "virbr",
+        "br-",
+        "vmnet",
+        "vboxnet",
+    ];
+    if blocked_prefixes.iter().any(|p| lower.starts_with(p) || lower.contains(p)) {
+        return false;
+    }
+
+    // Reject link-local 169.254.x.x auto-configuration addresses when evaluating primary LAN interfaces.
+    if iface.ip_address.starts_with("169.254.") || iface.ip_address.starts_with("127.") {
+        return false;
+    }
+
+    true
+}
+
+/// Representation of a nearby NexSend device surfaced to the UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveredDevice {
+    pub profile: DeviceProfile,
+    pub trust_level: TrustLevel,
+    pub is_favorite: bool,
+    pub discovery_methods: HashSet<DiscoveryMethod>,
+    pub endpoints: Vec<TransportEndpoint>,
+    pub best_transport: Option<TransportKind>,
+    pub connection_quality_label: String,
+    pub last_seen_unix_ms: u64,
+}
+
+/// Payload encoded inside a manual QR code or short pairing ticket when multicast discovery is blocked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManualConnectTicket {
+    pub profile: DeviceProfile,
+    pub endpoints: Vec<TransportEndpoint>,
+    pub short_code: String,
+    pub expires_at_unix_ms: u64,
+}
+
+/// Manages visibility state, temporary 10-minute timer, and the live table of nearby devices.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryRegistry {
+    base_visibility: VisibilityMode,
+    temporary_everyone_until_ms: Option<u64>,
+    peers: HashMap<DeviceId, DiscoveredDevice>,
+    short_code_tickets: HashMap<String, ManualConnectTicket>,
+}
+
+impl Default for DiscoveryRegistry {
+    fn default() -> Self {
+        Self {
+            base_visibility: VisibilityMode::Everyone,
+            temporary_everyone_until_ms: None,
+            peers: HashMap::new(),
+            short_code_tickets: HashMap::new(),
+        }
+    }
+}
+
+impl DiscoveryRegistry {
+    pub fn new(base_visibility: VisibilityMode) -> Self {
+        Self {
+            base_visibility,
+            ..Self::default()
+        }
+    }
+
+    /// Sets the permanent visibility mode and clears any active 10-minute timer.
+    pub fn set_visibility_mode(&mut self, mode: VisibilityMode) {
+        self.base_visibility = mode;
+        self.temporary_everyone_until_ms = None;
+    }
+
+    /// Enables "Everyone nearby for 10 minutes", automatically reverting to `ContactsOnly` afterward.
+    pub fn enable_everyone_for_ten_minutes(&mut self, now_unix_ms: u64) {
+        self.base_visibility = VisibilityMode::ContactsOnly;
+        self.temporary_everyone_until_ms = Some(now_unix_ms + TEN_MINUTES_MS);
+    }
+
+    /// Returns the effective visibility mode at `now_unix_ms`, expiring the 10-minute timer if needed.
+    pub fn effective_visibility(&mut self, now_unix_ms: u64) -> VisibilityMode {
+        if let Some(deadline) = self.temporary_everyone_until_ms {
+            if now_unix_ms < deadline {
+                return VisibilityMode::Everyone;
+            }
+            self.temporary_everyone_until_ms = None;
+        }
+        self.base_visibility
+    }
+
+    /// Remaining seconds on the 10-minute temporary visibility timer, if active.
+    pub fn temporary_timer_remaining_secs(&self, now_unix_ms: u64) -> Option<u64> {
+        self.temporary_everyone_until_ms.and_then(|deadline| {
+            if deadline > now_unix_ms {
+                Some((deadline - now_unix_ms) / 1_000)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Determines whether we should respond to an incoming discovery probe from `peer_device_id`.
+    pub fn should_announce_to_peer(
+        &mut self,
+        peer_device_id: Option<&str>,
+        trust_store: &TrustStore,
+        now_unix_ms: u64,
+    ) -> bool {
+        if let Some(id) = peer_device_id {
+            if trust_store.is_blocked(id) {
+                return false;
+            }
+        }
+        match self.effective_visibility(now_unix_ms) {
+            VisibilityMode::Everyone => true,
+            VisibilityMode::ContactsOnly => peer_device_id
+                .map(|id| {
+                    matches!(
+                        trust_store.trust_level(id),
+                        TrustLevel::Trusted | TrustLevel::MyDevice
+                    )
+                })
+                .unwrap_or(false),
+            VisibilityMode::Hidden => false,
+        }
+    }
+
+    /// Records or updates a discovered peer, computing its best transport and UI quality label.
+    pub fn record_peer_observation(
+        &mut self,
+        profile: DeviceProfile,
+        method: DiscoveryMethod,
+        endpoints: Vec<TransportEndpoint>,
+        trust_store: &mut TrustStore,
+        now_unix_ms: u64,
+    ) -> Option<DiscoveredDevice> {
+        if trust_store.is_blocked(&profile.device_id) {
+            return None;
+        }
+
+        let trust_rec = trust_store.upsert_peer(profile.clone(), now_unix_ms);
+        let trust_level = trust_rec.trust_level;
+        let is_favorite = trust_rec.is_favorite;
+
+        let entry = self
+            .peers
+            .entry(profile.device_id.clone())
+            .or_insert_with(|| DiscoveredDevice {
+                profile: profile.clone(),
+                trust_level,
+                is_favorite,
+                discovery_methods: HashSet::new(),
+                endpoints: Vec::new(),
+                best_transport: None,
+                connection_quality_label: String::new(),
+                last_seen_unix_ms: now_unix_ms,
+            });
+
+        entry.profile = profile;
+        entry.trust_level = trust_level;
+        entry.is_favorite = is_favorite;
+        entry.discovery_methods.insert(method);
+        for ep in endpoints {
+            if !entry.endpoints.contains(&ep) {
+                entry.endpoints.push(ep);
+            }
+        }
+        entry.endpoints.sort_by(|a, b| b.kind.speed_rank().cmp(&a.kind.speed_rank()));
+        entry.best_transport = entry.endpoints.first().map(|ep| ep.kind);
+        entry.connection_quality_label = match entry.best_transport {
+            Some(kind) => kind.plain_status_description(false),
+            None => "Nearby — negotiating connection".to_string(),
+        };
+        entry.last_seen_unix_ms = now_unix_ms;
+
+        Some(entry.clone())
+    }
+
+    /// Removes a peer immediately (e.g., when it broadcasts a `Goodbye` packet or gets blocked).
+    pub fn remove_peer(&mut self, device_id: &str) -> Option<DiscoveredDevice> {
+        self.peers.remove(device_id)
+    }
+
+    /// Evicts stale peers that have not sent a heartbeat within `STALE_DEVICE_TIMEOUT_MS`.
+    /// Returns the list of evicted device IDs so the core can emit `DeviceLost` events.
+    pub fn prune_stale_peers(&mut self, now_unix_ms: u64) -> Vec<DeviceId> {
+        let cutoff = now_unix_ms.saturating_sub(STALE_DEVICE_TIMEOUT_MS);
+        let stale_ids: Vec<DeviceId> = self
+            .peers
+            .iter()
+            .filter_map(|(id, dev)| {
+                if dev.last_seen_unix_ms < cutoff {
+                    Some(id.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        for id in &stale_ids {
+            self.peers.remove(id);
+        }
+        stale_ids
+    }
+
+    /// Returns all currently visible peers sorted with favorites and trusted devices pinned first.
+    pub fn sorted_peers(&self) -> Vec<DiscoveredDevice> {
+        let mut list: Vec<DiscoveredDevice> = self.peers.values().cloned().collect();
+        list.sort_by(|a, b| {
+            b.is_favorite
+                .cmp(&a.is_favorite)
+                .then_with(|| {
+                    let rank_a = matches!(a.trust_level, TrustLevel::MyDevice | TrustLevel::Trusted);
+                    let rank_b = matches!(b.trust_level, TrustLevel::MyDevice | TrustLevel::Trusted);
+                    rank_b.cmp(&rank_a)
+                })
+                .then_with(|| a.profile.display_name.cmp(&b.profile.display_name))
+        });
+        list
+    }
+
+    pub fn get_peer(&self, device_id: &str) -> Option<&DiscoveredDevice> {
+        self.peers.get(device_id)
+    }
+
+    /// Registers a manual connection ticket (for QR scan or 6-character code entry).
+    pub fn register_manual_ticket(&mut self, ticket: ManualConnectTicket) {
+        self.short_code_tickets
+            .insert(ticket.short_code.to_uppercase(), ticket);
+    }
+
+    /// Resolves a 6-character manual pairing code and adds the peer to the discovery registry.
+    pub fn connect_by_short_code(
+        &mut self,
+        short_code: &str,
+        trust_store: &mut TrustStore,
+        now_unix_ms: u64,
+    ) -> CoreResult<DiscoveredDevice> {
+        let normalized = short_code.trim().to_uppercase();
+        let ticket = self
+            .short_code_tickets
+            .get(&normalized)
+            .cloned()
+            .ok_or(CoreError::InvalidPairingCode)?;
+
+        if now_unix_ms > ticket.expires_at_unix_ms {
+            self.short_code_tickets.remove(&normalized);
+            return Err(CoreError::InvalidPairingCode);
+        }
+
+        self.record_peer_observation(
+            ticket.profile.clone(),
+            DiscoveryMethod::ManualCodeOrQr,
+            ticket.endpoints,
+            trust_store,
+            now_unix_ms,
+        )
+        .ok_or(CoreError::DeviceBlocked {
+            device_id: ticket.profile.device_id,
+        })
+    }
+}
+

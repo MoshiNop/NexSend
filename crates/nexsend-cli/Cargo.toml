@@ -1,0 +1,11 @@
+[package]
+name = "nexsend-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Headless CLI and diagnostic runner for NexSend"
+
+[dependencies]
+nexsend-core = { path = "../nexsend-core" }
+serde_json.workspace = true
+

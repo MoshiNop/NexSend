@@ -1,0 +1,399 @@
+//! # `nexsend-core` — The Shared Rust Brain of NexSend
+//!
+//! All device discovery, transport ranking, connection upgrade logic, protocol framing,
+//! cryptographic identity & pairing, chunk integrity verification, resume bitmaps,
+//! browser sharing, settings, history, and diagnostics live here and are shared across
+//! Android, Windows, Linux, and the Browser Sharing web portal.
+
+pub mod boundary;
+pub mod crypto;
+pub mod diagnostics;
+pub mod discovery;
+pub mod engine;
+pub mod error;
+pub mod history;
+pub mod identity;
+pub mod protocol;
+pub mod settings;
+pub mod transfer;
+pub mod transport;
+pub mod web_share;
+
+pub use boundary::{
+    CoreCommand, CoreEvent, CoreStateSnapshot, HotspotCredentials, NoopHardwareAdapter,
+    PlatformHardwareAdapter,
+};
+pub use engine::NexSendCore;
+pub use error::{CoreError, CoreResult};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crypto::{compute_blake3_hex, TrustLevel};
+    use crate::diagnostics::{DiagnosticProbeInput, DiagnosticSeverity};
+    use crate::discovery::{
+        is_safe_local_interface, DiscoveryMethod, ManualConnectTicket, NetworkInterfaceInfo,
+        VisibilityMode, TEN_MINUTES_MS,
+    };
+    use crate::identity::{
+        derive_sas_verification, verify_peer_signature, DeviceFormFactor, DevicePlatform,
+        LocalDeviceIdentity,
+    };
+    use crate::protocol::{
+        decode_frame, default_capabilities, encode_frame, negotiate_version, ProtocolFrame,
+        ReceiverDecisionChoice,
+    };
+    use crate::settings::AppSettings;
+    use crate::transfer::{
+        is_executable_or_risky, resolve_name_conflict, sanitize_relative_path,
+        TransferContentKind, TransferItemManifest, TransferStatus,
+    };
+    use crate::transport::{TransportEndpoint, TransportKind, TransportManager};
+    use crate::web_share::BrowserShareStatus;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn test_identity_signature_and_symmetric_sas() {
+        let alice = LocalDeviceIdentity::generate(
+            "Alice Pixel 9",
+            "phone_teal",
+            DeviceFormFactor::Phone,
+            DevicePlatform::Android,
+        );
+        let bob = LocalDeviceIdentity::generate(
+            "Bob ThinkPad",
+            "laptop_indigo",
+            DeviceFormFactor::Laptop,
+            DevicePlatform::Linux,
+        );
+
+        let message = b"nexsend-hello-challenge";
+        let sig = alice.sign(message);
+        assert!(verify_peer_signature(
+            &alice.profile.public_key_hex,
+            message,
+            &sig
+        ));
+        assert!(!verify_peer_signature(
+            &bob.profile.public_key_hex,
+            message,
+            &sig
+        ));
+
+        // SAS must be identical regardless of who is first vs second
+        let sas_a = derive_sas_verification(
+            &alice.profile.public_key_hex,
+            &bob.profile.public_key_hex,
+            b"session-xyz",
+        );
+        let sas_b = derive_sas_verification(
+            &bob.profile.public_key_hex,
+            &alice.profile.public_key_hex,
+            b"session-xyz",
+        );
+        assert_eq!(sas_a, sas_b);
+        assert_eq!(sas_a.digits.len(), 7); // "NNN NNN"
+        assert_eq!(sas_a.emojis.len(), 4);
+    }
+
+    #[test]
+    fn test_vpn_and_virtual_interface_filtering() {
+        let wifi = NetworkInterfaceInfo {
+            name: "wlan0".to_string(),
+            ip_address: "192.168.1.42".to_string(),
+            is_loopback: false,
+            is_up: true,
+            is_vpn_or_tunnel: false,
+        };
+        let wireguard = NetworkInterfaceInfo {
+            name: "wg0".to_string(),
+            ip_address: "10.8.0.2".to_string(),
+            is_loopback: false,
+            is_up: true,
+            is_vpn_or_tunnel: false,
+        };
+        let tailscale = NetworkInterfaceInfo {
+            name: "tailscale0".to_string(),
+            ip_address: "100.101.102.103".to_string(),
+            is_loopback: false,
+            is_up: true,
+            is_vpn_or_tunnel: true,
+        };
+
+        assert!(is_safe_local_interface(&wifi));
+        assert!(!is_safe_local_interface(&wireguard));
+        assert!(!is_safe_local_interface(&tailscale));
+    }
+
+    #[test]
+    fn test_visibility_ten_minute_timer_auto_reverts() {
+        let core = NexSendCore::new(
+            AppSettings::default(),
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "192.168.1.10",
+            None,
+        );
+
+        let now = 1_000_000;
+        core.dispatch(CoreCommand::EnableEveryoneForTenMinutes, now)
+            .unwrap();
+
+        let snap_during = core.state_snapshot(now + 60_000);
+        assert_eq!(snap_during.effective_visibility, VisibilityMode::Everyone);
+        assert_eq!(snap_during.visibility_timer_remaining_secs, Some(540));
+
+        // After 10 minutes + 1 ms, visibility automatically reverts to ContactsOnly
+        let snap_after = core.state_snapshot(now + TEN_MINUTES_MS + 1);
+        assert_eq!(
+            snap_after.effective_visibility,
+            VisibilityMode::ContactsOnly
+        );
+        assert_eq!(snap_after.visibility_timer_remaining_secs, None);
+
+        // Verify manual pairing ticket structure
+        let ticket = ManualConnectTicket {
+            profile: snap_after.local_profile.clone(),
+            endpoints: vec![],
+            short_code: "NEX123".to_string(),
+            expires_at_unix_ms: now + 60_000,
+        };
+        assert_eq!(ticket.short_code, "NEX123");
+    }
+
+    #[test]
+    fn test_transport_ranking_and_automatic_upgrade() {
+        let mgr = TransportManager::default();
+        let ble_only = vec![TransportEndpoint {
+            kind: TransportKind::Bluetooth,
+            address: "AA:BB:CC:DD:EE:FF".to_string(),
+            rtt_ms: Some(45),
+        }];
+        let best_initial = mgr.select_best_endpoint(&ble_only).unwrap();
+        assert_eq!(best_initial.kind, TransportKind::Bluetooth);
+
+        // Now Wi-Fi Direct and LAN become available
+        let upgraded_candidates = vec![
+            TransportEndpoint {
+                kind: TransportKind::Bluetooth,
+                address: "AA:BB:CC:DD:EE:FF".to_string(),
+                rtt_ms: Some(45),
+            },
+            TransportEndpoint {
+                kind: TransportKind::WifiDirect,
+                address: "192.168.49.1:53319".to_string(),
+                rtt_ms: Some(4),
+            },
+            TransportEndpoint {
+                kind: TransportKind::Lan,
+                address: "192.168.1.55:53319".to_string(),
+                rtt_ms: Some(2),
+            },
+        ];
+
+        let upgrade = mgr
+            .should_upgrade(TransportKind::Bluetooth, &upgraded_candidates)
+            .expect("should upgrade from Bluetooth to LAN");
+        assert_eq!(upgrade.kind, TransportKind::Lan);
+    }
+
+    #[test]
+    fn test_protocol_version_negotiation_and_frame_roundtrip() {
+        assert_eq!(negotiate_version(1, 2).unwrap(), 1);
+        assert!(negotiate_version(2, 3).is_err());
+
+        let id = LocalDeviceIdentity::generate(
+            "TestHost",
+            "icon",
+            DeviceFormFactor::Laptop,
+            DevicePlatform::Linux,
+        );
+        let frame = ProtocolFrame::Hello {
+            min_version: 1,
+            max_version: 1,
+            profile: id.profile,
+            capabilities: default_capabilities(),
+            endpoints: vec![TransportEndpoint {
+                kind: TransportKind::Lan,
+                address: "192.168.1.20:53319".to_string(),
+                rtt_ms: Some(1),
+            }],
+            nonce_hex: "deadbeef".to_string(),
+            signature_hex: "cafebabe".to_string(),
+        };
+
+        let bytes = encode_frame(&frame).unwrap();
+        let decoded = decode_frame(&bytes).unwrap();
+        assert_eq!(frame, decoded);
+    }
+
+    #[test]
+    fn test_path_sanitization_and_conflict_resolution() {
+        assert_eq!(
+            sanitize_relative_path("Vacation\\Photos/ beach.jpg ").unwrap(),
+            "Vacation/Photos/beach.jpg"
+        );
+        assert!(sanitize_relative_path("../../etc/passwd").is_err());
+        assert!(sanitize_relative_path("/etc/shadow").is_err());
+        assert!(sanitize_relative_path("C:\\Windows\\System32\\cmd.exe").is_err());
+        assert!(sanitize_relative_path("folder/CON.txt").is_err());
+        assert!(sanitize_relative_path("NUL").is_err());
+
+        assert!(is_executable_or_risky("installer.apk"));
+        assert!(is_executable_or_risky("setup.exe"));
+        assert!(!is_executable_or_risky("family_photo.png"));
+
+        let mut existing = BTreeSet::new();
+        existing.insert("report.pdf".to_string());
+        existing.insert("report (1).pdf".to_string());
+        assert_eq!(
+            resolve_name_conflict("report.pdf", &existing),
+            "report (2).pdf"
+        );
+    }
+
+    #[test]
+    fn test_end_to_end_transfer_and_browser_sharing_in_core() {
+        let core = NexSendCore::new(
+            AppSettings::default(),
+            DeviceFormFactor::Phone,
+            DevicePlatform::Android,
+            "192.168.1.77",
+            None,
+        );
+
+        // 1. Browser sharing starts automatically by default (Section 6)
+        let initial_snap = core.state_snapshot(1_000);
+        assert_eq!(
+            initial_snap.browser_share.status,
+            BrowserShareStatus::Running
+        );
+        assert_eq!(initial_snap.browser_share.url, "https://192.168.1.77:53320");
+
+        // 2. Network change updates Browser Sharing address and QR automatically
+        core.dispatch(
+            CoreCommand::NotifyNetworkChanged {
+                interfaces: vec![NetworkInterfaceInfo {
+                    name: "wlan0".to_string(),
+                    ip_address: "192.168.43.1".to_string(),
+                    is_loopback: false,
+                    is_up: true,
+                    is_vpn_or_tunnel: false,
+                }],
+            },
+            2_000,
+        )
+        .unwrap();
+        assert_eq!(
+            core.state_snapshot(2_000).browser_share.url,
+            "https://192.168.43.1:53320"
+        );
+
+        // 3. Incoming transfer offer -> receiver accepts -> chunk verified -> history recorded
+        let peer_identity = LocalDeviceIdentity::generate(
+            "Windows Desktop",
+            "desktop_teal",
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+        );
+        core.notify_peer_discovered(
+            peer_identity.profile.clone(),
+            DiscoveryMethod::Mdns,
+            vec![TransportEndpoint {
+                kind: TransportKind::Lan,
+                address: "192.168.43.22:53319".to_string(),
+                rtt_ms: Some(2),
+            }],
+            2_500,
+        );
+
+        let payload = b"Hello from NexSend encrypted transfer engine!";
+        let digest = compute_blake3_hex(payload);
+
+        let offer_events = core
+            .handle_incoming_transfer_offer(
+                "tx-100",
+                peer_identity.profile.clone(),
+                vec![TransferItemManifest {
+                    file_id: "file-1".to_string(),
+                    relative_path: "notes/hello.txt".to_string(),
+                    size_bytes: payload.len() as u64,
+                    mime_type: "text/plain".to_string(),
+                    content_kind: TransferContentKind::File,
+                    total_chunks: 1,
+                    full_file_blake3_hex: digest.clone(),
+                    thumbnail_base64: None,
+                    is_executable_warning: false,
+                }],
+                None,
+                TransportKind::Lan,
+                b"nonce-123",
+                3_000,
+            )
+            .unwrap();
+        assert!(matches!(
+            offer_events.first(),
+            Some(CoreEvent::IncomingTransferRequest { .. })
+        ));
+
+        core.dispatch(
+            CoreCommand::RespondToIncomingTransfer {
+                transfer_id: "tx-100".to_string(),
+                decision: ReceiverDecisionChoice::AlwaysAcceptFromDevice,
+            },
+            3_500,
+        )
+        .unwrap();
+
+        let chunk_events = core
+            .ingest_transfer_chunk("tx-100", "file-1", 0, payload, &digest, 4_000)
+            .unwrap();
+        assert!(chunk_events
+            .iter()
+            .any(|e| matches!(e, CoreEvent::TransferCompleted { .. })));
+
+        let final_snap = core.state_snapshot(4_100);
+        assert_eq!(final_snap.history.len(), 1);
+        assert_eq!(final_snap.history[0].status, TransferStatus::Completed);
+        assert_eq!(
+            final_snap.trusted_devices[0].trust_level,
+            TrustLevel::Trusted
+        );
+
+        // 4. Diagnostics detects AP isolation when probes fail
+        let diag_events = core
+            .dispatch(
+                CoreCommand::RunDiagnostics {
+                    probe: DiagnosticProbeInput {
+                        platform: DevicePlatform::Android,
+                        interfaces: vec![NetworkInterfaceInfo {
+                            name: "wlan0".to_string(),
+                            ip_address: "192.168.43.1".to_string(),
+                            is_loopback: false,
+                            is_up: true,
+                            is_vpn_or_tunnel: false,
+                        }],
+                        multicast_receiving: false,
+                        udp_broadcast_receiving: false,
+                        tcp_listener_reachable: false,
+                        android_multicast_lock_held: false,
+                        firewall_rule_installed: true,
+                    },
+                },
+                5_000,
+            )
+            .unwrap();
+
+        if let Some(CoreEvent::DiagnosticReportReady { report }) = diag_events.first() {
+            assert!(!report.overall_healthy);
+            assert!(report
+                .findings
+                .iter()
+                .any(|f| f.check_id == "router.ap_isolation"
+                    && f.severity == DiagnosticSeverity::ActionRequired));
+        } else {
+            panic!("Expected DiagnosticReportReady event");
+        }
+    }
+}
+
