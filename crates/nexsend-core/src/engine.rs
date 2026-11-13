@@ -132,6 +132,18 @@ impl NexSendCore {
         }
     }
 
+    /// Prunes peers that have not sent a heartbeat within `STALE_DEVICE_TIMEOUT_MS` and emits `DeviceLost`.
+    pub fn prune_stale_peers(&self, now_unix_ms: u64) -> Vec<String> {
+        let mut guard = self.inner.lock().expect("core mutex poisoned");
+        let evicted = guard.discovery.prune_stale_peers(now_unix_ms);
+        for id in &evicted {
+            let _ = self.event_tx.send(CoreEvent::DeviceLost {
+                device_id: id.clone(),
+            });
+        }
+        evicted
+    }
+
     /// Verifies a Browser Sharing PIN code if PIN protection is active.
     pub fn verify_browser_share_pin(&self, candidate_pin: Option<&str>) -> CoreResult<()> {
         let guard = self.inner.lock().expect("core mutex poisoned");

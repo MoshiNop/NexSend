@@ -37,6 +37,34 @@ async fn main() {
             println!("{}", serde_json::to_string_pretty(&snap).unwrap());
         }
 
+        "daemon" => {
+            let save_dir = args
+                .get(2)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| std::env::current_dir().unwrap().join("Downloads"));
+
+            let rt = nexsend_core::runtime::NexSendRuntime::start(
+                core,
+                nexsend_core::runtime::RuntimeConfig {
+                    discovery_bind_addr: "0.0.0.0:53318".parse().unwrap(),
+                    transfer_bind_addr: "0.0.0.0:53319".parse().unwrap(),
+                    browser_share_bind_addr: "0.0.0.0:53320".parse().unwrap(),
+                    download_dir: save_dir.clone(),
+                    heartbeat_interval: std::time::Duration::from_secs(2),
+                },
+            )
+            .await
+            .expect("start NexSendRuntime daemon");
+
+            println!("NexSend Daemon active:");
+            println!("  UDP Discovery : {}", rt.discovery_addr);
+            println!("  Transfer TCP  : {}", rt.transfer_addr);
+            println!("  Browser Share : http://127.0.0.1:{}", rt.browser_share_addr.port());
+            println!("  Download Dir  : {}", save_dir.display());
+            let _ = tokio::signal::ctrl_c().await;
+            rt.shutdown().await;
+        }
+
         "serve-web" => {
             let port: u16 = args
                 .get(2)

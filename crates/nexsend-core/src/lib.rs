@@ -24,6 +24,7 @@ pub mod queue;
 pub mod radio_coordinator;
 pub mod resume_journal;
 pub mod rooms_and_relay;
+pub mod runtime;
 pub mod settings;
 pub mod transfer;
 pub mod transport;
@@ -931,6 +932,96 @@ mod tests {
         let en = get_localized_bundle("en");
         assert!(!en.is_rtl);
         assert_eq!(en.strings.get("action.send").unwrap(), "Send");
+    }
+
+    #[tokio::test]
+    async fn test_unified_background_runtime_daemon() {
+        use crate::net_discovery::BeaconKind;
+        use crate::net_transport::{send_files_over_lan, OutgoingFileSpec};
+        use crate::runtime::{NexSendRuntime, RuntimeConfig};
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpStream;
+
+        let temp_root =
+            std::env::temp_dir().join(format!("nexsend_rt_{}", rand::random::<u32>()));
+        let src_dir = temp_root.join("src");
+        let dl_dir = temp_root.join("downloads");
+        tokio::fs::create_dir_all(&src_dir).await.unwrap();
+        tokio::fs::create_dir_all(&dl_dir).await.unwrap();
+
+        let host_core = NexSendCore::new(
+            AppSettings::default(),
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "127.0.0.1",
+            None,
+        );
+
+        let rt = NexSendRuntime::start(
+            host_core.clone(),
+            RuntimeConfig {
+                discovery_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                transfer_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                browser_share_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                download_dir: dl_dir.clone(),
+                heartbeat_interval: Duration::from_millis(500),
+            },
+        )
+        .await
+        .unwrap();
+
+        // 1. Verify embedded Browser Share HTTP loop is live on `rt.browser_share_addr`
+        let mut web_stream = TcpStream::connect(rt.browser_share_addr).await.unwrap();
+        web_stream
+            .write_all(b"GET /api/v1/info HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let mut web_resp = Vec::new();
+        web_stream.read_to_end(&mut web_resp).await.unwrap();
+        let web_str = String::from_utf8_lossy(&web_resp);
+        assert!(web_str.starts_with("HTTP/1.1 200 OK"));
+
+        // 2. Verify background encrypted transfer listener loop accepts & saves files automatically
+        let sample_path = src_dir.join("daemon_test.txt");
+        let sample_data = b"Delivered to background NexSendRuntime daemon!";
+        tokio::fs::write(&sample_path, sample_data).await.unwrap();
+
+        let peer_core = NexSendCore::new(
+            AppSettings::default(),
+            DeviceFormFactor::Phone,
+            DevicePlatform::Android,
+            "127.0.0.1",
+            None,
+        );
+
+        rt.send_beacon(BeaconKind::Presence, rt.discovery_addr)
+            .await
+            .unwrap();
+
+        send_files_over_lan(
+            &peer_core,
+            rt.transfer_addr,
+            "rt-tx-1",
+            &[OutgoingFileSpec {
+                file_id: "rt-f1".to_string(),
+                relative_path: "daemon_test.txt".to_string(),
+                local_disk_path: sample_path,
+                mime_type: "text/plain".to_string(),
+                content_kind: TransferContentKind::File,
+            }],
+            4096,
+        )
+        .await
+        .unwrap();
+
+        let saved = tokio::fs::read(dl_dir.join("daemon_test.txt"))
+            .await
+            .unwrap();
+        assert_eq!(saved, sample_data);
+
+        rt.shutdown().await;
+        let _ = tokio::fs::remove_dir_all(&temp_root).await;
     }
 }
 
