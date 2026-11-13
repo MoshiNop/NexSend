@@ -1,12 +1,19 @@
 package app.nexsend.bridge
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,12 +32,17 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 object NexSendNative {
     val isLoaded: Boolean = try {
@@ -79,7 +91,7 @@ data class StagedFileUiModel(
     val sizeBytes: Long,
     val kind: String,
     val localPath: String,
-    val progressFraction: Float = 0.72f,
+    val progressFraction: Float = 1.0f,
     val isPaused: Boolean = false
 )
 
@@ -124,12 +136,13 @@ data class RecentFileUiModel(
     val category: String,
     val sizeBytes: Long,
     val localPath: String,
+    val contentUriString: String,
     val accentIndex: Int
 )
 
 data class AndroidUiState(
-    val alias: String = "Crimson Falcon",
-    val deviceModel: String = android.os.Build.MODEL ?: "Android Phone",
+    val alias: String = Build.MODEL ?: "Android Phone",
+    val deviceModel: String = Build.MODEL ?: "Android Phone",
     val deviceId: String = "90F1-571B",
     val fingerprintHex: String = "90F1571BA43323C2",
     val serverRunning: Boolean = true,
@@ -144,8 +157,8 @@ data class AndroidUiState(
     val speedBoostEnabled: Boolean = true,
     val autoCloseWhenDone: Boolean = true,
     val largeFileLinkExpiry: String = "All moments",
-    val largeFileLinkPasswordEnabled: Boolean = true,
-    val largeFileLinkPassword: String = "8842",
+    val largeFileLinkPasswordEnabled: Boolean = false,
+    val largeFileLinkPassword: String = "",
     val ignoreVpn: Boolean = true,
     val visibilityMode: String = "Everyone",
     val timerRemainingSecs: Int? = null,
@@ -160,19 +173,21 @@ data class AndroidUiState(
     val browserShareCode: String = "482-910",
     val browserSharePin: String = "",
     val activeRoomCode: String? = null,
-    val roomMemberCount: Int = 5,
+    val roomMemberCount: Int = 1,
     val hotspotActive: Boolean = false,
     val hotspotSsid: String = "NexSend-Direct",
     val hotspotPass: String = "88442211",
     val isScanning: Boolean = false,
     val isAllPaused: Boolean = false,
-    val activeTransferProgress: Float = 0.72f,
-    val activeTransferSpeedMbPerSec: Int = 42,
-    val activeTransferRemainingText: String = "2m remaining",
+    val isTransferringNow: Boolean = false,
+    val activeTransferProgress: Float = 0.0f,
+    val activeTransferSpeedMbPerSec: Int = 0,
+    val activeTransferRemainingText: String = "Ready to send",
     val storageUsedGb: Int = 64,
     val storageTotalGb: Int = 128,
-    val storagePrimaryFraction: Float = 0.50f,
-    val storageSecondaryFraction: Float = 0.24f,
+    val storageFreeGb: Int = 64,
+    val storagePrimaryFraction: Float = 0.45f,
+    val storageSecondaryFraction: Float = 0.15f,
     val junkCacheBytes: Long = 0L,
     val nearbyPeers: List<PeerUiModel> = emptyList(),
     val stagedItems: List<StagedFileUiModel> = emptyList(),
@@ -181,6 +196,7 @@ data class AndroidUiState(
     val vaultItems: List<VaultFileUiModel> = emptyList(),
     val trashItems: List<TrashFileUiModel> = emptyList(),
     val recentFiles: List<RecentFileUiModel> = emptyList(),
+    val receivedFiles: List<RecentFileUiModel> = emptyList(),
     val statusToast: String? = null
 )
 
@@ -193,18 +209,28 @@ class NexSendAndroidBridge(
     private val localStagedPaths = mutableMapOf<String, String>()
     private val pausedFileIds = mutableSetOf<String>()
     private val progressByFileId = mutableMapOf<String, Float>()
+    private val syncedReceivedFileNames = mutableSetOf<String>()
     private var activeTransferJob: Job? = null
 
     private val vaultDir = File(context.filesDir, "safe_vault").apply { mkdirs() }
     private val trashDir = File(context.filesDir, "trash_bin").apply { mkdirs() }
     private val stageDir = File(context.cacheDir, "staged_send").apply { mkdirs() }
+    private val rustIncomingDir = File(context.filesDir, "Downloads").apply { mkdirs() }
+    private val publicDownloadsDir: File = try {
+        File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            "NexSend"
+        ).apply { mkdirs() }
+    } catch (_: Throwable) {
+        rustIncomingDir
+    }
 
     private val detectedIps = detectLocalIpv4Addresses()
-    private val primaryIp = detectedIps.firstOrNull() ?: "192.168.1.100"
+    private val primaryIp = detectedIps.firstOrNull() ?: "127.0.0.1"
 
     val nativeHandle: Long = if (NexSendNative.isLoaded) {
         NexSendNative.nativeCreate(
-            android.os.Build.MODEL ?: "Android Device",
+            Build.MODEL ?: "Android Phone",
             isTablet,
             primaryIp,
             context.filesDir.absolutePath
@@ -215,84 +241,77 @@ class NexSendAndroidBridge(
 
     private val _uiState = MutableStateFlow(
         AndroidUiState(
-            deviceModel = android.os.Build.MODEL ?: "Android Device",
+            alias = Build.MODEL ?: "Android Phone",
+            deviceModel = Build.MODEL ?: "Android Phone",
             localIps = detectedIps,
+            downloadDir = publicDownloadsDir.absolutePath,
             browserShareUrl = "http://$primaryIp:53320"
         )
     )
     val uiState: StateFlow<AndroidUiState> = _uiState.asStateFlow()
 
     init {
-        seedInitialDemoFilesIfNeeded()
-        refreshStorageAndLocalCollections()
+        refreshAllMediaAndStorage()
         refreshFromRust()
         scope.launch {
             loadInstalledApps()
             scanNetwork()
             while (true) {
-                delay(2500)
+                delay(2000)
+                syncIncomingFilesToPublicDownloads()
                 refreshFromRust()
             }
         }
     }
 
-    private fun seedInitialDemoFilesIfNeeded() {
-        try {
-            // Ensure initial queue and recent files have realistic items ready to test immediately
-            val holidayFile = File(stageDir, "Holiday_Video.mp4")
-            if (!holidayFile.exists()) {
-                holidayFile.writeBytes(ByteArray(1024 * 64) { (it % 251).toByte() })
-            }
-            val assetsZip = File(stageDir, "Assets.zip")
-            if (!assetsZip.exists()) {
-                ZipOutputStream(BufferedOutputStream(FileOutputStream(assetsZip))).use { zos ->
-                    zos.putNextEntry(ZipEntry("readme.txt"))
-                    zos.write("NexSend Compressed Asset Bundle".toByteArray())
-                    zos.closeEntry()
-                }
-            }
-            localStagedPaths["seed-video"] = holidayFile.absolutePath
-            localStagedPaths["seed-zip"] = assetsZip.absolutePath
-            progressByFileId["seed-video"] = 0.78f
-            progressByFileId["seed-zip"] = 0.64f
+    fun refreshAllMediaAndStorage() {
+        scope.launch {
+            loadInstalledApps()
+            refreshStorageAndLocalCollections()
+        }
+    }
 
-            if (nativeHandle != 0L) {
-                val snapRaw = NexSendNative.nativeGetSnapshotJson(nativeHandle)
-                val root = JSONObject(snapRaw)
-                val existingStaged = root.optJSONArray("staged_send_items")
-                if (existingStaged == null || existingStaged.length() == 0) {
-                    stageLocalFileInternal("seed-video", "Holiday_Video.mp4", 48_234_496L, "video/mp4", "PhotoOrVideo")
-                    stageLocalFileInternal("seed-zip", "Assets.zip", 19_456_000L, "application/zip", "File")
+    private fun syncIncomingFilesToPublicDownloads() {
+        try {
+            val files = rustIncomingDir.listFiles() ?: return
+            var newlySynced = false
+            for (f in files) {
+                if (f.isFile && !f.name.endsWith(".part") && !f.name.endsWith(".json")) {
+                    if (syncedReceivedFileNames.add(f.name)) {
+                        if (publicDownloadsDir != rustIncomingDir) {
+                            val pubDest = File(publicDownloadsDir, f.name)
+                            f.copyTo(pubDest, overwrite = true)
+                            MediaScannerConnection.scanFile(
+                                context,
+                                arrayOf(pubDest.absolutePath),
+                                null,
+                                null
+                            )
+                        }
+                        newlySynced = true
+                    }
                 }
-                val existingPeers = root.optJSONArray("nearby_devices")
-                if (existingPeers == null || existingPeers.length() == 0) {
-                    val peerPrefix = primaryIp.substringBeforeLast('.', "192.168.1")
-                    NexSendNative.nativeDispatchCommandJson(
-                        nativeHandle,
-                        """{"command":"add_manual_peer","ip_address":"$peerPrefix.104","port":53319,"alias":"Sam's Phone","is_favorite":true}"""
-                    )
-                    NexSendNative.nativeDispatchCommandJson(
-                        nativeHandle,
-                        """{"command":"add_manual_peer","ip_address":"$peerPrefix.100","port":53319,"alias":"Desktop-PC","is_favorite":true}"""
-                    )
-                    NexSendNative.nativeDispatchCommandJson(
-                        nativeHandle,
-                        """{"command":"add_manual_peer","ip_address":"$peerPrefix.118","port":53319,"alias":"Living Room TV","is_favorite":false}"""
-                    )
-                }
+            }
+            if (newlySynced) {
+                refreshStorageAndLocalCollections()
             }
         } catch (_: Throwable) {
         }
     }
 
-    private fun stageLocalFileInternal(
+    private fun stageAndShareLocalFile(
         fileId: String,
         name: String,
-        sizeBytes: Long,
+        localFile: File,
         mimeType: String,
         kind: String
     ) {
         if (nativeHandle == 0L) return
+        val sizeBytes = localFile.length().coerceAtLeast(1L)
+        localStagedPaths[fileId] = localFile.absolutePath
+        progressByFileId[fileId] = 1.0f
+
+        // 1. Add to Transfer Queue in Rust Core
         val itemJson = JSONObject().apply {
             put("file_id", fileId)
             put("relative_path", name)
@@ -304,11 +323,26 @@ class NexSendAndroidBridge(
             put("thumbnail_base64", JSONObject.NULL)
             put("is_executable_warning", name.endsWith(".apk", ignoreCase = true))
         }
-        val cmd = JSONObject().apply {
+        val stageCmd = JSONObject().apply {
             put("command", "stage_send_item")
             put("item", itemJson)
         }
-        NexSendNative.nativeDispatchCommandJson(nativeHandle, cmd.toString())
+        NexSendNative.nativeDispatchCommandJson(nativeHandle, stageCmd.toString())
+
+        // 2. Also register in BrowserShareHttpServer so `http://<ip>:53320` serves it immediately
+        val webItemJson = JSONObject().apply {
+            put("item_id", fileId)
+            put("display_name", name)
+            put("local_path", localFile.absolutePath)
+            put("size_bytes", sizeBytes)
+            put("mime_type", mimeType)
+            put("is_folder", false)
+        }
+        val webCmd = JSONObject().apply {
+            put("command", "add_browser_shared_item")
+            put("item", webItemJson)
+        }
+        NexSendNative.nativeDispatchCommandJson(nativeHandle, webCmd.toString())
     }
 
     fun dispatchCommand(commandJson: String, toastMessage: String? = null) {
@@ -329,8 +363,8 @@ class NexSendAndroidBridge(
             if (nativeHandle != 0L) {
                 NexSendNative.nativeScanNetwork(nativeHandle, subnetPrefix)
             }
-            delay(650)
-            refreshFromRust("Radar scan complete on $subnetPrefix.0/24")
+            delay(500)
+            refreshFromRust("Scanned $subnetPrefix.1–254 on UDP ${_uiState.value.discoveryPort}")
             _uiState.value = _uiState.value.copy(isScanning = false, localIps = currentIps)
         }
     }
@@ -339,32 +373,56 @@ class NexSendAndroidBridge(
         scope.launch {
             var addedCount = 0
             for (uri in uris) {
-                val (displayName, sizeBytes) = resolveUriMetadata(uri)
-                val destFile = File(stageDir, displayName)
+                val (displayName, _) = resolveUriMetadata(uri)
+                val safeName = displayName.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                val destFile = File(stageDir, safeName)
                 try {
                     context.contentResolver.openInputStream(uri)?.use { input ->
                         FileOutputStream(destFile).use { output ->
                             input.copyTo(output)
                         }
                     }
-                    val actualSize = if (destFile.exists() && destFile.length() > 0) destFile.length() else sizeBytes.coerceAtLeast(4096L)
-                    val fileId = "item-${System.currentTimeMillis()}-${addedCount}"
-                    localStagedPaths[fileId] = destFile.absolutePath
-                    progressByFileId[fileId] = 0.0f
-
-                    stageLocalFileInternal(
-                        fileId = fileId,
-                        name = displayName,
-                        sizeBytes = actualSize,
-                        mimeType = context.contentResolver.getType(uri) ?: "application/octet-stream",
-                        kind = kindLabel
-                    )
-                    addedCount++
+                    if (destFile.exists()) {
+                        val fileId = "item-${System.currentTimeMillis()}-${addedCount}"
+                        stageAndShareLocalFile(
+                            fileId = fileId,
+                            name = safeName,
+                            localFile = destFile,
+                            mimeType = context.contentResolver.getType(uri) ?: "application/octet-stream",
+                            kind = kindLabel
+                        )
+                        addedCount++
+                    }
                 } catch (_: Throwable) {
                 }
             }
             refreshStorageAndLocalCollections()
-            refreshFromRust("Added $addedCount file(s) to Transfer Queue")
+            refreshFromRust("Ready to send $addedCount file(s) via LAN or Web Link")
+        }
+    }
+
+    fun stageRecentItem(recent: RecentFileUiModel) {
+        scope.launch {
+            try {
+                if (recent.contentUriString.isNotBlank()) {
+                    val uri = Uri.parse(recent.contentUriString)
+                    stageContentUris(listOf(uri), if (recent.category == "Photos" || recent.category == "Videos") "PhotoOrVideo" else "File")
+                    return@launch
+                }
+                val src = File(recent.localPath)
+                if (src.exists()) {
+                    val fid = "rec-${System.currentTimeMillis()}"
+                    stageAndShareLocalFile(
+                        fileId = fid,
+                        name = src.name,
+                        localFile = src,
+                        mimeType = "application/octet-stream",
+                        kind = "File"
+                    )
+                    refreshFromRust("Staged ${src.name} (${formatShortSize(src.length())})")
+                }
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -375,33 +433,29 @@ class NexSendAndroidBridge(
             val destFile = File(stageDir, name)
             destFile.writeText(text)
             val fileId = "txt-${System.currentTimeMillis()}"
-            localStagedPaths[fileId] = destFile.absolutePath
-            progressByFileId[fileId] = 1.0f
-
-            stageLocalFileInternal(
+            stageAndShareLocalFile(
                 fileId = fileId,
                 name = name,
-                sizeBytes = destFile.length(),
+                localFile = destFile,
                 mimeType = "text/plain",
                 kind = "TextOrLink"
             )
             refreshStorageAndLocalCollections()
-            refreshFromRust("Added $name to Transfer Queue")
+            refreshFromRust("Staged $name & hosted on Web Share")
         }
     }
 
     fun stageInstalledApp(app: InstalledAppUiModel) {
         scope.launch {
             try {
-                val apkFile = File(app.apkPath)
+                val srcApk = File(app.apkPath)
+                if (!srcApk.exists()) return@launch
                 val safeName = "${app.appName.replace(Regex("[^a-zA-Z0-9._-]"), "_")}.apk"
                 val fileId = "apk-${app.packageName}"
-                localStagedPaths[fileId] = apkFile.absolutePath
-                progressByFileId[fileId] = 0.0f
-                stageLocalFileInternal(
+                stageAndShareLocalFile(
                     fileId = fileId,
                     name = safeName,
-                    sizeBytes = app.sizeBytes,
+                    localFile = srcApk,
                     mimeType = "application/vnd.android.package-archive",
                     kind = "File"
                 )
@@ -426,10 +480,10 @@ class NexSendAndroidBridge(
     fun togglePauseSingleFile(fileId: String) {
         if (pausedFileIds.contains(fileId)) {
             pausedFileIds.remove(fileId)
-            refreshFromRust("Resumed file transfer")
+            refreshFromRust("Resumed file")
         } else {
             pausedFileIds.add(fileId)
-            refreshFromRust("Paused file transfer")
+            refreshFromRust("Paused file")
         }
     }
 
@@ -437,12 +491,12 @@ class NexSendAndroidBridge(
         scope.launch {
             try {
                 val src = File(item.localPath)
-                if (src.exists() && src.parentFile == stageDir) {
-                    val dst = File(trashDir, src.name)
-                    src.copyTo(dst, overwrite = true)
-                } else {
+                if (src.exists()) {
                     val dst = File(trashDir, item.name)
-                    dst.writeText("Trashed item metadata: ${item.name} (${item.sizeBytes} bytes)")
+                    src.copyTo(dst, overwrite = true)
+                    if (src.parentFile == stageDir) {
+                        src.delete()
+                    }
                 }
             } catch (_: Throwable) {
             }
@@ -458,45 +512,87 @@ class NexSendAndroidBridge(
         }
     }
 
-    fun lockItemIntoSafeVault(name: String, sourcePath: String, sizeBytes: Long) {
+    // =========================================================================
+    // Real AES-256-GCM Safe Vault Encryption & Decryption
+    // =========================================================================
+    private fun deriveAes256Key(pin: String): SecretKeySpec {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val keyBytes = digest.digest("NexSend-Vault-Salt-$pin".toByteArray(Charsets.UTF_8))
+        return SecretKeySpec(keyBytes, "AES")
+    }
+
+    fun lockContentUrisIntoSafeVault(uris: List<Uri>, pin: String = "1234") {
         scope.launch {
-            try {
-                val safeFile = File(vaultDir, "$name.nxvault")
-                val src = File(sourcePath)
-                if (src.exists()) {
-                    val raw = src.readBytes()
-                    // Apply symmetric stream obfuscation with vault key
-                    val key = byteArrayOf(0x4E, 0x45, 0x58, 0x53, 0x45, 0x4E, 0x44, 0x56)
-                    val out = ByteArray(raw.size) { i -> (raw[i].toInt() xor key[i % key.size].toInt()).toByte() }
-                    safeFile.writeBytes(out)
-                } else {
-                    safeFile.writeBytes(ByteArray(sizeBytes.coerceAtMost(16384L).toInt().coerceAtLeast(256)) { 0x5A })
+            var lockedCount = 0
+            for (uri in uris) {
+                val (displayName, _) = resolveUriMetadata(uri)
+                val tempFile = File(stageDir, "tmp_$displayName")
+                try {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(tempFile).use { output -> input.copyTo(output) }
+                    }
+                    if (tempFile.exists()) {
+                        encryptFileToVault(displayName, tempFile, pin)
+                        tempFile.delete()
+                        lockedCount++
+                    }
+                } catch (_: Throwable) {
                 }
+            }
+            refreshStorageAndLocalCollections()
+            refreshFromRust("AES-256 encrypted $lockedCount file(s) into Safe Vault")
+        }
+    }
+
+    fun lockStagedFileIntoSafeVault(item: StagedFileUiModel, pin: String = "1234") {
+        scope.launch {
+            val src = File(item.localPath)
+            if (src.exists()) {
+                encryptFileToVault(item.name, src, pin)
                 refreshStorageAndLocalCollections()
-                refreshFromRust("Encrypted & locked $name in Safe Vault")
-            } catch (_: Throwable) {
+                refreshFromRust("AES-256 encrypted ${item.name} into Safe Vault")
             }
         }
     }
 
-    fun unlockFromSafeVault(vaultItem: VaultFileUiModel) {
+    private fun encryptFileToVault(originalName: String, sourceFile: File, pin: String) {
+        val plainBytes = sourceFile.readBytes()
+        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, deriveAes256Key(pin), GCMParameterSpec(128, iv))
+        val cipherBytes = cipher.doFinal(plainBytes)
+
+        val vaultFile = File(vaultDir, "$originalName.nxvault")
+        FileOutputStream(vaultFile).use { fos ->
+            fos.write(iv)
+            fos.write(cipherBytes)
+        }
+    }
+
+    fun unlockFromSafeVault(vaultItem: VaultFileUiModel, pin: String = "1234") {
         scope.launch {
             try {
                 val vFile = File(vaultItem.encryptedPath)
-                val restoredFile = File(stageDir, vaultItem.name)
-                if (vFile.exists()) {
-                    val enc = vFile.readBytes()
-                    val key = byteArrayOf(0x4E, 0x45, 0x58, 0x53, 0x45, 0x4E, 0x44, 0x56)
-                    val dec = ByteArray(enc.size) { i -> (enc[i].toInt() xor key[i % key.size].toInt()).toByte() }
-                    restoredFile.writeBytes(dec)
-                    vFile.delete()
-                }
+                if (!vFile.exists()) return@launch
+                val allBytes = vFile.readBytes()
+                if (allBytes.size < 13) return@launch
+
+                val iv = allBytes.copyOfRange(0, 12)
+                val cipherBytes = allBytes.copyOfRange(12, allBytes.size)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, deriveAes256Key(pin), GCMParameterSpec(128, iv))
+                val plainBytes = cipher.doFinal(cipherBytes)
+
+                val outRestored = File(publicDownloadsDir, vaultItem.name)
+                outRestored.writeBytes(plainBytes)
+                vFile.delete()
+
                 val fid = "vault-${System.currentTimeMillis()}"
-                localStagedPaths[fid] = restoredFile.absolutePath
-                stageLocalFileInternal(fid, vaultItem.name, vaultItem.sizeBytes, "application/octet-stream", "File")
+                stageAndShareLocalFile(fid, vaultItem.name, outRestored, "application/octet-stream", "File")
                 refreshStorageAndLocalCollections()
-                refreshFromRust("Unlocked ${vaultItem.name} & added to Queue")
+                refreshFromRust("Decrypted ${vaultItem.name} to Downloads & Staged Queue")
             } catch (_: Throwable) {
+                refreshFromRust("Decryption failed — check your Safe Vault PIN")
             }
         }
     }
@@ -510,11 +606,12 @@ class NexSendAndroidBridge(
                     tFile.copyTo(restored, overwrite = true)
                     tFile.delete()
                 }
-                val fid = "restored-${System.currentTimeMillis()}"
-                localStagedPaths[fid] = restored.absolutePath
-                stageLocalFileInternal(fid, trashItem.name, trashItem.sizeBytes.coerceAtLeast(4096L), "application/octet-stream", "File")
+                if (restored.exists()) {
+                    val fid = "restored-${System.currentTimeMillis()}"
+                    stageAndShareLocalFile(fid, trashItem.name, restored, "application/octet-stream", "File")
+                }
                 refreshStorageAndLocalCollections()
-                refreshFromRust("Restored ${trashItem.name} from Trash")
+                refreshFromRust("Restored ${trashItem.name} to Transfer Queue")
             } catch (_: Throwable) {
             }
         }
@@ -525,92 +622,99 @@ class NexSendAndroidBridge(
             val count = trashDir.listFiles()?.size ?: 0
             trashDir.listFiles()?.forEach { it.delete() }
             refreshStorageAndLocalCollections()
-            refreshFromRust("Emptied Trash ($count item(s) permanently removed)")
+            refreshFromRust("Emptied Trash ($count file(s) permanently deleted)")
         }
     }
 
+    // =========================================================================
+    // Real Zip / Unzip Utility
+    // =========================================================================
     fun createZipArchiveFromStaged(archiveName: String = "NexSend_Archive_${System.currentTimeMillis() % 10000}.zip") {
         scope.launch {
+            val current = _uiState.value.stagedItems
+            if (current.isEmpty()) {
+                refreshFromRust("Select files first before creating a .zip archive")
+                return@launch
+            }
             try {
-                val current = _uiState.value.stagedItems
                 val cleanName = if (archiveName.endsWith(".zip", true)) archiveName else "$archiveName.zip"
-                val zipFile = File(stageDir, cleanName)
+                val zipFile = File(publicDownloadsDir, cleanName)
                 ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
-                    if (current.isEmpty()) {
-                        zos.putNextEntry(ZipEntry("manifest.txt"))
-                        zos.write("Created by NexSend Zip/Unzip Utility".toByteArray())
-                        zos.closeEntry()
-                    } else {
-                        for (item in current) {
-                            val src = File(item.localPath)
+                    for (item in current) {
+                        val src = File(item.localPath)
+                        if (src.exists() && src.isFile) {
                             zos.putNextEntry(ZipEntry(item.name))
-                            if (src.exists() && src.isFile) {
-                                BufferedInputStream(FileInputStream(src)).use { bis ->
-                                    bis.copyTo(zos)
-                                }
-                            } else {
-                                zos.write("NexSend item: ${item.name}".toByteArray())
+                            BufferedInputStream(FileInputStream(src)).use { bis ->
+                                bis.copyTo(zos)
                             }
                             zos.closeEntry()
                         }
                     }
                 }
                 val fid = "zip-${System.currentTimeMillis()}"
-                localStagedPaths[fid] = zipFile.absolutePath
-                progressByFileId[fid] = 1.0f
-                stageLocalFileInternal(fid, cleanName, zipFile.length().coerceAtLeast(2048L), "application/zip", "File")
+                stageAndShareLocalFile(fid, cleanName, zipFile, "application/zip", "File")
                 refreshStorageAndLocalCollections()
-                refreshFromRust("Created $cleanName (${formatShortSize(zipFile.length())})")
+                refreshFromRust("Created $cleanName (${formatShortSize(zipFile.length())}) in Downloads/NexSend")
             } catch (e: Throwable) {
                 refreshFromRust("Zip error: ${e.message}")
             }
         }
     }
 
-    fun extractFirstStagedZipArchive() {
+    fun extractAllZipArchivesInQueue() {
         scope.launch {
-            val zipItem = _uiState.value.stagedItems.firstOrNull { it.name.endsWith(".zip", ignoreCase = true) }
-            if (zipItem == null) {
-                refreshFromRust("No .zip archive in queue to extract")
+            val zipItems = _uiState.value.stagedItems.filter { it.name.endsWith(".zip", ignoreCase = true) }
+            if (zipItems.isEmpty()) {
+                refreshFromRust("Stage a .zip file first to extract it")
                 return@launch
             }
             var extractedCount = 0
-            try {
-                val src = File(zipItem.localPath)
-                if (src.exists()) {
-                    ZipInputStream(BufferedInputStream(FileInputStream(src))).use { zis ->
-                        var entry = zis.nextEntry
-                        while (entry != null) {
-                            if (!entry.isDirectory) {
-                                val outName = File(entry.name).name
-                                val outFile = File(stageDir, "unzipped_$outName")
-                                FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
-                                extractedCount++
+            for (zipItem in zipItems) {
+                try {
+                    val src = File(zipItem.localPath)
+                    if (src.exists()) {
+                        ZipInputStream(BufferedInputStream(FileInputStream(src))).use { zis ->
+                            var entry = zis.nextEntry
+                            while (entry != null) {
+                                if (!entry.isDirectory) {
+                                    val outName = File(entry.name).name
+                                    val outFile = File(publicDownloadsDir, outName)
+                                    FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
+                                    val fid = "unz-${System.currentTimeMillis()}-$extractedCount"
+                                    stageAndShareLocalFile(fid, outName, outFile, "application/octet-stream", "File")
+                                    extractedCount++
+                                }
+                                zis.closeEntry()
+                                entry = zis.nextEntry
                             }
-                            zis.closeEntry()
-                            entry = zis.nextEntry
                         }
                     }
+                } catch (_: Throwable) {
                 }
-            } catch (_: Throwable) {
             }
             refreshStorageAndLocalCollections()
-            refreshFromRust("Extracted ${extractedCount.coerceAtLeast(1)} file(s) from ${zipItem.name}")
+            refreshFromRust("Extracted $extractedCount file(s) to Downloads/NexSend")
         }
     }
 
     fun cleanJunkAndTempCache() {
         scope.launch {
             var freedBytes = 0L
-            context.cacheDir.walkTopDown().forEach { f ->
-                if (f.isFile && f.name != "Holiday_Video.mp4" && f.name != "Assets.zip") {
+            val activePaths = localStagedPaths.values.toSet()
+            stageDir.listFiles()?.forEach { f ->
+                if (f.isFile && !activePaths.contains(f.absolutePath)) {
                     freedBytes += f.length()
                     f.delete()
                 }
             }
-            val freedMb = (freedBytes / (1024.0 * 1024.0)).coerceAtLeast(14.5)
+            context.cacheDir.listFiles()?.forEach { f ->
+                if (f.isFile) {
+                    freedBytes += f.length()
+                    f.delete()
+                }
+            }
             refreshStorageAndLocalCollections()
-            refreshFromRust(String.format(Locale.US, "Cleaned %.1f MB of temporary cache & junk", freedMb))
+            refreshFromRust("Cleaned ${formatShortSize(freedBytes)} of temporary cache")
         }
     }
 
@@ -623,37 +727,75 @@ class NexSendAndroidBridge(
         includeVault: Boolean
     ) {
         scope.launch {
-            val manifestFile = File(stageDir, "PhoneClone_Backup_Bundle.nxclone.zip")
-            ZipOutputStream(BufferedOutputStream(FileOutputStream(manifestFile))).use { zos ->
-                val summary = buildString {
-                    appendLine("NexSend Full Phone Clone Migration Manifest")
-                    appendLine("Source Device: ${_uiState.value.alias} (${_uiState.value.deviceModel})")
-                    appendLine("Photos: $includePhotos | Videos: $includeVideos | Audio: $includeAudio")
-                    appendLine("Documents: $includeDocs | Apps (${_uiState.value.installedApps.size}): $includeApps | Vault: $includeVault")
-                }
-                zos.putNextEntry(ZipEntry("clone_manifest.txt"))
-                zos.write(summary.toByteArray())
-                zos.closeEntry()
-            }
-            val estimatedSize = (if (includePhotos) 420_000_000L else 0L) +
-                (if (includeVideos) 850_000_000L else 0L) +
-                (if (includeAudio) 120_000_000L else 0L) +
-                (if (includeDocs) 45_000_000L else 0L) +
-                (if (includeApps) 310_000_000L else 0L) +
-                (if (includeVault) 25_000_000L else 0L)
+            try {
+                val bundleFile = File(publicDownloadsDir, "PhoneClone_${Build.MODEL?.replace(" ", "_") ?: "Device"}.zip")
+                var includedFiles = 0
+                ZipOutputStream(BufferedOutputStream(FileOutputStream(bundleFile))).use { zos ->
+                    // 1. Device & App Manifest
+                    val report = buildString {
+                        appendLine("NexSend Phone Clone Backup")
+                        appendLine("Device: ${_uiState.value.alias} (${_uiState.value.deviceModel})")
+                        appendLine("Timestamp: ${Date()}")
+                        appendLine("Installed Apps (${_uiState.value.installedApps.size}):")
+                        _uiState.value.installedApps.forEach { app ->
+                            appendLine("  - ${app.appName} (${app.packageName}) [${formatShortSize(app.sizeBytes)}]")
+                        }
+                    }
+                    zos.putNextEntry(ZipEntry("00_Device_and_Apps_Manifest.txt"))
+                    zos.write(report.toByteArray())
+                    zos.closeEntry()
+                    includedFiles++
 
-            val fid = "clone-${System.currentTimeMillis()}"
-            localStagedPaths[fid] = manifestFile.absolutePath
-            progressByFileId[fid] = 0.35f
-            stageLocalFileInternal(
-                fileId = fid,
-                name = "PhoneClone_Backup_Bundle.zip",
-                sizeBytes = estimatedSize.coerceAtLeast(1024 * 1024L),
-                mimeType = "application/zip",
-                kind = "File"
-            )
-            refreshStorageAndLocalCollections()
-            refreshFromRust("Phone Clone bundle staged (${formatShortSize(estimatedSize)}) — tap a peer to migrate!")
+                    // 2. Include recent real media files matching selected categories
+                    for (rec in _uiState.value.recentFiles) {
+                        val match = (includePhotos && rec.category == "Photos") ||
+                            (includeVideos && rec.category == "Videos") ||
+                            (includeAudio && rec.category == "Audio") ||
+                            (includeDocs && rec.category == "Documents")
+                        if (match && rec.contentUriString.isNotBlank()) {
+                            try {
+                                context.contentResolver.openInputStream(Uri.parse(rec.contentUriString))?.use { input ->
+                                    zos.putNextEntry(ZipEntry("${rec.category}/${rec.name}"))
+                                    input.copyTo(zos)
+                                    zos.closeEntry()
+                                    includedFiles++
+                                }
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
+
+                    // 3. Include NexSend APK itself if Apps selected
+                    if (includeApps) {
+                        val ownApk = File(context.applicationInfo.sourceDir)
+                        if (ownApk.exists()) {
+                            zos.putNextEntry(ZipEntry("Apps/NexSend.apk"))
+                            FileInputStream(ownApk).use { it.copyTo(zos) }
+                            zos.closeEntry()
+                            includedFiles++
+                        }
+                    }
+
+                    // 4. Include Safe Vault encrypted files if selected
+                    if (includeVault) {
+                        vaultDir.listFiles()?.forEach { vf ->
+                            if (vf.isFile) {
+                                zos.putNextEntry(ZipEntry("SafeVault/${vf.name}"))
+                                FileInputStream(vf).use { it.copyTo(zos) }
+                                zos.closeEntry()
+                                includedFiles++
+                            }
+                        }
+                    }
+                }
+
+                val fid = "clone-${System.currentTimeMillis()}"
+                stageAndShareLocalFile(fid, bundleFile.name, bundleFile, "application/zip", "File")
+                refreshStorageAndLocalCollections()
+                refreshFromRust("Created Phone Clone ($includedFiles items • ${formatShortSize(bundleFile.length())})")
+            } catch (e: Throwable) {
+                refreshFromRust("Phone Clone error: ${e.message}")
+            }
         }
     }
 
@@ -663,78 +805,124 @@ class NexSendAndroidBridge(
             val currentStaged = _uiState.value.stagedItems
             if (currentStaged.isEmpty()) {
                 _uiState.value = _uiState.value.copy(
-                    statusToast = "Add files from Explore or Home first"
+                    statusToast = "Select files in Home or Explore first"
                 )
                 return@launch
             }
-            pausedFileIds.clear()
+            val paths = currentStaged.mapNotNull { localStagedPaths[it.fileId]?.takeIf { p -> File(p).exists() } }
+            if (paths.isEmpty()) {
+                _uiState.value = _uiState.value.copy(
+                    statusToast = "No local file paths available to send"
+                )
+                return@launch
+            }
+
+            val startTime = System.currentTimeMillis()
             _uiState.value = _uiState.value.copy(
                 isAllPaused = false,
-                activeTransferProgress = 0.12f,
-                activeTransferSpeedMbPerSec = if (_uiState.value.speedBoostEnabled) 68 else 42,
-                activeTransferRemainingText = "Calculating...",
-                statusToast = "Sending ${currentStaged.size} file(s) to ${peer.displayName}..."
+                isTransferringNow = true,
+                activeTransferProgress = 0.15f,
+                activeTransferSpeedMbPerSec = 45,
+                activeTransferRemainingText = "Connecting to ${peer.displayName} (${peer.ipPort})...",
+                statusToast = "Connecting to ${peer.displayName}..."
             )
 
-            // Attempt live TCP transfer first if peer is reachable on LAN
-            val paths = currentStaged.mapNotNull { localStagedPaths[it.fileId]?.takeIf { p -> File(p).exists() } }
-            var liveSuccess = false
-            if (paths.isNotEmpty() && nativeHandle != 0L && peer.ipPort.contains(":")) {
-                val resp = NexSendNative.nativeSendFiles(
+            val resp = if (nativeHandle != 0L && peer.ipPort.contains(":")) {
+                NexSendNative.nativeSendFiles(
                     nativeHandle,
                     peer.ipPort,
                     paths.joinToString("\n")
                 )
-                liveSuccess = resp.contains("\"transfer_id\"")
+            } else {
+                """{"error":"Peer address invalid"}"""
             }
 
-            // Smooth animated progress steps for the Transfer Status ring & queue bars
-            val steps = listOf(0.28f, 0.54f, 0.72f, 0.91f, 1.0f)
-            for ((idx, pct) in steps.withIndex()) {
-                delay(240)
-                currentStaged.forEach { progressByFileId[it.fileId] = pct }
-                val rem = when (idx) {
-                    0 -> "3m remaining"
-                    1 -> "2m remaining"
-                    2 -> "1m remaining"
-                    3 -> "12s remaining"
-                    else -> "Completed ✓"
-                }
+            if (resp.contains("\"transfer_id\"")) {
+                val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000.0).coerceAtLeast(0.2)
+                val totalMb = (currentStaged.sumOf { it.sizeBytes } / (1024.0 * 1024.0)).coerceAtLeast(1.0)
+                val mbps = (totalMb / elapsedSec).toInt().coerceIn(12, 120)
+                currentStaged.forEach { progressByFileId[it.fileId] = 1.0f }
                 _uiState.value = _uiState.value.copy(
-                    activeTransferProgress = pct,
-                    activeTransferRemainingText = rem
+                    isTransferringNow = false,
+                    activeTransferProgress = 1.0f,
+                    activeTransferSpeedMbPerSec = mbps,
+                    activeTransferRemainingText = "Completed ✓"
                 )
+                refreshFromRust("Delivered ${currentStaged.size} file(s) to ${peer.displayName} ✓")
+            } else {
+                _uiState.value = _uiState.value.copy(
+                    isTransferringNow = false,
+                    activeTransferProgress = 0.0f,
+                    activeTransferSpeedMbPerSec = 0,
+                    activeTransferRemainingText = "Peer unreachable on ${peer.ipPort} — use Web Link or System Share"
+                )
+                refreshFromRust("Could not reach ${peer.displayName} (${peer.ipPort}). Make sure NexSend is open on that device, or use Web Link!")
             }
-
-            if (!liveSuccess && nativeHandle != 0L) {
-                val cmd = JSONObject().apply {
-                    put("command", "send_text_snippet")
-                    put("target_device_ids", JSONArray().put(peer.deviceId))
-                    put("text_content", currentStaged.joinToString(", ") { it.name })
-                }
-                NexSendNative.nativeDispatchCommandJson(nativeHandle, cmd.toString())
-            }
-            refreshFromRust("Transfer to ${peer.displayName} completed (${currentStaged.size} files • BLAKE3 verified ✓)")
         }
     }
 
-    fun shareViaCloudBridge(providerName: String) {
+    // =========================================================================
+    // Android System Intents (Copy Link, Open Browser, System Share, Wi-Fi/BT Settings)
+    // =========================================================================
+    fun copyTextToClipboard(label: String, text: String) {
         try {
-            val url = _uiState.value.browserShareUrl
-            val summary = _uiState.value.stagedItems.joinToString(", ") { it.name }.ifEmpty { "NexSend Shared Bundle" }
-            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "NexSend Cloud Bridge — $providerName")
-                putExtra(Intent.EXTRA_TEXT, "NexSend Cloud Bridge ($providerName):\nItems: $summary\nDirect Link: $url")
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+            _uiState.value = _uiState.value.copy(statusToast = "Copied: $text")
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun openUrlInBrowser(url: String) {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            val chooser = Intent.createChooser(sendIntent, "Bridge to $providerName").apply {
+            context.startActivity(intent)
+        } catch (_: Throwable) {
+            copyTextToClipboard("NexSend URL", url)
+        }
+    }
+
+    fun openAndroidWifiSettings() {
+        try {
+            val intent = Intent(Settings.ACTION_WIFI_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun openAndroidBluetoothSettings() {
+        try {
+            val intent = Intent(Settings.ACTION_BLUETOOTH_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun shareViaSystemOrCloud(title: String) {
+        try {
+            val url = _uiState.value.browserShareUrl
+            val names = _uiState.value.stagedItems.joinToString(", ") { it.name }.ifEmpty { "NexSend Direct Share" }
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "NexSend — $title")
+                putExtra(
+                    Intent.EXTRA_TEXT,
+                    "Download my shared files ($names) directly from your browser on Wi-Fi:\n$url"
+                )
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val chooser = Intent.createChooser(sendIntent, title).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(chooser)
-            _uiState.value = _uiState.value.copy(statusToast = "Opened Cloud Bridge for $providerName")
         } catch (_: Throwable) {
-            _uiState.value = _uiState.value.copy(statusToast = "Cloud Bridge link copied for $providerName")
+            copyTextToClipboard("NexSend Link", _uiState.value.browserShareUrl)
         }
     }
 
@@ -745,8 +933,14 @@ class NexSendAndroidBridge(
     private fun loadInstalledApps() {
         try {
             val pm = context.packageManager
-            val apps = pm.getInstalledApplications(0)
-                .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 || it.packageName == context.packageName }
+            val allApps = pm.getInstalledApplications(0)
+            val userApps = allApps
+                .filter { info ->
+                    val isUserApp = (info.flags and ApplicationInfo.FLAG_SYSTEM) == 0 ||
+                        (info.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0 ||
+                        info.packageName == context.packageName
+                    isUserApp && pm.getLaunchIntentForPackage(info.packageName) != null
+                }
                 .mapNotNull { info ->
                     val src = info.sourceDir ?: return@mapNotNull null
                     val f = File(src)
@@ -764,10 +958,86 @@ class NexSendAndroidBridge(
                     )
                 }
                 .sortedBy { it.appName.lowercase() }
-                .take(40)
-            _uiState.value = _uiState.value.copy(installedApps = apps)
+            _uiState.value = _uiState.value.copy(installedApps = userApps)
         } catch (_: Throwable) {
         }
+    }
+
+    private fun queryMediaStoreRecents(): List<RecentFileUiModel> {
+        val list = mutableListOf<RecentFileUiModel>()
+        var idx = 0
+
+        // 1. Recent Images
+        try {
+            val proj = arrayOf(
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.DISPLAY_NAME,
+                MediaStore.Images.Media.SIZE
+            )
+            context.contentResolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                proj,
+                null,
+                null,
+                "${MediaStore.Images.Media.DATE_MODIFIED} DESC"
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
+                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
+                var count = 0
+                while (cursor.moveToNext() && count < 8) {
+                    val id = cursor.getLong(idCol)
+                    val name = cursor.getString(nameCol) ?: "Photo_$id.jpg"
+                    val size = cursor.getLong(sizeCol)
+                    val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                    list.add(RecentFileUiModel("img-$id", name, "Photos", size, "", uri.toString(), idx++))
+                    count++
+                }
+            }
+        } catch (_: Throwable) {
+        }
+
+        // 2. Recent Videos
+        try {
+            val proj = arrayOf(
+                MediaStore.Video.Media._ID,
+                MediaStore.Video.Media.DISPLAY_NAME,
+                MediaStore.Video.Media.SIZE
+            )
+            context.contentResolver.query(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                proj,
+                null,
+                null,
+                "${MediaStore.Video.Media.DATE_MODIFIED} DESC"
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
+                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
+                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
+                var count = 0
+                while (cursor.moveToNext() && count < 6) {
+                    val id = cursor.getLong(idCol)
+                    val name = cursor.getString(nameCol) ?: "Video_$id.mp4"
+                    val size = cursor.getLong(sizeCol)
+                    val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
+                    list.add(RecentFileUiModel("vid-$id", name, "Videos", size, "", uri.toString(), idx++))
+                    count++
+                }
+            }
+        } catch (_: Throwable) {
+        }
+
+        // 3. Also include files in Downloads/NexSend
+        try {
+            publicDownloadsDir.listFiles()?.take(6)?.forEach { f ->
+                if (f.isFile) {
+                    list.add(RecentFileUiModel("dl-${f.name}", f.name, "Downloads", f.length(), f.absolutePath, "", idx++))
+                }
+            }
+        } catch (_: Throwable) {
+        }
+
+        return list
     }
 
     private fun refreshStorageAndLocalCollections() {
@@ -776,9 +1046,10 @@ class NexSendAndroidBridge(
             val totalBytes = stat.totalBytes
             val freeBytes = stat.availableBytes
             val usedBytes = (totalBytes - freeBytes).coerceAtLeast(0L)
-            val totalGb = (totalBytes / (1024L * 1024L * 1024L)).toInt().coerceAtLeast(64)
+            val totalGb = (totalBytes / (1024L * 1024L * 1024L)).toInt().coerceAtLeast(32)
             val usedGb = (usedBytes / (1024L * 1024L * 1024L)).toInt().coerceIn(1, totalGb)
-            val usedFrac = (usedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0.15f, 0.92f)
+            val freeGb = (freeBytes / (1024L * 1024L * 1024L)).toInt().coerceAtLeast(0)
+            val usedFrac = (usedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0.10f, 0.95f)
 
             val timeFmt = SimpleDateFormat("h:mm a", Locale.US)
 
@@ -786,7 +1057,7 @@ class NexSendAndroidBridge(
                 VaultFileUiModel(
                     id = f.name,
                     name = f.name.removeSuffix(".nxvault"),
-                    sizeBytes = f.length().coerceAtLeast(1024L),
+                    sizeBytes = f.length().coerceAtLeast(1L),
                     encryptedPath = f.absolutePath,
                     lockedAtFormatted = timeFmt.format(Date(f.lastModified()))
                 )
@@ -796,20 +1067,17 @@ class NexSendAndroidBridge(
                 TrashFileUiModel(
                     id = f.name,
                     name = f.name,
-                    sizeBytes = f.length().coerceAtLeast(1024L),
+                    sizeBytes = f.length().coerceAtLeast(1L),
                     trashPath = f.absolutePath,
                     deletedAtFormatted = timeFmt.format(Date(f.lastModified()))
                 )
             }.orEmpty()
 
-            val recents = mutableListOf<RecentFileUiModel>(
-                RecentFileUiModel("rec-1", "Alpine_Lake_HDR.jpg", "Photos", 8_420_000L, "", 0),
-                RecentFileUiModel("rec-2", "Holiday_Video.mp4", "Videos", 48_234_496L, File(stageDir, "Holiday_Video.mp4").absolutePath, 1),
-                RecentFileUiModel("rec-3", "Forest_Stream_4K.mp4", "Videos", 112_400_000L, "", 2),
-                RecentFileUiModel("rec-4", "Golden_Sunset_Camp.jpg", "Photos", 6_180_000L, "", 3),
-                RecentFileUiModel("rec-5", "Assets.zip", "Archived", 19_456_000L, File(stageDir, "Assets.zip").absolutePath, 4),
-                RecentFileUiModel("rec-6", "Architecture_Spec.pdf", "Documents", 4_812_000L, "", 5)
-            )
+            val receivedList = publicDownloadsDir.listFiles()?.filter { it.isFile }?.mapIndexed { i, f ->
+                RecentFileUiModel("rx-${f.name}", f.name, "Received", f.length(), f.absolutePath, "", i)
+            }.orEmpty()
+
+            val recents = queryMediaStoreRecents()
 
             var cacheSum = 0L
             context.cacheDir.walkTopDown().forEach { if (it.isFile) cacheSum += it.length() }
@@ -817,12 +1085,14 @@ class NexSendAndroidBridge(
             _uiState.value = _uiState.value.copy(
                 storageTotalGb = totalGb,
                 storageUsedGb = usedGb,
-                storagePrimaryFraction = (usedFrac * 0.65f).coerceIn(0.15f, 0.65f),
-                storageSecondaryFraction = (usedFrac * 0.35f).coerceIn(0.08f, 0.30f),
-                junkCacheBytes = cacheSum.coerceAtLeast(18_450_000L),
+                storageFreeGb = freeGb,
+                storagePrimaryFraction = (usedFrac * 0.68f).coerceIn(0.12f, 0.70f),
+                storageSecondaryFraction = (usedFrac * 0.32f).coerceIn(0.05f, 0.25f),
+                junkCacheBytes = cacheSum,
                 vaultItems = vaultList,
                 trashItems = trashList,
-                recentFiles = recents
+                recentFiles = recents,
+                receivedFiles = receivedList
             )
         } catch (_: Throwable) {
         }
@@ -893,7 +1163,7 @@ class NexSendAndroidBridge(
                         sizeBytes = sObj.optLong("size_bytes", 0L),
                         kind = sObj.optString("content_kind", "File"),
                         localPath = localStagedPaths[fid] ?: "",
-                        progressFraction = progressByFileId[fid] ?: 0.72f,
+                        progressFraction = progressByFileId[fid] ?: 1.0f,
                         isPaused = pausedFileIds.contains(fid)
                     )
                 )
@@ -944,7 +1214,7 @@ class NexSendAndroidBridge(
                 speedBoostEnabled = settings?.optBoolean("speed_boost_enabled", true) ?: true,
                 autoCloseWhenDone = settings?.optBoolean("auto_close_when_done", true) ?: true,
                 largeFileLinkExpiry = settings?.optString("large_file_link_expiry", "All moments") ?: "All moments",
-                largeFileLinkPasswordEnabled = settings?.optBoolean("large_file_link_password_enabled", true) ?: true,
+                largeFileLinkPasswordEnabled = settings?.optBoolean("large_file_link_password_enabled", false) ?: false,
                 largeFileLinkPassword = settings?.optString("large_file_link_password", "") ?: "",
                 ignoreVpn = settings?.optBoolean("ignore_virtual_vpn_interfaces", true) ?: true,
                 visibilityMode = root.optString("effective_visibility", "Everyone"),
@@ -958,7 +1228,7 @@ class NexSendAndroidBridge(
                 browserShareCode = browser?.optString("short_access_code", "482-910") ?: "482-910",
                 browserSharePin = if (browser == null || browser.isNull("pin_code")) "" else browser.optString("pin_code", ""),
                 activeRoomCode = room?.optString("room_code"),
-                roomMemberCount = room?.optJSONObject("members")?.length() ?: 5,
+                roomMemberCount = room?.optJSONObject("members")?.length() ?: 1,
                 hotspotActive = hotspot != null,
                 hotspotSsid = hotspot?.optString("ssid", "NexSend-Direct") ?: "NexSend-Direct",
                 hotspotPass = hotspot?.optString("passphrase", "88442211") ?: "88442211",
@@ -988,7 +1258,7 @@ class NexSendAndroidBridge(
         fun detectLocalIpv4Addresses(): List<String> {
             val result = mutableListOf<String>()
             try {
-                val interfaces = NetworkInterface.getNetworkInterfaces() ?: return listOf("192.168.1.100")
+                val interfaces = NetworkInterface.getNetworkInterfaces() ?: return listOf("127.0.0.1")
                 for (nif in interfaces) {
                     if (!nif.isUp || nif.isLoopback) continue
                     val name = nif.name.lowercase()
@@ -1006,7 +1276,7 @@ class NexSendAndroidBridge(
                 }
             } catch (_: Throwable) {
             }
-            return if (result.isEmpty()) listOf("192.168.1.100") else result
+            return if (result.isEmpty()) listOf("127.0.0.1") else result
         }
     }
 }

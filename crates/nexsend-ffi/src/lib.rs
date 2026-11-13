@@ -198,9 +198,15 @@ impl NexSendFfiHandle {
         self.tokio_rt.block_on(async move {
             let bcast = SocketAddr::from(([255, 255, 255, 255], disc_port));
             let _ = rt.send_beacon(BeaconKind::Probe, bcast).await;
+            let mcast = SocketAddr::from(([224, 0, 0, 167], disc_port));
+            let _ = rt.send_beacon(BeaconKind::Probe, mcast).await;
 
             if prefix.split('.').count() == 3 {
-                for host in [1u8, 2, 10, 20, 40, 43, 48, 50, 62, 100, 101, 102, 150, 200, 254] {
+                let subnet_bcast = format!("{prefix}.255:{disc_port}");
+                if let Ok(addr) = subnet_bcast.parse::<SocketAddr>() {
+                    let _ = rt.send_beacon(BeaconKind::Probe, addr).await;
+                }
+                for host in 1u8..=254u8 {
                     if let Ok(addr) = format!("{prefix}.{host}:{disc_port}").parse::<SocketAddr>() {
                         let _ = rt.send_beacon(BeaconKind::Probe, addr).await;
                     }

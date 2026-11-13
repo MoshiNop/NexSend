@@ -842,9 +842,18 @@ impl NexSendCore {
 
             CoreCommand::RemoveStagedItem { file_id } => {
                 guard.staged_send_items.retain(|i| i.file_id != file_id);
+                guard.browser_share.remove_shared_item(&file_id);
             }
 
             CoreCommand::ClearStagedItems => {
+                let ids: Vec<String> = guard
+                    .staged_send_items
+                    .iter()
+                    .map(|i| i.file_id.clone())
+                    .collect();
+                for id in ids {
+                    guard.browser_share.remove_shared_item(&id);
+                }
                 guard.staged_send_items.clear();
             }
 

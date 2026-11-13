@@ -4,10 +4,12 @@ import android.Manifest
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -23,7 +25,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT)
+        )
 
         val hardware = RealAndroidHardwareAdapter(applicationContext)
         hardware.setMulticastLock(true)
@@ -37,6 +42,7 @@ class MainActivity : ComponentActivity() {
             val permissionLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestMultiplePermissions()
             ) { _ ->
+                bridge.refreshAllMediaAndStorage()
                 bridge.scanNetwork()
             }
 
@@ -88,11 +94,24 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val vaultFilePickerLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenMultipleDocuments()
+            ) { uris: List<Uri> ->
+                if (uris.isNotEmpty()) {
+                    bridge.lockContentUrisIntoSafeVault(uris, "1234")
+                }
+            }
+
             LaunchedEffect(Unit) {
                 val perms = mutableListOf<String>()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     perms.add(Manifest.permission.NEARBY_WIFI_DEVICES)
                     perms.add(Manifest.permission.POST_NOTIFICATIONS)
+                    perms.add(Manifest.permission.READ_MEDIA_IMAGES)
+                    perms.add(Manifest.permission.READ_MEDIA_VIDEO)
+                    perms.add(Manifest.permission.READ_MEDIA_AUDIO)
+                } else {
+                    perms.add(Manifest.permission.READ_EXTERNAL_STORAGE)
                 }
                 if (perms.isNotEmpty()) {
                     permissionLauncher.launch(perms.toTypedArray())
@@ -121,13 +140,19 @@ class MainActivity : ComponentActivity() {
                         arrayOf("application/zip", "application/x-tar", "application/gzip", "*/*")
                     )
                 },
+                onPickFilesForVault = {
+                    vaultFilePickerLauncher.launch(arrayOf("*/*"))
+                },
                 onPasteClipboard = {
                     val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     val text = cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
                     if (!text.isNullOrBlank()) {
                         bridge.stageTextSnippet(text)
                     } else {
-                        bridge.stageTextSnippet("Clipboard Share Note @ ${System.currentTimeMillis() % 1000}")
+                        bridge.dispatchCommand(
+                            """{"command":"enable_everyone_for_ten_minutes"}""",
+                            "Clipboard is empty — copy text first"
+                        )
                     }
                 }
             )

@@ -16,7 +16,6 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,7 +24,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -173,6 +171,7 @@ fun NexSendComposeRoot(
     onPickAudio: () -> Unit,
     onPickDocuments: () -> Unit,
     onPickArchives: () -> Unit,
+    onPickFilesForVault: () -> Unit,
     onPasteClipboard: () -> Unit
 ) {
     val palette = rememberWarmTonalPalette(state.themeMode)
@@ -182,6 +181,8 @@ fun NexSendComposeRoot(
     // Modal Dialog states
     var showSendPickerDialog by remember { mutableStateOf(false) }
     var showReceiveRadarDialog by remember { mutableStateOf(false) }
+    var showWifiDirectDialog by remember { mutableStateOf(false) }
+    var showBluetoothDialog by remember { mutableStateOf(false) }
     var showQrScannerDialog by remember { mutableStateOf(false) }
     var showSafeVaultDialog by remember { mutableStateOf(false) }
     var showTrashDialog by remember { mutableStateOf(false) }
@@ -193,6 +194,7 @@ fun NexSendComposeRoot(
     var showGroupShareDialog by remember { mutableStateOf(false) }
     var showProfileDialog by remember { mutableStateOf(false) }
     var showSearchDialog by remember { mutableStateOf(false) }
+    var vaultPinState by remember { mutableStateOf("1234") }
 
     val colorScheme = if (palette.isDark) {
         darkColorScheme(
@@ -216,7 +218,9 @@ fun NexSendComposeRoot(
 
     MaterialTheme(colorScheme = colorScheme) {
         Scaffold(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .background(palette.bgSurface),
             containerColor = palette.bgSurface,
             bottomBar = {
                 NavigationBar(
@@ -265,21 +269,19 @@ fun NexSendComposeRoot(
                             onOpenProfile = { showProfileDialog = true },
                             onClickSend = { showSendPickerDialog = true },
                             onClickReceive = { showReceiveRadarDialog = true },
+                            onScanNow = { bridge.scanNetwork() },
+                            onAddManualPeer = { showLanShareDialog = true },
                             onSelectRadarPeer = { peer ->
                                 bridge.sendStagedToPeer(peer)
                                 currentTab = FiveScreenTab.TRANSFER
                             },
-                            onWifiDirect = {
-                                val cmd = if (state.hotspotActive) """{"command":"stop_guided_hotspot"}"""
-                                else """{"command":"start_guided_hotspot"}"""
-                                bridge.dispatchCommand(cmd, if (state.hotspotActive) "Stopped Wi-Fi Direct Hotspot" else "Started Wi-Fi Direct Hotspot")
-                                showReceiveRadarDialog = true
-                            },
-                            onBluetooth = {
-                                bridge.scanNetwork()
-                            },
+                            onWifiDirect = { showWifiDirectDialog = true },
+                            onBluetooth = { showBluetoothDialog = true },
                             onScanQr = { showQrScannerDialog = true },
-                            onWebLink = { currentTab = FiveScreenTab.CONNECT }
+                            onWebLink = {
+                                bridge.copyTextToClipboard("NexSend Web Link", state.browserShareUrl)
+                                currentTab = FiveScreenTab.CONNECT
+                            }
                         )
 
                         FiveScreenTab.FILES -> BrowseExploreScreen(
@@ -287,17 +289,18 @@ fun NexSendComposeRoot(
                             palette = palette,
                             searchQuery = searchQuery,
                             onSearchChange = { searchQuery = it },
-                            onPickPhotos = onPickPhotos,
-                            onPickVideos = onPickVideos,
-                            onPickAudio = onPickAudio,
-                            onPickDocuments = onPickDocuments,
+                            onPickPhotos = { onPickPhotos(); currentTab = FiveScreenTab.TRANSFER },
+                            onPickVideos = { onPickVideos(); currentTab = FiveScreenTab.TRANSFER },
+                            onPickAudio = { onPickAudio(); currentTab = FiveScreenTab.TRANSFER },
+                            onPickDocuments = { onPickDocuments(); currentTab = FiveScreenTab.TRANSFER },
                             onOpenApps = { showAppsPickerDialog = true },
-                            onPickArchives = onPickArchives,
+                            onPickArchives = { onPickArchives(); currentTab = FiveScreenTab.TRANSFER },
                             onOpenSafeVault = { showSafeVaultDialog = true },
                             onOpenTrash = { showTrashDialog = true },
                             onOpenStorageAnalyzer = { showStorageAnalyzerDialog = true },
+                            onPickAnyFiles = onPickFiles,
                             onStageRecentFile = { recent ->
-                                bridge.stageTextSnippet("Recent File: ${recent.name} (${recent.category})")
+                                bridge.stageRecentItem(recent)
                                 currentTab = FiveScreenTab.TRANSFER
                             }
                         )
@@ -307,6 +310,8 @@ fun NexSendComposeRoot(
                             palette = palette,
                             onPauseAllToggle = { bridge.togglePauseAllTransfers() },
                             onSelectPeerToSend = { peer -> bridge.sendStagedToPeer(peer) },
+                            onScanNetwork = { bridge.scanNetwork() },
+                            onShareViaSystem = { bridge.shareViaSystemOrCloud("NexSend Direct Share") },
                             onOpenManualPeer = { showLanShareDialog = true },
                             onToggleSpeedBoost = { enabled ->
                                 val cmd = JSONObject().apply {
@@ -314,7 +319,7 @@ fun NexSendComposeRoot(
                                     put("speed_boost_enabled", enabled)
                                     put("auto_close_when_done", state.autoCloseWhenDone)
                                 }
-                                bridge.dispatchCommand(cmd.toString(), if (enabled) "Speed boost (Wi-Fi + Data) enabled" else "Speed boost disabled")
+                                bridge.dispatchCommand(cmd.toString(), if (enabled) "Speed boost enabled" else "Speed boost disabled")
                             },
                             onToggleAutoClose = { enabled ->
                                 val cmd = JSONObject().apply {
@@ -325,6 +330,7 @@ fun NexSendComposeRoot(
                                 bridge.dispatchCommand(cmd.toString(), if (enabled) "Auto-close when done enabled" else "Auto-close disabled")
                             },
                             onPauseSingleFile = { fileId -> bridge.togglePauseSingleFile(fileId) },
+                            onLockFileToVault = { item -> bridge.lockStagedFileIntoSafeVault(item, vaultPinState) },
                             onRemoveFile = { item -> bridge.removeOrTrashQueueItem(item) },
                             onAddMoreFiles = { showSendPickerDialog = true }
                         )
@@ -334,6 +340,8 @@ fun NexSendComposeRoot(
                             palette = palette,
                             onScanPeers = { bridge.scanNetwork() },
                             onOpenLanSettings = { showLanShareDialog = true },
+                            onCopyWebUrl = { bridge.copyTextToClipboard("NexSend URL", state.browserShareUrl) },
+                            onOpenWebUrlInBrowser = { bridge.openUrlInBrowser(state.browserShareUrl) },
                             onOpenGroupShare = { showGroupShareDialog = true },
                             onUpdateLargeLinkOptions = { expiry, passEnabled, pass ->
                                 val cmd = JSONObject().apply {
@@ -344,7 +352,8 @@ fun NexSendComposeRoot(
                                 }
                                 bridge.dispatchCommand(cmd.toString(), "Updated Large File Link ($expiry)")
                             },
-                            onCloudBridge = { provider -> bridge.shareViaCloudBridge(provider) }
+                            onShareLargeLink = { bridge.shareViaSystemOrCloud("NexSend Large File Link") },
+                            onCloudBridge = { provider -> bridge.shareViaSystemOrCloud(provider) }
                         )
 
                         FiveScreenTab.SETTINGS -> UtilitiesSettingsScreen(
@@ -375,18 +384,18 @@ fun NexSendComposeRoot(
                     Surface(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(horizontal = 20.dp, vertical = 12.dp)
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
                             .clickable { bridge.clearToast() },
                         shape = RoundedCornerShape(999.dp),
                         color = palette.slateBlue,
-                        shadowElevation = 8.dp
+                        shadowElevation = 6.dp
                     ) {
                         Text(
                             text = msg,
                             color = Color.White,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
                         )
                     }
                 }
@@ -394,7 +403,7 @@ fun NexSendComposeRoot(
         }
 
         // =========================================================================
-        // MODALS & ADVANCED FEATURE DIALOGS
+        // MODALS & WORKING FEATURE DIALOGS
         // =========================================================================
 
         if (showSendPickerDialog) {
@@ -403,8 +412,12 @@ fun NexSendComposeRoot(
                 onDismissRequest = { showSendPickerDialog = false },
                 title = { Text("Send Files & Media", fontWeight = FontWeight.Bold) },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Select content to stage into the Transfer Queue:", fontSize = 13.sp, color = palette.textSecondary)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "Every selected item is added to your Transfer Queue AND immediately hosted on your local Web Share link (${state.browserShareUrl}):",
+                            fontSize = 12.sp,
+                            color = palette.textSecondary
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             Button(
                                 onClick = { showSendPickerDialog = false; onPickFiles(); currentTab = FiveScreenTab.TRANSFER },
@@ -422,6 +435,16 @@ fun NexSendComposeRoot(
                                 onClick = { showSendPickerDialog = false; onPickVideos(); currentTab = FiveScreenTab.TRANSFER },
                                 modifier = Modifier.weight(1f)
                             ) { Text("Videos") }
+                            FilledTonalButton(
+                                onClick = { showSendPickerDialog = false; onPickAudio(); currentTab = FiveScreenTab.TRANSFER },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Audio") }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            FilledTonalButton(
+                                onClick = { showSendPickerDialog = false; onPickDocuments(); currentTab = FiveScreenTab.TRANSFER },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Documents") }
                             FilledTonalButton(
                                 onClick = { showSendPickerDialog = false; showAppsPickerDialog = true },
                                 modifier = Modifier.weight(1f)
@@ -462,31 +485,40 @@ fun NexSendComposeRoot(
                 text = {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
                     ) {
-                        Box(modifier = Modifier.size(160.dp), contentAlignment = Alignment.Center) {
-                            QuickConnectRadarCanvas(
-                                peers = state.nearbyPeers,
-                                palette = palette,
-                                onTapPeer = {}
-                            )
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color.White,
+                            modifier = Modifier.size(152.dp)
+                        ) {
+                            Box(modifier = Modifier.padding(10.dp)) {
+                                RealQrCodeCanvas(payload = state.browserShareUrl)
+                            }
                         }
                         Text(
-                            text = "${state.alias} (${state.localIps.firstOrNull() ?: "192.168.1.100"}:${state.transferPort})",
+                            text = "${state.alias} • ${state.localIps.firstOrNull() ?: "127.0.0.1"}:${state.transferPort}",
                             fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp
+                            fontSize = 14.sp
                         )
                         Text(
-                            text = if (state.hotspotActive)
-                                "Wi-Fi Direct Hotspot: ${state.hotspotSsid} • Pass: ${state.hotspotPass}"
-                            else
-                                "Listening on UDP ${state.discoveryPort} & TCP ${state.transferPort} • Quick Save: ${state.quickSaveMode}",
+                            text = "Any PC or phone on Wi-Fi can also send files to this device by opening:\n${state.browserShareUrl}",
                             fontSize = 12.sp,
                             color = palette.textSecondary,
                             textAlign = TextAlign.Center
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton(onClick = {
+                                bridge.copyTextToClipboard("NexSend URL", state.browserShareUrl)
+                            }) { Text("Copy URL") }
+                            FilledTonalButton(onClick = {
+                                bridge.openUrlInBrowser(state.browserShareUrl)
+                            }) { Text("Open Portal") }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf("Off", "Favorites", "On").forEach { mode ->
                                 val active = state.quickSaveMode == mode
                                 Surface(
@@ -509,13 +541,113 @@ fun NexSendComposeRoot(
                                 }
                             }
                         }
+                        if (state.receivedFiles.isNotEmpty()) {
+                            HorizontalDivider()
+                            Text(
+                                "Received in Downloads/NexSend (${state.receivedFiles.size}):",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
+                            )
+                            state.receivedFiles.take(4).forEach { rx ->
+                                Text(
+                                    "✓ ${rx.name} (${NexSendAndroidBridge.formatShortSize(rx.sizeBytes)})",
+                                    fontSize = 12.sp,
+                                    color = palette.slateBlue
+                                )
+                            }
+                        }
                     }
                 },
                 confirmButton = {
-                    Button(onClick = { bridge.scanNetwork() }) { Text("Scan Now") }
+                    Button(onClick = { bridge.scanNetwork() }) { Text("Scan LAN") }
                 },
                 dismissButton = {
                     TextButton(onClick = { showReceiveRadarDialog = false }) { Text("Done") }
+                }
+            )
+        }
+
+        if (showWifiDirectDialog) {
+            AlertDialog(
+                onDismissRequest = { showWifiDirectDialog = false },
+                title = { Text("Wi-Fi Direct & Hotspot", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            if (state.hotspotActive)
+                                "Hotspot Active:\nSSID: ${state.hotspotSsid}\nPassword: ${state.hotspotPass}\nPortal: ${state.browserShareUrl}"
+                            else
+                                "Use Wi-Fi Direct or a Local Hotspot for high-speed offline transfers without a router.",
+                            fontSize = 13.sp
+                        )
+                        FilledTonalButton(
+                            onClick = {
+                                val cmd = if (state.hotspotActive) """{"command":"stop_guided_hotspot"}"""
+                                else """{"command":"start_guided_hotspot"}"""
+                                bridge.dispatchCommand(cmd, if (state.hotspotActive) "Stopped Hotspot" else "Started Guided Hotspot")
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (state.hotspotActive) "Stop Guided Hotspot" else "Start Guided Hotspot Session")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                showWifiDirectDialog = false
+                                bridge.openAndroidWifiSettings()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Open Android Wi-Fi Direct Settings")
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        bridge.scanNetwork()
+                        showWifiDirectDialog = false
+                    }) { Text("Scan Wi-Fi Peers") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showWifiDirectDialog = false }) { Text("Close") }
+                }
+            )
+        }
+
+        if (showBluetoothDialog) {
+            AlertDialog(
+                onDismissRequest = { showBluetoothDialog = false },
+                title = { Text("Bluetooth & System Share", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            "Send your staged files or Web Share link over Bluetooth / Quick Share, or pair a new Bluetooth device:",
+                            fontSize = 13.sp,
+                            color = palette.textSecondary
+                        )
+                        Button(
+                            onClick = {
+                                showBluetoothDialog = false
+                                bridge.shareViaSystemOrCloud("Bluetooth / Quick Share")
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.slateBlue)
+                        ) {
+                            Text("Share via Bluetooth / Quick Share")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                showBluetoothDialog = false
+                                bridge.openAndroidBluetoothSettings()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Open Android Bluetooth Settings")
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { showBluetoothDialog = false }) { Text("Close") }
                 }
             )
         }
@@ -524,30 +656,37 @@ fun NexSendComposeRoot(
             var manualCode by remember { mutableStateOf("") }
             AlertDialog(
                 onDismissRequest = { showQrScannerDialog = false },
-                title = { Text("Scan QR & Pairing Code", fontWeight = FontWeight.Bold) },
+                title = { Text("QR Code & Direct Connect", fontWeight = FontWeight.Bold) },
                 text = {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Surface(
-                            shape = RoundedCornerShape(18.dp),
+                            shape = RoundedCornerShape(16.dp),
                             color = Color.White,
-                            modifier = Modifier.size(168.dp)
+                            modifier = Modifier.size(164.dp)
                         ) {
-                            Box(modifier = Modifier.padding(14.dp)) {
-                                QrMatrixCanvas(seedText = state.browserShareUrl)
+                            Box(modifier = Modifier.padding(10.dp)) {
+                                RealQrCodeCanvas(payload = state.browserShareUrl)
                             }
                         }
                         Text(
-                            text = "My Pairing Code: ${state.browserShareCode}",
+                            text = state.browserShareUrl,
                             fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 13.sp
+                        )
+                        Text(
+                            text = "Scan this QR code with any phone camera to open the Web Share portal, or enter a peer's IP below:",
+                            fontSize = 12.sp,
+                            color = palette.textSecondary,
+                            textAlign = TextAlign.Center
                         )
                         OutlinedTextField(
                             value = manualCode,
                             onValueChange = { manualCode = it },
-                            label = { Text("Enter Peer Code or IP (e.g. 192.168.1.105)") },
+                            label = { Text("Peer IP (e.g. 192.168.1.105) or Room Code") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -560,18 +699,21 @@ fun NexSendComposeRoot(
                                 put("command", "add_manual_peer")
                                 put("ip_address", manualCode.substringBefore(":"))
                                 put("port", manualCode.substringAfter(":", "53319").toIntOrNull() ?: 53319)
-                                put("alias", "QR Peer ($manualCode)")
+                                put("alias", "Peer ($manualCode)")
                                 put("is_favorite", true)
                             }
-                            bridge.dispatchCommand(cmd.toString(), "Connected to $manualCode")
+                            bridge.dispatchCommand(cmd.toString(), "Added peer $manualCode")
+                            currentTab = FiveScreenTab.TRANSFER
                         } else if (manualCode.isNotBlank()) {
                             bridge.dispatchCommand(
                                 """{"command":"create_or_join_room","room_code":"${manualCode.trim()}"}""",
-                                "Joined Pairing Room ${manualCode.trim()}"
+                                "Joined Room ${manualCode.trim()}"
                             )
+                        } else {
+                            bridge.copyTextToClipboard("NexSend URL", state.browserShareUrl)
                         }
                         showQrScannerDialog = false
-                    }) { Text("Connect") }
+                    }) { Text(if (manualCode.isBlank()) "Copy Link" else "Connect") }
                 },
                 dismissButton = {
                     TextButton(onClick = { showQrScannerDialog = false }) { Text("Close") }
@@ -580,31 +722,53 @@ fun NexSendComposeRoot(
         }
 
         if (showSafeVaultDialog) {
-            var pinInput by remember { mutableStateOf("1234") }
             var unlocked by remember { mutableStateOf(false) }
             AlertDialog(
                 onDismissRequest = { showSafeVaultDialog = false },
-                title = { Text("Safe Vault (AES-256 / ChaCha20)", fontWeight = FontWeight.Bold) },
+                title = { Text("Safe Vault (AES-256-GCM)", fontWeight = FontWeight.Bold) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = vaultPinState,
+                            onValueChange = { vaultPinState = it },
+                            label = { Text("Safe Vault Encryption PIN / Passphrase") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                         if (!unlocked) {
-                            Text("Enter your Safe Vault PIN to view or unlock encrypted files:", fontSize = 13.sp)
-                            OutlinedTextField(
-                                value = pinInput,
-                                onValueChange = { pinInput = it },
-                                label = { Text("Vault PIN") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
+                            Text(
+                                "Files locked in Safe Vault are encrypted on disk using AES-256-GCM derived from your PIN.",
+                                fontSize = 12.sp,
+                                color = palette.textSecondary
                             )
                         } else {
+                            Button(
+                                onClick = { onPickFilesForVault() },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.slateBlue)
+                            ) {
+                                Text("+ Pick File from Device to Encrypt")
+                            }
+                            if (state.stagedItems.isNotEmpty()) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        state.stagedItems.firstOrNull()?.let {
+                                            bridge.lockStagedFileIntoSafeVault(it, vaultPinState)
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Encrypt First Queued File (${state.stagedItems.first().name})")
+                                }
+                            }
                             Text(
-                                text = "Encrypted Vault Items (${state.vaultItems.size})",
+                                text = "Locked Vault Files (${state.vaultItems.size}):",
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp
+                                fontSize = 13.sp
                             )
                             if (state.vaultItems.isEmpty()) {
                                 Text(
-                                    text = "No files locked yet. Tap 'Lock Staged Files' below to encrypt your current queue into the Safe Vault.",
+                                    text = "No encrypted files in Safe Vault yet.",
                                     fontSize = 12.sp,
                                     color = palette.textSecondary
                                 )
@@ -623,13 +787,13 @@ fun NexSendComposeRoot(
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(vItem.name, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                                 Text(
-                                                    "${NexSendAndroidBridge.formatShortSize(vItem.sizeBytes)} • Locked ${vItem.lockedAtFormatted}",
+                                                    "${NexSendAndroidBridge.formatShortSize(vItem.sizeBytes)} • ${vItem.lockedAtFormatted}",
                                                     fontSize = 11.sp,
                                                     color = palette.textSecondary
                                                 )
                                             }
-                                            TextButton(onClick = { bridge.unlockFromSafeVault(vItem) }) {
-                                                Text("Unlock")
+                                            TextButton(onClick = { bridge.unlockFromSafeVault(vItem, vaultPinState) }) {
+                                                Text("Decrypt")
                                             }
                                         }
                                     }
@@ -640,16 +804,7 @@ fun NexSendComposeRoot(
                 },
                 confirmButton = {
                     if (!unlocked) {
-                        Button(onClick = { unlocked = true }) { Text("Unlock Vault") }
-                    } else {
-                        Button(onClick = {
-                            val first = state.stagedItems.firstOrNull()
-                            if (first != null) {
-                                bridge.lockItemIntoSafeVault(first.name, first.localPath, first.sizeBytes)
-                            } else {
-                                bridge.lockItemIntoSafeVault("Private_Document.pdf", "", 245_760L)
-                            }
-                        }) { Text("Lock Staged File") }
+                        Button(onClick = { unlocked = true }) { Text("Open Vault") }
                     }
                 },
                 dismissButton = {
@@ -666,7 +821,7 @@ fun NexSendComposeRoot(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (state.trashItems.isEmpty()) {
                             Text(
-                                "Recycle bin is clean. Removed queue files appear here so you can restore them anytime.",
+                                "Trash bin is empty. Any file removed from the Transfer Queue is saved here so you can restore it anytime.",
                                 fontSize = 13.sp,
                                 color = palette.textSecondary
                             )
@@ -717,21 +872,22 @@ fun NexSendComposeRoot(
             var appFilter by remember { mutableStateOf("") }
             AlertDialog(
                 onDismissRequest = { showAppsPickerDialog = false },
-                title = { Text("Share Installed Apps (APK)", fontWeight = FontWeight.Bold) },
+                title = { Text("Installed Apps (${state.installedApps.size})", fontWeight = FontWeight.Bold) },
                 text = {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.height(340.dp)
+                        modifier = Modifier.height(360.dp)
                     ) {
                         OutlinedTextField(
                             value = appFilter,
                             onValueChange = { appFilter = it },
-                            label = { Text("Search apps...") },
+                            label = { Text("Search installed apps...") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                         val filtered = state.installedApps.filter {
-                            appFilter.isBlank() || it.appName.contains(appFilter, ignoreCase = true)
+                            appFilter.isBlank() || it.appName.contains(appFilter, ignoreCase = true) ||
+                                it.packageName.contains(appFilter, ignoreCase = true)
                         }
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(filtered) { app ->
@@ -788,33 +944,33 @@ fun NexSendComposeRoot(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            "Select categories to migrate to your new device over encrypted Wi-Fi Direct / LAN:",
-                            fontSize = 13.sp,
+                            "Creates a real .zip migration bundle in Downloads/NexSend containing your selected media, app manifest + APK, and Safe Vault:",
+                            fontSize = 12.sp,
                             color = palette.textSecondary
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = clonePhotos, onCheckedChange = { clonePhotos = it })
-                            Text("Photos & Camera Roll (~420 MB)")
+                            Text("Recent Photos (${state.recentFiles.count { it.category == "Photos" }} items)")
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = cloneVideos, onCheckedChange = { cloneVideos = it })
-                            Text("4K Videos & Clips (~850 MB)")
+                            Text("Recent Videos (${state.recentFiles.count { it.category == "Videos" }} items)")
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = cloneAudio, onCheckedChange = { cloneAudio = it })
-                            Text("Music & Voice Notes (~120 MB)")
+                            Text("Audio & Recordings")
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = cloneDocs, onCheckedChange = { cloneDocs = it })
-                            Text("Documents & PDFs (~45 MB)")
+                            Text("Documents & Downloads")
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = cloneApps, onCheckedChange = { cloneApps = it })
-                            Text("Installed APKs (${state.installedApps.size} apps • ~310 MB)")
+                            Text("Installed Apps (${state.installedApps.size} apps)")
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = cloneVault, onCheckedChange = { cloneVault = it })
-                            Text("Safe Vault & NexSend Settings")
+                            Text("Safe Vault (${state.vaultItems.size} encrypted files)")
                         }
                     }
                 },
@@ -828,7 +984,7 @@ fun NexSendComposeRoot(
                             currentTab = FiveScreenTab.TRANSFER
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = palette.slateBlue)
-                    ) { Text("Prepare Clone Bundle") }
+                    ) { Text("Create Clone Bundle") }
                 },
                 dismissButton = {
                     TextButton(onClick = { showPhoneCloneDialog = false }) { Text("Cancel") }
@@ -844,7 +1000,7 @@ fun NexSendComposeRoot(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            "Compress your ${state.stagedItems.size} queued file(s) into a single lossless .zip archive, or extract any .zip in your queue.",
+                            "Queue has ${state.stagedItems.size} file(s). Compress them into a real .zip in Downloads/NexSend, or extract any .zip in the queue:",
                             fontSize = 13.sp,
                             color = palette.textSecondary
                         )
@@ -855,14 +1011,24 @@ fun NexSendComposeRoot(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        OutlinedButton(
+                        FilledTonalButton(
                             onClick = {
-                                bridge.extractFirstStagedZipArchive()
                                 showZipUtilityDialog = false
+                                onPickArchives()
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Unzip First .zip in Queue")
+                            Text("+ Pick .zip File from Device to Extract")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                bridge.extractAllZipArchivesInQueue()
+                                showZipUtilityDialog = false
+                                currentTab = FiveScreenTab.TRANSFER
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Extract .zip Files in Queue")
                         }
                     }
                 },
@@ -889,7 +1055,7 @@ fun NexSendComposeRoot(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            "Internal Storage: ${state.storageUsedGb} GB of ${state.storageTotalGb} GB used",
+                            "Internal Storage: ${state.storageUsedGb} GB used of ${state.storageTotalGb} GB (${state.storageFreeGb} GB free)",
                             fontWeight = FontWeight.Bold
                         )
                         StorageBarCustom(
@@ -898,10 +1064,11 @@ fun NexSendComposeRoot(
                             palette = palette
                         )
                         Text(
-                            "• Media & Apps: ${(state.storageUsedGb * 0.65).toInt()} GB\n" +
-                                "• Archives & Safe Vault: ${(state.storageUsedGb * 0.35).toInt()} GB\n" +
-                                "• Temporary Transfer Cache & Junk: ${NexSendAndroidBridge.formatShortSize(state.junkCacheBytes)}\n" +
-                                "• Trash Bin Items: ${state.trashItems.size}",
+                            "• System & Apps (${state.installedApps.size} user apps): ${(state.storageUsedGb * 0.68).toInt()} GB\n" +
+                                "• Media & Downloads: ${(state.storageUsedGb * 0.32).toInt()} GB\n" +
+                                "• Safe Vault Encrypted Files: ${state.vaultItems.size} item(s)\n" +
+                                "• Trash Bin: ${state.trashItems.size} item(s)\n" +
+                                "• Temporary Staging Cache: ${NexSendAndroidBridge.formatShortSize(state.junkCacheBytes)}",
                             fontSize = 13.sp,
                             color = palette.textSecondary
                         )
@@ -914,7 +1081,7 @@ fun NexSendComposeRoot(
                             showStorageAnalyzerDialog = false
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = palette.ochre)
-                    ) { Text("Clean Junk & Cache") }
+                    ) { Text("Clean Temp Cache") }
                 },
                 dismissButton = {
                     TextButton(onClick = { showStorageAnalyzerDialog = false }) { Text("Done") }
@@ -939,7 +1106,7 @@ fun NexSendComposeRoot(
                         modifier = Modifier.verticalScroll(rememberScrollState())
                     ) {
                         Text(
-                            "Local IPv4: ${state.localIps.joinToString(", ")} • Fingerprint: ${state.fingerprintHex}",
+                            "Local IPv4: ${state.localIps.joinToString(", ")}\nWeb Portal: ${state.browserShareUrl}",
                             fontSize = 12.sp,
                             fontFamily = FontFamily.Monospace,
                             color = palette.textSecondary
@@ -991,7 +1158,7 @@ fun NexSendComposeRoot(
                         OutlinedTextField(
                             value = manualIp,
                             onValueChange = { manualIp = it },
-                            label = { Text("Add Manual Peer IP (e.g. 192.168.1.120)") },
+                            label = { Text("Connect Manual Peer IP (e.g. 192.168.1.120)") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -1034,7 +1201,7 @@ fun NexSendComposeRoot(
                                 put("command", "add_manual_peer")
                                 put("ip_address", manualIp.trim())
                                 put("port", tcpPortInput.toIntOrNull() ?: 53319)
-                                put("alias", "LAN Peer (${manualIp.trim()})")
+                                put("alias", "Peer (${manualIp.trim()})")
                                 put("is_favorite", true)
                             }
                             bridge.dispatchCommand(cmdPeer.toString())
@@ -1062,11 +1229,11 @@ fun NexSendComposeRoot(
             var roomCodeInput by remember { mutableStateOf(state.activeRoomCode ?: "NEX-505") }
             AlertDialog(
                 onDismissRequest = { showGroupShareDialog = false },
-                title = { Text("Group Share (Up to 5 Friends)", fontWeight = FontWeight.Bold) },
+                title = { Text("Group Share Room", fontWeight = FontWeight.Bold) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            "Broadcast files simultaneously to up to 5 nearby friends in a shared room.",
+                            "Create or join a shared room code on Wi-Fi, or share your room link with up to 5 nearby friends:",
                             fontSize = 13.sp,
                             color = palette.textSecondary
                         )
@@ -1077,22 +1244,24 @@ fun NexSendComposeRoot(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Text(
-                            "Connected Members: Sam's Phone, Desktop-PC, Living Room TV, Maya's Tab, ${state.alias}",
-                            fontSize = 12.sp,
-                            color = palette.slateBlue,
-                            fontWeight = FontWeight.Medium
-                        )
+                        FilledTonalButton(
+                            onClick = {
+                                bridge.shareViaSystemOrCloud("Join NexSend Group Room $roomCodeInput")
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Share Group Room Link with Friends")
+                        }
                     }
                 },
                 confirmButton = {
                     Button(onClick = {
                         bridge.dispatchCommand(
                             """{"command":"create_or_join_room","room_code":"${roomCodeInput.ifBlank { "NEX-505" }}"}""",
-                            "Active Group Share Room: $roomCodeInput (5 members ready)"
+                            "Joined Group Share Room: $roomCodeInput"
                         )
                         showGroupShareDialog = false
-                    }) { Text("Join / Broadcast") }
+                    }) { Text("Join Room") }
                 },
                 dismissButton = {
                     TextButton(onClick = { showGroupShareDialog = false }) { Text("Close") }
@@ -1109,15 +1278,16 @@ fun NexSendComposeRoot(
                         Text("Model: ${state.deviceModel}")
                         Text("Device ID: #${state.deviceId.take(8)}")
                         Text("Ed25519 Fingerprint: ${state.fingerprintHex}", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                        Text("LAN IP: ${state.localIps.firstOrNull() ?: "192.168.1.100"}")
-                        Text("Theme: ${state.themeMode}")
+                        Text("LAN IP: ${state.localIps.firstOrNull() ?: "127.0.0.1"}")
+                        Text("Web Portal: ${state.browserShareUrl}")
+                        Text("Downloads: ${state.downloadDir}", fontSize = 11.sp, color = palette.textSecondary)
                     }
                 },
                 confirmButton = {
                     Button(onClick = {
                         showProfileDialog = false
                         showLanShareDialog = true
-                    }) { Text("Edit Profile & Theme") }
+                    }) { Text("Edit Alias & Theme") }
                 },
                 dismissButton = {
                     TextButton(onClick = { showProfileDialog = false }) { Text("Close") }
@@ -1129,12 +1299,12 @@ fun NexSendComposeRoot(
             var q by remember { mutableStateOf(searchQuery) }
             AlertDialog(
                 onDismissRequest = { showSearchDialog = false },
-                title = { Text("Quick Search", fontWeight = FontWeight.Bold) },
+                title = { Text("Search Files & Apps", fontWeight = FontWeight.Bold) },
                 text = {
                     OutlinedTextField(
                         value = q,
                         onValueChange = { q = it },
-                        label = { Text("Search files, apps, peers, or history...") },
+                        label = { Text("Type filename or app name...") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1155,7 +1325,7 @@ fun NexSendComposeRoot(
 }
 
 // ============================================================================
-// SCREEN 1: START ("Home" Tab — QuickShare / NexSend Hero, Quick Connect Radar, Sharing Methods Grid)
+// SCREEN 1: START ("Home" Tab)
 // ============================================================================
 @Composable
 fun StartHomeScreen(
@@ -1165,6 +1335,8 @@ fun StartHomeScreen(
     onOpenProfile: () -> Unit,
     onClickSend: () -> Unit,
     onClickReceive: () -> Unit,
+    onScanNow: () -> Unit,
+    onAddManualPeer: () -> Unit,
     onSelectRadarPeer: (PeerUiModel) -> Unit,
     onWifiDirect: () -> Unit,
     onBluetooth: () -> Unit,
@@ -1174,10 +1346,9 @@ fun StartHomeScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // Top Header: App Title + Search Pill + Profile Avatar
         Row(
@@ -1187,7 +1358,7 @@ fun StartHomeScreen(
         ) {
             Text(
                 text = "NexSend",
-                fontSize = 24.sp,
+                fontSize = 23.sp,
                 fontWeight = FontWeight.Bold,
                 color = palette.textPrimary
             )
@@ -1214,7 +1385,6 @@ fun StartHomeScreen(
                     )
                 }
             }
-            // Profile Avatar Circle
             Surface(
                 modifier = Modifier
                     .size(38.dp)
@@ -1238,11 +1408,10 @@ fun StartHomeScreen(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // SEND Card
             Surface(
                 modifier = Modifier
                     .weight(1f)
-                    .height(148.dp)
+                    .height(142.dp)
                     .clickable { onClickSend() },
                 shape = RoundedCornerShape(24.dp),
                 color = palette.slateBlue
@@ -1252,22 +1421,28 @@ fun StartHomeScreen(
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    SendArrowCanvasIcon(tint = Color.White, size = 38.dp)
-                    Spacer(modifier = Modifier.height(10.dp))
+                    SendArrowCanvasIcon(tint = Color.White, size = 36.dp)
+                    Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = "Send",
                         color = Color.White,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.SemiBold
                     )
+                    if (state.stagedItems.isNotEmpty()) {
+                        Text(
+                            text = "${state.stagedItems.size} file(s) staged",
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 11.sp
+                        )
+                    }
                 }
             }
 
-            // RECEIVE Card
             Surface(
                 modifier = Modifier
                     .weight(1f)
-                    .height(148.dp)
+                    .height(142.dp)
                     .clickable { onClickReceive() },
                 shape = RoundedCornerShape(24.dp),
                 color = palette.cardSand
@@ -1277,13 +1452,18 @@ fun StartHomeScreen(
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    ReceiveTrayCanvasIcon(tint = palette.textPrimary, size = 38.dp)
-                    Spacer(modifier = Modifier.height(10.dp))
+                    ReceiveTrayCanvasIcon(tint = palette.textPrimary, size = 36.dp)
+                    Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = "Receive",
                         color = palette.textPrimary,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = state.localIps.firstOrNull() ?: "Ready",
+                        color = palette.textSecondary,
+                        fontSize = 11.sp
                     )
                 }
             }
@@ -1298,24 +1478,49 @@ fun StartHomeScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(18.dp)
+                    .padding(16.dp)
             ) {
-                Text(
-                    text = "Quick Connect",
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = palette.textPrimary
-                )
-                Text(
-                    text = "Local devices detected",
-                    fontSize = 13.sp,
-                    color = palette.textSecondary
-                )
-                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "Quick Connect",
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.textPrimary
+                        )
+                        Text(
+                            text = if (state.nearbyPeers.isEmpty())
+                                "Tap radar to scan Wi-Fi (${state.localIps.firstOrNull() ?: "LAN"})"
+                            else
+                                "Local devices detected (${state.nearbyPeers.size})",
+                            fontSize = 12.sp,
+                            color = palette.textSecondary
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = palette.slateBlue.copy(alpha = 0.15f),
+                        modifier = Modifier.clickable { onAddManualPeer() }
+                    ) {
+                        Text(
+                            text = "+ Peer IP",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.slateBlue,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(190.dp),
+                        .height(178.dp)
+                        .clickable { onScanNow() },
                     contentAlignment = Alignment.Center
                 ) {
                     QuickConnectRadarCanvas(
@@ -1386,7 +1591,7 @@ private fun SharingMethodTile(
 ) {
     Surface(
         modifier = modifier
-            .height(92.dp)
+            .height(90.dp)
             .clickable { onClick() },
         shape = RoundedCornerShape(18.dp),
         color = bgColor
@@ -1413,7 +1618,7 @@ private fun SharingMethodTile(
 }
 
 // ============================================================================
-// SCREEN 2: BROWSE ("Files" Tab — Explore, 6 Category Grid, Safe Vault, Trash, Storage, Recent Files)
+// SCREEN 2: BROWSE ("Files" Tab — Explore)
 // ============================================================================
 @Composable
 fun BrowseExploreScreen(
@@ -1430,28 +1635,27 @@ fun BrowseExploreScreen(
     onOpenSafeVault: () -> Unit,
     onOpenTrash: () -> Unit,
     onOpenStorageAnalyzer: () -> Unit,
+    onPickAnyFiles: () -> Unit,
     onStageRecentFile: (app.nexsend.bridge.RecentFileUiModel) -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(13.dp)
     ) {
         Text(
             text = "Explore",
-            fontSize = 28.sp,
+            fontSize = 26.sp,
             fontWeight = FontWeight.Bold,
             color = palette.textPrimary
         )
 
-        // Full-width rounded search bar
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(46.dp),
+                .height(44.dp),
             shape = RoundedCornerShape(999.dp),
             color = palette.cardSand
         ) {
@@ -1482,7 +1686,7 @@ fun BrowseExploreScreen(
             }
         }
 
-        // 2x3 Category Grid: Photos, Videos, Audio / Documents, Apps, Archived
+        // 2x3 Category Grid
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1523,7 +1727,7 @@ fun BrowseExploreScreen(
             )
             ExploreCategoryCard(
                 modifier = Modifier.weight(1f),
-                title = "Apps",
+                title = "Apps (${state.installedApps.size})",
                 bgColor = palette.sageGreen,
                 iconKind = "apps",
                 onClick = onOpenApps
@@ -1540,7 +1744,7 @@ fun BrowseExploreScreen(
         // Features: Safe Vault & Trash & Restore
         Text(
             text = "Features",
-            fontSize = 18.sp,
+            fontSize = 17.sp,
             fontWeight = FontWeight.Bold,
             color = palette.textPrimary
         )
@@ -1552,7 +1756,7 @@ fun BrowseExploreScreen(
             Surface(
                 modifier = Modifier
                     .weight(1f)
-                    .height(82.dp)
+                    .height(80.dp)
                     .clickable { onOpenSafeVault() },
                 shape = RoundedCornerShape(20.dp),
                 color = palette.cardSand
@@ -1565,7 +1769,7 @@ fun BrowseExploreScreen(
                 ) {
                     FeatureVectorIcon(kind = "vault", tint = palette.textPrimary, size = 22.dp)
                     Text(
-                        text = "Safe Vault",
+                        text = if (state.vaultItems.isEmpty()) "Safe Vault" else "Safe Vault (${state.vaultItems.size})",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         color = palette.textPrimary,
@@ -1577,7 +1781,7 @@ fun BrowseExploreScreen(
             Surface(
                 modifier = Modifier
                     .weight(1f)
-                    .height(82.dp)
+                    .height(80.dp)
                     .clickable { onOpenTrash() },
                 shape = RoundedCornerShape(20.dp),
                 color = palette.cardSand
@@ -1590,7 +1794,7 @@ fun BrowseExploreScreen(
                 ) {
                     FeatureVectorIcon(kind = "trash", tint = palette.textPrimary, size = 22.dp)
                     Text(
-                        text = "Trash & Restore",
+                        text = if (state.trashItems.isEmpty()) "Trash & Restore" else "Trash (${state.trashItems.size})",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         color = palette.textPrimary,
@@ -1603,7 +1807,7 @@ fun BrowseExploreScreen(
         // Storage Section
         Text(
             text = "Storage",
-            fontSize = 18.sp,
+            fontSize = 17.sp,
             fontWeight = FontWeight.Bold,
             color = palette.textPrimary
         )
@@ -1619,7 +1823,7 @@ fun BrowseExploreScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
                     text = "Internal storage",
@@ -1633,7 +1837,7 @@ fun BrowseExploreScreen(
                     palette = palette
                 )
                 Text(
-                    text = "${state.storageUsedGb} GB of ${state.storageTotalGb} GB used",
+                    text = "${state.storageUsedGb} GB of ${state.storageTotalGb} GB used • ${state.storageFreeGb} GB free",
                     fontSize = 13.sp,
                     color = palette.textSecondary
                 )
@@ -1642,21 +1846,23 @@ fun BrowseExploreScreen(
 
         // Recent Files Section
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onPickAnyFiles() },
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = "Recent files",
-                fontSize = 18.sp,
+                fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
                 color = palette.textPrimary
             )
             Text(
-                text = "→",
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                color = palette.textPrimary
+                text = "+ Browse →",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.slateBlue
             )
         }
 
@@ -1665,19 +1871,35 @@ fun BrowseExploreScreen(
                 it.category.contains(searchQuery, ignoreCase = true)
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            filteredRecents.forEachIndexed { idx, item ->
-                RecentFileThumbnailCard(
-                    item = item,
-                    index = idx,
-                    palette = palette,
-                    onClick = { onStageRecentFile(item) }
+        if (filteredRecents.isEmpty()) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onPickAnyFiles() },
+                shape = RoundedCornerShape(16.dp),
+                color = palette.cardSand
+            ) {
+                Text(
+                    text = "Tap here to pick files or grant media access to view recent photos & videos",
+                    fontSize = 13.sp,
+                    color = palette.textSecondary,
+                    modifier = Modifier.padding(16.dp)
                 )
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                filteredRecents.forEachIndexed { idx, item ->
+                    RecentFileThumbnailCard(
+                        item = item,
+                        index = idx,
+                        onClick = { onStageRecentFile(item) }
+                    )
+                }
             }
         }
     }
@@ -1693,7 +1915,7 @@ private fun ExploreCategoryCard(
 ) {
     Surface(
         modifier = modifier
-            .height(92.dp)
+            .height(90.dp)
             .clickable { onClick() },
         shape = RoundedCornerShape(20.dp),
         color = bgColor
@@ -1705,13 +1927,14 @@ private fun ExploreCategoryCard(
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            CategoryVectorIcon(kind = iconKind, tint = Color(0xFF1F1C18), size = 26.dp)
-            Spacer(modifier = Modifier.height(8.dp))
+            CategoryVectorIcon(kind = iconKind, tint = Color(0xFF1F1C18), size = 25.dp)
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = title,
                 color = Color(0xFF1F1C18),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
             )
         }
     }
@@ -1759,7 +1982,6 @@ fun StorageBarCustom(
 private fun RecentFileThumbnailCard(
     item: app.nexsend.bridge.RecentFileUiModel,
     index: Int,
-    palette: WarmTonalPalette,
     onClick: () -> Unit
 ) {
     val gradients = listOf(
@@ -1771,7 +1993,7 @@ private fun RecentFileThumbnailCard(
     val grad = gradients[index % gradients.size]
     Surface(
         modifier = Modifier
-            .width(88.dp)
+            .width(108.dp)
             .height(82.dp)
             .clickable { onClick() },
         shape = RoundedCornerShape(16.dp)
@@ -1783,20 +2005,27 @@ private fun RecentFileThumbnailCard(
                 .padding(8.dp),
             contentAlignment = Alignment.BottomStart
         ) {
-            Text(
-                text = item.name,
-                color = Color.White,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+            Column {
+                Text(
+                    text = item.name,
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = NexSendAndroidBridge.formatShortSize(item.sizeBytes),
+                    color = Color.White.copy(alpha = 0.8f),
+                    fontSize = 10.sp
+                )
+            }
         }
     }
 }
 
 // ============================================================================
-// SCREEN 3: TRANSFER STATUS ("Transfer" Tab — Active transfers, 72% Ring, Peer list, Options, File Queue)
+// SCREEN 3: TRANSFER STATUS ("Transfer" Tab)
 // ============================================================================
 @Composable
 fun TransferStatusScreen(
@@ -1804,23 +2033,28 @@ fun TransferStatusScreen(
     palette: WarmTonalPalette,
     onPauseAllToggle: () -> Unit,
     onSelectPeerToSend: (PeerUiModel) -> Unit,
+    onScanNetwork: () -> Unit,
+    onShareViaSystem: () -> Unit,
     onOpenManualPeer: () -> Unit,
     onToggleSpeedBoost: (Boolean) -> Unit,
     onToggleAutoClose: (Boolean) -> Unit,
     onPauseSingleFile: (String) -> Unit,
+    onLockFileToVault: (StagedFileUiModel) -> Unit,
     onRemoveFile: (StagedFileUiModel) -> Unit,
     onAddMoreFiles: () -> Unit
 ) {
-    val activeCount = state.stagedItems.size.coerceAtLeast(1)
-    val pctInt = (state.activeTransferProgress * 100).toInt().coerceIn(0, 100)
+    val totalStagedBytes = state.stagedItems.sumOf { it.sizeBytes }
+    val ringProgress = if (state.stagedItems.isEmpty()) 0f
+    else if (state.isTransferringNow) state.activeTransferProgress
+    else 1.0f
+    val pctInt = (ringProgress * 100).toInt().coerceIn(0, 100)
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // Header: Active transfers (N) + Pause-all pill button
         Row(
@@ -1834,22 +2068,24 @@ fun TransferStatusScreen(
                 fontWeight = FontWeight.Bold,
                 color = palette.textPrimary
             )
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = palette.tileBlue.copy(alpha = 0.65f),
-                modifier = Modifier.clickable { onPauseAllToggle() }
-            ) {
-                Text(
-                    text = if (state.isAllPaused) "Resume-all" else "Pause-all",
-                    color = palette.textPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
-                )
+            if (state.stagedItems.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = palette.tileBlue.copy(alpha = 0.65f),
+                    modifier = Modifier.clickable { onPauseAllToggle() }
+                ) {
+                    Text(
+                        text = if (state.isAllPaused) "Resume-all" else "Pause-all",
+                        color = palette.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
+                    )
+                }
             }
         }
 
-        // Hero Progress Card: "Sending 4 files • 42 MB/s" + 72% Ring + Horizontal Bar
+        // Hero Progress Card
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(24.dp),
@@ -1859,11 +2095,16 @@ fun TransferStatusScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Sending $activeCount files • ${state.activeTransferSpeedMbPerSec} MB/s",
-                    fontSize = 17.sp,
+                    text = if (state.stagedItems.isEmpty())
+                        "Queue is empty — add files below to send"
+                    else if (state.isTransferringNow)
+                        "Sending ${state.stagedItems.size} file(s) • ${state.activeTransferSpeedMbPerSec} MB/s"
+                    else
+                        "${state.stagedItems.size} file(s) ready (${NexSendAndroidBridge.formatShortSize(totalStagedBytes)})",
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
                     color = palette.textPrimary
                 )
@@ -1872,9 +2113,8 @@ fun TransferStatusScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(18.dp)
                 ) {
-                    // Circular Progress Ring (72%)
                     Box(
-                        modifier = Modifier.size(76.dp),
+                        modifier = Modifier.size(72.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1889,20 +2129,19 @@ fun TransferStatusScreen(
                             drawArc(
                                 color = palette.slateBlue,
                                 startAngle = -90f,
-                                sweepAngle = 360f * state.activeTransferProgress,
+                                sweepAngle = 360f * ringProgress,
                                 useCenter = false,
                                 style = Stroke(width = strokeW, cap = StrokeCap.Round)
                             )
                         }
                         Text(
                             text = "$pctInt%",
-                            fontSize = 18.sp,
+                            fontSize = 17.sp,
                             fontWeight = FontWeight.Bold,
                             color = palette.textPrimary
                         )
                     }
 
-                    // Linear Progress Bar + Remaining Time
                     Column(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1920,13 +2159,16 @@ fun TransferStatusScreen(
                             )
                             drawRoundRect(
                                 color = palette.slateBlue,
-                                size = Size(size.width * state.activeTransferProgress, size.height),
+                                size = Size(size.width * ringProgress, size.height),
                                 cornerRadius = CornerRadius(size.height / 2, size.height / 2)
                             )
                         }
                         Text(
-                            text = state.activeTransferRemainingText,
-                            fontSize = 13.sp,
+                            text = if (state.stagedItems.isEmpty())
+                                "Tap '+ Add files' to stage photos, videos, apps, or documents"
+                            else
+                                "Hosted on ${state.browserShareUrl} • ${state.activeTransferRemainingText}",
+                            fontSize = 12.sp,
                             color = palette.textSecondary
                         )
                     }
@@ -1935,57 +2177,61 @@ fun TransferStatusScreen(
         }
 
         // Peer List Section
-        Text(
-            text = "Peer list",
-            fontSize = 17.sp,
-            fontWeight = FontWeight.Bold,
-            color = palette.textPrimary
-        )
-
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val peers = state.nearbyPeers
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                peers.take(2).forEachIndexed { idx, peer ->
-                    PeerChipPill(
-                        peer = peer,
-                        badgeColor = if (idx == 0) palette.tileBlue else palette.terracotta.copy(alpha = 0.45f),
-                        palette = palette,
-                        onClick = { onSelectPeerToSend(peer) }
-                    )
-                }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Peer list",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                color = palette.textPrimary
+            )
+            TextButton(onClick = onScanNetwork) {
+                Text("Scan Wi-Fi", color = palette.slateBlue, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            state.nearbyPeers.forEachIndexed { idx, peer ->
+                PeerChipPill(
+                    peer = peer,
+                    badgeColor = if (idx == 0) palette.tileBlue else palette.cardSand,
+                    palette = palette,
+                    onClick = { onSelectPeerToSend(peer) }
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = palette.slateBlue,
+                modifier = Modifier.clickable { onShareViaSystem() }
             ) {
-                peers.drop(2).forEach { peer ->
-                    PeerChipPill(
-                        peer = peer,
-                        badgeColor = palette.cardSand,
-                        palette = palette,
-                        onClick = { onSelectPeerToSend(peer) }
-                    )
-                }
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = palette.cardSand,
-                    modifier = Modifier.clickable { onOpenManualPeer() }
-                ) {
-                    Text(
-                        text = "+ Manual IP",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.textPrimary,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                    )
-                }
+                Text(
+                    text = "Share via System / BT",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = palette.cardSand,
+                modifier = Modifier.clickable { onOpenManualPeer() }
+            ) {
+                Text(
+                    text = "+ Add Peer IP",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textPrimary,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                )
             }
         }
 
@@ -1997,7 +2243,7 @@ fun TransferStatusScreen(
             color = palette.textPrimary
         )
 
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2058,25 +2304,46 @@ fun TransferStatusScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "File Queue",
+                text = "File Queue (${state.stagedItems.size})",
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
                 color = palette.textPrimary
             )
-            TextButton(onClick = onAddMoreFiles) {
-                Text("+ Add files", color = palette.slateBlue, fontWeight = FontWeight.SemiBold)
+            Button(
+                onClick = onAddMoreFiles,
+                colors = ButtonDefaults.buttonColors(containerColor = palette.slateBlue)
+            ) {
+                Text("+ Add files", color = Color.White)
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            state.stagedItems.forEachIndexed { idx, item ->
-                FileQueueRowCard(
-                    item = item,
-                    index = idx,
-                    palette = palette,
-                    onPauseToggle = { onPauseSingleFile(item.fileId) },
-                    onRemove = { onRemoveFile(item) }
+        if (state.stagedItems.isEmpty()) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onAddMoreFiles() },
+                shape = RoundedCornerShape(18.dp),
+                color = palette.cardSand
+            ) {
+                Text(
+                    text = "No files in queue yet. Tap '+ Add files' to select Photos, Videos, Apps, or Documents.",
+                    fontSize = 13.sp,
+                    color = palette.textSecondary,
+                    modifier = Modifier.padding(16.dp)
                 )
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                state.stagedItems.forEachIndexed { idx, item ->
+                    FileQueueRowCard(
+                        item = item,
+                        index = idx,
+                        palette = palette,
+                        onPauseToggle = { onPauseSingleFile(item.fileId) },
+                        onLockToVault = { onLockFileToVault(item) },
+                        onRemove = { onRemoveFile(item) }
+                    )
+                }
             }
         }
     }
@@ -2129,6 +2396,7 @@ private fun FileQueueRowCard(
     index: Int,
     palette: WarmTonalPalette,
     onPauseToggle: () -> Unit,
+    onLockToVault: () -> Unit,
     onRemove: () -> Unit
 ) {
     Surface(
@@ -2141,11 +2409,12 @@ private fun FileQueueRowCard(
                 .fillMaxWidth()
                 .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // File Thumbnail / Badge
             Surface(
-                modifier = Modifier.size(44.dp),
+                modifier = Modifier
+                    .size(42.dp)
+                    .clickable { onLockToVault() },
                 shape = RoundedCornerShape(12.dp),
                 color = if (index % 2 == 0) palette.slateBlue else palette.ochre
             ) {
@@ -2153,14 +2422,14 @@ private fun FileQueueRowCard(
                     CategoryVectorIcon(
                         kind = if (item.name.endsWith(".mp4", true)) "videos" else "documents",
                         tint = Color.White,
-                        size = 22.dp
+                        size = 20.dp
                     )
                 }
             }
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
                     text = item.name,
@@ -2169,6 +2438,11 @@ private fun FileQueueRowCard(
                     color = palette.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = NexSendAndroidBridge.formatShortSize(item.sizeBytes),
+                    fontSize = 11.sp,
+                    color = palette.textSecondary
                 )
                 Canvas(
                     modifier = Modifier
@@ -2181,7 +2455,7 @@ private fun FileQueueRowCard(
                         size = Size(size.width, size.height),
                         cornerRadius = CornerRadius(size.height / 2, size.height / 2)
                     )
-                    val barColor = if (index % 2 == 0) palette.terracotta else palette.slateBlue
+                    val barColor = if (item.isPaused) palette.ochre else palette.slateBlue
                     drawRoundRect(
                         color = barColor,
                         size = Size(size.width * item.progressFraction, size.height),
@@ -2218,7 +2492,7 @@ private fun FileQueueRowCard(
 }
 
 // ============================================================================
-// SCREEN 4: CROSS-PLATFORM ("Connect" Tab — Web & Global, Share to PC QR, Group Share, Large File Link, Cloud Bridge)
+// SCREEN 4: CROSS-PLATFORM ("Connect" Tab — Web & Global)
 // ============================================================================
 @Composable
 fun CrossPlatformConnectScreen(
@@ -2226,21 +2500,23 @@ fun CrossPlatformConnectScreen(
     palette: WarmTonalPalette,
     onScanPeers: () -> Unit,
     onOpenLanSettings: () -> Unit,
+    onCopyWebUrl: () -> Unit,
+    onOpenWebUrlInBrowser: () -> Unit,
     onOpenGroupShare: () -> Unit,
     onUpdateLargeLinkOptions: (String, Boolean, String) -> Unit,
+    onShareLargeLink: () -> Unit,
     onCloudBridge: (String) -> Unit
 ) {
     var expiryExpanded by remember { mutableStateOf(false) }
     val expiryChoices = listOf("All moments", "10 minutes", "1 hour", "24 hours", "One-time download")
-    val mainIp = state.localIps.firstOrNull() ?: "192.168.1.100"
+    val mainIp = state.localIps.firstOrNull() ?: "127.0.0.1"
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(13.dp)
     ) {
         // Top Header: Web & Global + Shuffle + Globe buttons
         Row(
@@ -2280,7 +2556,7 @@ fun CrossPlatformConnectScreen(
             }
         }
 
-        // Card 1: Share to PC + IP + QR Code
+        // Card 1: Share to PC + IP + Real Scannable QR Code + Copy/Open Buttons
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(24.dp),
@@ -2289,7 +2565,7 @@ fun CrossPlatformConnectScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(18.dp),
+                    .padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -2309,24 +2585,55 @@ fun CrossPlatformConnectScreen(
                     Spacer(modifier = Modifier.width(20.dp))
                 }
                 Text(
-                    text = mainIp,
+                    text = "$mainIp:${state.browserSharePort}",
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
-                    color = palette.textPrimary
+                    color = palette.textPrimary,
+                    modifier = Modifier.clickable { onCopyWebUrl() }
                 )
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = Color.White,
-                    modifier = Modifier.size(132.dp)
+                    modifier = Modifier
+                        .size(144.dp)
+                        .clickable { onOpenWebUrlInBrowser() }
                 ) {
                     Box(modifier = Modifier.padding(10.dp)) {
-                        QrMatrixCanvas(seedText = state.browserShareUrl)
+                        RealQrCodeCanvas(payload = state.browserShareUrl)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = palette.slateBlue,
+                        modifier = Modifier.clickable { onCopyWebUrl() }
+                    ) {
+                        Text(
+                            text = "Copy Link",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = palette.cardSandElevated,
+                        modifier = Modifier.clickable { onOpenWebUrlInBrowser() }
+                    ) {
+                        Text(
+                            text = "Open in Browser",
+                            color = palette.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        )
                     }
                 }
             }
         }
 
-        // Card 2: Group Share (Share with up to 5 nearby friends)
+        // Card 2: Group Share
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2353,7 +2660,6 @@ fun CrossPlatformConnectScreen(
                     )
                 }
 
-                // Overlapping 5 Friend Avatars centered
                 Box(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.Center
@@ -2390,9 +2696,9 @@ fun CrossPlatformConnectScreen(
 
                 Text(
                     text = if (state.activeRoomCode != null)
-                        "Room ${state.activeRoomCode} active • Sharing with up to 5 nearby friends"
+                        "Room ${state.activeRoomCode} active • Tap to invite or broadcast"
                     else
-                        "Share with up to 5 nearby friends",
+                        "Share with up to 5 nearby friends (Tap to start room)",
                     fontSize = 13.sp,
                     color = palette.textSecondary,
                     modifier = Modifier.align(Alignment.CenterHorizontally)
@@ -2400,7 +2706,7 @@ fun CrossPlatformConnectScreen(
             }
         }
 
-        // Card 3: Large File Link (Expiry dropdown + Protect with password switch)
+        // Card 3: Large File Link
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(22.dp),
@@ -2413,16 +2719,35 @@ fun CrossPlatformConnectScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    LinkChainVectorIcon(tint = palette.textPrimary, size = 20.dp)
-                    Text(
-                        text = "Large File Link",
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.textPrimary
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        LinkChainVectorIcon(tint = palette.textPrimary, size = 20.dp)
+                        Text(
+                            text = "Large File Link",
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textPrimary
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = palette.slateBlue,
+                        modifier = Modifier.clickable { onShareLargeLink() }
+                    ) {
+                        Text(
+                            text = "Share Link",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
+                    }
                 }
 
                 Row(
@@ -2483,7 +2808,10 @@ fun CrossPlatformConnectScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Protect with password",
+                        text = if (state.largeFileLinkPasswordEnabled)
+                            "Protected with PIN: ${state.largeFileLinkPassword.ifBlank { "8842" }}"
+                        else
+                            "Protect with password",
                         fontSize = 14.sp,
                         color = palette.textPrimary
                     )
@@ -2493,7 +2821,7 @@ fun CrossPlatformConnectScreen(
                             onUpdateLargeLinkOptions(
                                 state.largeFileLinkExpiry,
                                 enabled,
-                                state.largeFileLinkPassword.ifBlank { "8842" }
+                                if (enabled) state.largeFileLinkPassword.ifBlank { "8842" } else ""
                             )
                         },
                         colors = SwitchDefaults.colors(
@@ -2505,7 +2833,7 @@ fun CrossPlatformConnectScreen(
             }
         }
 
-        // Card 4: Cloud Bridge (Drive, Dropbox, OneDrive)
+        // Card 4: Cloud Bridge
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(22.dp),
@@ -2588,7 +2916,7 @@ private fun CloudProviderBadge(
 }
 
 // ============================================================================
-// SCREEN 5: UTILITIES ("Settings" Tab — Toolbox & Settings, 2x2 Utility Grid, Security, History & Logging)
+// SCREEN 5: UTILITIES ("Settings" Tab — Toolbox & Settings)
 // ============================================================================
 @Composable
 fun UtilitiesSettingsScreen(
@@ -2605,10 +2933,9 @@ fun UtilitiesSettingsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(13.dp)
     ) {
         Text(
             text = "Toolbox & Settings",
@@ -2617,8 +2944,6 @@ fun UtilitiesSettingsScreen(
             color = palette.textPrimary
         )
 
-        // 2x2 Colored Toolbox Grid:
-        // Row 1: Phone Clone (Slate Blue) | Zip/Unzip utility (Terracotta)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -2641,7 +2966,6 @@ fun UtilitiesSettingsScreen(
             )
         }
 
-        // Row 2: Storage Analyzer (Warm Ochre) | LAN Share (Sage Green)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -2664,7 +2988,6 @@ fun UtilitiesSettingsScreen(
             )
         }
 
-        // Security Settings Section
         Text(
             text = "Security settings",
             fontSize = 18.sp,
@@ -2672,7 +2995,7 @@ fun UtilitiesSettingsScreen(
             color = palette.textPrimary
         )
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2709,14 +3032,13 @@ fun UtilitiesSettingsScreen(
             ) {
                 FeatureVectorIcon(kind = "vault", tint = palette.textPrimary, size = 20.dp)
                 Text(
-                    text = "Secure Share (AES-256)",
+                    text = "Secure Share (AES-256) • ${state.vaultItems.size} locked",
                     fontSize = 15.sp,
                     color = palette.textPrimary
                 )
             }
         }
 
-        // History & Logging Section
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2744,7 +3066,7 @@ fun UtilitiesSettingsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
                     text = "Transfer History",
@@ -2753,45 +3075,39 @@ fun UtilitiesSettingsScreen(
                     color = palette.textPrimary
                 )
 
-                if (state.historyItems.isEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "Transfer History protected",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.textPrimary
-                        )
-                        Text(
-                            text = "Past transaction: 1:52 AM • Holiday_Video.mp4 (BLAKE3 verified)",
-                            fontSize = 13.sp,
-                            color = palette.textSecondary
-                        )
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "Transfer History log",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = palette.textPrimary
-                        )
-                        Text(
-                            text = "Past transaction: 1:55 AM • Assets.zip → Desktop-PC",
-                            fontSize = 13.sp,
-                            color = palette.textSecondary
-                        )
-                    }
+                if (state.historyItems.isEmpty() && state.receivedFiles.isEmpty()) {
+                    Text(
+                        text = "No completed transfers yet. Files you send or receive over LAN or Web Share will be logged here with BLAKE3 verification.",
+                        fontSize = 13.sp,
+                        color = palette.textSecondary
+                    )
                 } else {
-                    state.historyItems.take(5).forEach { h ->
+                    state.historyItems.take(6).forEach { h ->
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = "Transfer History • ${h.fileName}",
+                                text = "${h.fileName} (${NexSendAndroidBridge.formatShortSize(h.totalBytes)})",
                                 fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
+                                fontWeight = FontWeight.SemiBold,
                                 color = palette.textPrimary
                             )
                             Text(
-                                text = "Past transaction: ${h.formattedTime} • ${h.peerName}",
-                                fontSize = 13.sp,
+                                text = "Transaction: ${h.formattedTime} • ${h.peerName} • ${h.status}",
+                                fontSize = 12.sp,
+                                color = palette.textSecondary
+                            )
+                        }
+                    }
+                    state.receivedFiles.take(4).forEach { rx ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Received: ${rx.name} (${NexSendAndroidBridge.formatShortSize(rx.sizeBytes)})",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.textPrimary
+                            )
+                            Text(
+                                text = "Saved in Downloads/NexSend",
+                                fontSize = 12.sp,
                                 color = palette.textSecondary
                             )
                         }
@@ -2813,7 +3129,7 @@ private fun ToolboxTileCard(
 ) {
     Surface(
         modifier = modifier
-            .height(106.dp)
+            .height(102.dp)
             .clickable { onClick() },
         shape = RoundedCornerShape(22.dp),
         color = bgColor
@@ -2825,8 +3141,8 @@ private fun ToolboxTileCard(
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            ToolboxVectorIcon(kind = iconKind, tint = Color(0xFF1F1C18), size = 28.dp)
-            Spacer(modifier = Modifier.height(8.dp))
+            ToolboxVectorIcon(kind = iconKind, tint = Color(0xFF1F1C18), size = 26.dp)
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = title,
                 color = Color(0xFF1F1C18),
@@ -2847,7 +3163,184 @@ private fun ToolboxTileCard(
 }
 
 // ============================================================================
-// CUSTOM CANVAS ILLUSTRATIONS & VECTOR ICONS (Radar, QR, Bottom Bar, Category Icons)
+// REAL ISO/IEC 18004 QR CODE GENERATOR IN PURE KOTLIN (Version 3: 29x29, ECC Level L, Byte Mode)
+// ============================================================================
+object QrEncoderIso18004 {
+    fun encodeQrMatrix(text: String): Array<BooleanArray> {
+        val raw = text.toByteArray(Charsets.ISO_8859_1)
+        val payload = if (raw.size > 53) raw.copyOf(53) else raw
+        val size = 29 // Version 3 (29x29 supports up to 53 bytes in Byte mode Level L)
+        val modules = Array(size) { BooleanArray(size) }
+        val isFunction = Array(size) { BooleanArray(size) }
+
+        fun setFunc(r: Int, c: Int, dark: Boolean) {
+            if (r in 0 until size && c in 0 until size) {
+                modules[r][c] = dark
+                isFunction[r][c] = true
+            }
+        }
+
+        fun drawFinder(topR: Int, leftC: Int) {
+            for (dr in -1..7) {
+                for (dc in -1..7) {
+                    val r = topR + dr
+                    val c = leftC + dc
+                    if (r in 0 until size && c in 0 until size) {
+                        val inOuter = dr in 0..6 && dc in 0..6 && (dr == 0 || dr == 6 || dc == 0 || dc == 6)
+                        val inInner = dr in 2..4 && dc in 2..4
+                        setFunc(r, c, inOuter || inInner)
+                    }
+                }
+            }
+        }
+
+        drawFinder(0, 0)
+        drawFinder(0, size - 7)
+        drawFinder(size - 7, 0)
+
+        // Timing patterns
+        for (i in 8 until size - 8) {
+            setFunc(6, i, i % 2 == 0)
+            setFunc(i, 6, i % 2 == 0)
+        }
+
+        // Alignment pattern for Version 3 at (22, 22)
+        for (dr in -2..2) {
+            for (dc in -2..2) {
+                val dark = dr == -2 || dr == 2 || dc == -2 || dc == 2 || (dr == 0 && dc == 0)
+                setFunc(22 + dr, 22 + dc, dark)
+            }
+        }
+
+        // Reserve Format Info areas
+        for (i in 0..8) {
+            if (!isFunction[8][i]) setFunc(8, i, false)
+            if (!isFunction[i][8]) setFunc(i, 8, false)
+        }
+        for (i in 0..7) {
+            if (!isFunction[8][size - 1 - i]) setFunc(8, size - 1 - i, false)
+            if (!isFunction[size - 1 - i][8]) setFunc(size - 1 - i, 8, false)
+        }
+        setFunc(size - 8, 8, true) // Dark module
+
+        // Build 55 data codewords for Version 3-L
+        val bits = ArrayList<Int>(55 * 8)
+        fun pushBits(value: Int, len: Int) {
+            for (i in len - 1 downTo 0) bits.add((value ushr i) and 1)
+        }
+        pushBits(0b0100, 4) // Byte mode
+        pushBits(payload.size, 8)
+        for (b in payload) pushBits(b.toInt() and 0xFF, 8)
+        repeat(4) { if (bits.size < 55 * 8) bits.add(0) }
+        while (bits.size % 8 != 0) bits.add(0)
+        val padBytes = intArrayOf(0xEC, 0x11)
+        var padIdx = 0
+        while (bits.size < 55 * 8) {
+            pushBits(padBytes[padIdx % 2], 8)
+            padIdx++
+        }
+
+        val dataCodewords = IntArray(55) { idx ->
+            var v = 0
+            for (b in 0..7) v = (v shl 1) or bits[idx * 8 + b]
+            v
+        }
+
+        // Reed-Solomon 15 ECC codewords over GF(256) with primitive polynomial 0x11D
+        val eccLen = 15
+        val gen = IntArray(eccLen).apply { this[eccLen - 1] = 1 }
+        var root = 1
+        fun gfMul(x: Int, y: Int): Int {
+            var res = 0
+            var a = x
+            var b = y
+            for (i in 0..7) {
+                if ((b and 1) != 0) res = res xor a
+                val hi = a and 0x80
+                a = (a shl 1) and 0xFF
+                if (hi != 0) a = a xor 0x1D
+                b = b ushr 1
+            }
+            return res
+        }
+        repeat(eccLen) {
+            for (j in 0 until eccLen) {
+                gen[j] = gfMul(gen[j], root)
+                if (j + 1 < eccLen) gen[j] = gen[j] xor gen[j + 1]
+            }
+            root = gfMul(root, 2)
+        }
+        val ecc = IntArray(eccLen)
+        for (b in dataCodewords) {
+            val factor = b xor ecc[0]
+            for (j in 0 until eccLen - 1) ecc[j] = ecc[j + 1] xor gfMul(gen[j], factor)
+            ecc[eccLen - 1] = gfMul(gen[eccLen - 1], factor)
+        }
+
+        val allBytes = IntArray(70)
+        System.arraycopy(dataCodewords, 0, allBytes, 0, 55)
+        System.arraycopy(ecc, 0, allBytes, 55, 15)
+
+        // Place bits in upward/downward 2-column zig-zag
+        var bitIdx = 0
+        var right = size - 1
+        var upward = true
+        while (right >= 1) {
+            if (right == 6) right = 5
+            for (vert in 0 until size) {
+                val r = if (upward) size - 1 - vert else vert
+                for (j in 0..1) {
+                    val c = right - j
+                    if (!isFunction[r][c]) {
+                        val dark = if (bitIdx < allBytes.size * 8) {
+                            ((allBytes[bitIdx / 8] ushr (7 - (bitIdx % 8))) and 1) != 0
+                        } else false
+                        // Apply Mask 0: (r + c) % 2 == 0
+                        modules[r][c] = dark xor ((r + c) % 2 == 0)
+                        bitIdx++
+                    }
+                }
+            }
+            upward = !upward
+            right -= 2
+        }
+
+        // Write Format Information for Level L (01) + Mask 0 (000) -> 0x77C4
+        val formatBits = 0x77C4
+        for (i in 0..5) setFunc(8, i, ((formatBits ushr i) and 1) != 0)
+        setFunc(8, 7, ((formatBits ushr 6) and 1) != 0)
+        setFunc(8, 8, ((formatBits ushr 7) and 1) != 0)
+        setFunc(7, 8, ((formatBits ushr 8) and 1) != 0)
+        for (i in 9..14) setFunc(14 - i, 8, ((formatBits ushr i) and 1) != 0)
+        for (i in 0..7) setFunc(size - 1 - i, 8, ((formatBits ushr i) and 1) != 0)
+        for (i in 8..14) setFunc(8, size - 15 + i, ((formatBits ushr i) and 1) != 0)
+
+        return modules
+    }
+}
+
+@Composable
+fun RealQrCodeCanvas(payload: String) {
+    val matrix = remember(payload) { QrEncoderIso18004.encodeQrMatrix(payload) }
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val grid = matrix.size
+        val cell = size.minDimension / grid
+        for (r in 0 until grid) {
+            for (c in 0 until grid) {
+                if (matrix[r][c]) {
+                    drawRect(
+                        color = Color(0xFF181614),
+                        topLeft = Offset(c * cell, r * cell),
+                        size = Size(cell * 1.02f, cell * 1.02f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// CUSTOM CANVAS ILLUSTRATIONS & VECTOR ICONS
 // ============================================================================
 
 @Composable
@@ -2872,7 +3365,6 @@ fun QuickConnectRadarCanvas(
             val center = Offset(size.width / 2f, size.height / 2f)
             val maxR = (size.minDimension / 2f) * 0.92f
 
-            // Concentric static radar rings
             listOf(0.32f, 0.56f, 0.80f, 1.0f).forEach { frac ->
                 drawCircle(
                     color = palette.slateBlue.copy(alpha = 0.14f),
@@ -2887,7 +3379,6 @@ fun QuickConnectRadarCanvas(
                 )
             }
 
-            // Animated expanding sonar wave
             drawCircle(
                 color = palette.slateBlue.copy(alpha = (1f - pulse) * 0.35f),
                 radius = maxR * pulse,
@@ -2895,7 +3386,6 @@ fun QuickConnectRadarCanvas(
                 style = Stroke(width = 2.5.dp.toPx())
             )
 
-            // Center beacon dot
             drawCircle(
                 color = palette.slateBlue,
                 radius = 10.dp.toPx(),
@@ -2903,59 +3393,33 @@ fun QuickConnectRadarCanvas(
             )
         }
 
-        // Plotted Device Nodes on the Radar
         val angles = listOf(205.0, 25.0, 100.0, 315.0)
         peers.take(4).forEachIndexed { index, peer ->
             val rad = Math.toRadians(angles[index % angles.size])
-            val distDp = if (index % 2 == 0) 56 else 68
+            val distDp = if (index % 2 == 0) 54 else 64
             val xOff = (cos(rad) * distDp).toInt().dp
             val yOff = (sin(rad) * distDp).toInt().dp
 
             Surface(
                 modifier = Modifier
                     .offset(x = xOff, y = yOff)
-                    .size(30.dp)
                     .clickable { onTapPeer(peer) },
-                shape = CircleShape,
-                color = Color.White.copy(alpha = 0.9f),
-                shadowElevation = 2.dp
+                shape = RoundedCornerShape(999.dp),
+                color = Color.White,
+                shadowElevation = 3.dp
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    MonitorVectorIcon(tint = palette.slateBlue, size = 15.dp)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun QrMatrixCanvas(seedText: String) {
-    Canvas(modifier = Modifier.fillMaxSize()) {
-        val grid = 21
-        val cell = size.minDimension / grid
-        val hash = seedText.hashCode()
-
-        fun isFinder(r: Int, c: Int): Boolean {
-            val tl = r < 7 && c < 7
-            val tr = r < 7 && c >= grid - 7
-            val bl = r >= grid - 7 && c < 7
-            return tl || tr || bl
-        }
-
-        for (r in 0 until grid) {
-            for (c in 0 until grid) {
-                val drawBlack = if (isFinder(r, c)) {
-                    val lr = if (r >= grid - 7) r - (grid - 7) else r
-                    val lc = if (c >= grid - 7) c - (grid - 7) else c
-                    (lr == 0 || lr == 6 || lc == 0 || lc == 6 || (lr in 2..4 && lc in 2..4))
-                } else {
-                    ((r * 31 + c * 17 + hash) and 3) != 0
-                }
-                if (drawBlack) {
-                    drawRect(
-                        color = Color(0xFF181614),
-                        topLeft = Offset(c * cell, r * cell),
-                        size = Size(cell * 0.96f, cell * 0.96f)
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    MonitorVectorIcon(tint = palette.slateBlue, size = 13.dp)
+                    Text(
+                        text = peer.displayName,
+                        color = Color(0xFF1F1C18),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
                     )
                 }
             }
@@ -2999,11 +3463,9 @@ fun ReceiveTrayCanvasIcon(tint: Color, size: Dp) {
         val sw = 2.8.dp.toPx()
         val w = this.size.width
         val h = this.size.height
-        // Tray bracket on right
         drawLine(tint, Offset(w * 0.45f, h * 0.18f), Offset(w * 0.82f, h * 0.18f), sw, StrokeCap.Round)
         drawLine(tint, Offset(w * 0.82f, h * 0.18f), Offset(w * 0.82f, h * 0.82f), sw, StrokeCap.Round)
         drawLine(tint, Offset(w * 0.82f, h * 0.82f), Offset(w * 0.45f, h * 0.82f), sw, StrokeCap.Round)
-        // Arrow pointing into tray
         drawLine(tint, Offset(w * 0.14f, h * 0.5f), Offset(w * 0.64f, h * 0.5f), sw, StrokeCap.Round)
         drawLine(tint, Offset(w * 0.44f, h * 0.30f), Offset(w * 0.64f, h * 0.5f), sw, StrokeCap.Round)
         drawLine(tint, Offset(w * 0.44f, h * 0.70f), Offset(w * 0.64f, h * 0.5f), sw, StrokeCap.Round)
@@ -3057,7 +3519,7 @@ fun SharingMethodVectorIcon(iconType: String, tint: Color, size: Dp) {
                 drawRect(tint, Offset(w * 0.12f, h * 0.54f), Size(box, box), style = Stroke(sw))
                 drawRect(tint, Offset(w * 0.58f, h * 0.58f), Size(box * 0.7f, box * 0.7f))
             }
-            else -> { // globe
+            else -> {
                 val r = w * 0.40f
                 val c = Offset(w * 0.5f, h * 0.5f)
                 drawCircle(tint, r, c, style = Stroke(sw))
@@ -3119,7 +3581,7 @@ fun CategoryVectorIcon(kind: String, tint: Color, size: Dp) {
                     }
                 }
             }
-            else -> { // archived
+            else -> {
                 drawRoundRect(tint, Offset(w * 0.14f, h * 0.18f), Size(w * 0.72f, h * 0.20f), CornerRadius(4f, 4f), style = Stroke(sw))
                 drawRoundRect(tint, Offset(w * 0.18f, h * 0.38f), Size(w * 0.64f, h * 0.44f), CornerRadius(4f, 4f), style = Stroke(sw))
                 drawLine(tint, Offset(w * 0.40f, h * 0.54f), Offset(w * 0.60f, h * 0.54f), sw, StrokeCap.Round)
@@ -3165,7 +3627,7 @@ fun ToolboxVectorIcon(kind: String, tint: Color, size: Dp) {
                 drawArc(tint, 10f, 260f, true, Offset(w * 0.14f, h * 0.14f), Size(w * 0.72f, h * 0.72f))
                 drawArc(tint, -85f, 85f, true, Offset(w * 0.20f, h * 0.08f), Size(w * 0.72f, h * 0.72f), style = Stroke(sw))
             }
-            else -> { // lan_tree
+            else -> {
                 drawRect(tint, Offset(w * 0.38f, h * 0.14f), Size(w * 0.24f, h * 0.20f), style = Stroke(sw))
                 drawRect(tint, Offset(w * 0.14f, h * 0.64f), Size(w * 0.24f, h * 0.20f), style = Stroke(sw))
                 drawRect(tint, Offset(w * 0.62f, h * 0.64f), Size(w * 0.24f, h * 0.20f), style = Stroke(sw))
