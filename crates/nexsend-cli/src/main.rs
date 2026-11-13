@@ -34,6 +34,27 @@ async fn main() {
         return;
     }
 
+    if mode == "serve-web" {
+        let save_dir = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("browser_uploads");
+        let server = nexsend_core::net_web_share::BrowserShareHttpServer::bind(
+            "127.0.0.1:53320".parse().unwrap(),
+            save_dir.clone(),
+        )
+        .await
+        .expect("bind browser share server on 127.0.0.1:53320");
+        println!(
+            "NexSend Browser Share running at http://{} (uploads -> {})",
+            server.local_addr().unwrap(),
+            save_dir.display()
+        );
+        loop {
+            let _ = server.accept_and_serve_once(&windows_core).await;
+        }
+    }
+
     println!("=== NexSend Milestone 2: Live Discovery + Encrypted LAN Transfer ===");
 
     let mut android_settings = AppSettings::default();

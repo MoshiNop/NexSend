@@ -1,0 +1,36 @@
+name: NexSend CI & Multi-Platform Build
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  rust-core-tests:
+    name: Rust Core & FFI Matrix (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run All Workspace Tests
+        run: cargo test --workspace --all-targets
+      - name: Run CLI Verification
+        run: cargo run -p nexsend-cli
+
+  android-ffi-build:
+    name: Android Native Library Build (arm64-v8a & x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - name: Check Android FFI Crate
+        run: cargo check -p nexsend-ffi

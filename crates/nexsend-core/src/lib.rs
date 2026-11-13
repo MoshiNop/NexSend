@@ -14,13 +14,16 @@ pub mod engine;
 pub mod error;
 pub mod folder_scanner;
 pub mod history;
+pub mod i18n;
 pub mod identity;
 pub mod net_discovery;
 pub mod net_transport;
 pub mod net_web_share;
 pub mod protocol;
 pub mod queue;
+pub mod radio_coordinator;
 pub mod resume_journal;
+pub mod rooms_and_relay;
 pub mod settings;
 pub mod transfer;
 pub mod transport;
@@ -835,6 +838,103 @@ mod tests {
         assert_eq!(snap.history[0].file_names[0], "safari_note.txt");
 
         let _ = tokio::fs::remove_dir_all(&temp_root).await;
+    }
+
+    #[test]
+    fn test_milestones_6_to_10_ble_hotspot_relay_rooms_clipboard_and_i18n() {
+        use crate::crypto::TrustStore;
+        use crate::i18n::get_localized_bundle;
+        use crate::radio_coordinator::{start_guided_hotspot_session, BleFastBeacon};
+        use crate::rooms_and_relay::{
+            ClipboardSyncManager, GroupRoomSession, RelayEnvelope, RoomDroppedItem,
+        };
+        use std::sync::Arc;
+
+        // 1. BLE 20-byte Fast Beacon roundtrip
+        let beacon = BleFastBeacon {
+            version: 1,
+            platform: DevicePlatform::Android,
+            form_factor: DeviceFormFactor::Phone,
+            device_id_hex: "90F1571BA43323C2".to_string(),
+            supports_lan: true,
+            supports_wifi_direct: true,
+            supports_hotspot: true,
+            short_token: "NX991A".to_string(),
+        };
+        let raw_ble = beacon.to_bytes().unwrap();
+        assert_eq!(raw_ble.len(), 20);
+        let parsed_ble = BleFastBeacon::from_bytes(&raw_ble).unwrap();
+        assert_eq!(parsed_ble, beacon);
+
+        // 2. Guided Hotspot session QR & endpoint generation
+        let hw: Arc<dyn PlatformHardwareAdapter> = Arc::new(NoopHardwareAdapter);
+        let hotspot = start_guided_hotspot_session(&hw, 53319, 53320, "884-210").unwrap();
+        assert_eq!(hotspot.transfer_endpoint.kind, TransportKind::Hotspot);
+        assert!(hotspot.combined_qr_payload.contains("WIFI:T:WPA;"));
+        assert!(hotspot.combined_qr_payload.contains("#NEXSEND:ip="));
+
+        // 3. Opt-in Internet Relay E2EE envelope (relay cannot read plaintext)
+        let secret = b"ephemeral-shared-dh-key-material";
+        let plaintext = b"Private document chunk over untrusted relay";
+        let env = RelayEnvelope::seal("ROOM-77", secret, 1, plaintext).unwrap();
+        assert!(!env.ciphertext_base64.contains("Private"));
+        let opened = env.open(secret).unwrap();
+        assert_eq!(opened, plaintext);
+        assert!(env.open(b"wrong-secret").is_err());
+
+        // 4. Group Rooms & My-Devices Clipboard Sync
+        let host = LocalDeviceIdentity::generate(
+            "Host Laptop",
+            "icon",
+            DeviceFormFactor::Laptop,
+            DevicePlatform::Linux,
+        );
+        let guest = LocalDeviceIdentity::generate(
+            "Guest Phone",
+            "icon",
+            DeviceFormFactor::Phone,
+            DevicePlatform::Android,
+        );
+        let mut room = GroupRoomSession::create("TEAM-42", host.profile.clone());
+        room.join_member(guest.profile.clone());
+        let recipients = room
+            .drop_item_for_all(RoomDroppedItem {
+                item_id: "item-1".to_string(),
+                sender_id: host.profile.device_id.clone(),
+                sender_name: host.profile.display_name.clone(),
+                title: "slides.pdf".to_string(),
+                size_bytes: 42_000,
+                blake3_hex: compute_blake3_hex(b"slides"),
+            })
+            .unwrap();
+        assert_eq!(recipients, vec![guest.profile.device_id.clone()]);
+
+        let mut trust_store = TrustStore::new();
+        trust_store.upsert_peer(host.profile.clone(), 100);
+        trust_store
+            .set_trust_level(&host.profile.device_id, TrustLevel::MyDevice)
+            .unwrap();
+        trust_store.upsert_peer(guest.profile.clone(), 100);
+
+        let mut clip_mgr = ClipboardSyncManager::new(true);
+        let targets = clip_mgr.prepare_outgoing_clipboard("https://nexsend.local", &trust_store);
+        assert_eq!(targets, vec![host.profile.device_id.clone()]);
+        // Duplicate copy is suppressed to prevent sync loops
+        assert!(clip_mgr
+            .prepare_outgoing_clipboard("https://nexsend.local", &trust_store)
+            .is_empty());
+        // Incoming clipboard from non-MyDevice is rejected
+        assert!(clip_mgr
+            .accept_incoming_clipboard(&guest.profile.device_id, "hi", &trust_store)
+            .is_err());
+
+        // 5. Localization bundles (Bangla + RTL Arabic + English)
+        let bn = get_localized_bundle("bn");
+        assert!(!bn.is_rtl);
+        assert!(bn.strings.get("action.send").unwrap().contains("পাঠান"));
+
+        let ar = get_localized_bundle("ar");
+        assert!(ar.is_rtl);
     }
 }
 
