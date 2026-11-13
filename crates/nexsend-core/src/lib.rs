@@ -17,6 +17,7 @@ pub mod history;
 pub mod identity;
 pub mod net_discovery;
 pub mod net_transport;
+pub mod net_web_share;
 pub mod protocol;
 pub mod queue;
 pub mod resume_journal;
@@ -687,6 +688,151 @@ mod tests {
 
         scheduler.finish_job(&fanout_ids[0], TransferStatus::Completed);
         assert_eq!(scheduler.jobs()[2].status, TransferStatus::InProgress);
+
+        let _ = tokio::fs::remove_dir_all(&temp_root).await;
+    }
+
+    #[tokio::test]
+    async fn test_milestone5_live_browser_share_http_server_upload_download_and_qr() {
+        use crate::net_web_share::BrowserShareHttpServer;
+        use crate::web_share::BrowserSharedItem;
+        use std::net::SocketAddr;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpStream;
+
+        let temp_root =
+            std::env::temp_dir().join(format!("nexsend_m5_web_{}", rand::random::<u32>()));
+        let shared_dir = temp_root.join("shared");
+        let upload_dir = temp_root.join("uploads");
+        tokio::fs::create_dir_all(&shared_dir).await.unwrap();
+        tokio::fs::create_dir_all(&upload_dir).await.unwrap();
+
+        let shared_file_path = shared_dir.join("guide.txt");
+        let shared_content = b"Welcome to NexSend Zero-Install Browser Share!";
+        tokio::fs::write(&shared_file_path, shared_content)
+            .await
+            .unwrap();
+
+        let core = NexSendCore::new(
+            AppSettings::default(),
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Linux,
+            "127.0.0.1",
+            None,
+        );
+
+        // Configure PIN and add a shared item for outgoing browser downloads
+        core.dispatch(
+            CoreCommand::SetBrowserSharePin {
+                pin: Some("2468".to_string()),
+            },
+            1_000,
+        )
+        .unwrap();
+        core.dispatch(
+            CoreCommand::AddBrowserSharedItem {
+                item: BrowserSharedItem {
+                    item_id: "item-guide".to_string(),
+                    display_name: "guide.txt".to_string(),
+                    local_path: shared_file_path.display().to_string(),
+                    size_bytes: shared_content.len() as u64,
+                    mime_type: "text/plain".to_string(),
+                    is_folder: false,
+                },
+            },
+            1_100,
+        )
+        .unwrap();
+
+        let server = BrowserShareHttpServer::bind(
+            "127.0.0.1:0".parse::<SocketAddr>().unwrap(),
+            upload_dir.clone(),
+        )
+        .await
+        .unwrap();
+        let addr = server.local_addr().unwrap();
+
+        // Helper to send a raw HTTP request while the server accepts once
+        async fn send_http(
+            server: &BrowserShareHttpServer,
+            core: &NexSendCore,
+            addr: SocketAddr,
+            raw_req: &[u8],
+        ) -> String {
+            let core_c = core.clone();
+            let req_vec = raw_req.to_vec();
+            let client_task = tokio::spawn(async move {
+                let mut stream = TcpStream::connect(addr).await.unwrap();
+                stream.write_all(&req_vec).await.unwrap();
+                let mut resp = Vec::new();
+                stream.read_to_end(&mut resp).await.unwrap();
+                String::from_utf8_lossy(&resp).to_string()
+            });
+            server.accept_and_serve_once(&core_c).await.unwrap();
+            client_task.await.unwrap()
+        }
+
+        // 1. GET / serves the Material 3 web app
+        let html_resp = send_http(
+            &server,
+            &core,
+            addr,
+            b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        )
+        .await;
+        assert!(html_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(html_resp.contains("NexSend Browser Share"));
+
+        // 2. GET /api/v1/qr.svg serves the SVG QR matrix
+        let qr_resp = send_http(
+            &server,
+            &core,
+            addr,
+            b"GET /api/v1/qr.svg HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        )
+        .await;
+        assert!(qr_resp.contains("<svg"));
+
+        // 3. GET /api/v1/download/item-guide downloads the shared file
+        let dl_resp = send_http(
+            &server,
+            &core,
+            addr,
+            b"GET /api/v1/download/item-guide HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        )
+        .await;
+        assert!(dl_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(dl_resp.ends_with("Welcome to NexSend Zero-Install Browser Share!"));
+
+        // 4. POST /api/v1/upload WITHOUT PIN is rejected with 401 Unauthorized
+        let bad_up = send_http(
+            &server,
+            &core,
+            addr,
+            b"POST /api/v1/upload HTTP/1.1\r\nHost: localhost\r\nX-NexSend-Filename: test.txt\r\nContent-Length: 5\r\n\r\nhello",
+        )
+        .await;
+        assert!(bad_up.starts_with("HTTP/1.1 401 Unauthorized"));
+
+        // 5. POST /api/v1/upload WITH valid PIN saves file and records BLAKE3 in history
+        let body = b"Uploaded from iPhone Safari browser!";
+        let req = format!(
+            "POST /api/v1/upload HTTP/1.1\r\nHost: localhost\r\nX-NexSend-Pin: 2468\r\nX-NexSend-Filename: safari_note.txt\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        let mut full_req = req.into_bytes();
+        full_req.extend_from_slice(body);
+
+        let ok_up = send_http(&server, &core, addr, &full_req).await;
+        assert!(ok_up.starts_with("HTTP/1.1 200 OK"));
+        let saved_on_disk = tokio::fs::read(upload_dir.join("safari_note.txt"))
+            .await
+            .unwrap();
+        assert_eq!(saved_on_disk, body);
+
+        let snap = core.state_snapshot(5_000);
+        assert_eq!(snap.history.len(), 1);
+        assert_eq!(snap.history[0].file_names[0], "safari_note.txt");
 
         let _ = tokio::fs::remove_dir_all(&temp_root).await;
     }

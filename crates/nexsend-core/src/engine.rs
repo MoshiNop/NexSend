@@ -132,6 +132,45 @@ impl NexSendCore {
         }
     }
 
+    /// Verifies a Browser Sharing PIN code if PIN protection is active.
+    pub fn verify_browser_share_pin(&self, candidate_pin: Option<&str>) -> CoreResult<()> {
+        let guard = self.inner.lock().expect("core mutex poisoned");
+        guard.browser_share.verify_pin(candidate_pin)
+    }
+
+    /// Records a completed browser upload in transfer history and emits `TransferCompleted`.
+    pub fn record_browser_upload_completed(
+        &self,
+        transfer_id: impl Into<String>,
+        visitor_label: impl Into<String>,
+        file_name: String,
+        saved_path: String,
+        size_bytes: u64,
+        content_kind: TransferContentKind,
+        now_unix_ms: u64,
+    ) {
+        let mut guard = self.inner.lock().expect("core mutex poisoned");
+        let tid = transfer_id.into();
+        let entry = HistoryEntry {
+            transfer_id: tid.clone(),
+            peer_device_id: "BROWSER-CLIENT".to_string(),
+            peer_display_name: visitor_label.into(),
+            direction: TransferDirection::Receiving,
+            primary_kind: content_kind,
+            file_names: vec![file_name],
+            saved_paths: vec![saved_path],
+            total_bytes: size_bytes,
+            status: TransferStatus::Completed,
+            timestamp_unix_ms: now_unix_ms,
+        };
+        let no_history = guard.settings.privacy_no_history_mode;
+        guard.history.record(entry.clone(), no_history);
+        let _ = self.event_tx.send(CoreEvent::TransferCompleted {
+            transfer_id: tid,
+            history_entry: entry,
+        });
+    }
+
     /// Returns a complete atomic state snapshot for hydrating any UI screen.
     pub fn state_snapshot(&self, now_unix_ms: u64) -> CoreStateSnapshot {
         let mut guard = self.inner.lock().expect("core mutex poisoned");

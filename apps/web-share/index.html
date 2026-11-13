@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NexSend — Browser Share</title>
+  <style>
+    :root {
+      --primary: #006874;
+      --on-primary: #ffffff;
+      --primary-container: #97f0ff;
+      --on-primary-container: #001f24;
+      --surface: #f5fafb;
+      --on-surface: #171d1e;
+      --surface-container: #e9eff0;
+      --surface-high: #dee4e5;
+      --outline: #6f797b;
+      --success: #1b6d36;
+      --warning: #7c5800;
+      --error: #ba1a1a;
+      --radius-card: 16px;
+      --radius-pill: 999px;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --primary: #4fd8eb;
+        --on-primary: #00363d;
+        --primary-container: #004f58;
+        --on-primary-container: #97f0ff;
+        --surface: #0e1415;
+        --on-surface: #dee3e5;
+        --surface-container: #1a2122;
+        --surface-high: #252b2c;
+        --outline: #899295;
+        --success: #6dd58c;
+        --warning: #ffba38;
+        --error: #ffb4ab;
+      }
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: 'Inter', 'Roboto', 'Noto Sans', 'Noto Sans Bengali', system-ui, sans-serif;
+      background: var(--surface);
+      color: var(--on-surface);
+      min-height: 100vh;
+      padding: 20px;
+      line-height: 1.5;
+    }
+    .container {
+      max-width: 880px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--surface-container);
+      padding: 16px 24px;
+      border-radius: var(--radius-card);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand-badge {
+      width: 40px;
+      height: 40px;
+      border-radius: 12px;
+      background: var(--primary);
+      color: var(--on-primary);
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 18px;
+    }
+    .status-pill {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 14px;
+      border-radius: var(--radius-pill);
+      background: var(--primary-container);
+      color: var(--on-primary-container);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 20px;
+    }
+    .card {
+      background: var(--surface-container);
+      border-radius: var(--radius-card);
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .card h2 {
+      font-size: 18px;
+      font-weight: 600;
+    }
+    .drop-zone {
+      border: 2px dashed var(--outline);
+      border-radius: var(--radius-card);
+      padding: 32px 20px;
+      text-align: center;
+      cursor: pointer;
+      transition: all 0.2s cubic-bezier(0.2, 0, 0, 1);
+      background: var(--surface);
+    }
+    .drop-zone.dragover {
+      border-color: var(--primary);
+      background: var(--primary-container);
+      color: var(--on-primary-container);
+      transform: scale(0.99);
+    }
+    .btn {
+      border: none;
+      cursor: pointer;
+      padding: 10px 20px;
+      border-radius: var(--radius-pill);
+      font-weight: 600;
+      font-size: 14px;
+      background: var(--primary);
+      color: var(--on-primary);
+      transition: opacity 0.15s ease;
+    }
+    .btn:hover { opacity: 0.9; }
+    .btn-secondary {
+      background: var(--surface-high);
+      color: var(--on-surface);
+    }
+    input[type="password"], textarea {
+      width: 100%;
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--outline);
+      background: var(--surface);
+      color: var(--on-surface);
+      font-family: inherit;
+    }
+    .progress-bar {
+      height: 8px;
+      border-radius: var(--radius-pill);
+      background: var(--surface-high);
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--primary);
+      transition: width 0.2s ease;
+    }
+    .item-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 16px;
+      border-radius: 12px;
+      background: var(--surface);
+      gap: 12px;
+    }
+    .mono {
+      font-family: 'JetBrains Mono', monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <div class="brand-badge">N</div>
+        <div>
+          <h1 id="host-title" style="font-size: 20px; font-weight: 700;">NexSend Browser Share</h1>
+          <p id="host-subtitle" style="font-size: 13px; opacity: 0.8;">Encrypted local connection • No install required</p>
+        </div>
+      </div>
+      <div style="display:flex; gap:10px; align-items:center;">
+        <button id="lang-btn" class="btn btn-secondary" onclick="toggleLanguage()">বাংলা</button>
+        <span id="conn-pill" class="status-pill">Connected</span>
+      </div>
+    </header>
+
+    <div id="pin-card" class="card" style="display:none;">
+      <h2 id="pin-label">PIN Required</h2>
+      <input id="pin-input" type="password" placeholder="Enter session PIN" />
+    </div>
+
+    <div class="grid">
+      <section class="card">
+        <h2 id="send-title">Send Files to This Device</h2>
+        <div id="drop-zone" class="drop-zone" onclick="document.getElementById('file-input').click()">
+          <p id="drop-prompt" style="font-weight: 600; margin-bottom: 6px;">Tap or drag files & folders here</p>
+          <p style="font-size: 12px; opacity: 0.75;">Any file size • Verified with BLAKE3</p>
+          <input id="file-input" type="file" multiple style="display:none" onchange="uploadFiles(this.files)" />
+        </div>
+        <div id="upload-status" style="display:none; flex-direction:column; gap:8px;">
+          <div style="display:flex; justify-content:space-between;" class="mono">
+            <span id="upload-filename">Uploading...</span>
+            <span id="upload-pct">0%</span>
+          </div>
+          <div class="progress-bar"><div id="upload-fill" class="progress-fill"></div></div>
+        </div>
+
+        <hr style="border:none; border-top:1px solid var(--surface-high);" />
+        <h2 id="text-title">Send Instant Text / Clipboard</h2>
+        <textarea id="text-input" rows="3" placeholder="Paste a link, note, or snippet..."></textarea>
+        <button id="send-text-btn" class="btn" onclick="sendTextSnippet()">Send Text Instantly</button>
+      </section>
+
+      <section class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <h2 id="download-title">Available to Download</h2>
+          <button class="btn btn-secondary" onclick="refreshInfo()">Refresh</button>
+        </div>
+        <div id="shared-list" style="display:flex; flex-direction:column; gap:10px;">
+          <p style="opacity:0.7; font-size:14px;">Loading shared items...</p>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    let currentLang = 'en';
+    const i18n = {
+      en: {
+        sub: 'Encrypted local connection • No install required',
+        sendTitle: 'Send Files to This Device',
+        dropPrompt: 'Tap or drag files & folders here',
+        textTitle: 'Send Instant Text / Clipboard',
+        sendTextBtn: 'Send Text Instantly',
+        downloadTitle: 'Available to Download',
+        emptyShared: 'No files are shared for download right now.'
+      },
+      bn: {
+        sub: 'সুরক্ষিত লোকাল সংযোগ • কোনো অ্যাপ ইনস্টল প্রয়োজন নেই',
+        sendTitle: 'এই ডিভাইসে ফাইল পাঠান',
+        dropPrompt: 'ফাইল নির্বাচন করতে ট্যাপ করুন অথবা টেনে আনুন',
+        textTitle: 'টেক্সট বা লিংক পাঠান',
+        sendTextBtn: 'তৎক্ষণাৎ টেক্সট পাঠান',
+        downloadTitle: 'ডাউনলোডের জন্য প্রস্তুত ফাইল',
+        emptyShared: 'বর্তমানে ডাউনলোডের জন্য কোনো ফাইল শেয়ার করা নেই।'
+      }
+    };
+
+    function toggleLanguage() {
+      currentLang = currentLang === 'en' ? 'bn' : 'en';
+      document.getElementById('lang-btn').textContent = currentLang === 'en' ? 'বাংলা' : 'English';
+      const t = i18n[currentLang];
+      document.getElementById('host-subtitle').textContent = t.sub;
+      document.getElementById('send-title').textContent = t.sendTitle;
+      document.getElementById('drop-prompt').textContent = t.dropPrompt;
+      document.getElementById('text-title').textContent = t.textTitle;
+      document.getElementById('send-text-btn').textContent = t.sendTextBtn;
+      document.getElementById('download-title').textContent = t.downloadTitle;
+      refreshInfo();
+    }
+
+    const dz = document.getElementById('drop-zone');
+    dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('dragover'); });
+    dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
+    dz.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dz.classList.remove('dragover');
+      if (e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files);
+    });
+
+    async function refreshInfo() {
+      try {
+        const res = await fetch('/api/v1/info');
+        const info = await res.json();
+        document.getElementById('host-title').textContent = info.device_name + ' — NexSend';
+        document.getElementById('pin-card').style.display = info.pin_required ? 'flex' : 'none';
+        const list = document.getElementById('shared-list');
+        list.innerHTML = '';
+        if (!info.shared_items || info.shared_items.length === 0) {
+          list.innerHTML = `<p style="opacity:0.7; font-size:14px;">${i18n[currentLang].emptyShared}</p>`;
+          return;
+        }
+        for (const item of info.shared_items) {
+          const row = document.createElement('div');
+          row.className = 'item-row';
+          const kb = (item.size_bytes / 1024).toFixed(1);
+          row.innerHTML = `
+            <div>
+              <div style="font-weight:600;">${item.display_name}</div>
+              <div class="mono" style="opacity:0.7;">${kb} KB • ${item.mime_type}</div>
+            </div>
+            <a class="btn" href="/api/v1/download/${encodeURIComponent(item.item_id)}" download>Download</a>
+          `;
+          list.appendChild(row);
+        }
+      } catch (err) {
+        document.getElementById('conn-pill').textContent = 'Offline';
+      }
+    }
+
+    async function uploadFiles(fileList) {
+      const statusBox = document.getElementById('upload-status');
+      const fill = document.getElementById('upload-fill');
+      const pct = document.getElementById('upload-pct');
+      const fname = document.getElementById('upload-filename');
+      const pin = document.getElementById('pin-input').value || '';
+      statusBox.style.display = 'flex';
+
+      let idx = 0;
+      for (const file of fileList) {
+        idx++;
+        fname.textContent = `${file.name} (${idx}/${fileList.length})`;
+        pct.textContent = 'Uploading...';
+        fill.style.width = '50%';
+        const res = await fetch('/api/v1/upload', {
+          method: 'POST',
+          headers: {
+            'X-NexSend-Filename': encodeURIComponent(file.name),
+            'X-NexSend-Pin': pin
+          },
+          body: file
+        });
+        if (res.ok) {
+          fill.style.width = '100%';
+          pct.textContent = 'Verified ✓';
+        } else {
+          pct.textContent = 'Rejected / Error';
+        }
+      }
+    }
+
+    async function sendTextSnippet() {
+      const text = document.getElementById('text-input').value.trim();
+      if (!text) return;
+      const pin = document.getElementById('pin-input').value || '';
+      const res = await fetch('/api/v1/text', {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'X-NexSend-Pin': pin },
+        body: text
+      });
+      if (res.ok) {
+        document.getElementById('text-input').value = '';
+        alert('Text delivered to NexSend device!');
+      }
+    }
+
+    refreshInfo();
+  </script>
+</body>
+</html>
