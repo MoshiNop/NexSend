@@ -13,6 +13,8 @@ pub mod engine;
 pub mod error;
 pub mod history;
 pub mod identity;
+pub mod net_discovery;
+pub mod net_transport;
 pub mod protocol;
 pub mod settings;
 pub mod transfer;
@@ -394,6 +396,168 @@ mod tests {
         } else {
             panic!("Expected DiagnosticReportReady event");
         }
+    }
+
+    #[tokio::test]
+    async fn test_live_udp_discovery_and_encrypted_lan_transfer_android_to_windows() {
+        use crate::net_discovery::{BeaconKind, UdpDiscoveryNode};
+        use crate::net_transport::{
+            receive_once_over_lan, send_files_over_lan, OutgoingFileSpec,
+        };
+        use std::collections::BTreeMap;
+        use std::net::SocketAddr;
+        use tokio::net::TcpListener;
+
+        // 1. Initialize Android Sender Core & Windows Receiver Core
+        let mut android_settings = AppSettings::default();
+        android_settings.device_name = "Pixel 9 Pro".to_string();
+        let android_core = NexSendCore::new(
+            android_settings,
+            DeviceFormFactor::Phone,
+            DevicePlatform::Android,
+            "127.0.0.1",
+            None,
+        );
+
+        let mut windows_settings = AppSettings::default();
+        windows_settings.device_name = "Surface Studio".to_string();
+        let windows_core = NexSendCore::new(
+            windows_settings,
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "127.0.0.1",
+            None,
+        );
+
+        // 2. Bind Windows TCP transfer listener & UDP discovery nodes on localhost ephemeral ports
+        let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let windows_transfer_addr = tcp_listener.local_addr().unwrap();
+
+        let android_udp = UdpDiscoveryNode::bind(
+            "127.0.0.1:0".parse::<SocketAddr>().unwrap(),
+            android_core.local_identity(),
+            53319,
+        )
+        .await
+        .unwrap();
+        let windows_udp = UdpDiscoveryNode::bind(
+            "127.0.0.1:0".parse::<SocketAddr>().unwrap(),
+            windows_core.local_identity(),
+            windows_transfer_addr.port(),
+        )
+        .await
+        .unwrap();
+        let windows_udp_addr = windows_udp.local_addr().unwrap();
+
+        // 3. Android sends a signed Probe to Windows; Windows processes it and replies with signed Presence
+        android_udp
+            .send_beacon(BeaconKind::Probe, windows_udp_addr)
+            .await
+            .unwrap();
+        let probe_beacon = windows_udp
+            .recv_and_process_once(&windows_core)
+            .await
+            .unwrap()
+            .expect("Windows should verify Android's signed Probe beacon");
+        assert_eq!(probe_beacon.profile.display_name, "Pixel 9 Pro");
+
+        let presence_reply = android_udp
+            .recv_and_process_once(&android_core)
+            .await
+            .unwrap()
+            .expect("Android should verify Windows's signed Presence reply");
+        assert_eq!(presence_reply.profile.display_name, "Surface Studio");
+
+        let android_nearby = android_core.state_snapshot(10_000).nearby_devices;
+        assert_eq!(android_nearby.len(), 1);
+        assert_eq!(android_nearby[0].profile.display_name, "Surface Studio");
+        let discovered_endpoint_addr: SocketAddr =
+            android_nearby[0].endpoints[0].address.parse().unwrap();
+        assert_eq!(discovered_endpoint_addr, windows_transfer_addr);
+
+        // 4. Create temporary source files on disk (multi-chunk binary + nested folder text)
+        let temp_root = std::env::temp_dir().join(format!("nexsend_m2_test_{}", rand::random::<u32>()));
+        let src_dir = temp_root.join("src");
+        let dst_dir = temp_root.join("dst");
+        tokio::fs::create_dir_all(&src_dir).await.unwrap();
+
+        let file1_path = src_dir.join("clip.bin");
+        let file2_path = src_dir.join("readme.txt");
+        let file1_bytes: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let file2_bytes = b"NexSend nested folder transfer over X25519 + ChaCha20-Poly1305!".to_vec();
+        tokio::fs::write(&file1_path, &file1_bytes).await.unwrap();
+        tokio::fs::write(&file2_path, &file2_bytes).await.unwrap();
+
+        let outgoing = vec![
+            OutgoingFileSpec {
+                file_id: "f-clip".to_string(),
+                relative_path: "Trip2026/Videos/clip.bin".to_string(),
+                local_disk_path: file1_path,
+                mime_type: "application/octet-stream".to_string(),
+                content_kind: TransferContentKind::PhotoOrVideo,
+            },
+            OutgoingFileSpec {
+                file_id: "f-readme".to_string(),
+                relative_path: "Trip2026/Notes/readme.txt".to_string(),
+                local_disk_path: file2_path,
+                mime_type: "text/plain".to_string(),
+                content_kind: TransferContentKind::FolderItem,
+            },
+        ];
+
+        // 5. Run receiver and sender concurrently over the live encrypted TCP socket (using 16 KiB chunks)
+        let recv_core_clone = windows_core.clone();
+        let dst_dir_clone = dst_dir.clone();
+        let recv_task = tokio::spawn(async move {
+            receive_once_over_lan(
+                &recv_core_clone,
+                &tcp_listener,
+                &dst_dir_clone,
+                BTreeMap::new(),
+            )
+            .await
+        });
+
+        let send_result = send_files_over_lan(
+            &android_core,
+            discovered_endpoint_addr,
+            "m2-live-tx-1",
+            &outgoing,
+            16 * 1024, // 16 KiB chunks -> 7 chunks for clip.bin + 1 chunk for readme.txt
+        )
+        .await
+        .unwrap();
+
+        let recv_result = recv_task.await.unwrap().unwrap();
+
+        // 6. Verify both sides derived the exact same SAS code and files arrived byte-for-byte intact
+        assert_eq!(send_result.sas, recv_result.sas);
+        assert_eq!(
+            send_result.total_bytes,
+            (file1_bytes.len() + file2_bytes.len()) as u64
+        );
+
+        let saved_clip = tokio::fs::read(dst_dir.join("Trip2026/Videos/clip.bin"))
+            .await
+            .unwrap();
+        let saved_readme = tokio::fs::read(dst_dir.join("Trip2026/Notes/readme.txt"))
+            .await
+            .unwrap();
+        assert_eq!(saved_clip, file1_bytes);
+        assert_eq!(saved_readme, file2_bytes);
+
+        // 7. Verify Goodbye beacon immediately removes the peer without stale ghosts
+        android_udp
+            .send_beacon(BeaconKind::Goodbye, windows_udp_addr)
+            .await
+            .unwrap();
+        windows_udp
+            .recv_and_process_once(&windows_core)
+            .await
+            .unwrap();
+        assert!(windows_core.state_snapshot(15_000).nearby_devices.is_empty());
+
+        let _ = tokio::fs::remove_dir_all(&temp_root).await;
     }
 }
 

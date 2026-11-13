@@ -101,6 +101,37 @@ impl NexSendCore {
         self.event_tx.subscribe()
     }
 
+    /// Returns a clone of the local cryptographic device identity.
+    pub fn local_identity(&self) -> LocalDeviceIdentity {
+        let guard = self.inner.lock().expect("core mutex poisoned");
+        guard.identity.clone()
+    }
+
+    /// Checks whether the local node should respond to a discovery probe based on visibility and trust.
+    pub fn should_respond_to_discovery_probe(
+        &self,
+        peer_device_id: Option<&str>,
+        now_unix_ms: u64,
+    ) -> bool {
+        let mut guard = self.inner.lock().expect("core mutex poisoned");
+        let CoreInner {
+            ref mut discovery,
+            ref trust_store,
+            ..
+        } = *guard;
+        discovery.should_announce_to_peer(peer_device_id, trust_store, now_unix_ms)
+    }
+
+    /// Removes a peer immediately (e.g. upon receiving a signed `Goodbye` beacon) and emits `DeviceLost`.
+    pub fn notify_peer_lost(&self, device_id: &str) {
+        let mut guard = self.inner.lock().expect("core mutex poisoned");
+        if guard.discovery.remove_peer(device_id).is_some() {
+            let _ = self.event_tx.send(CoreEvent::DeviceLost {
+                device_id: device_id.to_string(),
+            });
+        }
+    }
+
     /// Returns a complete atomic state snapshot for hydrating any UI screen.
     pub fn state_snapshot(&self, now_unix_ms: u64) -> CoreStateSnapshot {
         let mut guard = self.inner.lock().expect("core mutex poisoned");
