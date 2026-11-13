@@ -6,16 +6,20 @@
 //! Android, Windows, Linux, and the Browser Sharing web portal.
 
 pub mod boundary;
+pub mod compression;
 pub mod crypto;
 pub mod diagnostics;
 pub mod discovery;
 pub mod engine;
 pub mod error;
+pub mod folder_scanner;
 pub mod history;
 pub mod identity;
 pub mod net_discovery;
 pub mod net_transport;
 pub mod protocol;
+pub mod queue;
+pub mod resume_journal;
 pub mod settings;
 pub mod transfer;
 pub mod transport;
@@ -556,6 +560,133 @@ mod tests {
             .await
             .unwrap();
         assert!(windows_core.state_snapshot(15_000).nearby_devices.is_empty());
+
+        let _ = tokio::fs::remove_dir_all(&temp_root).await;
+    }
+
+    #[tokio::test]
+    async fn test_milestone3_folder_scanner_compression_queue_and_resume_journal() {
+        use crate::compression::{
+            compress_if_beneficial, decompress_chunk, should_attempt_compression,
+        };
+        use crate::folder_scanner::scan_paths_for_transfer;
+        use crate::net_transport::{receive_once_over_lan, send_files_over_lan};
+        use crate::queue::TransferQueueScheduler;
+        use crate::resume_journal::ResumeJournal;
+        use std::collections::BTreeMap;
+        use tokio::net::TcpListener;
+
+        // 1. Smart compression rules
+        assert!(should_attempt_compression("logs/system.log", "text/plain"));
+        assert!(!should_attempt_compression("video.mp4", "video/mp4"));
+        assert!(!should_attempt_compression("archive.zip", "application/zip"));
+
+        let repetitive_text = "NexSend fast encrypted transfer line\n".repeat(200);
+        let (compressed, did_compress) =
+            compress_if_beneficial(repetitive_text.as_bytes(), true);
+        assert!(did_compress);
+        assert!(compressed.len() < repetitive_text.len());
+        let roundtrip = decompress_chunk(&compressed, did_compress).unwrap();
+        assert_eq!(roundtrip, repetitive_text.as_bytes());
+
+        // 2. Recursive folder scanner + crash-safe resume over live encrypted socket
+        let temp_root =
+            std::env::temp_dir().join(format!("nexsend_m3_test_{}", rand::random::<u32>()));
+        let folder_root = temp_root.join("ProjectAlpha");
+        let sub_src = folder_root.join("src");
+        let dst_dir = temp_root.join("received");
+        tokio::fs::create_dir_all(&sub_src).await.unwrap();
+        tokio::fs::create_dir_all(&dst_dir).await.unwrap();
+
+        let code_content = "fn main() {\n    println!(\"Hello NexSend!\");\n}\n".repeat(400);
+        tokio::fs::write(sub_src.join("main.rs"), code_content.as_bytes())
+            .await
+            .unwrap();
+
+        let scanned = scan_paths_for_transfer(&[folder_root.clone()], 4096)
+            .await
+            .unwrap();
+        assert_eq!(scanned.len(), 1);
+        let (spec, manifest) = &scanned[0];
+        assert_eq!(manifest.relative_path, "ProjectAlpha/src/main.rs");
+        assert!(manifest.total_chunks >= 3);
+
+        // Simulate a prior interrupted transfer where chunk 0 was already written & journaled on disk
+        let part_file = dst_dir.join("ProjectAlpha/src/main.rs.nexsend.part");
+        tokio::fs::create_dir_all(part_file.parent().unwrap())
+            .await
+            .unwrap();
+        tokio::fs::write(&part_file, &code_content.as_bytes()[..4096])
+            .await
+            .unwrap();
+
+        let mut journal = ResumeJournal::new("tx-resumable-1", "PEER-1", 4096);
+        journal.record_verified_chunk(&spec.file_id, 0);
+        journal.save_to_dir(&dst_dir).await.unwrap();
+
+        let sender_core = NexSendCore::new(
+            AppSettings::default(),
+            DeviceFormFactor::Laptop,
+            DevicePlatform::Linux,
+            "127.0.0.1",
+            None,
+        );
+        let receiver_core = NexSendCore::new(
+            AppSettings::default(),
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "127.0.0.1",
+            None,
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let recv_core_clone = receiver_core.clone();
+        let dst_clone = dst_dir.clone();
+        let recv_handle = tokio::spawn(async move {
+            receive_once_over_lan(&recv_core_clone, &listener, &dst_clone, BTreeMap::new()).await
+        });
+
+        send_files_over_lan(
+            &sender_core,
+            addr,
+            "tx-resumable-1",
+            &[spec.clone()],
+            4096,
+        )
+        .await
+        .unwrap();
+
+        let completed = recv_handle.await.unwrap().unwrap();
+        let final_file_bytes = tokio::fs::read(&completed.saved_files[0]).await.unwrap();
+        assert_eq!(final_file_bytes, code_content.as_bytes());
+        assert!(
+            ResumeJournal::load_from_dir(&dst_dir, "tx-resumable-1")
+                .await
+                .is_none(),
+            "Resume journal must be cleaned up upon completion"
+        );
+
+        // 3. Multi-device fan-out queue scheduler
+        let mut scheduler = TransferQueueScheduler::new(2, 1);
+        let fanout_ids = scheduler.enqueue_multi_device_fanout(
+            "batch-99",
+            vec![
+                ("DEV-1".to_string(), "Phone 1".to_string(), TransportKind::Lan),
+                ("DEV-2".to_string(), "Phone 2".to_string(), TransportKind::Lan),
+                ("DEV-3".to_string(), "Laptop 3".to_string(), TransportKind::Lan),
+            ],
+            vec![manifest.clone()],
+        );
+        assert_eq!(fanout_ids.len(), 3);
+        let jobs = scheduler.jobs();
+        assert_eq!(jobs[0].status, TransferStatus::InProgress);
+        assert_eq!(jobs[1].status, TransferStatus::InProgress);
+        assert_eq!(jobs[2].status, TransferStatus::Queued);
+
+        scheduler.finish_job(&fanout_ids[0], TransferStatus::Completed);
+        assert_eq!(scheduler.jobs()[2].status, TransferStatus::InProgress);
 
         let _ = tokio::fs::remove_dir_all(&temp_root).await;
     }

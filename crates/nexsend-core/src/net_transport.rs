@@ -3,6 +3,9 @@
 //! Implements mutually authenticated ephemeral Diffie-Hellman key exchange, SAS session binding,
 //! AEAD-encrypted `ProtocolFrame` transport, and resumable `.nexsend.part` disk streaming.
 
+use crate::compression::{
+    compress_if_beneficial, decompress_chunk, should_attempt_compression,
+};
 use crate::crypto::{compute_blake3_hex, verify_blake3_hex};
 use crate::engine::NexSendCore;
 use crate::error::{CoreError, CoreResult};
@@ -14,6 +17,7 @@ use crate::protocol::{
     default_capabilities, negotiate_capabilities, negotiate_version, ProtocolFrame,
     ReceiverDecisionChoice, NEXSEND_MIN_SUPPORTED_VERSION, NEXSEND_PROTOCOL_VERSION,
 };
+use crate::resume_journal::ResumeJournal;
 use crate::transfer::{
     resolve_name_conflict, sanitize_relative_path, TransferContentKind, TransferItemManifest,
 };
@@ -402,6 +406,9 @@ pub async fn send_files_over_lan(
                 message: e.to_string(),
             })?;
 
+        let allow_compress =
+            should_attempt_compression(&spec.relative_path, &spec.mime_type);
+
         for chunk_index in 0..manifest.total_chunks {
             if already_done.contains(&chunk_index) {
                 continue;
@@ -414,6 +421,8 @@ pub async fn send_files_over_lan(
                 &data[offset..end]
             };
             let chunk_hash = compute_blake3_hex(slice);
+            let (wire_payload, is_compressed) =
+                compress_if_beneficial(slice, allow_compress);
 
             channel
                 .send_frame(&ProtocolFrame::ChunkData {
@@ -422,8 +431,8 @@ pub async fn send_files_over_lan(
                     chunk_index,
                     offset_bytes: offset as u64,
                     blake3_hex: chunk_hash,
-                    compressed: false,
-                    payload_base64: BASE64.encode(slice),
+                    compressed: is_compressed,
+                    payload_base64: BASE64.encode(&wire_payload),
                 })
                 .await?;
 
@@ -544,12 +553,25 @@ pub async fn receive_once_over_lan(
         now,
     )?;
 
+    // Merge any on-disk crash-recovery ResumeJournal with caller's pre_existing_resume_bitmap
+    let mut journal = ResumeJournal::load_from_dir(save_dir, &transfer_id)
+        .await
+        .unwrap_or_else(|| {
+            ResumeJournal::new(&transfer_id, &channel.peer_profile.device_id, 0)
+        });
+    for (fid, indices) in &pre_existing_resume_bitmap {
+        for &idx in indices {
+            journal.record_verified_chunk(fid, idx);
+        }
+    }
+    let merged_resume_bitmap = journal.to_decision_bitmap();
+
     // Pre-mark any resumed chunks in core
     channel
         .send_frame(&ProtocolFrame::TransferDecision {
             transfer_id: transfer_id.clone(),
             choice: ReceiverDecisionChoice::Accept,
-            completed_chunks_by_file: pre_existing_resume_bitmap,
+            completed_chunks_by_file: merged_resume_bitmap,
             decline_reason: None,
         })
         .await?;
@@ -568,12 +590,14 @@ pub async fn receive_once_over_lan(
                 chunk_index,
                 offset_bytes,
                 blake3_hex,
+                compressed,
                 payload_base64,
                 ..
             } => {
-                let raw_bytes = BASE64.decode(&payload_base64).map_err(|e| CoreError::IoError {
+                let wire_bytes = BASE64.decode(&payload_base64).map_err(|e| CoreError::IoError {
                     message: format!("Invalid base64 chunk payload: {e}"),
                 })?;
+                let raw_bytes = decompress_chunk(&wire_bytes, compressed)?;
 
                 let verify_res = receiver_core.ingest_transfer_chunk(
                     &tid,
@@ -629,8 +653,12 @@ pub async fn receive_once_over_lan(
                         message: e.to_string(),
                     })?;
                 file.flush().await.map_err(|e| CoreError::IoError {
-                    message: e.to_string(),
-                })?;
+                        message: e.to_string(),
+                    })?;
+
+                // Persist crash-safe resume journal after every verified chunk
+                journal.record_verified_chunk(&file_id, chunk_index);
+                let _ = journal.save_to_dir(save_dir).await;
 
                 channel
                     .send_frame(&ProtocolFrame::ChunkAck {
@@ -697,6 +725,8 @@ pub async fn receive_once_over_lan(
             })?;
         saved_files.push(final_path);
     }
+
+    ResumeJournal::remove_from_dir(save_dir, &transfer_id).await;
 
     channel
         .send_frame(&ProtocolFrame::TransferVerified {
