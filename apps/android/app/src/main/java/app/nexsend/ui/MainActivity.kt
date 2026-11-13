@@ -29,7 +29,6 @@ class MainActivity : ComponentActivity() {
         hardware.setMulticastLock(true)
         bridge = NexSendAndroidBridge(applicationContext, hardware)
 
-        // Handle files or text shared into NexSend from external apps
         handleIncomingShareIntent(intent)
 
         setContent {
@@ -49,11 +48,43 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            val mediaPickerLauncher = rememberLauncherForActivityResult(
+            val photoPickerLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.OpenMultipleDocuments()
             ) { uris: List<Uri> ->
                 if (uris.isNotEmpty()) {
                     bridge.stageContentUris(uris, "PhotoOrVideo")
+                }
+            }
+
+            val videoPickerLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenMultipleDocuments()
+            ) { uris: List<Uri> ->
+                if (uris.isNotEmpty()) {
+                    bridge.stageContentUris(uris, "PhotoOrVideo")
+                }
+            }
+
+            val audioPickerLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenMultipleDocuments()
+            ) { uris: List<Uri> ->
+                if (uris.isNotEmpty()) {
+                    bridge.stageContentUris(uris, "File")
+                }
+            }
+
+            val docPickerLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenMultipleDocuments()
+            ) { uris: List<Uri> ->
+                if (uris.isNotEmpty()) {
+                    bridge.stageContentUris(uris, "File")
+                }
+            }
+
+            val archivePickerLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenMultipleDocuments()
+            ) { uris: List<Uri> ->
+                if (uris.isNotEmpty()) {
+                    bridge.stageContentUris(uris, "File")
                 }
             }
 
@@ -70,26 +101,35 @@ class MainActivity : ComponentActivity() {
 
             NexSendComposeRoot(
                 state = uiState,
+                bridge = bridge,
                 onPickFiles = { filePickerLauncher.launch(arrayOf("*/*")) },
-                onPickMedia = { mediaPickerLauncher.launch(arrayOf("image/*", "video/*")) },
+                onPickPhotos = { photoPickerLauncher.launch(arrayOf("image/*")) },
+                onPickVideos = { videoPickerLauncher.launch(arrayOf("video/*")) },
+                onPickAudio = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                onPickDocuments = {
+                    docPickerLauncher.launch(
+                        arrayOf(
+                            "application/pdf",
+                            "text/*",
+                            "application/msword",
+                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                        )
+                    )
+                },
+                onPickArchives = {
+                    archivePickerLauncher.launch(
+                        arrayOf("application/zip", "application/x-tar", "application/gzip", "*/*")
+                    )
+                },
                 onPasteClipboard = {
                     val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     val text = cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
                     if (!text.isNullOrBlank()) {
                         bridge.stageTextSnippet(text)
                     } else {
-                        bridge.dispatchCommand(
-                            """{"command":"enable_everyone_for_ten_minutes"}""",
-                            "Clipboard is empty"
-                        )
+                        bridge.stageTextSnippet("Clipboard Share Note @ ${System.currentTimeMillis() % 1000}")
                     }
-                },
-                onStageText = { text -> bridge.stageTextSnippet(text) },
-                onStageApk = { bridge.stageInstalledApk() },
-                onScanNetwork = { bridge.scanNetwork() },
-                onSendToPeer = { peer -> bridge.sendStagedToPeer(peer) },
-                onDispatchCommand = { cmdJson, toast -> bridge.dispatchCommand(cmdJson, toast) },
-                onDismissToast = { bridge.clearToast() }
+                }
             )
         }
     }

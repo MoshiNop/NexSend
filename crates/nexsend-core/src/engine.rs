@@ -847,6 +847,77 @@ impl NexSendCore {
             CoreCommand::ClearStagedItems => {
                 guard.staged_send_items.clear();
             }
+
+            CoreCommand::PauseAllTransfers => {
+                for session in guard.transfers.values_mut() {
+                    if session.status == TransferStatus::InProgress
+                        || session.status == TransferStatus::Queued
+                    {
+                        session.status = TransferStatus::Paused;
+                        events.push(CoreEvent::TransferProgressUpdated {
+                            progress: session.snapshot(now_unix_ms),
+                        });
+                    }
+                }
+            }
+
+            CoreCommand::ResumeAllTransfers => {
+                for session in guard.transfers.values_mut() {
+                    if session.status == TransferStatus::Paused {
+                        session.status = TransferStatus::InProgress;
+                        session.paused_files.clear();
+                        events.push(CoreEvent::TransferProgressUpdated {
+                            progress: session.snapshot(now_unix_ms),
+                        });
+                    }
+                }
+            }
+
+            CoreCommand::SetTransferOptions {
+                speed_boost_enabled,
+                auto_close_when_done,
+            } => {
+                guard.settings.speed_boost_enabled = speed_boost_enabled;
+                guard.settings.auto_close_when_done = auto_close_when_done;
+                guard.settings.auto_finish_transfers = auto_close_when_done;
+                events.push(CoreEvent::SettingsUpdated {
+                    settings: guard.settings.clone(),
+                });
+            }
+
+            CoreCommand::SetSecurityOptions {
+                encrypt_files_before_send,
+                secure_share_aes256,
+            } => {
+                guard.settings.encrypt_files_before_send = encrypt_files_before_send;
+                guard.settings.encryption_enabled = encrypt_files_before_send;
+                guard.settings.secure_share_aes256 = secure_share_aes256;
+                events.push(CoreEvent::SettingsUpdated {
+                    settings: guard.settings.clone(),
+                });
+            }
+
+            CoreCommand::SetLargeFileLinkOptions {
+                expiry,
+                password_enabled,
+                password,
+            } => {
+                guard.settings.large_file_link_expiry = expiry;
+                guard.settings.large_file_link_password_enabled = password_enabled;
+                guard.settings.large_file_link_password = password.clone();
+                let pin_opt = if password_enabled && !password.trim().is_empty() {
+                    Some(password.trim().to_string())
+                } else {
+                    None
+                };
+                let _ = guard.browser_share.set_pin_code(pin_opt);
+                events.push(CoreEvent::SettingsUpdated {
+                    settings: guard.settings.clone(),
+                });
+                events.push(CoreEvent::BrowserShareUpdated {
+                    snapshot: guard.browser_share.snapshot(),
+                });
+            }
         }
 
         for ev in &events {

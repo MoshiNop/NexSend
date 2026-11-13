@@ -37,27 +37,27 @@ export interface DiscoveredDevice {
   last_seen_unix_ms: number;
 }
 
-export interface SasVerification {
-  digits: string;
-  emojis: [string, string, string, string];
-}
-
-export interface BrowserShareSnapshot {
-  status: BrowserShareStatus;
-  local_ip: string;
-  port: number;
-  url: string;
-  qr_payload: string;
-  short_access_code: string;
-  pin_code: string | null;
-  require_upload_approval: boolean;
-}
-
 export interface StagedSendItem {
   file_id: string;
   name: string;
   size_bytes: number;
   kind: "File" | "FolderItem" | "PhotoOrVideo" | "TextOrLink";
+  progress_pct: number;
+  is_paused: boolean;
+}
+
+export interface VaultItem {
+  id: string;
+  name: string;
+  size_bytes: number;
+  locked_at: string;
+}
+
+export interface TrashItem {
+  id: string;
+  name: string;
+  size_bytes: number;
+  deleted_at: string;
 }
 
 export type CoreCommand =
@@ -69,6 +69,24 @@ export type CoreCommand =
   | { command: "generate_random_alias" }
   | { command: "set_quick_save_mode"; mode: QuickSaveMode }
   | { command: "set_send_mode"; mode: SendMode }
+  | { command: "pause_all_transfers" }
+  | { command: "resume_all_transfers" }
+  | {
+      command: "set_transfer_options";
+      speed_boost_enabled: boolean;
+      auto_close_when_done: boolean;
+    }
+  | {
+      command: "set_security_options";
+      encrypt_files_before_send: boolean;
+      secure_share_aes256: boolean;
+    }
+  | {
+      command: "set_large_file_link_options";
+      expiry: string;
+      password_enabled: boolean;
+      password: string;
+    }
   | {
       command: "update_network_config";
       multicast_address: string;
@@ -91,11 +109,6 @@ export type CoreCommand =
       command: "send_text_snippet";
       target_device_ids: string[];
       text_content: string;
-    }
-  | {
-      command: "respond_to_incoming_transfer";
-      transfer_id: string;
-      decision: "Accept" | "AlwaysAcceptFromDevice" | "Decline";
     }
   | { command: "set_peer_trust"; device_id: string; trust_level: TrustLevel }
   | { command: "set_peer_favorite"; device_id: string; is_favorite: boolean }

@@ -166,6 +166,31 @@ pub enum CoreCommand {
 
     /// Clears all items from the Send Selection Tray.
     ClearStagedItems,
+
+    /// Pauses all active transfers in the transfer queue.
+    PauseAllTransfers,
+
+    /// Resumes all paused transfers in the transfer queue.
+    ResumeAllTransfers,
+
+    /// Updates transfer queue options (`Speed boost (Wi-Fi + Data)` and `Auto-close when done`).
+    SetTransferOptions {
+        speed_boost_enabled: bool,
+        auto_close_when_done: bool,
+    },
+
+    /// Updates security options (`Encrypt files before send` and `Secure Share (AES-256)`).
+    SetSecurityOptions {
+        encrypt_files_before_send: bool,
+        secure_share_aes256: bool,
+    },
+
+    /// Updates Large File Link options (expiry window and password protection).
+    SetLargeFileLinkOptions {
+        expiry: String,
+        password_enabled: bool,
+        password: String,
+    },
 }
 
 /// Events emitted from `nexsend-core` to subscribed UI shells.

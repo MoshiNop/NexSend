@@ -126,6 +126,7 @@ impl SaveLocationRules {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppSettings {
     pub device_name: String,
     pub avatar_icon: String,
@@ -149,6 +150,13 @@ pub struct AppSettings {
     pub save_to_gallery: bool,
     pub auto_finish_transfers: bool,
     pub ignore_virtual_vpn_interfaces: bool,
+    pub speed_boost_enabled: bool,
+    pub auto_close_when_done: bool,
+    pub encrypt_files_before_send: bool,
+    pub secure_share_aes256: bool,
+    pub large_file_link_expiry: String,
+    pub large_file_link_password_enabled: bool,
+    pub large_file_link_password: String,
     pub browser_share_auto_start: bool,
     pub browser_share_auto_open_desktop_window: bool,
     pub browser_share_port: u16,
@@ -190,6 +198,13 @@ impl Default for AppSettings {
             save_to_gallery: true,
             auto_finish_transfers: true,
             ignore_virtual_vpn_interfaces: true,
+            speed_boost_enabled: true,
+            auto_close_when_done: true,
+            encrypt_files_before_send: true,
+            secure_share_aes256: true,
+            large_file_link_expiry: "24 hours".to_string(),
+            large_file_link_password_enabled: true,
+            large_file_link_password: String::new(),
             browser_share_auto_start: true,
             browser_share_auto_open_desktop_window: false,
             browser_share_port: DEFAULT_BROWSER_SHARE_PORT,
@@ -198,8 +213,8 @@ impl Default for AppSettings {
             require_sas_verification_on_first_connect: true,
             enable_notifications: true,
             enable_sound_and_haptics: true,
-            theme: ThemePreference::System,
-            accent_color_hex: "#006874".to_string(),
+            theme: ThemePreference::Light,
+            accent_color_hex: "#486D9A".to_string(),
             locale_code: "en".to_string(),
             privacy_no_history_mode: false,
             auto_clear_history_days: None,
