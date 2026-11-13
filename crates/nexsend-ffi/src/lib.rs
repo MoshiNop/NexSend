@@ -186,6 +186,77 @@ pub unsafe extern "C" fn nexsend_ffi_free_string(str_ptr: *mut c_char) {
     }
 }
 
+/// JNI entrypoint: `app.nexsend.bridge.NexSendNative.nativeCreate(isTablet: Boolean): Long`
+#[no_mangle]
+pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeCreate(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    is_tablet: u8,
+) -> i64 {
+    let handle = Box::new(NexSendFfiHandle::new(
+        "NexSend Android".to_string(),
+        is_tablet != 0,
+        "192.168.1.50".to_string(),
+        None,
+    ));
+    Box::into_raw(handle) as i64
+}
+
+/// JNI entrypoint: `app.nexsend.bridge.NexSendNative.nativeEnableTenMinuteVisibility(handle: Long): Boolean`
+#[no_mangle]
+pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeEnableTenMinuteVisibility(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    handle_ptr: i64,
+) -> u8 {
+    let ptr = handle_ptr as *const NexSendFfiHandle;
+    let Some(handle) = ptr.as_ref() else {
+        return 0;
+    };
+    u8::from(
+        handle
+            .core()
+            .dispatch(CoreCommand::EnableEveryoneForTenMinutes, current_unix_ms())
+            .is_ok(),
+    )
+}
+
+/// JNI entrypoint: `app.nexsend.bridge.NexSendNative.nativeSetTheme(handle: Long, modeOrdinal: Int): Boolean`
+#[no_mangle]
+pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeSetTheme(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    handle_ptr: i64,
+    mode_ordinal: i32,
+) -> u8 {
+    use nexsend_core::settings::ThemePreference;
+    let ptr = handle_ptr as *const NexSendFfiHandle;
+    let Some(handle) = ptr.as_ref() else {
+        return 0;
+    };
+    let theme = match mode_ordinal {
+        1 => ThemePreference::Dark,
+        2 => ThemePreference::Light,
+        _ => ThemePreference::System,
+    };
+    u8::from(
+        handle
+            .core()
+            .dispatch(CoreCommand::SetThemePreference { theme }, current_unix_ms())
+            .is_ok(),
+    )
+}
+
+/// JNI entrypoint: `app.nexsend.bridge.NexSendNative.nativeDestroy(handle: Long)`
+#[no_mangle]
+pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeDestroy(
+    _env: *mut std::ffi::c_void,
+    _class: *mut std::ffi::c_void,
+    handle_ptr: i64,
+) {
+    nexsend_ffi_destroy(handle_ptr as *mut NexSendFfiHandle);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

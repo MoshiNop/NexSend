@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="app.nexsend">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Modern Android 12–15+ permissions for Nearby Wi-Fi, Multicast, BLE & Notifications -->
     <uses-permission android:name="android.permission.INTERNET" />
