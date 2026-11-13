@@ -39,7 +39,7 @@
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      font-family: 'Inter', 'Roboto', 'Noto Sans', 'Noto Sans Bengali', system-ui, sans-serif;
+      font-family: 'Inter', 'Roboto', 'Noto Sans', system-ui, sans-serif;
       background: var(--surface);
       color: var(--on-surface);
       min-height: 100vh;
@@ -180,22 +180,19 @@
           <p id="host-subtitle" style="font-size: 13px; opacity: 0.8;">Encrypted local connection • No install required</p>
         </div>
       </div>
-      <div style="display:flex; gap:10px; align-items:center;">
-        <button id="lang-btn" class="btn btn-secondary" onclick="toggleLanguage()">বাংলা</button>
-        <span id="conn-pill" class="status-pill">Connected</span>
-      </div>
+      <span id="conn-pill" class="status-pill">Connected</span>
     </header>
 
     <div id="pin-card" class="card" style="display:none;">
-      <h2 id="pin-label">PIN Required</h2>
+      <h2>PIN Required</h2>
       <input id="pin-input" type="password" placeholder="Enter session PIN" />
     </div>
 
     <div class="grid">
       <section class="card">
-        <h2 id="send-title">Send Files to This Device</h2>
+        <h2>Send Files to This Device</h2>
         <div id="drop-zone" class="drop-zone" onclick="document.getElementById('file-input').click()">
-          <p id="drop-prompt" style="font-weight: 600; margin-bottom: 6px;">Tap or drag files & folders here</p>
+          <p style="font-weight: 600; margin-bottom: 6px;">Tap or drag files & folders here</p>
           <p style="font-size: 12px; opacity: 0.75;">Any file size • Verified with BLAKE3</p>
           <input id="file-input" type="file" multiple style="display:none" onchange="uploadFiles(this.files)" />
         </div>
@@ -208,14 +205,14 @@
         </div>
 
         <hr style="border:none; border-top:1px solid var(--surface-high);" />
-        <h2 id="text-title">Send Instant Text / Clipboard</h2>
+        <h2>Send Instant Text / Clipboard</h2>
         <textarea id="text-input" rows="3" placeholder="Paste a link, note, or snippet..."></textarea>
-        <button id="send-text-btn" class="btn" onclick="sendTextSnippet()">Send Text Instantly</button>
+        <button class="btn" onclick="sendTextSnippet()">Send Text Instantly</button>
       </section>
 
       <section class="card">
         <div style="display:flex; justify-content:space-between; align-items:center;">
-          <h2 id="download-title">Available to Download</h2>
+          <h2>Available to Download</h2>
           <button class="btn btn-secondary" onclick="refreshInfo()">Refresh</button>
         </div>
         <div id="shared-list" style="display:flex; flex-direction:column; gap:10px;">
@@ -226,41 +223,6 @@
   </div>
 
   <script>
-    let currentLang = 'en';
-    const i18n = {
-      en: {
-        sub: 'Encrypted local connection • No install required',
-        sendTitle: 'Send Files to This Device',
-        dropPrompt: 'Tap or drag files & folders here',
-        textTitle: 'Send Instant Text / Clipboard',
-        sendTextBtn: 'Send Text Instantly',
-        downloadTitle: 'Available to Download',
-        emptyShared: 'No files are shared for download right now.'
-      },
-      bn: {
-        sub: 'সুরক্ষিত লোকাল সংযোগ • কোনো অ্যাপ ইনস্টল প্রয়োজন নেই',
-        sendTitle: 'এই ডিভাইসে ফাইল পাঠান',
-        dropPrompt: 'ফাইল নির্বাচন করতে ট্যাপ করুন অথবা টেনে আনুন',
-        textTitle: 'টেক্সট বা লিংক পাঠান',
-        sendTextBtn: 'তৎক্ষণাৎ টেক্সট পাঠান',
-        downloadTitle: 'ডাউনলোডের জন্য প্রস্তুত ফাইল',
-        emptyShared: 'বর্তমানে ডাউনলোডের জন্য কোনো ফাইল শেয়ার করা নেই।'
-      }
-    };
-
-    function toggleLanguage() {
-      currentLang = currentLang === 'en' ? 'bn' : 'en';
-      document.getElementById('lang-btn').textContent = currentLang === 'en' ? 'বাংলা' : 'English';
-      const t = i18n[currentLang];
-      document.getElementById('host-subtitle').textContent = t.sub;
-      document.getElementById('send-title').textContent = t.sendTitle;
-      document.getElementById('drop-prompt').textContent = t.dropPrompt;
-      document.getElementById('text-title').textContent = t.textTitle;
-      document.getElementById('send-text-btn').textContent = t.sendTextBtn;
-      document.getElementById('download-title').textContent = t.downloadTitle;
-      refreshInfo();
-    }
-
     const dz = document.getElementById('drop-zone');
     dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('dragover'); });
     dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
@@ -279,7 +241,7 @@
         const list = document.getElementById('shared-list');
         list.innerHTML = '';
         if (!info.shared_items || info.shared_items.length === 0) {
-          list.innerHTML = `<p style="opacity:0.7; font-size:14px;">${i18n[currentLang].emptyShared}</p>`;
+          list.innerHTML = '<p style="opacity:0.7; font-size:14px;">No files are shared for download right now.</p>';
           return;
         }
         for (const item of info.shared_items) {

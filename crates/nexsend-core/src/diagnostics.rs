@@ -42,7 +42,7 @@ pub struct DiagnosticReport {
     pub privacy_scrubbed_log: String,
 }
 
-/// Evaluates network and platform conditions to detect common discovery/transfer blockers (Section 4 & 11).
+/// Evaluates network and platform conditions to detect common discovery and transfer blockers.
 pub fn analyze_diagnostics(probe: &DiagnosticProbeInput) -> DiagnosticReport {
     let mut findings = Vec::new();
 

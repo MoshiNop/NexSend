@@ -1,24 +1,23 @@
-//! Trust levels, peer rate limiting, and BLAKE3 cryptographic integrity helpers.
+//! Peer trust store, sliding-window request rate limiter, and BLAKE3 integrity helpers.
 
 use crate::error::{CoreError, CoreResult};
 use crate::identity::{DeviceId, DeviceProfile};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Trust relationship with a remote device (Section 8).
+/// Trust relationship state for a remote device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrustLevel {
-    /// Default state for newly discovered devices; requires explicit receiver consent.
+    /// Requires explicit receiver approval per transfer.
     Unknown,
-    /// Remembered peer verified by the user.
+    /// Verified peer eligible for size-bounded auto-accept.
     Trusted,
-    /// One of the user's own devices ("My Devices"); eligible for promptless transfers.
+    /// User's own device; eligible for promptless transfers and remote clipboard sync.
     MyDevice,
-    /// Explicitly blocked peer; all discovery and transfer requests are dropped.
+    /// Drops all discovery announcements and transfer offers from this `DeviceId`.
     Blocked,
 }
 
-/// Stored record for a known peer in the Trust Store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustRecord {
     pub profile: DeviceProfile,
@@ -29,7 +28,7 @@ pub struct TrustRecord {
     pub last_seen_unix_ms: u64,
 }
 
-/// Manages trusted, favorite, and blocked devices.
+/// Persistent registry of known peers indexed by cryptographic `DeviceId`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TrustStore {
     records: HashMap<DeviceId, TrustRecord>,
@@ -105,7 +104,7 @@ impl TrustStore {
     }
 }
 
-/// Sliding-window rate limiter to protect against request spam / DoS from nearby devices.
+/// Per-peer sliding-window rate limiter to mitigate incoming transfer request spam.
 #[derive(Debug, Clone, Default)]
 pub struct PeerRateLimiter {
     request_timestamps_ms: HashMap<DeviceId, Vec<u64>>,
@@ -122,7 +121,6 @@ impl PeerRateLimiter {
         }
     }
 
-    /// Checks whether a request from `device_id` at `now_unix_ms` is allowed.
     pub fn check_and_record(&mut self, device_id: &str, now_unix_ms: u64) -> CoreResult<()> {
         let history = self
             .request_timestamps_ms
@@ -141,12 +139,11 @@ impl PeerRateLimiter {
     }
 }
 
-/// Computes a 64-character lowercase hex BLAKE3 digest of a byte slice.
 pub fn compute_blake3_hex(data: &[u8]) -> String {
     blake3::hash(data).to_hex().to_string()
 }
 
-/// Verifies a byte slice against an expected hex-encoded BLAKE3 digest in constant time.
+/// Constant-time digest comparison via `blake3::Hash::eq`.
 pub fn verify_blake3_hex(data: &[u8], expected_hex: &str) -> bool {
     let Ok(expected_hash) = blake3::Hash::from_hex(expected_hex) else {
         return false;
@@ -154,4 +151,3 @@ pub fn verify_blake3_hex(data: &[u8], expected_hex: &str) -> bool {
     let actual_hash = blake3::hash(data);
     actual_hash == expected_hash
 }
-

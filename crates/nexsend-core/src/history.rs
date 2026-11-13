@@ -1,4 +1,4 @@
-//! Transfer history management with search, filtering, and privacy mode (Section 7 & 11).
+//! Transfer history management with search, multi-facet filtering, and privacy mode.
 
 use crate::transfer::{TransferContentKind, TransferDirection, TransferStatus};
 use serde::{Deserialize, Serialize};

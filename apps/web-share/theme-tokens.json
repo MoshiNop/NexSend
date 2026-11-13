@@ -32,7 +32,7 @@
     }
   },
   "typography": {
-    "fontFamilySans": "'Inter', 'Roboto', 'Noto Sans', 'Noto Sans Bengali', sans-serif",
+    "fontFamilySans": "'Inter', 'Roboto', 'Noto Sans', sans-serif",
     "fontFamilyMono": "'JetBrains Mono', 'Roboto Mono', monospace",
     "scales": {
       "displaySmall": { "sizePx": 28, "lineHeightPx": 36, "weight": 700 },
@@ -54,4 +54,3 @@
     "xlPx": 32
   }
 }
-

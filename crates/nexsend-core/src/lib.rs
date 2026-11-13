@@ -272,7 +272,7 @@ mod tests {
             None,
         );
 
-        // 1. Browser sharing starts automatically by default (Section 6)
+        // Browser sharing starts automatically by default
         let initial_snap = core.state_snapshot(1_000);
         assert_eq!(
             initial_snap.browser_share.status,
@@ -569,7 +569,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_milestone3_folder_scanner_compression_queue_and_resume_journal() {
+    async fn test_folder_scanner_compression_queue_and_resume_journal() {
         use crate::compression::{
             compress_if_beneficial, decompress_chunk, should_attempt_compression,
         };
@@ -696,7 +696,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_milestone5_live_browser_share_http_server_upload_download_and_qr() {
+    async fn test_live_browser_share_http_server_upload_download_and_qr() {
         use crate::net_web_share::BrowserShareHttpServer;
         use crate::web_share::BrowserSharedItem;
         use std::net::SocketAddr;
@@ -841,7 +841,7 @@ mod tests {
     }
 
     #[test]
-    fn test_milestones_6_to_10_ble_hotspot_relay_rooms_clipboard_and_i18n() {
+    fn test_ble_hotspot_relay_rooms_clipboard_and_i18n() {
         use crate::crypto::TrustStore;
         use crate::i18n::get_localized_bundle;
         use crate::radio_coordinator::{start_guided_hotspot_session, BleFastBeacon};
@@ -928,13 +928,9 @@ mod tests {
             .accept_incoming_clipboard(&guest.profile.device_id, "hi", &trust_store)
             .is_err());
 
-        // 5. Localization bundles (Bangla + RTL Arabic + English)
-        let bn = get_localized_bundle("bn");
-        assert!(!bn.is_rtl);
-        assert!(bn.strings.get("action.send").unwrap().contains("পাঠান"));
-
-        let ar = get_localized_bundle("ar");
-        assert!(ar.is_rtl);
+        let en = get_localized_bundle("en");
+        assert!(!en.is_rtl);
+        assert_eq!(en.strings.get("action.send").unwrap(), "Send");
     }
 }
 

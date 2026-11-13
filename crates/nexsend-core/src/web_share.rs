@@ -1,5 +1,5 @@
-//! Browser Sharing engine (Section 6): automatic local web portal, QR payload,
-//! PIN protection, outgoing "Shared Items" registry, and incoming upload approval.
+//! Browser Sharing state machine: local web portal metadata, QR payload,
+//! PIN verification, outgoing shared items registry, and incoming upload approval.
 
 use crate::error::{CoreError, CoreResult};
 use crate::transfer::sanitize_relative_path;
@@ -69,7 +69,7 @@ pub struct BrowserShareController {
 }
 
 impl BrowserShareController {
-    /// Creates and automatically starts the Browser Sharing controller on launch (Section 6).
+    /// Initializes the Browser Sharing controller.
     pub fn new(initial_ip: impl Into<String>, port: u16, auto_start: bool) -> Self {
         let code_num = rand::random::<u32>() % 900_000 + 100_000;
         Self {
@@ -89,8 +89,7 @@ impl BrowserShareController {
         }
     }
 
-    /// Updates the local IP address when the device changes Wi-Fi or starts a Hotspot,
-    /// automatically refreshing the URL and QR code (Section 6).
+    /// Updates the bound IP address when the active network interface changes.
     pub fn update_network_address(&mut self, new_ip: impl Into<String>, new_port: Option<u16>) {
         self.local_ip = new_ip.into();
         if let Some(p) = new_port {

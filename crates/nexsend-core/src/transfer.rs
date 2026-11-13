@@ -299,7 +299,7 @@ pub fn verify_sufficient_storage(required_bytes: u64, available_bytes: u64) -> C
     Ok(())
 }
 
-/// Strictly sanitizes an incoming relative file/folder path (Section 8).
+/// Strictly sanitizes an incoming relative file/folder path.
 ///
 /// Rejects:
 /// - Empty strings, NUL bytes, control characters
@@ -386,7 +386,7 @@ pub fn is_executable_or_risky(path: &str) -> bool {
     risky_exts.iter().any(|ext| lower.ends_with(ext))
 }
 
-/// Resolves filename collisions safely without ever overwriting existing files (Section 7).
+/// Resolves filename collisions safely without overwriting existing files.
 ///
 /// Example: if `"photo.jpg"` exists in `existing_names`, returns `"photo (1).jpg"`.
 pub fn resolve_name_conflict(desired_name: &str, existing_names: &BTreeSet<String>) -> String {

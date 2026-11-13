@@ -163,7 +163,7 @@ impl UdpDiscoveryNode {
     }
 
     /// Broadcasts a subnet scan fallback (`Probe` datagrams across `base_subnet.1..=254`)
-    /// when multicast/broadcast is filtered by the Wi-Fi router (Section 4).
+    /// when multicast/broadcast is filtered by the Wi-Fi router.
     pub async fn scan_subnet_fallback(&self, base_subnet: [u8; 3], discovery_port: u16) {
         let beacon = DiscoveryBeacon::new_signed(
             BeaconKind::Probe,

@@ -1,12 +1,11 @@
-//! Unified error types for `nexsend-core` with plain-language user explanations.
+//! Unified error types for `nexsend-core` with user-facing diagnostic messages.
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Core result alias.
 pub type CoreResult<T> = Result<T, CoreError>;
 
-/// Structured error returned by `nexsend-core`.
+/// Structured error returned across all `nexsend-core` subsystems.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Error)]
 pub enum CoreError {
     #[error("Device not found: {device_id}")]
@@ -54,7 +53,7 @@ pub enum CoreError {
 }
 
 impl CoreError {
-    /// Returns a friendly, non-technical explanation suitable for showing directly in the UI.
+    /// Maps internal error variants to localized, non-jargon UI messages.
     pub fn user_message(&self) -> String {
         match self {
             Self::DeviceNotFound { .. } => {
@@ -92,9 +91,7 @@ impl CoreError {
                 "The other device is running a version of NexSend that cannot use this feature yet. Updating both devices will fix this."
                     .to_string()
             }
-            Self::TransferNotFound { .. } => {
-                "That transfer is no longer active.".to_string()
-            }
+            Self::TransferNotFound { .. } => "That transfer is no longer active.".to_string(),
             Self::InvalidPairingCode => {
                 "That code didn't match. Please check the code on the other screen and try again."
                     .to_string()
@@ -112,4 +109,3 @@ impl CoreError {
         }
     }
 }
-

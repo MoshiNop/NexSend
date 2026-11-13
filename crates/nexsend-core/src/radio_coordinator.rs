@@ -1,4 +1,4 @@
-//! Milestones 6 & 7: Hotspot, Wi-Fi Direct, Bluetooth LE Fast Beacon, and Connection Upgrade Coordinator.
+//! Hotspot, Wi-Fi Direct, Bluetooth LE Fast Beacon, and connection upgrade coordinator.
 
 use crate::boundary::{HotspotCredentials, PlatformHardwareAdapter};
 use crate::error::{CoreError, CoreResult};
@@ -178,3 +178,4 @@ fn nibble_to_form_factor(n: u8) -> DeviceFormFactor {
         _ => DeviceFormFactor::Tv,
     }
 }
+

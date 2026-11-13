@@ -19,7 +19,7 @@ pub const TEN_MINUTES_MS: u64 = 10 * 60 * 1_000;
 /// Stale device timeout in milliseconds (devices silent longer than 6s are pruned).
 pub const STALE_DEVICE_TIMEOUT_MS: u64 = 6_000;
 
-/// User-controlled visibility modes (Section 4).
+/// User-controlled discovery visibility modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VisibilityMode {
     /// Visible to every nearby NexSend device.
@@ -51,7 +51,7 @@ pub struct NetworkInterfaceInfo {
 }
 
 /// Filters out loopback, down, VPN, and virtual tunnel interfaces so discovery never leaks
-/// onto a public VPN or container bridge (Section 4).
+/// onto a public VPN or container bridge.
 pub fn is_safe_local_interface(iface: &NetworkInterfaceInfo) -> bool {
     if !iface.is_up || iface.is_loopback || iface.is_vpn_or_tunnel {
         return false;

@@ -1,4 +1,4 @@
-//! Transfer Queue & Multi-Device Fan-Out Scheduler (Section 7).
+//! Transfer queue and multi-device fan-out scheduler.
 //!
 //! Manages queued transfers, enforces transport-aware concurrency limits so transfers
 //! do not starve each other, and coordinates sending to multiple devices at once.

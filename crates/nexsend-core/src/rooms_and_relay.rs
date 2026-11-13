@@ -1,5 +1,5 @@
-//! Milestones 8 & 9: Opt-In End-to-End Encrypted Relay Envelopes, Group Sharing Rooms,
-//! and "My Devices" Remote Clipboard Sync.
+//! Opt-in End-to-End Encrypted relay envelopes, group sharing rooms,
+//! and "My Devices" remote clipboard sync.
 
 use crate::crypto::{compute_blake3_hex, TrustLevel, TrustStore};
 use crate::error::{CoreError, CoreResult};
@@ -193,3 +193,4 @@ impl ClipboardSyncManager {
         Ok(true)
     }
 }
+

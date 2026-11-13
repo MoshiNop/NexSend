@@ -8,9 +8,8 @@ import kotlinx.coroutines.flow.asStateFlow
  * Thin Kotlin bridge and OS Hardware Adapter connecting Android (Jetpack Compose + Material 3)
  * to the shared Rust brain (`nexsend-core` via `nexsend-ffi`).
  *
- * Architectural Rule (Section 2):
- * The Android UI never makes decisions; it forwards user actions as `CoreCommand` JSON into Rust
- * and observes `stateJson` / `CoreEvent` updates emitted by Rust.
+ * The Android UI layer forwards user actions as `CoreCommand` JSON into Rust
+ * and observes `stateSnapshotJson` / `CoreEvent` updates emitted by Rust.
  */
 interface AndroidPlatformHardwareCallbacks {
     /** Acquires or releases `WifiManager.MulticastLock` so mDNS/UDP broadcast isn't dropped. */

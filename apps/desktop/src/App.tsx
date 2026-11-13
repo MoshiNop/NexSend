@@ -19,39 +19,6 @@ interface DesktopAppProps {
   onDispatchCommand: (cmd: CoreCommand) => void;
 }
 
-const I18N = {
-  en: {
-    nearby: "Nearby Devices",
-    browser: "Browser Share",
-    transfers: "Transfers & History",
-    settings: "Settings",
-    diagnostics: "Diagnostics",
-    dropPrompt: "Drop files or folders here, or click to select",
-    everyone10m: "Visible to Everyone (10m)",
-    contactsOnly: "Contacts Only",
-    hidden: "Hidden",
-    sendSelected: "Send to Selected Devices",
-    browserActive: "Browser Portal Active — Scan QR on Any Phone/PC",
-    pausePortal: "Pause Portal",
-    resumePortal: "Resume Portal",
-  },
-  bn: {
-    nearby: "কাছাকাছি ডিভাইস",
-    browser: "ব্রাউজার শেয়ার",
-    transfers: "ট্রান্সফার ও হিস্ট্রি",
-    settings: "সেটিংস",
-    diagnostics: "ডায়াগনস্টিকস",
-    dropPrompt: "ফাইল বা ফোল্ডার এখানে ছেড়ে দিন অথবা নির্বাচন করুন",
-    everyone10m: "সবার জন্য দৃশ্যমান (১০ মিনিট)",
-    contactsOnly: "শুধুমাত্র পরিচিত ডিভাইস",
-    hidden: "লুকানো (Hidden)",
-    sendSelected: "নির্বাচিত ডিভাইসে পাঠান",
-    browserActive: "ব্রাউজার শেয়ার চালু — যেকোনো ফোনে QR স্ক্যান করুন",
-    pausePortal: "বিরতি দিন",
-    resumePortal: "চালু করুন",
-  },
-};
-
 export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
   deviceName,
   visibility,
@@ -64,10 +31,7 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
   const [activeTab, setActiveTab] = useState<NavTab>("nearby");
   const [selectedDeviceIds, setSelectedDeviceIds] = useState<string[]>([]);
   const [manualCode, setManualCode] = useState("");
-  const [lang, setLang] = useState<"en" | "bn">("en");
   const [activeSas, setActiveSas] = useState<SasVerification | null>(null);
-
-  const t = I18N[lang];
 
   const toggleSelectDevice = (id: string) => {
     setSelectedDeviceIds((prev) =>
@@ -83,10 +47,9 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
         minHeight: "100vh",
         background: "var(--surface, #0E1415)",
         color: "var(--on-surface, #DEE3E5)",
-        fontFamily: "'Inter', 'Noto Sans Bengali', system-ui, sans-serif",
+        fontFamily: "'Inter', 'Roboto', system-ui, sans-serif",
       }}
     >
-      {/* Left Material 3 Navigation Rail */}
       <aside
         style={{
           background: "var(--surface-container, #1A2122)",
@@ -106,11 +69,11 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
 
           {(
             [
-              ["nearby", t.nearby],
-              ["browser", t.browser],
-              ["transfers", t.transfers],
-              ["settings", t.settings],
-              ["diagnostics", t.diagnostics],
+              ["nearby", "Nearby Devices"],
+              ["browser", "Browser Share"],
+              ["transfers", "Transfers & History"],
+              ["settings", "Settings"],
+              ["diagnostics", "Diagnostics"],
             ] as [NavTab, string][]
           ).map(([key, label]) => (
             <button
@@ -131,25 +94,9 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
             </button>
           ))}
         </div>
-
-        <button
-          onClick={() => setLang(lang === "en" ? "bn" : "en")}
-          style={{
-            padding: "10px 16px",
-            borderRadius: "999px",
-            border: "1px solid #4A6267",
-            background: "transparent",
-            color: "inherit",
-            cursor: "pointer",
-          }}
-        >
-          {lang === "en" ? "বাংলা (Bangla)" : "English"}
-        </button>
       </aside>
 
-      {/* Center Workspace: Drop Zone + Nearby Devices Grid */}
       <main style={{ padding: "28px", display: "flex", flexDirection: "column", gap: "24px" }}>
-        {/* Visibility Bar */}
         <div
           style={{
             display: "flex",
@@ -183,7 +130,7 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
                 fontWeight: 600,
               }}
             >
-              {t.everyone10m}
+              Visible to Everyone (10m)
             </button>
             <button
               onClick={() =>
@@ -201,7 +148,7 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
                 cursor: "pointer",
               }}
             >
-              {t.contactsOnly}
+              Contacts Only
             </button>
             <button
               onClick={() =>
@@ -216,12 +163,11 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
                 cursor: "pointer",
               }}
             >
-              {t.hidden}
+              Hidden
             </button>
           </div>
         </div>
 
-        {/* File & Folder Drag-and-Drop Zone */}
         <div
           style={{
             border: "2px dashed #4FD8EB",
@@ -231,15 +177,16 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
             background: "rgba(0, 104, 116, 0.12)",
           }}
         >
-          <div style={{ fontSize: "17px", fontWeight: 600 }}>{t.dropPrompt}</div>
+          <div style={{ fontSize: "17px", fontWeight: 600 }}>
+            Drop files or folders here, or click to select
+          </div>
           <div style={{ fontSize: "13px", opacity: 0.75, marginTop: "6px" }}>
             Multi-gigabyte files, nested folders, photos, videos & clipboard text
           </div>
         </div>
 
-        {/* Nearby Devices Section */}
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <h2 style={{ fontSize: "18px", fontWeight: 700 }}>{t.nearby}</h2>
+          <h2 style={{ fontSize: "18px", fontWeight: 700 }}>Nearby Devices</h2>
           <div style={{ display: "flex", gap: "8px" }}>
             <input
               value={manualCode}
@@ -349,7 +296,6 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
         )}
       </main>
 
-      {/* Right Always-On Browser Sharing Live QR Panel */}
       <aside
         style={{
           background: "#1A2122",
@@ -360,9 +306,17 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
           borderLeft: "1px solid #252B2C",
         }}
       >
-        <div style={{ fontWeight: 700, fontSize: "16px" }}>{t.browserActive}</div>
+        <div style={{ fontWeight: 700, fontSize: "16px" }}>
+          Browser Portal Active — Scan QR on Any Phone/PC
+        </div>
         <div
-          style={{ display: "grid", placeItems: "center", padding: "12px", background: "#fff", borderRadius: "16px" }}
+          style={{
+            display: "grid",
+            placeItems: "center",
+            padding: "12px",
+            background: "#fff",
+            borderRadius: "16px",
+          }}
           dangerouslySetInnerHTML={{ __html: qrSvgMarkup }}
         />
         <div
@@ -394,7 +348,7 @@ export const NexSendDesktopApp: React.FC<DesktopAppProps> = ({
             cursor: "pointer",
           }}
         >
-          {browserShare.status === "Running" ? t.pausePortal : t.resumePortal}
+          {browserShare.status === "Running" ? "Pause Portal" : "Resume Portal"}
         </button>
       </aside>
     </div>

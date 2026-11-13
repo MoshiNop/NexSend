@@ -4,7 +4,7 @@ use crate::error::{CoreError, CoreResult};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-/// Supported transport types in NexSend (Section 5).
+/// Supported transport channels ranked by throughput and latency.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TransportKind {
     /// Same Wi-Fi / LAN / Ethernet (QUIC / TLS 1.3).
@@ -52,7 +52,7 @@ impl TransportKind {
         }
     }
 
-    /// Simple, non-jargon description for the user interface (Section 5 & Section 12).
+    /// Human-readable status description for the active transport.
     pub fn plain_status_description(self, upgrading: bool) -> String {
         match (self, upgrading) {
             (Self::Lan, _) => "Connected over local Wi-Fi / LAN — very fast".to_string(),
@@ -95,7 +95,7 @@ impl Default for TransportManager {
         enabled.insert(TransportKind::WifiDirect);
         enabled.insert(TransportKind::Hotspot);
         enabled.insert(TransportKind::Bluetooth);
-        // Internet Relay is strictly opt-in (off by default per Section 5 & 8).
+        // Internet Relay is strictly opt-in and disabled by default.
         Self {
             enabled_transports: enabled,
         }
