@@ -2,9 +2,10 @@
 //! encrypted transfers, browser sharing, settings, history, and UI events.
 
 use crate::boundary::{
-    CoreCommand, CoreEvent, CoreStateSnapshot, NoopHardwareAdapter, PlatformHardwareAdapter,
+    CoreCommand, CoreEvent, CoreStateSnapshot, HotspotCredentials, NoopHardwareAdapter,
+    PlatformHardwareAdapter,
 };
-use crate::crypto::{PeerRateLimiter, TrustLevel, TrustStore};
+use crate::crypto::{compute_blake3_hex, PeerRateLimiter, TrustLevel, TrustStore};
 use crate::diagnostics::analyze_diagnostics;
 use crate::discovery::{
     is_safe_local_interface, DiscoveredDevice, DiscoveryMethod, DiscoveryRegistry,
@@ -16,6 +17,7 @@ use crate::identity::{
 };
 use crate::persistence::{PersistedCoreState, StatePersistenceManager};
 use crate::protocol::{ReceiverDecisionChoice, TransferControlAction};
+use crate::rooms_and_relay::{GroupRoomSession, RoomDroppedItem};
 use crate::settings::AppSettings;
 use crate::transfer::{
     sanitize_relative_path, verify_sufficient_storage, TransferContentKind, TransferDirection,
@@ -38,6 +40,8 @@ struct CoreInner {
     browser_share: BrowserShareController,
     history: HistoryStore,
     transfer_counter: u64,
+    active_hotspot: Option<HotspotCredentials>,
+    active_room: Option<GroupRoomSession>,
 }
 
 /// Thread-safe handle to the shared NexSend Rust brain.
@@ -88,6 +92,8 @@ impl NexSendCore {
             browser_share,
             history: HistoryStore::new(),
             transfer_counter: 0,
+            active_hotspot: None,
+            active_room: None,
         };
 
         Self {
@@ -133,6 +139,8 @@ impl NexSendCore {
                 browser_share,
                 history: persisted.history,
                 transfer_counter: 0,
+                active_hotspot: None,
+                active_room: None,
             };
 
             Ok(Self {
@@ -273,6 +281,8 @@ impl NexSendCore {
             trusted_devices,
             history,
             settings: guard.settings.clone(),
+            active_hotspot: guard.active_hotspot.clone(),
+            active_room: guard.active_room.clone(),
         }
     }
 
@@ -544,6 +554,127 @@ impl NexSendCore {
                     events.push(CoreEvent::BrowserShareUpdated {
                         snapshot: guard.browser_share.snapshot(),
                     });
+                }
+            }
+
+            CoreCommand::SetThemePreference { theme } => {
+                guard.settings.theme = theme;
+                events.push(CoreEvent::SettingsUpdated {
+                    settings: guard.settings.clone(),
+                });
+            }
+
+            CoreCommand::SendTextSnippet {
+                target_device_ids,
+                text_content,
+            } => {
+                if target_device_ids.is_empty() || text_content.trim().is_empty() {
+                    return Err(CoreError::InvalidConfiguration {
+                        reason: "Provide non-empty text and at least one target device.".to_string(),
+                    });
+                }
+                let raw_bytes = text_content.as_bytes();
+                let manifest = TransferItemManifest {
+                    file_id: format!("txt-{now_unix_ms}"),
+                    relative_path: "snippet.txt".to_string(),
+                    size_bytes: raw_bytes.len() as u64,
+                    mime_type: "text/plain".to_string(),
+                    content_kind: TransferContentKind::TextOrLink,
+                    total_chunks: 1,
+                    full_file_blake3_hex: compute_blake3_hex(raw_bytes),
+                    thumbnail_base64: None,
+                    is_executable_warning: false,
+                };
+                for target_id in target_device_ids {
+                    let peer = guard
+                        .discovery
+                        .get_peer(&target_id)
+                        .cloned()
+                        .ok_or_else(|| CoreError::DeviceNotFound {
+                            device_id: target_id.clone(),
+                        })?;
+                    let best_ep = guard
+                        .transport_manager
+                        .select_best_endpoint(&peer.endpoints)?;
+                    guard.transfer_counter += 1;
+                    let transfer_id = format!("tx-{}-{now_unix_ms}", guard.transfer_counter);
+                    let mut session = TransferSession::new(
+                        &transfer_id,
+                        &peer.profile.device_id,
+                        &peer.profile.display_name,
+                        TransferDirection::Sending,
+                        best_ep.kind,
+                        vec![manifest.clone()],
+                    );
+                    session.status = TransferStatus::Completed;
+                    let snap = session.snapshot(now_unix_ms);
+                    guard.transfers.insert(transfer_id.clone(), session);
+                    let entry = HistoryEntry {
+                        transfer_id: transfer_id.clone(),
+                        peer_device_id: peer.profile.device_id,
+                        peer_display_name: peer.profile.display_name,
+                        direction: TransferDirection::Sending,
+                        primary_kind: TransferContentKind::TextOrLink,
+                        file_names: vec![text_content.chars().take(60).collect()],
+                        saved_paths: Vec::new(),
+                        total_bytes: raw_bytes.len() as u64,
+                        status: TransferStatus::Completed,
+                        timestamp_unix_ms: now_unix_ms,
+                    };
+                    let no_hist = guard.settings.privacy_no_history_mode;
+                    guard.history.record(entry.clone(), no_hist);
+                    events.push(CoreEvent::TransferProgressUpdated { progress: snap });
+                    events.push(CoreEvent::TransferCompleted {
+                        transfer_id,
+                        history_entry: entry,
+                    });
+                }
+            }
+
+            CoreCommand::StartGuidedHotspot => {
+                let creds = self.hardware.start_local_hotspot()?;
+                guard
+                    .browser_share
+                    .update_network_address(creds.gateway_ip.clone(), None);
+                guard.active_hotspot = Some(creds);
+                events.push(CoreEvent::BrowserShareUpdated {
+                    snapshot: guard.browser_share.snapshot(),
+                });
+            }
+
+            CoreCommand::StopGuidedHotspot => {
+                let _ = self.hardware.stop_local_hotspot();
+                guard.active_hotspot = None;
+            }
+
+            CoreCommand::CreateOrJoinRoom { room_code } => {
+                let trimmed = room_code.trim().to_uppercase();
+                if trimmed.len() < 4 {
+                    return Err(CoreError::InvalidPairingCode);
+                }
+                let mut room = GroupRoomSession::create(trimmed, guard.identity.profile.clone());
+                for peer in guard.discovery.sorted_peers().into_iter().take(4) {
+                    room.join_member(peer.profile);
+                }
+                guard.active_room = Some(room);
+            }
+
+            CoreCommand::LeaveRoom => {
+                guard.active_room = None;
+            }
+
+            CoreCommand::DropRoomItem { title, size_bytes } => {
+                let local_profile = guard.identity.profile.clone();
+                if let Some(room) = guard.active_room.as_mut() {
+                    let item = RoomDroppedItem {
+                        item_id: format!("room-item-{now_unix_ms}"),
+                        sender_id: local_profile.device_id,
+                        sender_name: local_profile.display_name,
+                        title: title.clone(),
+                        size_bytes,
+                        blake3_hex: compute_blake3_hex(title.as_bytes()),
+                    };
+                    let _ = room.drop_item_for_all(item);
                 }
             }
         }

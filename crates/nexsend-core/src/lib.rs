@@ -1186,5 +1186,104 @@ mod tests {
 
         let _ = tokio::fs::remove_dir_all(&temp_root).await;
     }
+
+    #[test]
+    fn test_universal_commands_theme_hotspot_rooms_and_text_snippet() {
+        use crate::settings::ThemePreference;
+
+        let core = NexSendCore::new(
+            AppSettings::default(),
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "192.168.1.10",
+            None,
+        );
+
+        // 1. Dark / Light / System Theme Toggle
+        core.dispatch(
+            CoreCommand::SetThemePreference {
+                theme: ThemePreference::Dark,
+            },
+            1000,
+        )
+        .unwrap();
+        assert_eq!(core.state_snapshot(1000).settings.theme, ThemePreference::Dark);
+
+        core.dispatch(
+            CoreCommand::SetThemePreference {
+                theme: ThemePreference::Light,
+            },
+            1005,
+        )
+        .unwrap();
+        assert_eq!(
+            core.state_snapshot(1005).settings.theme,
+            ThemePreference::Light
+        );
+
+        // 2. Guided Hotspot Mode Start & Stop
+        core.dispatch(CoreCommand::StartGuidedHotspot, 1010).unwrap();
+        let snap_hs = core.state_snapshot(1010);
+        assert!(snap_hs.active_hotspot.is_some());
+        assert_eq!(snap_hs.browser_share.local_ip, "192.168.49.1");
+
+        core.dispatch(CoreCommand::StopGuidedHotspot, 1020).unwrap();
+        assert!(core.state_snapshot(1020).active_hotspot.is_none());
+
+        // 3. Group Rooms Create, Drop Item & Leave
+        core.dispatch(
+            CoreCommand::CreateOrJoinRoom {
+                room_code: "team-42".to_string(),
+            },
+            1030,
+        )
+        .unwrap();
+        core.dispatch(
+            CoreCommand::DropRoomItem {
+                title: "release_notes.md".to_string(),
+                size_bytes: 4096,
+            },
+            1040,
+        )
+        .unwrap();
+        let room_snap = core.state_snapshot(1040).active_room.unwrap();
+        assert_eq!(room_snap.room_code, "TEAM-42");
+        assert_eq!(room_snap.dropped_items.len(), 1);
+
+        core.dispatch(CoreCommand::LeaveRoom, 1050).unwrap();
+        assert!(core.state_snapshot(1050).active_room.is_none());
+
+        // 4. Instant Text / Link / Clipboard Snippet Broadcast
+        let peer = LocalDeviceIdentity::generate(
+            "Pixel 9 Pro",
+            "phone",
+            DeviceFormFactor::Phone,
+            DevicePlatform::Android,
+        );
+        core.notify_peer_discovered(
+            peer.profile.clone(),
+            DiscoveryMethod::Mdns,
+            vec![TransportEndpoint {
+                kind: TransportKind::Lan,
+                address: "192.168.1.50:53319".to_string(),
+                rtt_ms: Some(2),
+            }],
+            1060,
+        );
+        core.dispatch(
+            CoreCommand::SendTextSnippet {
+                target_device_ids: vec![peer.profile.device_id.clone()],
+                text_content: "https://nexsend.local/demo".to_string(),
+            },
+            1070,
+        )
+        .unwrap();
+        let final_snap = core.state_snapshot(1070);
+        assert_eq!(final_snap.history.len(), 1);
+        assert_eq!(
+            final_snap.history[0].primary_kind,
+            TransferContentKind::TextOrLink
+        );
+    }
 }
 

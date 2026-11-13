@@ -10,7 +10,7 @@ use chacha20poly1305::{
     ChaCha20Poly1305, Key, Nonce,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 /// Ciphertext envelope transmitted through an opt-in Internet Relay.
 /// The relay server sees only `room_code`, `sequence`, and `ciphertext_base64` — never file names or contents.
@@ -84,17 +84,17 @@ pub struct RoomDroppedItem {
 }
 
 /// Temporary multi-person Group Room where members join by a short code and drop files for everyone.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupRoomSession {
     pub room_code: String,
     pub host_device_id: DeviceId,
-    pub members: HashMap<DeviceId, DeviceProfile>,
+    pub members: BTreeMap<DeviceId, DeviceProfile>,
     pub dropped_items: Vec<RoomDroppedItem>,
 }
 
 impl GroupRoomSession {
     pub fn create(room_code: impl Into<String>, host_profile: DeviceProfile) -> Self {
-        let mut members = HashMap::new();
+        let mut members = BTreeMap::new();
         let host_id = host_profile.device_id.clone();
         members.insert(host_id.clone(), host_profile);
         Self {

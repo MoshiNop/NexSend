@@ -10,7 +10,8 @@ use crate::error::CoreResult;
 use crate::history::{HistoryEntry, HistoryQuery};
 use crate::identity::{DeviceId, DeviceProfile, SasVerification};
 use crate::protocol::{ReceiverDecisionChoice, TransferControlAction};
-use crate::settings::AppSettings;
+use crate::rooms_and_relay::GroupRoomSession;
+use crate::settings::{AppSettings, ThemePreference};
 use crate::transfer::{TransferItemManifest, TransferProgressSnapshot};
 use crate::web_share::{
     BrowserShareSnapshot, BrowserShareStatus, BrowserSharedItem, BrowserUploadRequest,
@@ -96,6 +97,30 @@ pub enum CoreCommand {
     NotifyNetworkChanged {
         interfaces: Vec<NetworkInterfaceInfo>,
     },
+
+    /// Toggles Dark, Light, or System theme preference across all UI shells.
+    SetThemePreference { theme: ThemePreference },
+
+    /// Sends a plain-text snippet, link, or clipboard payload to one or more nearby devices.
+    SendTextSnippet {
+        target_device_ids: Vec<DeviceId>,
+        text_content: String,
+    },
+
+    /// Starts a Guided Wi-Fi Hotspot session for high-speed offline transfers without a router.
+    StartGuidedHotspot,
+
+    /// Stops an active Guided Wi-Fi Hotspot session.
+    StopGuidedHotspot,
+
+    /// Creates or joins a temporary multi-device Group Room using a short room code.
+    CreateOrJoinRoom { room_code: String },
+
+    /// Leaves the currently active Group Room.
+    LeaveRoom,
+
+    /// Drops a shared file or snippet into the active Group Room for all members.
+    DropRoomItem { title: String, size_bytes: u64 },
 }
 
 /// Events emitted from `nexsend-core` to subscribed UI shells.
@@ -173,6 +198,8 @@ pub struct CoreStateSnapshot {
     pub trusted_devices: Vec<TrustRecord>,
     pub history: Vec<HistoryEntry>,
     pub settings: AppSettings,
+    pub active_hotspot: Option<HotspotCredentials>,
+    pub active_room: Option<GroupRoomSession>,
 }
 
 /// Hotspot credentials created by the OS hardware adapter when entering Guided Hotspot Mode.
