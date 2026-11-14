@@ -50,12 +50,19 @@ pub struct BrowserShareSnapshot {
     pub short_access_code: String,
     pub pin_code: Option<String>,
     pub require_upload_approval: bool,
+    #[serde(default)]
+    pub expiry_mode: String,
+    #[serde(default)]
+    pub expires_at_unix_ms: Option<u64>,
+    #[serde(default)]
+    pub link_expired: bool,
     pub shared_items: Vec<BrowserSharedItem>,
     pub pending_uploads: Vec<BrowserUploadRequest>,
 }
 
 /// Controller for Browser Sharing owned by `nexsend-core`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct BrowserShareController {
     pub status: BrowserShareStatus,
     pub local_ip: String,
@@ -63,9 +70,18 @@ pub struct BrowserShareController {
     pub short_access_code: String,
     pub pin_code: Option<String>,
     pub require_upload_approval: bool,
+    pub expiry_mode: String,
+    pub created_unix_ms: u64,
     shared_items: Vec<BrowserSharedItem>,
+    download_counts: HashMap<String, u32>,
     trusted_sessions: HashMap<String, u64>,
     pending_uploads: HashMap<String, BrowserUploadRequest>,
+}
+
+impl Default for BrowserShareController {
+    fn default() -> Self {
+        Self::new("127.0.0.1", DEFAULT_BROWSER_SHARE_PORT, false)
+    }
 }
 
 impl BrowserShareController {
@@ -83,7 +99,10 @@ impl BrowserShareController {
             short_access_code: format!("{:03}-{:03}", code_num / 1_000, code_num % 1_000),
             pin_code: None,
             require_upload_approval: true,
+            expiry_mode: "24h".to_string(),
+            created_unix_ms: 0,
             shared_items: Vec::new(),
+            download_counts: HashMap::new(),
             trusted_sessions: HashMap::new(),
             pending_uploads: HashMap::new(),
         }
@@ -117,12 +136,21 @@ impl BrowserShareController {
         Ok(())
     }
 
-    /// Verifies a visitor's PIN if PIN protection is enabled.
+    /// Verifies a visitor's PIN if PIN protection is enabled (constant-time comparison).
     pub fn verify_pin(&self, candidate: Option<&str>) -> CoreResult<()> {
         match &self.pin_code {
             None => Ok(()),
             Some(expected) => {
-                if candidate.map(str::trim) == Some(expected.as_str()) {
+                let candidate_bytes = candidate.map(str::trim).unwrap_or("").as_bytes();
+                let expected_bytes = expected.as_bytes();
+                let max_len = candidate_bytes.len().max(expected_bytes.len());
+                let mut diff = (candidate_bytes.len() ^ expected_bytes.len()) as u8;
+                for i in 0..max_len {
+                    let a = candidate_bytes.get(i).copied().unwrap_or(0);
+                    let b = expected_bytes.get(i).copied().unwrap_or(0);
+                    diff |= a ^ b;
+                }
+                if diff == 0 {
                     Ok(())
                 } else {
                     Err(CoreError::InvalidPairingCode)
@@ -136,6 +164,62 @@ impl BrowserShareController {
         if !self.shared_items.iter().any(|i| i.item_id == item.item_id) {
             self.shared_items.push(item);
         }
+    }
+
+    /// Configures link expiration mode (`1h`, `24h`, `7d`, `one-time`, `unlimited`) and resets timers.
+    pub fn set_link_expiry(&mut self, mode: impl Into<String>, now_unix_ms: u64) {
+        self.expiry_mode = mode.into();
+        self.created_unix_ms = now_unix_ms;
+        self.download_counts.clear();
+    }
+
+    /// Computes when the link expires in Unix milliseconds, if a time-bound policy is active.
+    pub fn expires_at_unix_ms(&self) -> Option<u64> {
+        if self.created_unix_ms == 0 {
+            return None;
+        }
+        let duration_ms = match self.expiry_mode.trim().to_ascii_lowercase().as_str() {
+            "1h" | "1 hour" => Some(3_600_000),
+            "24h" | "24 hours" => Some(24 * 3_600_000),
+            "7d" | "7 days" => Some(7 * 24 * 3_600_000),
+            _ => None,
+        }?;
+        Some(self.created_unix_ms.saturating_add(duration_ms))
+    }
+
+    /// Returns `true` if the link has expired by time or one-time download exhaustion.
+    pub fn is_expired(&self, item_id: Option<&str>, now_unix_ms: u64) -> bool {
+        if let Some(exp) = self.expires_at_unix_ms() {
+            if now_unix_ms > exp {
+                return true;
+            }
+        }
+        let norm = self.expiry_mode.trim().to_ascii_lowercase();
+        let is_one_time = norm == "one-time"
+            || norm == "one_time"
+            || norm == "onetime"
+            || norm == "1-time"
+            || norm == "1 download";
+        if is_one_time {
+            if let Some(id) = item_id {
+                return self.download_counts.get(id).copied().unwrap_or(0) >= 1;
+            }
+            if !self.shared_items.is_empty()
+                && self
+                    .shared_items
+                    .iter()
+                    .all(|i| self.download_counts.get(&i.item_id).copied().unwrap_or(0) >= 1)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Records a completed browser download for one-time link tracking.
+    pub fn record_item_downloaded(&mut self, item_id: &str) {
+        let count = self.download_counts.entry(item_id.to_string()).or_insert(0);
+        *count = count.saturating_add(1);
     }
 
     /// Removes a file or folder from the "Shared Items" tray.
@@ -214,8 +298,18 @@ impl BrowserShareController {
 
     /// Builds the current `BrowserShareSnapshot` for UI rendering.
     pub fn snapshot(&self) -> BrowserShareSnapshot {
-        let url = format!("https://{}:{}", self.local_ip, self.port);
+        self.snapshot_at(0)
+    }
+
+    /// Builds the `BrowserShareSnapshot` evaluated at `now_unix_ms`.
+    pub fn snapshot_at(&self, now_unix_ms: u64) -> BrowserShareSnapshot {
+        let url = format!("http://{}:{}", self.local_ip, self.port);
         let qr_payload = format!("{url}/?code={}", self.short_access_code);
+        let expired = if now_unix_ms > 0 {
+            self.is_expired(None, now_unix_ms)
+        } else {
+            false
+        };
         BrowserShareSnapshot {
             status: self.status,
             local_ip: self.local_ip.clone(),
@@ -225,6 +319,9 @@ impl BrowserShareController {
             short_access_code: self.short_access_code.clone(),
             pin_code: self.pin_code.clone(),
             require_upload_approval: self.require_upload_approval,
+            expiry_mode: self.expiry_mode.clone(),
+            expires_at_unix_ms: self.expires_at_unix_ms(),
+            link_expired: expired,
             shared_items: self.shared_items.clone(),
             pending_uploads: self.pending_uploads.values().cloned().collect(),
         }

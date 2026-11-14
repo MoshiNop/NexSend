@@ -56,11 +56,33 @@ pub struct LocaleInfo {
 }
 
 pub fn supported_locales() -> Vec<LocaleInfo> {
-    vec![LocaleInfo {
-        code: "en".to_string(),
-        native_name: "English".to_string(),
-        is_rtl: false,
-    }]
+    vec![
+        LocaleInfo {
+            code: "en".to_string(),
+            native_name: "English".to_string(),
+            is_rtl: false,
+        },
+        LocaleInfo {
+            code: "es".to_string(),
+            native_name: "Español".to_string(),
+            is_rtl: false,
+        },
+        LocaleInfo {
+            code: "fr".to_string(),
+            native_name: "Français".to_string(),
+            is_rtl: false,
+        },
+        LocaleInfo {
+            code: "de".to_string(),
+            native_name: "Deutsch".to_string(),
+            is_rtl: false,
+        },
+        LocaleInfo {
+            code: "ar".to_string(),
+            native_name: "العربية".to_string(),
+            is_rtl: true,
+        },
+    ]
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

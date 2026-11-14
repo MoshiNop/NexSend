@@ -52,13 +52,16 @@ impl ResumeJournal {
             .collect()
     }
 
-    /// Path to the `.nexsend.resume.json` file inside `save_dir`.
-    pub fn journal_path(save_dir: &Path, transfer_id: &str) -> PathBuf {
-        let safe_id: String = transfer_id
+    fn safe_id(transfer_id: &str) -> String {
+        transfer_id
             .chars()
             .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-            .collect();
-        save_dir.join(format!("{safe_id}.nexsend.resume.json"))
+            .collect()
+    }
+
+    /// Path to the `.nexsend.resume.json` file inside `save_dir`.
+    pub fn journal_path(save_dir: &Path, transfer_id: &str) -> PathBuf {
+        save_dir.join(format!("{}.nexsend.resume.json", Self::safe_id(transfer_id)))
     }
 
     /// Atomically saves the resume journal to disk.
@@ -67,7 +70,7 @@ impl ResumeJournal {
             message: e.to_string(),
         })?;
         let final_path = Self::journal_path(save_dir, &self.transfer_id);
-        let tmp_path = save_dir.join(format!("{}.tmp", self.transfer_id));
+        let tmp_path = save_dir.join(format!("{}.nexsend.resume.tmp", Self::safe_id(&self.transfer_id)));
         let json = serde_json::to_vec_pretty(self).map_err(|e| CoreError::IoError {
             message: e.to_string(),
         })?;

@@ -40,6 +40,17 @@ impl TrustStore {
     }
 
     pub fn upsert_peer(&mut self, profile: DeviceProfile, now_unix_ms: u64) -> &TrustRecord {
+        if self.records.len() >= 4096 && !self.records.contains_key(&profile.device_id) {
+            if let Some(evict_id) = self
+                .records
+                .iter()
+                .filter(|(_, r)| r.trust_level == TrustLevel::Unknown && !r.is_favorite)
+                .min_by_key(|(_, r)| r.last_seen_unix_ms)
+                .map(|(k, _)| k.clone())
+            {
+                self.records.remove(&evict_id);
+            }
+        }
         let entry = self
             .records
             .entry(profile.device_id.clone())
@@ -51,6 +62,12 @@ impl TrustStore {
                 first_seen_unix_ms: now_unix_ms,
                 last_seen_unix_ms: now_unix_ms,
             });
+        // Never allow an identity update with a mismatched public key to inherit existing trust.
+        if entry.profile.public_key_hex != profile.public_key_hex {
+            entry.trust_level = TrustLevel::Unknown;
+            entry.is_favorite = false;
+            entry.auto_accept_max_bytes = None;
+        }
         entry.profile = profile;
         entry.last_seen_unix_ms = now_unix_ms;
         entry
@@ -122,11 +139,24 @@ impl PeerRateLimiter {
     }
 
     pub fn check_and_record(&mut self, device_id: &str, now_unix_ms: u64) -> CoreResult<()> {
+        let cutoff = now_unix_ms.saturating_sub(self.window_ms);
+        if self.request_timestamps_ms.len() >= 2048
+            && !self.request_timestamps_ms.contains_key(device_id)
+        {
+            self.request_timestamps_ms.retain(|_, list| {
+                list.retain(|&ts| ts >= cutoff);
+                !list.is_empty()
+            });
+            if self.request_timestamps_ms.len() >= 2048 {
+                return Err(CoreError::RateLimitExceeded {
+                    device_id: device_id.to_string(),
+                });
+            }
+        }
         let history = self
             .request_timestamps_ms
             .entry(device_id.to_string())
             .or_default();
-        let cutoff = now_unix_ms.saturating_sub(self.window_ms);
         history.retain(|&ts| ts >= cutoff);
 
         if history.len() >= self.max_requests_per_window {

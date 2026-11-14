@@ -7,8 +7,15 @@ use crate::transfer::{
     is_executable_or_risky, sanitize_relative_path, TransferContentKind, TransferItemManifest,
 };
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::fs;
 use tokio::io::AsyncReadExt;
+
+static NEXT_ITEM_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn next_item_id() -> String {
+    format!("item-{}", NEXT_ITEM_SEQ.fetch_add(1, Ordering::Relaxed))
+}
 
 /// Scans a list of root paths (files or directories) and returns a flat list of
 /// `(OutgoingFileSpec, TransferItemManifest)` preserving relative folder structure.
@@ -16,16 +23,20 @@ pub async fn scan_paths_for_transfer(
     paths: &[PathBuf],
     chunk_size_bytes: u32,
 ) -> CoreResult<Vec<(OutgoingFileSpec, TransferItemManifest)>> {
+    let chunk_size_bytes = chunk_size_bytes.max(1024);
     let mut results = Vec::new();
-    let mut counter = 0u64;
 
     for root in paths {
-        let meta = fs::metadata(root).await.map_err(|e| CoreError::IoError {
+        let meta = fs::symlink_metadata(root).await.map_err(|e| CoreError::IoError {
             message: format!("Cannot access {}: {e}", root.display()),
         })?;
+        if meta.file_type().is_symlink() {
+            return Err(CoreError::UnsafePathRejected {
+                raw_path: root.display().to_string(),
+            });
+        }
 
         if meta.is_file() {
-            counter += 1;
             let file_name = root
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -34,7 +45,7 @@ pub async fn scan_paths_for_transfer(
                 })?;
             let clean_rel = sanitize_relative_path(file_name)?;
             let pair = build_file_entry(
-                format!("item-{counter}"),
+                next_item_id(),
                 clean_rel,
                 root.clone(),
                 false,
@@ -81,10 +92,9 @@ pub async fn scan_paths_for_transfer(
                     if ft.is_dir() {
                         stack.push((child_path, child_rel));
                     } else if ft.is_file() {
-                        counter += 1;
                         let clean_rel = sanitize_relative_path(&child_rel)?;
                         let pair = build_file_entry(
-                            format!("item-{counter}"),
+                            next_item_id(),
                             clean_rel,
                             child_path,
                             true,

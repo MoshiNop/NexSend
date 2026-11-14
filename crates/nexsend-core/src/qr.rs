@@ -1,0 +1,476 @@
+//! Pure-Rust ISO/IEC 18004 QR Code encoder (Versions 1–10, ECC Level L, Byte mode).
+//!
+//! Used by `net_web_share` (`/api/v1/qr.svg`) and desktop shells so QR codes are genuinely
+//! scannable by Android/iOS cameras rather than synthetic placeholders.
+
+use crate::error::{CoreError, CoreResult};
+
+/// Rendered square QR module matrix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QrMatrix {
+    pub version: u8,
+    pub size: usize,
+    pub modules: Vec<bool>,
+}
+
+struct VersionSpec {
+    version: u8,
+    size: usize,
+    max_byte_payload: usize,
+    ecc_per_block: usize,
+    g1_blocks: usize,
+    g1_data_cw: usize,
+    g2_blocks: usize,
+    g2_data_cw: usize,
+    align_coords: &'static [usize],
+}
+
+const VERSION_SPECS: &[VersionSpec] = &[
+    VersionSpec { version: 1, size: 21, max_byte_payload: 17, ecc_per_block: 7, g1_blocks: 1, g1_data_cw: 19, g2_blocks: 0, g2_data_cw: 0, align_coords: &[] },
+    VersionSpec { version: 2, size: 25, max_byte_payload: 32, ecc_per_block: 10, g1_blocks: 1, g1_data_cw: 34, g2_blocks: 0, g2_data_cw: 0, align_coords: &[6, 18] },
+    VersionSpec { version: 3, size: 29, max_byte_payload: 53, ecc_per_block: 15, g1_blocks: 1, g1_data_cw: 55, g2_blocks: 0, g2_data_cw: 0, align_coords: &[6, 22] },
+    VersionSpec { version: 4, size: 33, max_byte_payload: 78, ecc_per_block: 20, g1_blocks: 1, g1_data_cw: 80, g2_blocks: 0, g2_data_cw: 0, align_coords: &[6, 26] },
+    VersionSpec { version: 5, size: 37, max_byte_payload: 106, ecc_per_block: 26, g1_blocks: 1, g1_data_cw: 108, g2_blocks: 0, g2_data_cw: 0, align_coords: &[6, 30] },
+    VersionSpec { version: 6, size: 41, max_byte_payload: 134, ecc_per_block: 18, g1_blocks: 2, g1_data_cw: 68, g2_blocks: 0, g2_data_cw: 0, align_coords: &[6, 34] },
+    VersionSpec { version: 7, size: 45, max_byte_payload: 154, ecc_per_block: 20, g1_blocks: 2, g1_data_cw: 78, g2_blocks: 0, g2_data_cw: 0, align_coords: &[6, 22, 38] },
+    VersionSpec { version: 8, size: 49, max_byte_payload: 192, ecc_per_block: 24, g1_blocks: 2, g1_data_cw: 97, g2_blocks: 0, g2_data_cw: 0, align_coords: &[6, 24, 42] },
+    VersionSpec { version: 9, size: 53, max_byte_payload: 230, ecc_per_block: 30, g1_blocks: 2, g1_data_cw: 116, g2_blocks: 0, g2_data_cw: 0, align_coords: &[6, 26, 46] },
+    VersionSpec { version: 10, size: 57, max_byte_payload: 271, ecc_per_block: 18, g1_blocks: 2, g1_data_cw: 68, g2_blocks: 2, g2_data_cw: 69, align_coords: &[6, 28, 50] },
+];
+
+impl QrMatrix {
+    /// Returns whether module `(r, c)` is dark.
+    pub fn get(&self, r: usize, c: usize) -> bool {
+        self.modules[r * self.size + c]
+    }
+
+    /// Encodes arbitrary text in ISO 18004 Byte mode (ECC Level L).
+    pub fn encode_text(text: &str) -> CoreResult<Self> {
+        let payload = text.as_bytes();
+        let spec = VERSION_SPECS
+            .iter()
+            .find(|s| payload.len() <= s.max_byte_payload)
+            .ok_or_else(|| CoreError::InvalidConfiguration {
+                reason: format!("QR payload too large ({} bytes, max 271)", payload.len()),
+            })?;
+
+        let total_data_cw = spec.g1_blocks * spec.g1_data_cw + spec.g2_blocks * spec.g2_data_cw;
+        let bit_cap = total_data_cw * 8;
+        let mut bits = Vec::with_capacity(bit_cap);
+
+        push_bits(&mut bits, 0b0100, 4); // Byte mode indicator
+        let count_bits = if spec.version >= 10 { 16 } else { 8 };
+        push_bits(&mut bits, payload.len() as u32, count_bits);
+        for &b in payload {
+            push_bits(&mut bits, b as u32, 8);
+        }
+        // Terminator (up to 4 zeros)
+        for _ in 0..4 {
+            if bits.len() < bit_cap {
+                bits.push(0);
+            }
+        }
+        // Pad to byte boundary
+        while bits.len() % 8 != 0 {
+            bits.push(0);
+        }
+        // Pad codewords 0xEC, 0x11
+        let pad_bytes = [0xECu8, 0x11u8];
+        let mut pad_idx = 0usize;
+        while bits.len() < bit_cap {
+            push_bits(&mut bits, pad_bytes[pad_idx % 2] as u32, 8);
+            pad_idx += 1;
+        }
+
+        let mut data_cw = Vec::with_capacity(total_data_cw);
+        for chunk in bits.chunks_exact(8) {
+            let mut v = 0u8;
+            for &b in chunk {
+                v = (v << 1) | b;
+            }
+            data_cw.push(v);
+        }
+
+        let codewords = interleave_blocks_with_ecc(&data_cw, spec);
+        let size = spec.size;
+        let mut modules = vec![false; size * size];
+        let mut is_function = vec![false; size * size];
+
+        place_function_patterns(spec, &mut modules, &mut is_function);
+        place_data_bits(size, &codewords, &mut modules, &is_function);
+
+        // Select optimal mask (0..=7) minimizing penalty
+        let mut best_mask = 0u8;
+        let mut best_score = u32::MAX;
+        let mut best_modules = modules.clone();
+
+        for mask in 0..8u8 {
+            let mut candidate = modules.clone();
+            apply_mask(size, mask, &mut candidate, &is_function);
+            apply_format_info(size, mask, &mut candidate, &mut vec![false; size * size]);
+            let score = penalty_score(size, &candidate);
+            if score < best_score {
+                best_score = score;
+                best_mask = mask;
+                best_modules = candidate;
+            }
+        }
+        let _ = best_mask;
+
+        Ok(Self {
+            version: spec.version,
+            size,
+            modules: best_modules,
+        })
+    }
+
+    /// Renders this QR matrix as a crisp self-contained SVG with quiet zone and optional caption.
+    pub fn to_svg(&self, caption: Option<&str>) -> String {
+        let cell = 6usize;
+        let margin = 24usize; // >= 4-module quiet zone
+        let total_w = self.size * cell + margin * 2;
+        let extra_h = if caption.is_some() { 26 } else { 0 };
+        let total_h = total_w + extra_h;
+
+        let mut rects = String::with_capacity(self.size * self.size * 32);
+        for r in 0..self.size {
+            for c in 0..self.size {
+                if self.get(r, c) {
+                    let x = margin + c * cell;
+                    let y = margin + r * cell;
+                    rects.push_str(&format!(
+                        r##"<rect x="{x}" y="{y}" width="{cell}" height="{cell}" fill="#1F1C18"/>"##
+                    ));
+                }
+            }
+        }
+
+        let caption_svg = if let Some(text) = caption {
+            let text_y = total_w + 10;
+            let center_x = total_w / 2;
+            let escaped = text
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            format!(
+                r##"<text x="{center_x}" y="{text_y}" text-anchor="middle" font-family="monospace" font-size="13" font-weight="bold" fill="#486D9A">CODE: {escaped}</text>"##
+            )
+        } else {
+            String::new()
+        };
+
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {total_w} {total_h}" width="{total_w}" height="{total_h}">
+  <rect width="{total_w}" height="{total_h}" rx="16" fill="#FFFFFF"/>
+  {rects}
+  {caption_svg}
+</svg>"##
+        )
+    }
+}
+
+fn push_bits(bits: &mut Vec<u8>, value: u32, len: usize) {
+    for i in (0..len).rev() {
+        bits.push(((value >> i) & 1) as u8);
+    }
+}
+
+fn gf_mul(mut x: u8, mut y: u8) -> u8 {
+    let mut res = 0u8;
+    for _ in 0..8 {
+        if (y & 1) != 0 {
+            res ^= x;
+        }
+        let hi = x & 0x80;
+        x <<= 1;
+        if hi != 0 {
+            x ^= 0x1D; // 0x11D reduced
+        }
+        y >>= 1;
+    }
+    res
+}
+
+fn rs_generator(ecc_len: usize) -> Vec<u8> {
+    let mut gen = vec![0u8; ecc_len];
+    gen[ecc_len - 1] = 1;
+    let mut root = 1u8;
+    for _ in 0..ecc_len {
+        for j in 0..ecc_len {
+            gen[j] = gf_mul(gen[j], root);
+            if j + 1 < ecc_len {
+                gen[j] ^= gen[j + 1];
+            }
+        }
+        root = gf_mul(root, 0x02);
+    }
+    gen
+}
+
+fn rs_remainder(data: &[u8], gen: &[u8]) -> Vec<u8> {
+    let ecc_len = gen.len();
+    let mut rem = vec![0u8; ecc_len];
+    for &b in data {
+        let factor = b ^ rem[0];
+        rem.copy_within(1.., 0);
+        rem[ecc_len - 1] = 0;
+        for (i, &g) in gen.iter().enumerate() {
+            rem[i] ^= gf_mul(g, factor);
+        }
+    }
+    rem
+}
+
+fn interleave_blocks_with_ecc(data_cw: &[u8], spec: &VersionSpec) -> Vec<u8> {
+    let gen = rs_generator(spec.ecc_per_block);
+    let mut data_blocks: Vec<&[u8]> = Vec::new();
+    let mut ecc_blocks: Vec<Vec<u8>> = Vec::new();
+
+    let mut offset = 0usize;
+    for _ in 0..spec.g1_blocks {
+        let block = &data_cw[offset..offset + spec.g1_data_cw];
+        ecc_blocks.push(rs_remainder(block, &gen));
+        data_blocks.push(block);
+        offset += spec.g1_data_cw;
+    }
+    for _ in 0..spec.g2_blocks {
+        let block = &data_cw[offset..offset + spec.g2_data_cw];
+        ecc_blocks.push(rs_remainder(block, &gen));
+        data_blocks.push(block);
+        offset += spec.g2_data_cw;
+    }
+
+    let max_data_len = spec.g1_data_cw.max(spec.g2_data_cw);
+    let mut out = Vec::with_capacity(
+        data_cw.len() + (spec.g1_blocks + spec.g2_blocks) * spec.ecc_per_block,
+    );
+    for col in 0..max_data_len {
+        for block in &data_blocks {
+            if col < block.len() {
+                out.push(block[col]);
+            }
+        }
+    }
+    for col in 0..spec.ecc_per_block {
+        for ecc in &ecc_blocks {
+            out.push(ecc[col]);
+        }
+    }
+    out
+}
+
+fn set_func(size: usize, modules: &mut [bool], is_func: &mut [bool], r: isize, c: isize, dark: bool) {
+    if r >= 0 && (r as usize) < size && c >= 0 && (c as usize) < size {
+        let idx = (r as usize) * size + (c as usize);
+        modules[idx] = dark;
+        is_func[idx] = true;
+    }
+}
+
+fn place_function_patterns(spec: &VersionSpec, modules: &mut [bool], is_func: &mut [bool]) {
+    let size = spec.size;
+    let draw_finder = |top_r: isize, left_c: isize, modules: &mut [bool], is_func: &mut [bool]| {
+        for dr in -1isize..=7 {
+            for dc in -1isize..=7 {
+                let in_outer =
+                    (0..=6).contains(&dr) && (0..=6).contains(&dc) && (dr == 0 || dr == 6 || dc == 0 || dc == 6);
+                let in_inner = (2..=4).contains(&dr) && (2..=4).contains(&dc);
+                set_func(size, modules, is_func, top_r + dr, left_c + dc, in_outer || in_inner);
+            }
+        }
+    };
+
+    draw_finder(0, 0, modules, is_func);
+    draw_finder(0, (size - 7) as isize, modules, is_func);
+    draw_finder((size - 7) as isize, 0, modules, is_func);
+
+    // Timing patterns
+    for i in 8..(size - 8) {
+        set_func(size, modules, is_func, 6, i as isize, i % 2 == 0);
+        set_func(size, modules, is_func, i as isize, 6, i % 2 == 0);
+    }
+
+    // Alignment patterns
+    for &ar in spec.align_coords {
+        for &ac in spec.align_coords {
+            if (ar == 6 && ac == 6)
+                || (ar == 6 && ac == size - 7)
+                || (ar == size - 7 && ac == 6)
+            {
+                continue;
+            }
+            for dr in -2isize..=2 {
+                for dc in -2isize..=2 {
+                    let dark = dr.abs() == 2 || dc.abs() == 2 || (dr == 0 && dc == 0);
+                    set_func(
+                        size,
+                        modules,
+                        is_func,
+                        ar as isize + dr,
+                        ac as isize + dc,
+                        dark,
+                    );
+                }
+            }
+        }
+    }
+
+    // Reserve format info areas & dark module
+    let mut dummy = vec![false; size * size];
+    apply_format_info(size, 0, &mut dummy, is_func);
+    set_func(size, modules, is_func, (size - 8) as isize, 8, true);
+
+    // Version info for versions >= 7
+    if spec.version >= 7 {
+        let mut rem = spec.version as u32;
+        for _ in 0..12 {
+            rem = (rem << 1) ^ (((rem >> 11) & 1) * 0x1F25);
+        }
+        let bits = ((spec.version as u32) << 12) | rem;
+        for i in 0..18usize {
+            let dark = ((bits >> i) & 1) != 0;
+            let a = (size - 11 + i % 3) as isize;
+            let b = (i / 3) as isize;
+            set_func(size, modules, is_func, a, b, dark);
+            set_func(size, modules, is_func, b, a, dark);
+        }
+    }
+}
+
+fn apply_format_info(size: usize, mask: u8, modules: &mut [bool], is_func: &mut [bool]) {
+    let data = ((0b01u32) << 3) | (mask as u32); // ECC Level L = 01
+    let mut rem = data;
+    for _ in 0..10 {
+        rem = (rem << 1) ^ (((rem >> 9) & 1) * 0x537);
+    }
+    let bits = ((data << 10) | rem) ^ 0x5412;
+
+    for i in 0..=5 {
+        let d = ((bits >> i) & 1) != 0;
+        set_func(size, modules, is_func, 8, i as isize, d);
+    }
+    set_func(size, modules, is_func, 8, 7, ((bits >> 6) & 1) != 0);
+    set_func(size, modules, is_func, 8, 8, ((bits >> 7) & 1) != 0);
+    set_func(size, modules, is_func, 7, 8, ((bits >> 8) & 1) != 0);
+    for i in 9..15 {
+        let d = ((bits >> i) & 1) != 0;
+        set_func(size, modules, is_func, (14 - i) as isize, 8, d);
+    }
+
+    for i in 0..8 {
+        let d = ((bits >> i) & 1) != 0;
+        set_func(size, modules, is_func, (size - 1 - i) as isize, 8, d);
+    }
+    for i in 8..15 {
+        let d = ((bits >> i) & 1) != 0;
+        set_func(size, modules, is_func, 8, (size - 15 + i) as isize, d);
+    }
+    set_func(size, modules, is_func, (size - 8) as isize, 8, true);
+}
+
+fn place_data_bits(size: usize, codewords: &[u8], modules: &mut [bool], is_func: &[bool]) {
+    let mut bit_idx = 0usize;
+    let total_bits = codewords.len() * 8;
+    let mut right = (size - 1) as isize;
+
+    while right >= 1 {
+        if right == 6 {
+            right = 5;
+        }
+        let upward = ((size as isize - 1 - right) / 2) % 2 == 0;
+        for step in 0..size {
+            let r = if upward { size - 1 - step } else { step };
+            for dx in 0..2isize {
+                let c = (right - dx) as usize;
+                let idx = r * size + c;
+                if !is_func[idx] {
+                    let bit = if bit_idx < total_bits {
+                        ((codewords[bit_idx / 8] >> (7 - (bit_idx % 8))) & 1) != 0
+                    } else {
+                        false
+                    };
+                    modules[idx] = bit;
+                    bit_idx += 1;
+                }
+            }
+        }
+        right -= 2;
+    }
+}
+
+fn apply_mask(size: usize, mask: u8, modules: &mut [bool], is_func: &[bool]) {
+    for r in 0..size {
+        for c in 0..size {
+            let idx = r * size + c;
+            if is_func[idx] {
+                continue;
+            }
+            let invert = match mask {
+                0 => (r + c) % 2 == 0,
+                1 => r % 2 == 0,
+                2 => c % 3 == 0,
+                3 => (r + c) % 3 == 0,
+                4 => (r / 2 + c / 3) % 2 == 0,
+                5 => (r * c) % 2 + (r * c) % 3 == 0,
+                6 => ((r * c) % 2 + (r * c) % 3) % 2 == 0,
+                _ => ((r + c) % 2 + (r * c) % 3) % 2 == 0,
+            };
+            if invert {
+                modules[idx] = !modules[idx];
+            }
+        }
+    }
+}
+
+fn penalty_score(size: usize, modules: &[bool]) -> u32 {
+    let mut penalty = 0u32;
+    // Rule 1: runs of 5+ same-color modules in rows and columns
+    for r in 0..size {
+        let mut run = 1u32;
+        for c in 1..size {
+            if modules[r * size + c] == modules[r * size + c - 1] {
+                run += 1;
+                if run == 5 {
+                    penalty += 3;
+                } else if run > 5 {
+                    penalty += 1;
+                }
+            } else {
+                run = 1;
+            }
+        }
+    }
+    for c in 0..size {
+        let mut run = 1u32;
+        for r in 1..size {
+            if modules[r * size + c] == modules[(r - 1) * size + c] {
+                run += 1;
+                if run == 5 {
+                    penalty += 3;
+                } else if run > 5 {
+                    penalty += 1;
+                }
+            } else {
+                run = 1;
+            }
+        }
+    }
+    // Rule 2: 2x2 blocks
+    for r in 0..(size - 1) {
+        for c in 0..(size - 1) {
+            let color = modules[r * size + c];
+            if modules[r * size + c + 1] == color
+                && modules[(r + 1) * size + c] == color
+                && modules[(r + 1) * size + c + 1] == color
+            {
+                penalty += 3;
+            }
+        }
+    }
+    // Rule 4: dark ratio balance
+    let dark_count = modules.iter().filter(|&&b| b).count();
+    let pct = (dark_count * 100) / (size * size);
+    let diff = ((pct as isize - 50).abs() / 5) as u32;
+    penalty += diff * 10;
+    penalty
+}

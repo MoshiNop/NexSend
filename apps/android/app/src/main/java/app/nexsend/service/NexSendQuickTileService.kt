@@ -1,30 +1,79 @@
 package app.nexsend.service
 
+import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import app.nexsend.bridge.NexSendAppHolder
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
 /**
- * Android Quick Settings tile toggling 10-minute "Everyone Nearby" visibility in `nexsend-core`.
+ * Quick Settings Tile toggling NexSend's 10-minute "Everyone" receive visibility directly
+ * and syncing tile visuals after confirmed state updates from Rust core.
  */
 class NexSendQuickTileService : TileService() {
+
+    private val tileScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var stateJob: Job? = null
+
     override fun onStartListening() {
         super.onStartListening()
-        qsTile?.apply {
-            state = Tile.STATE_ACTIVE
-            label = "NexSend"
-            updateTile()
+        syncTileVisual()
+        val bridge = NexSendAppHolder.getIfAlive() ?: return
+        stateJob?.cancel()
+        stateJob = tileScope.launch {
+            bridge.uiState.collectLatest {
+                syncTileVisual()
+            }
         }
+    }
+
+    override fun onStopListening() {
+        stateJob?.cancel()
+        stateJob = null
+        super.onStopListening()
+    }
+
+    override fun onDestroy() {
+        tileScope.cancel()
+        super.onDestroy()
     }
 
     override fun onClick() {
         super.onClick()
+        val bridge = NexSendAppHolder.getOrCreate(applicationContext)
+        NexSendAppHolder.startBackgroundService(applicationContext)
+        val currentlyVisible = bridge.uiState.value.visibilityMode == "Everyone"
+        tileScope.launch {
+            if (currentlyVisible) {
+                bridge.dispatchCommandSuspend(
+                    """{"command":"set_visibility_mode","mode":"Hidden"}""",
+                    "Visibility set to Hidden"
+                )
+            } else {
+                bridge.dispatchCommandSuspend(
+                    """{"command":"enable_everyone_for_ten_minutes"}""",
+                    "Visible to Everyone for 10m"
+                )
+            }
+            syncTileVisual()
+        }
+    }
+
+    private fun syncTileVisual() {
         val tile = qsTile ?: return
-        tile.state = if (tile.state == Tile.STATE_ACTIVE) {
-            Tile.STATE_INACTIVE
-        } else {
-            Tile.STATE_ACTIVE
+        val state = NexSendAppHolder.getIfAlive()?.uiState?.value
+        val visible = state?.visibilityMode == "Everyone"
+        tile.state = if (visible) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        tile.label = "NexSend"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            tile.subtitle = if (visible) "Visible (10m)" else (state?.visibilityMode ?: "Hidden")
         }
         tile.updateTile()
     }
 }
-

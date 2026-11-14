@@ -7,8 +7,8 @@ on:
     branches: ["main"]
 
 jobs:
-  rust-core-tests:
-    name: Rust Core & FFI Matrix (${{ matrix.os }})
+  rust-and-desktop-tests:
+    name: Workspace & Desktop Tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -16,22 +16,54 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install Linux WebKit / GTK deps for Tauri
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libssl-dev patchelf
+      - name: Typecheck & Build Desktop UI (needed for tauri-build)
+        run: |
+          npm --prefix apps/desktop ci
+          npm --prefix apps/desktop run build
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Run Clippy Static Analysis
+        run: cargo clippy --workspace --all-targets
       - name: Run All Workspace Tests
         run: cargo test --workspace --all-targets
-      - name: Run CLI Verification
-        run: cargo run -p nexsend-cli
+      - name: Verify CLI Subcommands
+        shell: bash
+        run: |
+          cargo run -p nexsend-cli -- --help
+          cargo run -p nexsend-cli -- snapshot > /dev/null
+          cargo run -p nexsend-cli -- diagnostics
+          cargo run -p nexsend-cli -- locales es
 
-  android-ffi-build:
-    name: Android Native Library Build (arm64-v8a & x86_64)
+  android-ffi-and-apk:
+    name: Android 3-ABI FFI & APK Build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,x86_64-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
       - uses: Swatinem/rust-cache@v2
-      - name: Check Android FFI Crate
-        run: cargo check -p nexsend-ffi
-
+      - name: Install cargo-ndk & build 3-ABI JNI libraries
+        run: |
+          cargo install cargo-ndk --locked
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o apps/android/app/src/main/jniLibs build -p nexsend-ffi --release
+      - name: Build & Lint Android Debug & Release APKs
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.5"
+      - run: |
+          cd apps/android
+          gradle lintVitalRelease assembleDebug assembleRelease --no-daemon

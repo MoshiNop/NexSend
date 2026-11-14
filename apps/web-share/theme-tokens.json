@@ -1,34 +1,36 @@
 {
-  "name": "NexSend Material 3 Design System",
-  "version": "1.0.0",
+  "name": "NexSend Warm Tonal Design System",
+  "version": "2.0.0",
   "colors": {
     "light": {
-      "primary": "#006874",
+      "primary": "#486D9A",
       "onPrimary": "#FFFFFF",
-      "primaryContainer": "#97F0FF",
-      "onPrimaryContainer": "#001F24",
-      "secondary": "#4A6267",
+      "primaryContainer": "#DCE7F3",
+      "onPrimaryContainer": "#1F1C18",
+      "secondary": "#625A52",
       "onSecondary": "#FFFFFF",
-      "surface": "#F5FAFB",
-      "onSurface": "#171D1E",
-      "surfaceContainer": "#E9EFF0",
-      "success": "#1B6D36",
-      "warning": "#7C5800",
-      "error": "#BA1A1A"
+      "surface": "#FBF8F3",
+      "onSurface": "#1F1C18",
+      "surfaceContainer": "#EAE3D9",
+      "surfaceHigh": "#DFD6CA",
+      "success": "#6E8D71",
+      "warning": "#DDA36A",
+      "error": "#C86D55"
     },
     "dark": {
-      "primary": "#4FD8EB",
-      "onPrimary": "#00363D",
-      "primaryContainer": "#004F58",
-      "onPrimaryContainer": "#97F0FF",
-      "secondary": "#B1CBD0",
-      "onSecondary": "#1C3438",
-      "surface": "#0E1415",
-      "onSurface": "#DEE3E5",
-      "surfaceContainer": "#1A2122",
-      "success": "#6DD58C",
-      "warning": "#FFBA38",
-      "error": "#FFB4AB"
+      "primary": "#6B93C6",
+      "onPrimary": "#FFFFFF",
+      "primaryContainer": "#1D2938",
+      "onPrimaryContainer": "#F5F0E9",
+      "secondary": "#B7AEA4",
+      "onSecondary": "#25211D",
+      "surface": "#171513",
+      "onSurface": "#F5F0E9",
+      "surfaceContainer": "#25211D",
+      "surfaceHigh": "#312C27",
+      "success": "#93AE95",
+      "warning": "#DDA36A",
+      "error": "#C86D55"
     }
   },
   "typography": {
@@ -42,7 +44,7 @@
     }
   },
   "radii": {
-    "cardPx": 16,
+    "cardPx": 22,
     "sheetPx": 24,
     "pillPx": 999
   },

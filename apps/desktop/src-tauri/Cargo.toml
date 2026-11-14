@@ -13,11 +13,22 @@ path = "src/lib.rs"
 name = "nexsend-desktop"
 path = "src/main.rs"
 
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
 [dependencies]
 nexsend-core = { path = "../../../crates/nexsend-core" }
+tauri = { version = "2", features = [] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal"] }
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+chacha20poly1305.workspace = true
+blake3.workspace = true
+sha2.workspace = true
+zeroize = "1"
+rand.workspace = true
+hex.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-

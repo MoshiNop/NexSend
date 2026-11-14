@@ -158,7 +158,13 @@ fn decode_lz77(payload: &[u8]) -> CoreResult<Vec<u8>> {
     }
     let expected_len =
         u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]) as usize;
-    let mut out = Vec::with_capacity(expected_len.min(16 * 1024 * 1024));
+    const MAX_DECOMPRESSED_BYTES: usize = 16 * 1024 * 1024;
+    if expected_len > MAX_DECOMPRESSED_BYTES {
+        return Err(CoreError::IoError {
+            message: format!("LZ77 decompressed size {expected_len} exceeds safe bound"),
+        });
+    }
+    let mut out = Vec::with_capacity(expected_len);
     let mut pos = 8;
 
     while pos < payload.len() {
@@ -178,6 +184,11 @@ fn decode_lz77(payload: &[u8]) -> CoreResult<Vec<u8>> {
                     message: "Invalid LZ77 back-reference distance".to_string(),
                 });
             }
+            if out.len().saturating_add(match_len) > expected_len {
+                return Err(CoreError::IoError {
+                    message: "LZ77 output exceeded declared decompressed length".to_string(),
+                });
+            }
             let copy_start = out.len() - dist;
             for k in 0..match_len {
                 let b = out[copy_start + k];
@@ -188,6 +199,11 @@ fn decode_lz77(payload: &[u8]) -> CoreResult<Vec<u8>> {
             if pos + lit_len > payload.len() {
                 return Err(CoreError::IoError {
                     message: "Truncated LZ77 literal block".to_string(),
+                });
+            }
+            if out.len().saturating_add(lit_len) > expected_len {
+                return Err(CoreError::IoError {
+                    message: "LZ77 output exceeded declared decompressed length".to_string(),
                 });
             }
             out.extend_from_slice(&payload[pos..pos + lit_len]);

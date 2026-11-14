@@ -2,25 +2,28 @@
 //!
 //! Embeds the Tokio async runtime and `NexSendRuntime` background daemon inside
 //! `NexSendFfiHandle` so Android and FFI consumers get live UDP discovery, encrypted
-//! TCP file transfers, and the embedded Browser Share HTTP server out of the box.
+//! TCP file/text transfers, embedded Browser Share HTTP server, real event pushing,
+//! and native Android hardware delegation (`LocalOnlyHotspot`, MulticastLock, BLE, StatFs).
 
-use jni::objects::{JClass, JString};
+use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jlong, jstring, JNI_FALSE, JNI_TRUE};
-use jni::JNIEnv;
+use jni::{JNIEnv, JavaVM};
+use nexsend_core::boundary::NoopHardwareAdapter;
+use nexsend_core::error::{CoreError, CoreResult};
 use nexsend_core::folder_scanner::scan_paths_for_transfer;
 use nexsend_core::identity::{DeviceFormFactor, DevicePlatform};
 use nexsend_core::net_discovery::BeaconKind;
-use nexsend_core::net_transport::{send_files_over_lan, OutgoingFileSpec};
+use nexsend_core::net_transport::{send_files_over_lan, send_text_over_lan, OutgoingFileSpec};
 use nexsend_core::runtime::{NexSendRuntime, RuntimeConfig};
 use nexsend_core::settings::AppSettings;
 use nexsend_core::{
-    CoreCommand, CoreEvent, CoreResult, HotspotCredentials, NexSendCore, PlatformHardwareAdapter,
+    CoreCommand, CoreEvent, HotspotCredentials, NexSendCore, PlatformHardwareAdapter,
 };
 use std::ffi::{CStr, CString};
 use std::net::SocketAddr;
 use std::os::raw::c_char;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Callback interface implemented in Kotlin so Android receives live `CoreEvent` notifications.
@@ -28,13 +31,161 @@ pub trait FfiEventListener: Send + Sync {
     fn on_core_event(&self, event_json: String);
 }
 
-/// Thread-safe FFI handle wrapping `NexSendCore` and its live Tokio `NexSendRuntime` daemon.
+/// Optional Kotlin-backed hardware bridge attached via `nativeSetHardwareBridge`.
+#[derive(Clone, Default)]
+struct JniHardwareSlot {
+    jvm: Arc<RwLock<Option<(JavaVM, GlobalRef)>>>,
+}
+
+impl JniHardwareSlot {
+    fn attach(&self, vm: JavaVM, bridge_ref: GlobalRef) {
+        *self.jvm.write().expect("hw lock poisoned") = Some((vm, bridge_ref));
+    }
+}
+
+impl PlatformHardwareAdapter for JniHardwareSlot {
+    fn set_multicast_lock(&self, enabled: bool) -> CoreResult<()> {
+        let guard = self.jvm.read().expect("hw lock poisoned");
+        let Some((ref vm, ref obj)) = *guard else {
+            return NoopHardwareAdapter.set_multicast_lock(enabled);
+        };
+        if let Ok(mut env) = vm.attach_current_thread() {
+            let _ = env.call_method(
+                obj.as_obj(),
+                "setMulticastLock",
+                "(Z)V",
+                &[JValue::Bool(if enabled { JNI_TRUE } else { JNI_FALSE })],
+            );
+        }
+        Ok(())
+    }
+
+    fn set_ble_discovery(&self, enabled: bool, payload_bytes: &[u8]) -> CoreResult<()> {
+        let guard = self.jvm.read().expect("hw lock poisoned");
+        let Some((ref vm, ref obj)) = *guard else {
+            return NoopHardwareAdapter.set_ble_discovery(enabled, payload_bytes);
+        };
+        let payload_hex: String = payload_bytes.iter().map(|b| format!("{b:02x}")).collect();
+        if let Ok(mut env) = vm.attach_current_thread() {
+            if let Ok(jhex) = env.new_string(&payload_hex) {
+                let _ = env.call_method(
+                    obj.as_obj(),
+                    "setBleAdvertising",
+                    "(ZLjava/lang/String;)V",
+                    &[
+                        JValue::Bool(if enabled { JNI_TRUE } else { JNI_FALSE }),
+                        JValue::Object(&jhex),
+                    ],
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn start_local_hotspot(&self) -> CoreResult<HotspotCredentials> {
+        let guard = self.jvm.read().expect("hw lock poisoned");
+        let Some((ref vm, ref obj)) = *guard else {
+            return NoopHardwareAdapter.start_local_hotspot();
+        };
+        let Ok(mut env) = vm.attach_current_thread() else {
+            return Err(CoreError::IoError {
+                message: "Failed to attach JVM thread for LocalOnlyHotspot".to_string(),
+            });
+        };
+        let res = env.call_method(obj.as_obj(), "startLocalHotspotJson", "()Ljava/lang/String;", &[]);
+        let Ok(val) = res else {
+            return Err(CoreError::IoError {
+                message: "Android LocalOnlyHotspot invocation failed".to_string(),
+            });
+        };
+        let Ok(jobj) = val.l() else {
+            return Err(CoreError::IoError {
+                message: "Android LocalOnlyHotspot returned null".to_string(),
+            });
+        };
+        if jobj.is_null() {
+            return Err(CoreError::IoError {
+                message: "LocalOnlyHotspot unavailable (check Wi-Fi & Location permission)"
+                    .to_string(),
+            });
+        }
+        let jstr = JString::from(jobj);
+        let json: String = env.get_string(&jstr).map(Into::into).unwrap_or_default();
+        if let Some(err) = json.strip_prefix("ERROR:") {
+            return Err(CoreError::IoError {
+                message: err.to_string(),
+            });
+        }
+        serde_json::from_str::<HotspotCredentials>(&json).map_err(|e| CoreError::IoError {
+            message: format!("Invalid HotspotCredentials JSON from Android: {e}"),
+        })
+    }
+
+    fn stop_local_hotspot(&self) -> CoreResult<()> {
+        let guard = self.jvm.read().expect("hw lock poisoned");
+        if let Some((ref vm, ref obj)) = *guard {
+            if let Ok(mut env) = vm.attach_current_thread() {
+                let _ = env.call_method(obj.as_obj(), "stopLocalHotspot", "()V", &[]);
+            }
+        }
+        Ok(())
+    }
+
+    fn query_available_storage_bytes(&self, target_dir: &str) -> CoreResult<u64> {
+        let guard = self.jvm.read().expect("hw lock poisoned");
+        let Some((ref vm, ref obj)) = *guard else {
+            return NoopHardwareAdapter.query_available_storage_bytes(target_dir);
+        };
+        if let Ok(mut env) = vm.attach_current_thread() {
+            if let Ok(jdir) = env.new_string(target_dir) {
+                if let Ok(val) = env.call_method(
+                    obj.as_obj(),
+                    "queryAvailableStorageBytes",
+                    "(Ljava/lang/String;)J",
+                    &[JValue::Object(&jdir)],
+                ) {
+                    if let Ok(bytes) = val.j() {
+                        if bytes > 0 {
+                            return Ok(bytes as u64);
+                        }
+                    }
+                }
+            }
+        }
+        NoopHardwareAdapter.query_available_storage_bytes(target_dir)
+    }
+}
+
+/// JNI implementation forwarding serialized `CoreEvent`s to Kotlin `onCoreEvent(String)`.
+struct JniEventListener {
+    vm: JavaVM,
+    callback_ref: GlobalRef,
+}
+
+impl FfiEventListener for JniEventListener {
+    fn on_core_event(&self, event_json: String) {
+        if let Ok(mut env) = self.vm.attach_current_thread() {
+            if let Ok(jstr) = env.new_string(&event_json) {
+                let _ = env.call_method(
+                    self.callback_ref.as_obj(),
+                    "onCoreEvent",
+                    "(Ljava/lang/String;)V",
+                    &[JValue::Object(&jstr)],
+                );
+            }
+        }
+    }
+}
+
+/// Thread-safe FFI handle wrapping `NexSendCore`, Android hardware bridge, and `NexSendRuntime`.
 pub struct NexSendFfiHandle {
     core: NexSendCore,
     data_dir: Option<PathBuf>,
     tokio_rt: tokio::runtime::Runtime,
     net_runtime: Mutex<Option<NexSendRuntime>>,
-    listeners: Mutex<Vec<Arc<dyn FfiEventListener>>>,
+    listeners: Arc<Mutex<Vec<Arc<dyn FfiEventListener>>>>,
+    hw_slot: JniHardwareSlot,
+    has_event_pump: bool,
 }
 
 impl NexSendFfiHandle {
@@ -53,12 +204,16 @@ impl NexSendFfiHandle {
             DeviceFormFactor::Phone
         };
 
+        let hw_slot = JniHardwareSlot::default();
+        let hw: Arc<dyn PlatformHardwareAdapter> =
+            hardware_adapter.unwrap_or_else(|| Arc::new(hw_slot.clone()));
+
         let core = NexSendCore::new(
             settings,
             form_factor,
             DevicePlatform::Android,
             initial_lan_ip,
-            hardware_adapter,
+            Some(hw),
         );
 
         let tokio_rt = tokio::runtime::Builder::new_multi_thread()
@@ -72,12 +227,14 @@ impl NexSendFfiHandle {
             data_dir: None,
             tokio_rt,
             net_runtime: Mutex::new(None),
-            listeners: Mutex::new(Vec::new()),
+            listeners: Arc::new(Mutex::new(Vec::new())),
+            hw_slot,
+            has_event_pump: false,
         }
     }
 
     /// Loads or initializes persisted state in `data_dir` and launches the live `NexSendRuntime`
-    /// background network daemon (UDP discovery 53318, TCP transfer 53319, Web Share HTTP 53320).
+    /// background network daemon + async `CoreEvent` pump.
     pub fn new_with_live_runtime(
         device_name: String,
         is_tablet: bool,
@@ -92,26 +249,39 @@ impl NexSendFfiHandle {
             DeviceFormFactor::Phone
         };
 
-        let core = NexSendCore::load_or_init(
+        let hw_slot = JniHardwareSlot::default();
+        let hw_arc: Arc<dyn PlatformHardwareAdapter> = Arc::new(hw_slot.clone());
+
+        let core = match NexSendCore::load_or_init(
             &data_dir,
             settings.clone(),
             form_factor,
             DevicePlatform::Android,
             initial_lan_ip.clone(),
-            None,
-        )
-        .unwrap_or_else(|_| {
-            NexSendCore::new(
-                settings,
-                form_factor,
-                DevicePlatform::Android,
-                initial_lan_ip,
-                None,
-            )
-        });
+            Some(hw_arc.clone()),
+        ) {
+            Ok(loaded) => loaded,
+            Err(err) => {
+                eprintln!(
+                    "nexsend-ffi warning: failed to load persisted state ({err}); preserving backup before reinitializing"
+                );
+                let state_path = data_dir.join("nexsend-state.json");
+                if state_path.exists() {
+                    let backup = data_dir.join("nexsend-state.json.corrupt.bak");
+                    let _ = std::fs::rename(&state_path, &backup);
+                }
+                NexSendCore::new(
+                    settings,
+                    form_factor,
+                    DevicePlatform::Android,
+                    initial_lan_ip,
+                    Some(hw_arc),
+                )
+            }
+        };
 
         let tokio_rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(3)
             .enable_all()
             .build()
             .expect("build tokio runtime for FFI");
@@ -134,7 +304,6 @@ impl NexSendFfiHandle {
             match NexSendRuntime::start(core_clone.clone(), cfg).await {
                 Ok(rt) => Some(rt),
                 Err(_) => {
-                    // Fallback to OS-assigned ephemeral ports if default ports are already bound
                     let fallback_cfg = RuntimeConfig {
                         discovery_bind_addr: SocketAddr::from(([0, 0, 0, 0], 0)),
                         transfer_bind_addr: SocketAddr::from(([0, 0, 0, 0], 0)),
@@ -147,12 +316,62 @@ impl NexSendFfiHandle {
             }
         });
 
+        let listeners: Arc<Mutex<Vec<Arc<dyn FfiEventListener>>>> =
+            Arc::new(Mutex::new(Vec::new()));
+
+        // Forward every CoreEvent (background discovery, offers, progress, completions, text) to registered listeners.
+        let mut rx = core.subscribe_events();
+        let pump_listeners = listeners.clone();
+        let pump_core = core.clone();
+        let pump_dir = data_dir.clone();
+        tokio_rt.spawn(async move {
+            loop {
+                let ev = match rx.recv().await {
+                    Ok(ev) => ev,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        eprintln!(
+                            "nexsend-ffi warning: broadcast listener lagged by {skipped} events; continuing pump"
+                        );
+                        continue;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                };
+                if matches!(
+                    ev,
+                    CoreEvent::TransferCompleted { .. } | CoreEvent::SettingsUpdated { .. }
+                ) {
+                    let core_save = pump_core.clone();
+                    let dir_save = pump_dir.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = core_save.save_to_dir(&dir_save);
+                    })
+                    .await;
+                }
+                if let Ok(json) = serde_json::to_string(&ev) {
+                    let snapshot_vec = {
+                        let guard = pump_listeners.lock().expect("listener mutex poisoned");
+                        guard.clone()
+                    };
+                    if !snapshot_vec.is_empty() {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            for listener in snapshot_vec {
+                                listener.on_core_event(json.clone());
+                            }
+                        })
+                        .await;
+                    }
+                }
+            }
+        });
+
         Self {
             core,
             data_dir: Some(data_dir),
             tokio_rt,
             net_runtime: Mutex::new(net_rt),
-            listeners: Mutex::new(Vec::new()),
+            listeners,
+            hw_slot,
+            has_event_pump: true,
         }
     }
 
@@ -162,13 +381,20 @@ impl NexSendFfiHandle {
         guard.push(listener);
     }
 
+    /// Replaces registered listeners with a single Kotlin bridge listener (avoids duplicates across recompositions).
+    pub fn set_single_event_listener(&self, listener: Arc<dyn FfiEventListener>) {
+        let mut guard = self.listeners.lock().expect("listener mutex poisoned");
+        guard.clear();
+        guard.push(listener);
+    }
+
     /// Returns the complete current state snapshot as JSON for hydrating Compose `StateFlow`.
     pub fn state_snapshot_json(&self) -> String {
         let snap = self.core.state_snapshot(current_unix_ms());
         serde_json::to_string(&snap).unwrap_or_else(|_| "{}".to_string())
     }
 
-    /// Dispatches a serialized `CoreCommand` from Kotlin, persists state, and notifies listeners.
+    /// Dispatches a serialized `CoreCommand` from Kotlin, persists state, and notifies listeners if no async pump is running.
     pub fn dispatch_command_json(&self, command_json: &str) -> Result<String, String> {
         let cmd: CoreCommand = serde_json::from_str(command_json)
             .map_err(|e| format!("Invalid command payload: {e}"))?;
@@ -182,13 +408,22 @@ impl NexSendFfiHandle {
             let _ = self.core.save_to_dir(dir);
         }
 
-        self.notify_listeners(&events);
+        if !self.has_event_pump {
+            self.notify_listeners(&events);
+        }
         serde_json::to_string(&events).map_err(|e| e.to_string())
     }
 
-    /// Broadcasts UDP discovery `Probe` beacons across the local subnet so nearby devices respond immediately.
+    /// Broadcasts UDP discovery `Probe` beacons across multicast, broadcast, and local subnet (`/24`).
     pub fn trigger_network_scan(&self, subnet_prefix: &str) -> bool {
-        let disc_port = self.core.state_snapshot(current_unix_ms()).settings.discovery_port;
+        let snap = self.core.state_snapshot(current_unix_ms());
+        let disc_port = snap.settings.discovery_port;
+        let mcast_ip: [u8; 4] = snap
+            .settings
+            .multicast_address
+            .parse::<std::net::Ipv4Addr>()
+            .map(|ip| ip.octets())
+            .unwrap_or([224, 0, 0, 167]);
         let prefix = subnet_prefix.trim().trim_end_matches('.').to_string();
         let rt_guard = self.net_runtime.lock().expect("net_runtime mutex poisoned");
         let Some(rt) = rt_guard.as_ref() else {
@@ -198,19 +433,17 @@ impl NexSendFfiHandle {
         self.tokio_rt.block_on(async move {
             let bcast = SocketAddr::from(([255, 255, 255, 255], disc_port));
             let _ = rt.send_beacon(BeaconKind::Probe, bcast).await;
-            let mcast = SocketAddr::from(([224, 0, 0, 167], disc_port));
+            let mcast = SocketAddr::from((mcast_ip, disc_port));
             let _ = rt.send_beacon(BeaconKind::Probe, mcast).await;
 
-            if prefix.split('.').count() == 3 {
-                let subnet_bcast = format!("{prefix}.255:{disc_port}");
-                if let Ok(addr) = subnet_bcast.parse::<SocketAddr>() {
-                    let _ = rt.send_beacon(BeaconKind::Probe, addr).await;
-                }
-                for host in 1u8..=254u8 {
-                    if let Ok(addr) = format!("{prefix}.{host}:{disc_port}").parse::<SocketAddr>() {
-                        let _ = rt.send_beacon(BeaconKind::Probe, addr).await;
-                    }
-                }
+            let parts: Vec<u8> = prefix
+                .split('.')
+                .filter_map(|p| p.parse::<u8>().ok())
+                .collect();
+            if parts.len() == 3 {
+                let subnet_bcast = SocketAddr::from(([parts[0], parts[1], parts[2], 255], disc_port));
+                let _ = rt.send_beacon(BeaconKind::Probe, subnet_bcast).await;
+                rt.scan_subnet([parts[0], parts[1], parts[2]], disc_port).await;
             }
             true
         })
@@ -229,12 +462,12 @@ impl NexSendFfiHandle {
         let paths_vec = paths.to_vec();
 
         let result = self.tokio_rt.block_on(async move {
-            let scanned = scan_paths_for_transfer(&paths_vec, 1024 * 1024)
+            let scanned = scan_paths_for_transfer(&paths_vec, 256 * 1024)
                 .await
                 .map_err(|e| e.user_message())?;
             let specs: Vec<OutgoingFileSpec> = scanned.into_iter().map(|(s, _)| s).collect();
             let tx_id = format!("tx-{}", current_unix_ms());
-            send_files_over_lan(&core_clone, target_addr, tx_id, &specs, 1024 * 1024)
+            send_files_over_lan(&core_clone, target_addr, tx_id, &specs, 0)
                 .await
                 .map_err(|e| e.user_message())
         })?;
@@ -250,6 +483,47 @@ impl NexSendFfiHandle {
             "sas_digits": result.sas.digits,
         })
         .to_string())
+    }
+
+    /// Sends an instant text/URL snippet over an encrypted LAN session to `target_addr`.
+    pub fn send_text_blocking(
+        &self,
+        target_addr_str: &str,
+        text_content: &str,
+    ) -> Result<String, String> {
+        let target_addr: SocketAddr = target_addr_str
+            .parse()
+            .map_err(|e| format!("Invalid target address '{target_addr_str}': {e}"))?;
+        let core_clone = self.core.clone();
+        let msg = text_content.to_string();
+        let result = self.tokio_rt.block_on(async move {
+            let tx_id = format!("tx-txt-{}", current_unix_ms());
+            send_text_over_lan(&core_clone, target_addr, tx_id, &msg)
+                .await
+                .map_err(|e| e.user_message())
+        })?;
+
+        if let Some(dir) = &self.data_dir {
+            let _ = self.core.save_to_dir(dir);
+        }
+
+        Ok(serde_json::json!({
+            "transfer_id": result.transfer_id,
+            "total_bytes": result.total_bytes,
+            "peer_name": result.peer_profile.display_name,
+        })
+        .to_string())
+    }
+
+    /// Gracefully shuts down the background network daemon (broadcasting `Goodbye`).
+    pub fn shutdown_runtime(&self) {
+        let mut rt_guard = self.net_runtime.lock().expect("net_runtime mutex poisoned");
+        if let Some(rt) = rt_guard.take() {
+            self.tokio_rt.block_on(rt.shutdown());
+        }
+        if let Some(dir) = &self.data_dir {
+            let _ = self.core.save_to_dir(dir);
+        }
     }
 
     /// Underlying `NexSendCore` reference for direct Rust consumers.
@@ -311,7 +585,9 @@ pub unsafe extern "C" fn nexsend_ffi_create(
 #[no_mangle]
 pub unsafe extern "C" fn nexsend_ffi_destroy(handle_ptr: *mut NexSendFfiHandle) {
     if !handle_ptr.is_null() {
-        drop(Box::from_raw(handle_ptr));
+        let handle = Box::from_raw(handle_ptr);
+        handle.shutdown_runtime();
+        drop(handle);
     }
 }
 
@@ -386,6 +662,44 @@ pub extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeCreate(
         PathBuf::from(dir),
     ));
     Box::into_raw(handle) as jlong
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeSetEventListener(
+    env: JNIEnv,
+    _class: JClass,
+    handle_ptr: jlong,
+    callback_obj: JObject,
+) {
+    let ptr = handle_ptr as *const NexSendFfiHandle;
+    let Some(handle) = ptr.as_ref() else {
+        return;
+    };
+    if callback_obj.is_null() {
+        return;
+    }
+    if let (Ok(vm), Ok(callback_ref)) = (env.get_java_vm(), env.new_global_ref(callback_obj)) {
+        handle.set_single_event_listener(Arc::new(JniEventListener { vm, callback_ref }));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeSetHardwareBridge(
+    env: JNIEnv,
+    _class: JClass,
+    handle_ptr: jlong,
+    bridge_obj: JObject,
+) {
+    let ptr = handle_ptr as *const NexSendFfiHandle;
+    let Some(handle) = ptr.as_ref() else {
+        return;
+    };
+    if bridge_obj.is_null() {
+        return;
+    }
+    if let (Ok(vm), Ok(bridge_ref)) = (env.get_java_vm(), env.new_global_ref(bridge_obj)) {
+        handle.hw_slot.attach(vm, bridge_ref);
+    }
 }
 
 #[no_mangle]
@@ -485,6 +799,47 @@ pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeSendFi
     env.new_string(resp)
         .map(|s| s.into_raw())
         .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeSendText(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle_ptr: jlong,
+    target_addr: JString,
+    text_content: JString,
+) -> jstring {
+    let ptr = handle_ptr as *const NexSendFfiHandle;
+    let Some(handle) = ptr.as_ref() else {
+        return std::ptr::null_mut();
+    };
+    let addr_str: String = env
+        .get_string(&target_addr)
+        .map(Into::into)
+        .unwrap_or_default();
+    let msg: String = env
+        .get_string(&text_content)
+        .map(Into::into)
+        .unwrap_or_default();
+    let resp = match handle.send_text_blocking(&addr_str, &msg) {
+        Ok(ok_json) => ok_json,
+        Err(err) => serde_json::json!({ "error": err }).to_string(),
+    };
+    env.new_string(resp)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeShutdown(
+    _env: JNIEnv,
+    _class: JClass,
+    handle_ptr: jlong,
+) {
+    let ptr = handle_ptr as *const NexSendFfiHandle;
+    if let Some(handle) = ptr.as_ref() {
+        handle.shutdown_runtime();
+    }
 }
 
 #[no_mangle]

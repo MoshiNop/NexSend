@@ -68,6 +68,9 @@ pub enum CoreCommand {
     /// Sets or clears the optional PIN code protecting the Browser Sharing page.
     SetBrowserSharePin { pin: Option<String> },
 
+    /// Enables or disables interactive approval for incoming Browser Sharing uploads.
+    SetBrowserShareRequireApproval { require_approval: bool },
+
     /// Adds an item to the Browser Sharing download list.
     AddBrowserSharedItem { item: BrowserSharedItem },
 
@@ -245,6 +248,14 @@ pub enum CoreEvent {
 
     /// A browser visitor requested to upload files to this device.
     BrowserUploadApprovalRequested { request: BrowserUploadRequest },
+
+    /// An instant text/link snippet was received from a browser visitor or nearby peer.
+    IncomingTextReceived {
+        sender_name: String,
+        text_content: String,
+        saved_path: Option<String>,
+        received_unix_ms: u64,
+    },
 
     /// User settings were updated.
     SettingsUpdated { settings: AppSettings },

@@ -14,14 +14,24 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import app.nexsend.bridge.NexSendAndroidBridge
-import app.nexsend.service.RealAndroidHardwareAdapter
+import app.nexsend.bridge.NexSendAppHolder
+import app.nexsend.ui.theme.resolveIsDarkTheme
+import app.nexsend.ui.viewmodel.FiveScreenTab
+import app.nexsend.ui.viewmodel.NexSendViewModel
 
 class MainActivity : ComponentActivity() {
+    private val viewModel: NexSendViewModel by viewModels()
     private lateinit var bridge: NexSendAndroidBridge
+    private var requestedTabState by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -30,14 +40,38 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT)
         )
 
-        val hardware = RealAndroidHardwareAdapter(applicationContext)
-        hardware.setMulticastLock(true)
-        bridge = NexSendAndroidBridge(applicationContext, hardware)
+        bridge = viewModel.bridge
+        NexSendAppHolder.startBackgroundService(applicationContext)
 
-        handleIncomingShareIntent(intent)
+        handleIncomingIntent(intent)
 
         setContent {
-            val uiState by bridge.uiState.collectAsState()
+            val uiState by viewModel.uiState.collectAsState()
+            val currentTabName by viewModel.currentTabName.collectAsState()
+            val searchQuery by viewModel.searchQuery.collectAsState()
+            val currentTab = FiveScreenTab.entries.firstOrNull {
+                it.name.equals(currentTabName, ignoreCase = true)
+            } ?: FiveScreenTab.HOME
+
+            val isDark = resolveIsDarkTheme(uiState.themeMode, isSystemInDarkTheme())
+            SideEffect {
+                val barStyle = if (isDark) {
+                    SystemBarStyle.dark(Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(
+                    statusBarStyle = barStyle,
+                    navigationBarStyle = barStyle
+                )
+            }
+
+            LaunchedEffect(requestedTabState) {
+                requestedTabState?.let { tab ->
+                    viewModel.selectTabByName(tab)
+                    requestedTabState = null
+                }
+            }
 
             val permissionLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestMultiplePermissions()
@@ -51,6 +85,7 @@ class MainActivity : ComponentActivity() {
             ) { uris: List<Uri> ->
                 if (uris.isNotEmpty()) {
                     bridge.stageContentUris(uris, "File")
+                    viewModel.selectTab(FiveScreenTab.TRANSFER)
                 }
             }
 
@@ -59,6 +94,7 @@ class MainActivity : ComponentActivity() {
             ) { uris: List<Uri> ->
                 if (uris.isNotEmpty()) {
                     bridge.stageContentUris(uris, "PhotoOrVideo")
+                    viewModel.selectTab(FiveScreenTab.TRANSFER)
                 }
             }
 
@@ -67,6 +103,7 @@ class MainActivity : ComponentActivity() {
             ) { uris: List<Uri> ->
                 if (uris.isNotEmpty()) {
                     bridge.stageContentUris(uris, "PhotoOrVideo")
+                    viewModel.selectTab(FiveScreenTab.TRANSFER)
                 }
             }
 
@@ -75,6 +112,7 @@ class MainActivity : ComponentActivity() {
             ) { uris: List<Uri> ->
                 if (uris.isNotEmpty()) {
                     bridge.stageContentUris(uris, "File")
+                    viewModel.selectTab(FiveScreenTab.TRANSFER)
                 }
             }
 
@@ -83,6 +121,7 @@ class MainActivity : ComponentActivity() {
             ) { uris: List<Uri> ->
                 if (uris.isNotEmpty()) {
                     bridge.stageContentUris(uris, "File")
+                    viewModel.selectTab(FiveScreenTab.TRANSFER)
                 }
             }
 
@@ -91,6 +130,7 @@ class MainActivity : ComponentActivity() {
             ) { uris: List<Uri> ->
                 if (uris.isNotEmpty()) {
                     bridge.stageContentUris(uris, "File")
+                    viewModel.selectTab(FiveScreenTab.TRANSFER)
                 }
             }
 
@@ -98,7 +138,15 @@ class MainActivity : ComponentActivity() {
                 ActivityResultContracts.OpenMultipleDocuments()
             ) { uris: List<Uri> ->
                 if (uris.isNotEmpty()) {
-                    bridge.lockContentUrisIntoSafeVault(uris, "1234")
+                    bridge.lockContentUrisIntoSafeVault(uris, null)
+                }
+            }
+
+            val customFolderLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocumentTree()
+            ) { treeUri: Uri? ->
+                if (treeUri != null) {
+                    bridge.setCustomDownloadTreeUri(treeUri)
                 }
             }
 
@@ -111,7 +159,16 @@ class MainActivity : ComponentActivity() {
                     perms.add(Manifest.permission.READ_MEDIA_VIDEO)
                     perms.add(Manifest.permission.READ_MEDIA_AUDIO)
                 } else {
+                    perms.add(Manifest.permission.ACCESS_FINE_LOCATION)
                     perms.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    perms.add(Manifest.permission.BLUETOOTH_SCAN)
+                    perms.add(Manifest.permission.BLUETOOTH_ADVERTISE)
+                    perms.add(Manifest.permission.BLUETOOTH_CONNECT)
+                }
+                if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+                    perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                 }
                 if (perms.isNotEmpty()) {
                     permissionLauncher.launch(perms.toTypedArray())
@@ -121,6 +178,10 @@ class MainActivity : ComponentActivity() {
             NexSendComposeRoot(
                 state = uiState,
                 bridge = bridge,
+                currentTab = currentTab,
+                searchQuery = searchQuery,
+                onSelectTab = viewModel::selectTab,
+                onSearchQueryChange = viewModel::setSearchQuery,
                 onPickFiles = { filePickerLauncher.launch(arrayOf("*/*")) },
                 onPickPhotos = { photoPickerLauncher.launch(arrayOf("image/*")) },
                 onPickVideos = { videoPickerLauncher.launch(arrayOf("video/*")) },
@@ -144,16 +205,11 @@ class MainActivity : ComponentActivity() {
                     vaultFilePickerLauncher.launch(arrayOf("*/*"))
                 },
                 onPasteClipboard = {
-                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    val text = cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
-                    if (!text.isNullOrBlank()) {
-                        bridge.stageTextSnippet(text)
-                    } else {
-                        bridge.dispatchCommand(
-                            """{"command":"enable_everyone_for_ten_minutes"}""",
-                            "Clipboard is empty — copy text first"
-                        )
-                    }
+                    handleClipboardPaste()
+                },
+                onPickCustomDownloadFolder = {
+                    val initial = uiState.customDownloadTreeUriString?.let { Uri.parse(it) }
+                    customFolderLauncher.launch(initial)
                 }
             )
         }
@@ -161,36 +217,89 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleIncomingShareIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
     }
 
-    private fun handleIncomingShareIntent(intent: Intent?) {
-        when (intent?.action) {
+    private fun handleClipboardPaste() {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val clip = cm?.primaryClip
+        if (clip == null || clip.itemCount == 0) {
+            bridge.showToast("Clipboard is empty — copy text or an image first")
+            return
+        }
+        val firstItem = clip.getItemAt(0)
+        val clipUri = firstItem.uri
+        if (clipUri != null) {
+            val mime = contentResolver.getType(clipUri).orEmpty()
+            val kind = if (mime.startsWith("image/")) "PhotoOrVideo" else "File"
+            bridge.stageContentUris(listOf(clipUri), kind)
+            viewModel.selectTab(FiveScreenTab.TRANSFER)
+            return
+        }
+        val text = firstItem.coerceToText(this)?.toString()
+        if (!text.isNullOrBlank()) {
+            bridge.stageTextSnippet(text)
+            viewModel.selectTab(FiveScreenTab.TRANSFER)
+        } else {
+            bridge.showToast("Clipboard is empty — copy text or an image first")
+        }
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        intent.getStringExtra("nexsend_open_tab")?.let { tab ->
+            requestedTabState = tab
+        }
+        when (intent.action) {
             Intent.ACTION_SEND -> {
+                var stagedAny = false
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT)
                 if (!text.isNullOrBlank()) {
                     bridge.stageTextSnippet(text)
+                    stagedAny = true
                 }
-                @Suppress("DEPRECATION")
-                val uri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                } ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
                 if (uri != null) {
                     bridge.stageContentUris(listOf(uri), "File")
+                    stagedAny = true
+                }
+                if (stagedAny) {
+                    viewModel.selectTab(FiveScreenTab.TRANSFER)
                 }
             }
             Intent.ACTION_SEND_MULTIPLE -> {
-                @Suppress("DEPRECATION")
-                val uris = intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
-                if (uris.isNotEmpty()) {
-                    bridge.stageContentUris(uris, "File")
+                val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+                }
+                val fallbackClip = if (uris.isEmpty() && intent.clipData != null) {
+                    val list = mutableListOf<Uri>()
+                    val cd = intent.clipData!!
+                    for (i in 0 until cd.itemCount) {
+                        cd.getItemAt(i).uri?.let { list.add(it) }
+                    }
+                    list
+                } else {
+                    uris
+                }
+                if (fallbackClip.isNotEmpty()) {
+                    bridge.stageContentUris(fallbackClip, "File")
+                    viewModel.selectTab(FiveScreenTab.TRANSFER)
                 }
             }
         }
     }
 
     override fun onDestroy() {
-        if (::bridge.isInitialized) {
-            bridge.close()
-        }
+        // Keep NexSendAppHolder running if background service stays alive.
         super.onDestroy()
     }
 }

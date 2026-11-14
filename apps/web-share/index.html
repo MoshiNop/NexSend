@@ -6,7 +6,9 @@
   <title>NexSend — Universal Browser Share</title>
   <style>
     :root, [data-theme="light"] {
+      color-scheme: light;
       --primary: #486D9A;
+      --primary-rgb: 72, 109, 154;
       --on-primary: #ffffff;
       --primary-container: #DCE7F3;
       --on-primary-container: #1F1C18;
@@ -23,7 +25,9 @@
       --shadow-elev: 0 8px 28px rgba(31, 28, 24, 0.08);
     }
     [data-theme="dark"] {
-      --primary: #6B93C6;
+      color-scheme: dark;
+      --primary: #4C76A8;
+      --primary-rgb: 107, 147, 198;
       --on-primary: #ffffff;
       --primary-container: #1D2938;
       --on-primary-container: #F5F0E9;
@@ -39,26 +43,28 @@
     }
     @media (prefers-color-scheme: dark) {
       [data-theme="auto"] {
-        --primary: #4fd8eb;
-        --on-primary: #00363d;
-        --primary-container: #004f58;
-        --on-primary-container: #97f0ff;
-        --surface: #0e1415;
-        --on-surface: #dee3e5;
-        --surface-container: #1a2122;
-        --surface-high: #252b2c;
-        --outline: #899295;
-        --success: #6dd58c;
-        --warning: #ffba38;
-        --error: #ffb4ab;
+        color-scheme: dark;
+        --primary: #4C76A8;
+        --primary-rgb: 107, 147, 198;
+        --on-primary: #ffffff;
+        --primary-container: #1D2938;
+        --on-primary-container: #F5F0E9;
+        --surface: #171513;
+        --on-surface: #F5F0E9;
+        --surface-container: #25211D;
+        --surface-high: #312C27;
+        --outline: #B7AEA4;
+        --success: #93AE95;
+        --warning: #DDA36A;
+        --error: #C86D55;
         --shadow-elev: 0 10px 32px rgba(0, 0, 0, 0.36);
       }
     }
 
     @keyframes radarPulse {
-      0% { box-shadow: 0 0 0 0 rgba(79, 216, 235, 0.45); }
-      70% { box-shadow: 0 0 0 14px rgba(79, 216, 235, 0); }
-      100% { box-shadow: 0 0 0 0 rgba(79, 216, 235, 0); }
+      0% { box-shadow: 0 0 0 0 rgba(var(--primary-rgb), 0.45); }
+      70% { box-shadow: 0 0 0 14px rgba(var(--primary-rgb), 0); }
+      100% { box-shadow: 0 0 0 0 rgba(var(--primary-rgb), 0); }
     }
     @keyframes slideUpFade {
       from { opacity: 0; transform: translateY(10px); }
@@ -126,7 +132,7 @@
     }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
       gap: 20px;
     }
     .card {
@@ -254,8 +260,17 @@
     </header>
 
     <div id="pin-card" class="card" style="display:none;">
-      <h2>Session PIN Required</h2>
-      <input id="pin-input" type="password" placeholder="Enter 4–8 digit session PIN" />
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+        <div>
+          <h2>Session PIN Required</h2>
+          <p style="font-size:13px; opacity:0.8;">Enter the PIN shown on the host device to unlock downloads and uploads.</p>
+        </div>
+      </div>
+      <form onsubmit="event.preventDefault(); unlockWithPin();" style="display:flex; gap:10px; flex-wrap:wrap;">
+        <input id="pin-input" type="password" inputmode="numeric" autocomplete="one-time-code" placeholder="Enter session PIN" style="flex:1; min-width:180px;" />
+        <button id="pin-submit-btn" type="submit" class="btn">Unlock Session</button>
+      </form>
+      <p id="pin-error" style="display:none; color:var(--error); font-size:13px; font-weight:600;"></p>
     </div>
 
     <div class="grid">
@@ -307,6 +322,15 @@
     const themes = ['auto', 'dark', 'light'];
     let currentThemeIdx = 0;
     let cachedSharedItems = [];
+    let sessionPin = '';
+    let isAuthenticated = false;
+    let refreshTimer = null;
+
+    function getActivePin() {
+      const el = document.getElementById('pin-input');
+      const val = el ? el.value.trim() : '';
+      return val || sessionPin;
+    }
 
     function applyTheme(mode) {
       document.documentElement.setAttribute('data-theme', mode);
@@ -330,11 +354,13 @@
       } catch (_) {}
     })();
 
+    let toastTimer = null;
     function showToast(msg) {
       const t = document.getElementById('toast');
       t.textContent = msg;
       t.style.display = 'block';
-      setTimeout(() => { t.style.display = 'none'; }, 2800);
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { t.style.display = 'none'; toastTimer = null; }, 3200);
     }
 
     function formatBytes(bytes) {
@@ -353,18 +379,65 @@
       if (e.dataTransfer.files.length) uploadFiles(e.dataTransfer.files);
     });
 
-    async function refreshInfo() {
+    async function unlockWithPin() {
+      const pinErr = document.getElementById('pin-error');
+      const pinVal = getActivePin();
+      if (!pinVal) {
+        pinErr.textContent = 'Please enter the session PIN.';
+        pinErr.style.display = 'block';
+        return;
+      }
+      pinErr.style.display = 'none';
+      sessionPin = pinVal;
+      await refreshInfo(true);
+    }
+
+    async function refreshInfo(isPinAttempt = false) {
+      const pill = document.getElementById('conn-pill');
+      const pinCard = document.getElementById('pin-card');
+      const pinErr = document.getElementById('pin-error');
+      const list = document.getElementById('shared-list');
+      const dlAll = document.getElementById('download-all-btn');
       try {
-        const res = await fetch('/api/v1/info');
+        const headers = {};
+        const pin = getActivePin();
+        if (pin) headers['X-NexSend-Pin'] = pin;
+
+        const res = await fetch('/api/v1/info', { headers, credentials: 'same-origin' });
+        if (res.status === 401 || res.status === 429) {
+          sessionPin = '';
+          isAuthenticated = false;
+          pinCard.style.display = 'flex';
+          pinErr.textContent = res.status === 429
+            ? 'Too many incorrect PIN attempts. Wait a minute and try again.'
+            : 'Incorrect PIN code. Check the host screen and try again.';
+          pinErr.style.display = 'block';
+          if (isPinAttempt) showToast(pinErr.textContent);
+          return;
+        }
+        if (!res.ok) {
+          throw new Error('HTTP ' + res.status);
+        }
+
         const info = await res.json();
         document.getElementById('host-title').textContent = info.device_name + ' — NexSend';
-        document.getElementById('pin-card').style.display = info.pin_required ? 'flex' : 'none';
-        const list = document.getElementById('shared-list');
-        const dlAll = document.getElementById('download-all-btn');
+        isAuthenticated = !info.pin_required || Boolean(info.authenticated);
+        pinCard.style.display = (info.pin_required && !isAuthenticated) ? 'flex' : 'none';
+        if (isAuthenticated && pinErr) pinErr.style.display = 'none';
+
+        pill.textContent = info.link_expired ? 'Link Expired' : (info.status === 'Running' ? 'Connected' : info.status);
         list.innerHTML = '';
         cachedSharedItems = info.shared_items || [];
         dlAll.style.display = cachedSharedItems.length > 1 ? 'inline-flex' : 'none';
 
+        if (info.link_expired) {
+          list.innerHTML = '<p style="color:var(--error); font-weight:600; font-size:14px;">This share link has expired.</p>';
+          return;
+        }
+        if (info.pin_required && !isAuthenticated) {
+          list.innerHTML = '<p style="opacity:0.8; font-size:14px;">Locked with PIN. Enter the PIN above to view and download shared files.</p>';
+          return;
+        }
         if (cachedSharedItems.length === 0) {
           list.innerHTML = '<p style="opacity:0.7; font-size:14px;">No files are shared for download right now.</p>';
           return;
@@ -372,38 +445,70 @@
         for (const item of cachedSharedItems) {
           const row = document.createElement('div');
           row.className = 'item-row';
-          row.innerHTML = `
-            <div>
-              <div style="font-weight:600;">${item.display_name}</div>
-              <div class="mono" style="opacity:0.7;">${formatBytes(item.size_bytes)} • ${item.mime_type}</div>
-            </div>
-            <a class="btn" href="/api/v1/download/${encodeURIComponent(item.item_id)}" download>Download</a>
-          `;
+          const metaWrap = document.createElement('div');
+          metaWrap.style.minWidth = '0';
+          const titleDiv = document.createElement('div');
+          titleDiv.style.fontWeight = '600';
+          titleDiv.style.wordBreak = 'break-word';
+          titleDiv.textContent = item.is_folder ? `📁 ${item.display_name}` : item.display_name;
+          const subDiv = document.createElement('div');
+          subDiv.className = 'mono';
+          subDiv.style.opacity = '0.7';
+          subDiv.textContent = `${formatBytes(item.size_bytes)} • ${item.is_folder ? 'Folder (.zip)' : item.mime_type}`;
+          metaWrap.appendChild(titleDiv);
+          metaWrap.appendChild(subDiv);
+          const link = document.createElement('a');
+          link.className = 'btn';
+          link.href = `/api/v1/download/${encodeURIComponent(item.item_id)}`;
+          link.download = item.is_folder ? `${item.display_name}.zip` : item.display_name;
+          link.textContent = item.is_folder ? 'Download ZIP' : 'Download';
+          row.appendChild(metaWrap);
+          row.appendChild(link);
           list.appendChild(row);
         }
       } catch (err) {
-        document.getElementById('conn-pill').textContent = 'Offline';
+        pill.textContent = 'Offline';
+        list.innerHTML = '<div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;"><p style="color:var(--error); font-size:14px;">Host unreachable. Ensure both devices are on the same Wi-Fi.</p><button class="btn btn-secondary" onclick="refreshInfo()">Retry</button></div>';
       }
     }
 
     function downloadAllItems() {
-      for (const item of cachedSharedItems) {
-        const a = document.createElement('a');
-        a.href = '/api/v1/download/' + encodeURIComponent(item.item_id);
-        a.download = item.display_name;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-      }
-      showToast('Started downloading ' + cachedSharedItems.length + ' files');
+      const a = document.createElement('a');
+      a.href = '/api/v1/download-all.zip';
+      a.download = 'NexSend_Shared_Items.zip';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showToast('Downloading ZIP archive of ' + cachedSharedItems.length + ' items');
+    }
+
+    function uploadSingleFileXhr(file, relName, onProgress) {
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/api/v1/upload', true);
+        xhr.withCredentials = true;
+        xhr.setRequestHeader('X-NexSend-Filename', encodeURIComponent(relName));
+        const pin = getActivePin();
+        if (pin) xhr.setRequestHeader('X-NexSend-Pin', pin);
+
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            onProgress(ev.loaded, ev.total);
+          }
+        };
+        xhr.onload = () => resolve({ status: xhr.status, responseText: xhr.responseText });
+        xhr.onerror = () => reject(new Error('Network error during upload'));
+        xhr.ontimeout = () => reject(new Error('Upload timed out waiting on host'));
+        xhr.send(file);
+      });
     }
 
     async function uploadFiles(fileList) {
+      if (!fileList || fileList.length === 0) return;
       const statusBox = document.getElementById('upload-status');
       const fill = document.getElementById('upload-fill');
       const pct = document.getElementById('upload-pct');
       const fname = document.getElementById('upload-filename');
-      const pin = document.getElementById('pin-input').value || '';
       statusBox.style.display = 'flex';
 
       let idx = 0;
@@ -411,22 +516,41 @@
         idx++;
         const relName = file.webkitRelativePath || file.name;
         fname.textContent = `${relName} (${idx}/${fileList.length})`;
-        pct.textContent = 'Uploading...';
-        fill.style.width = Math.round(((idx - 0.5) / fileList.length) * 100) + '%';
-        const res = await fetch('/api/v1/upload', {
-          method: 'POST',
-          headers: {
-            'X-NexSend-Filename': encodeURIComponent(relName),
-            'X-NexSend-Pin': pin
-          },
-          body: file
-        });
-        if (res.ok) {
-          fill.style.width = Math.round((idx / fileList.length) * 100) + '%';
-          pct.textContent = 'Verified ✓';
-        } else {
-          pct.textContent = 'Rejected / Error';
-          showToast('Upload rejected — check session PIN');
+        pct.textContent = '0%';
+        fill.style.width = Math.round(((idx - 1) / fileList.length) * 100) + '%';
+
+        try {
+          const res = await uploadSingleFileXhr(file, relName, (loaded, total) => {
+            const fileFrac = loaded / total;
+            const overall = ((idx - 1 + fileFrac) / fileList.length) * 100;
+            fill.style.width = Math.round(overall) + '%';
+            pct.textContent = `${Math.round(fileFrac * 100)}% (${formatBytes(loaded)}/${formatBytes(total)})`;
+          });
+          if (res.status >= 200 && res.status < 300) {
+            fill.style.width = Math.round((idx / fileList.length) * 100) + '%';
+            pct.textContent = 'Verified ✓';
+          } else {
+            const msgMap = {
+              401: 'Invalid or missing session PIN — unlock session first',
+              403: 'Upload declined by host device',
+              410: 'Share link has expired',
+              411: 'Missing upload length header',
+              413: 'File exceeds maximum upload limit',
+              429: 'Too many invalid PIN attempts — wait a minute',
+              503: 'Browser sharing is currently paused by the host',
+              507: 'Insufficient storage space on receiving device'
+            };
+            const errMsg = msgMap[res.status] || ('Upload failed (HTTP ' + res.status + ')');
+            pct.textContent = 'Failed';
+            showToast(errMsg);
+            if (res.status === 401 || res.status === 429) {
+              document.getElementById('pin-card').style.display = 'flex';
+            }
+            return;
+          }
+        } catch (err) {
+          pct.textContent = 'Connection error';
+          showToast(err.message || 'Upload failed — connection lost');
           return;
         }
       }
@@ -436,21 +560,40 @@
     async function sendTextSnippet() {
       const text = document.getElementById('text-input').value.trim();
       if (!text) return;
-      const pin = document.getElementById('pin-input').value || '';
-      const res = await fetch('/api/v1/text', {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'X-NexSend-Pin': pin },
-        body: text
-      });
-      if (res.ok) {
-        document.getElementById('text-input').value = '';
-        showToast('Instant text delivered to NexSend device!');
-      } else {
-        showToast('Could not send text — check session PIN');
+      const headers = { 'Content-Type': 'text/plain; charset=utf-8' };
+      const pin = getActivePin();
+      if (pin) headers['X-NexSend-Pin'] = pin;
+      try {
+        const res = await fetch('/api/v1/text', {
+          method: 'POST',
+          headers,
+          credentials: 'same-origin',
+          body: text
+        });
+        if (res.ok) {
+          document.getElementById('text-input').value = '';
+          showToast('Instant text delivered to NexSend device!');
+        } else if (res.status === 401 || res.status === 429) {
+          document.getElementById('pin-card').style.display = 'flex';
+          showToast(res.status === 429 ? 'Too many PIN attempts — wait a minute' : 'Invalid or missing session PIN');
+        } else if (res.status === 410) {
+          showToast('Share link has expired');
+        } else if (res.status === 503) {
+          showToast('Browser sharing is paused by host');
+        } else {
+          showToast('Could not send text (HTTP ' + res.status + ')');
+        }
+      } catch (_) {
+        showToast('Could not send text — host offline');
       }
     }
 
     refreshInfo();
+    refreshTimer = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        refreshInfo();
+      }
+    }, 8000);
   </script>
 </body>
 </html>

@@ -1,13 +1,15 @@
 //! CLI runner for `nexsend-core`: supports live LAN receive, file/folder send,
 //! Browser Share hosting, state snapshot inspection, and automated loopback verification.
 
+use nexsend_core::diagnostics::{analyze_diagnostics, DiagnosticProbeInput};
+use nexsend_core::discovery::NetworkInterfaceInfo;
 use nexsend_core::folder_scanner::scan_paths_for_transfer;
 use nexsend_core::identity::{DeviceFormFactor, DevicePlatform};
 use nexsend_core::net_discovery::{BeaconKind, UdpDiscoveryNode};
 use nexsend_core::net_transport::{
-    receive_once_over_lan, send_files_over_lan, OutgoingFileSpec,
+    receive_once_over_lan, send_files_over_lan, send_text_over_lan, OutgoingFileSpec,
 };
-use nexsend_core::settings::AppSettings;
+use nexsend_core::settings::{supported_locales, AppSettings, QuickSaveMode};
 use nexsend_core::transfer::TransferContentKind;
 use nexsend_core::NexSendCore;
 use std::collections::BTreeMap;
@@ -22,6 +24,7 @@ async fn main() {
 
     let mut desktop_settings = AppSettings::default();
     desktop_settings.device_name = "NexSend Desktop".to_string();
+    desktop_settings.quick_save_mode = QuickSaveMode::On;
 
     let core = NexSendCore::new(
         desktop_settings,
@@ -32,6 +35,64 @@ async fn main() {
     );
 
     match mode {
+        "--help" | "-h" | "help" => {
+            println!("NexSend CLI (nexsend-core runner)");
+            println!("Usage: nexsend-cli <command> [args]");
+            println!();
+            println!("Commands:");
+            println!("  demo                          Run local loopback discovery & E2E encrypted verification (default)");
+            println!("  snapshot                      Print JSON CoreStateSnapshot");
+            println!("  daemon [save_dir]             Start full UDP discovery + TCP transfer + Browser Share daemon");
+            println!("  serve-web [port] [save_dir]   Start concurrent Browser Share HTTP server");
+            println!("  receive [port] [save_dir]     Accept one encrypted LAN transfer");
+            println!("  send <ip:port> <paths...>     Send files or directories over encrypted LAN");
+            println!("  diagnostics                   Run privacy-scrubbed network diagnostic check");
+            println!("  locales [code]                List supported locales and inspect localized strings");
+        }
+
+        "diagnostics" => {
+            let mut ifaces = Vec::new();
+            if let Ok(udp) = std::net::UdpSocket::bind("0.0.0.0:0") {
+                if udp.connect("8.8.8.8:80").is_ok() {
+                    if let Ok(local) = udp.local_addr() {
+                        ifaces.push(NetworkInterfaceInfo {
+                            name: "primary-lan".to_string(),
+                            ip_address: local.ip().to_string(),
+                            is_up: true,
+                            is_loopback: local.ip().is_loopback(),
+                            is_vpn_or_tunnel: false,
+                        });
+                    }
+                }
+            }
+            let report = analyze_diagnostics(&DiagnosticProbeInput {
+                platform: if cfg!(target_os = "windows") {
+                    DevicePlatform::Windows
+                } else if cfg!(target_os = "macos") {
+                    DevicePlatform::MacOs
+                } else {
+                    DevicePlatform::Linux
+                },
+                interfaces: ifaces,
+                multicast_receiving: true,
+                udp_broadcast_receiving: true,
+                tcp_listener_reachable: true,
+                android_multicast_lock_held: true,
+                firewall_rule_installed: true,
+            });
+            println!("{}", report.privacy_scrubbed_log);
+        }
+
+        "locales" => {
+            let requested = args.get(2).map(String::as_str);
+            let bundle = core.localized_bundle(requested);
+            let out = serde_json::json!({
+                "supported_locales": supported_locales(),
+                "active_bundle": bundle,
+            });
+            println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        }
+
         "snapshot" => {
             let snap = core.state_snapshot(1_000);
             println!("{}", serde_json::to_string_pretty(&snap).unwrap());
@@ -89,7 +150,15 @@ async fn main() {
                 save_dir.display()
             );
             loop {
-                let _ = server.accept_and_serve_once(&core).await;
+                if let Ok((stream, peer_addr, dir)) = server.accept_connection().await {
+                    let c = core.clone();
+                    tokio::spawn(async move {
+                        let _ = nexsend_core::net_web_share::serve_http_stream(
+                            stream, peer_addr, c, dir,
+                        )
+                        .await;
+                    });
+                }
             }
         }
 
@@ -157,6 +226,30 @@ async fn main() {
                 }
                 Err(e) => {
                     eprintln!("Send error: {}", e.user_message());
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        "send-text" => {
+            if args.len() < 4 {
+                eprintln!("Usage: nexsend-cli send-text <ip:port> <message>");
+                std::process::exit(1);
+            }
+            let target_addr: SocketAddr = args[2].parse().expect("valid target ip:port");
+            let text_msg = args[3..].join(" ");
+            match send_text_over_lan(&core, target_addr, "cli-text", &text_msg).await {
+                Ok(done) => {
+                    println!(
+                        "Sent text snippet ({} bytes) to '{}' (SAS: {} {})",
+                        done.total_bytes,
+                        done.peer_profile.display_name,
+                        done.sas.digits,
+                        done.sas.emojis.join(" ")
+                    );
+                }
+                Err(e) => {
+                    eprintln!("Send text error: {}", e.user_message());
                     std::process::exit(1);
                 }
             }

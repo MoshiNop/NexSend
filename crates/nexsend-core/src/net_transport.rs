@@ -16,11 +16,13 @@ use crate::identity::{
 };
 use crate::protocol::{
     default_capabilities, negotiate_capabilities, negotiate_version, ProtocolFrame,
-    ReceiverDecisionChoice, NEXSEND_MIN_SUPPORTED_VERSION, NEXSEND_PROTOCOL_VERSION,
+    ReceiverDecisionChoice, TransferControlAction, NEXSEND_MIN_SUPPORTED_VERSION,
+    NEXSEND_PROTOCOL_VERSION,
 };
 use crate::resume_journal::ResumeJournal;
 use crate::transfer::{
     resolve_name_conflict, sanitize_relative_path, TransferContentKind, TransferItemManifest,
+    TransferStatus,
 };
 use crate::transport::TransportKind;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
@@ -33,11 +35,17 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::fs::{self, OpenOptions};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519Secret};
+
+const MAX_PRE_AUTH_FRAME_BYTES: usize = 64 * 1024;
+const MAX_AUTH_FRAME_BYTES: usize = 32 * 1024 * 1024;
+const SOCKET_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const SOCKET_IO_TIMEOUT: Duration = Duration::from_secs(120);
+const JOURNAL_SAVE_BATCH_CHUNKS: u32 = 16;
 
 /// Handshake packet exchanged in cleartext before switching to ChaCha20-Poly1305 AEAD frames.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -125,9 +133,9 @@ impl EncryptedPeerChannel {
 
         let peer_kx_bytes = if is_initiator {
             write_raw_packet(&mut stream, &local_kx_bytes).await?;
-            read_raw_packet(&mut stream).await?
+            read_raw_packet_bounded(&mut stream, MAX_PRE_AUTH_FRAME_BYTES).await?
         } else {
-            let received = read_raw_packet(&mut stream).await?;
+            let received = read_raw_packet_bounded(&mut stream, MAX_PRE_AUTH_FRAME_BYTES).await?;
             write_raw_packet(&mut stream, &local_kx_bytes).await?;
             received
         };
@@ -201,7 +209,7 @@ impl EncryptedPeerChannel {
 
     /// Receives and decrypts a `ProtocolFrame`, verifying the AEAD authentication tag and sequence number.
     pub async fn recv_frame(&mut self) -> CoreResult<ProtocolFrame> {
-        let ciphertext = read_raw_packet(&mut self.stream).await?;
+        let ciphertext = read_raw_packet_bounded(&mut self.stream, MAX_AUTH_FRAME_BYTES).await?;
         let nonce_bytes = seq_to_nonce(self.rx_seq);
         self.rx_seq += 1;
 
@@ -225,42 +233,45 @@ fn seq_to_nonce(seq: u64) -> [u8; 12] {
 }
 
 async fn write_raw_packet(stream: &mut TcpStream, bytes: &[u8]) -> CoreResult<()> {
-    let len = bytes.len() as u32;
-    stream
-        .write_all(&len.to_be_bytes())
-        .await
-        .map_err(|e| CoreError::IoError {
-            message: e.to_string(),
-        })?;
-    stream
-        .write_all(bytes)
-        .await
-        .map_err(|e| CoreError::IoError {
-            message: e.to_string(),
-        })?;
-    stream.flush().await.map_err(|e| CoreError::IoError {
+    let len = u32::try_from(bytes.len()).map_err(|_| CoreError::IoError {
+        message: "Packet exceeds 4 GiB framing limit".to_string(),
+    })?;
+    tokio::time::timeout(SOCKET_IO_TIMEOUT, async {
+        stream.write_all(&len.to_be_bytes()).await?;
+        stream.write_all(bytes).await?;
+        stream.flush().await
+    })
+    .await
+    .map_err(|_| CoreError::IoError {
+        message: "Timed out writing encrypted transport packet".to_string(),
+    })?
+    .map_err(|e| CoreError::IoError {
         message: e.to_string(),
     })
 }
 
-async fn read_raw_packet(stream: &mut TcpStream) -> CoreResult<Vec<u8>> {
+async fn read_raw_packet_bounded(stream: &mut TcpStream, max_bytes: usize) -> CoreResult<Vec<u8>> {
     let mut len_buf = [0u8; 4];
-    stream
-        .read_exact(&mut len_buf)
+    tokio::time::timeout(SOCKET_IO_TIMEOUT, stream.read_exact(&mut len_buf))
         .await
+        .map_err(|_| CoreError::IoError {
+            message: "Timed out reading encrypted transport packet header".to_string(),
+        })?
         .map_err(|e| CoreError::IoError {
             message: e.to_string(),
         })?;
     let len = u32::from_be_bytes(len_buf) as usize;
-    if len > 32 * 1024 * 1024 {
+    if len > max_bytes {
         return Err(CoreError::IoError {
-            message: format!("Frame exceeds 32 MiB safety limit ({len} bytes)"),
+            message: format!("Frame exceeds {max_bytes}-byte safety limit ({len} bytes)"),
         });
     }
     let mut buf = vec![0u8; len];
-    stream
-        .read_exact(&mut buf)
+    tokio::time::timeout(SOCKET_IO_TIMEOUT, stream.read_exact(&mut buf))
         .await
+        .map_err(|_| CoreError::IoError {
+            message: "Timed out reading encrypted transport packet payload".to_string(),
+        })?
         .map_err(|e| CoreError::IoError {
             message: e.to_string(),
         })?;
@@ -288,7 +299,7 @@ pub struct CompletedLanTransfer {
 }
 
 /// Sends one or more files from disk to a remote NexSend peer over an encrypted LAN connection,
-/// supporting chunk-level resume and full BLAKE3 integrity verification.
+/// supporting live progress/pause/cancel, chunk-level resume, and full BLAKE3 integrity verification.
 pub async fn send_files_over_lan(
     sender_core: &NexSendCore,
     target_addr: SocketAddr,
@@ -296,16 +307,33 @@ pub async fn send_files_over_lan(
     files: &[OutgoingFileSpec],
     chunk_size_bytes: u32,
 ) -> CoreResult<CompletedLanTransfer> {
+    let tid = transfer_id.into();
     let local_id = sender_core.local_identity();
-    let stream = TcpStream::connect(target_addr)
+    let snap_settings = sender_core.state_snapshot(now_unix_ms()).settings;
+    let effective_chunk_size = if chunk_size_bytes == 0 {
+        if snap_settings.speed_boost_enabled {
+            256 * 1024
+        } else {
+            64 * 1024
+        }
+    } else {
+        chunk_size_bytes
+    };
+
+    let stream = tokio::time::timeout(SOCKET_CONNECT_TIMEOUT, TcpStream::connect(target_addr))
         .await
+        .map_err(|_| CoreError::IoError {
+            message: format!("Timed out connecting to peer {target_addr}"),
+        })?
         .map_err(|e| CoreError::IoError {
             message: format!("Failed to connect to peer {target_addr}: {e}"),
         })?;
 
     let mut channel = EncryptedPeerChannel::handshake(stream, &local_id, true).await?;
 
-    // 1. Exchange Hello & HelloAck inside the encrypted channel
+    // 1. Exchange signed Hello & HelloAck inside the encrypted channel
+    let hello_nonce_hex = hex::encode(channel.sas_context_bytes);
+    let hello_sig = sign_hello(&local_id, &hello_nonce_hex);
     channel
         .send_frame(&ProtocolFrame::Hello {
             min_version: NEXSEND_MIN_SUPPORTED_VERSION,
@@ -313,33 +341,56 @@ pub async fn send_files_over_lan(
             profile: local_id.profile.clone(),
             capabilities: default_capabilities(),
             endpoints: Vec::new(),
-            nonce_hex: hex::encode(channel.sas_context_bytes),
-            signature_hex: String::new(),
+            nonce_hex: hello_nonce_hex.clone(),
+            signature_hex: hello_sig,
         })
         .await?;
 
     let hello_ack = channel.recv_frame().await?;
     let ProtocolFrame::HelloAck {
-        selected_version, ..
+        selected_version,
+        profile: ack_profile,
+        signature_hex: ack_sig,
+        ..
     } = hello_ack
     else {
         return Err(CoreError::IoError {
             message: "Expected HelloAck frame from receiver".to_string(),
         });
     };
+    if ack_profile.device_id != channel.peer_profile.device_id
+        || !verify_hello_ack(&channel.peer_profile, &hello_nonce_hex, &ack_sig)
+    {
+        return Err(CoreError::IoError {
+            message: "Receiver HelloAck identity/signature verification failed".to_string(),
+        });
+    }
     negotiate_version(selected_version, selected_version)?;
 
-    // 2. Build manifests from disk files using constant-RAM streaming BLAKE3
+    // 2. Build manifests from disk files using constant-RAM streaming BLAKE3 (rejecting symlinks)
     let mut manifests = Vec::with_capacity(files.len());
     let mut total_bytes = 0u64;
     for spec in files {
+        let meta = fs::symlink_metadata(&spec.local_disk_path)
+            .await
+            .map_err(|e| CoreError::IoError {
+                message: e.to_string(),
+            })?;
+        if meta.file_type().is_symlink() {
+            return Err(CoreError::IoError {
+                message: format!(
+                    "Refusing symlink source file: {}",
+                    spec.local_disk_path.display()
+                ),
+            });
+        }
         let clean_rel = sanitize_relative_path(&spec.relative_path)?;
         let (size_bytes, full_file_blake3_hex) = stream_hash_file(&spec.local_disk_path).await?;
         total_bytes += size_bytes;
         let total_chunks = if size_bytes == 0 {
             1
         } else {
-            ((size_bytes + (chunk_size_bytes as u64) - 1) / (chunk_size_bytes as u64)) as u32
+            size_bytes.div_ceil(effective_chunk_size as u64) as u32
         };
         manifests.push(TransferItemManifest {
             file_id: spec.file_id.clone(),
@@ -354,21 +405,42 @@ pub async fn send_files_over_lan(
         });
     }
 
-    let tid = transfer_id.into();
-    channel
+    sender_core.register_outgoing_transfer(
+        &tid,
+        &channel.peer_profile,
+        TransportKind::Lan,
+        manifests.clone(),
+        now_unix_ms(),
+    );
+
+    let send_offer_res = channel
         .send_frame(&ProtocolFrame::TransferOffer {
             transfer_id: tid.clone(),
             sender_device_id: local_id.profile.device_id.clone(),
             sender_name: local_id.profile.display_name.clone(),
             items: manifests.clone(),
             total_bytes,
-            chunk_size_bytes,
-            text_preview: None,
+            chunk_size_bytes: effective_chunk_size,
+            text_preview: if snap_settings.encrypt_files_before_send && snap_settings.secure_share_aes256 {
+                Some("E2E Encrypted (ChaCha20-Poly1305 + BLAKE3)".to_string())
+            } else {
+                None
+            },
         })
-        .await?;
+        .await;
+    if let Err(e) = send_offer_res {
+        sender_core.fail_transfer(&tid, e.to_string());
+        return Err(e);
+    }
 
     // 3. Await Receiver Decision & Resume Bitmap
-    let decision_frame = channel.recv_frame().await?;
+    let decision_frame = match channel.recv_frame().await {
+        Ok(f) => f,
+        Err(e) => {
+            sender_core.fail_transfer(&tid, e.to_string());
+            return Err(e);
+        }
+    };
     let ProtocolFrame::TransferDecision {
         choice,
         completed_chunks_by_file,
@@ -376,15 +448,16 @@ pub async fn send_files_over_lan(
         ..
     } = decision_frame
     else {
+        sender_core.fail_transfer(&tid, "Expected TransferDecision frame");
         return Err(CoreError::IoError {
             message: "Expected TransferDecision frame".to_string(),
         });
     };
 
     if choice == ReceiverDecisionChoice::Decline {
-        return Err(CoreError::IoError {
-            message: decline_reason.unwrap_or_else(|| "Receiver declined transfer".to_string()),
-        });
+        let msg = decline_reason.unwrap_or_else(|| "Receiver declined transfer".to_string());
+        sender_core.fail_transfer(&tid, &msg);
+        return Err(CoreError::IoError { message: msg });
     }
 
     // 4. Stream unreceived chunks for each file using constant-RAM buffered reads
@@ -397,44 +470,69 @@ pub async fn send_files_over_lan(
             .into_iter()
             .collect();
 
-        let mut disk_file = fs::File::open(&spec.local_disk_path)
-            .await
-            .map_err(|e| CoreError::IoError {
-                message: e.to_string(),
-            })?;
+        let mut disk_file = match fs::File::open(&spec.local_disk_path).await {
+            Ok(f) => f,
+            Err(e) => {
+                let msg = e.to_string();
+                sender_core.fail_transfer(&tid, &msg);
+                return Err(CoreError::IoError { message: msg });
+            }
+        };
 
         let allow_compress =
             should_attempt_compression(&spec.relative_path, &spec.mime_type);
 
         for chunk_index in 0..manifest.total_chunks {
+            if let Err(status) = sender_core
+                .wait_while_paused_or_cancelled(&tid, &spec.file_id)
+                .await
+            {
+                let _ = channel
+                    .send_frame(&ProtocolFrame::TransferControl {
+                        transfer_id: tid.clone(),
+                        action: TransferControlAction::Cancel {
+                            reason: format!("{status:?}"),
+                        },
+                    })
+                    .await;
+                let msg = format!("Transfer stopped: {status:?}");
+                sender_core.fail_transfer(&tid, &msg);
+                return Err(CoreError::IoError { message: msg });
+            }
+
             if already_done.contains(&chunk_index) {
+                let _ = sender_core.mark_outgoing_chunk_acked(
+                    &tid,
+                    &spec.file_id,
+                    chunk_index,
+                    0,
+                    now_unix_ms(),
+                );
                 continue;
             }
-            let offset = (chunk_index as u64) * (chunk_size_bytes as u64);
-            let end = (offset + (chunk_size_bytes as u64)).min(manifest.size_bytes);
+            let offset = (chunk_index as u64) * (effective_chunk_size as u64);
+            let end = (offset + (effective_chunk_size as u64)).min(manifest.size_bytes);
             let slice_len = (end - offset) as usize;
 
             chunk_buf.resize(slice_len, 0);
             if slice_len > 0 {
-                disk_file
-                    .seek(std::io::SeekFrom::Start(offset))
-                    .await
-                    .map_err(|e| CoreError::IoError {
-                        message: e.to_string(),
-                    })?;
-                disk_file
-                    .read_exact(&mut chunk_buf)
-                    .await
-                    .map_err(|e| CoreError::IoError {
-                        message: e.to_string(),
-                    })?;
+                if let Err(e) = disk_file.seek(std::io::SeekFrom::Start(offset)).await {
+                    let msg = e.to_string();
+                    sender_core.fail_transfer(&tid, &msg);
+                    return Err(CoreError::IoError { message: msg });
+                }
+                if let Err(e) = disk_file.read_exact(&mut chunk_buf).await {
+                    let msg = e.to_string();
+                    sender_core.fail_transfer(&tid, &msg);
+                    return Err(CoreError::IoError { message: msg });
+                }
             }
             let slice = &chunk_buf[..];
             let chunk_hash = compute_blake3_hex(slice);
             let (wire_payload, is_compressed) =
                 compress_if_beneficial(slice, allow_compress);
 
-            channel
+            if let Err(e) = channel
                 .send_frame(&ProtocolFrame::ChunkData {
                     transfer_id: tid.clone(),
                     file_id: spec.file_id.clone(),
@@ -444,12 +542,38 @@ pub async fn send_files_over_lan(
                     compressed: is_compressed,
                     payload_base64: BASE64.encode(&wire_payload),
                 })
-                .await?;
+                .await
+            {
+                sender_core.fail_transfer(&tid, e.to_string());
+                return Err(e);
+            }
 
-            let ack = channel.recv_frame().await?;
-            match ack {
-                ProtocolFrame::ChunkAck { verified_ok: true, .. } => {}
+            let ack_frame = match channel.recv_frame().await {
+                Ok(frame) => frame,
+                Err(e) => {
+                    sender_core.fail_transfer(&tid, e.to_string());
+                    return Err(e);
+                }
+            };
+            match ack_frame {
+                ProtocolFrame::ChunkAck { verified_ok: true, .. } => {
+                    let _ = sender_core.mark_outgoing_chunk_acked(
+                        &tid,
+                        &spec.file_id,
+                        chunk_index,
+                        slice_len as u64,
+                        now_unix_ms(),
+                    );
+                }
+                ProtocolFrame::TransferControl {
+                    action: TransferControlAction::Cancel { reason },
+                    ..
+                } => {
+                    sender_core.fail_transfer(&tid, &reason);
+                    return Err(CoreError::IoError { message: reason });
+                }
                 _ => {
+                    sender_core.fail_transfer(&tid, "Chunk integrity mismatch reported by receiver");
                     return Err(CoreError::ChunkIntegrityMismatch {
                         file_id: spec.file_id.clone(),
                         chunk_index,
@@ -460,28 +584,204 @@ pub async fn send_files_over_lan(
     }
 
     // 5. Complete & await final BLAKE3 root verification from receiver
+    if let Err(e) = channel
+        .send_frame(&ProtocolFrame::TransferComplete {
+            transfer_id: tid.clone(),
+        })
+        .await
+    {
+        sender_core.fail_transfer(&tid, e.to_string());
+        return Err(e);
+    }
+
+    let verified = match channel.recv_frame().await {
+        Ok(f) => f,
+        Err(e) => {
+            sender_core.fail_transfer(&tid, e.to_string());
+            return Err(e);
+        }
+    };
+    match verified {
+        ProtocolFrame::TransferVerified {
+            all_files_verified: true,
+            ..
+        } => {
+            sender_core.complete_outgoing_transfer(&tid, now_unix_ms());
+            Ok(CompletedLanTransfer {
+                transfer_id: tid,
+                peer_profile: channel.peer_profile,
+                sas: channel.sas,
+                saved_files: files.iter().map(|f| f.local_disk_path.clone()).collect(),
+                total_bytes,
+            })
+        }
+        _ => {
+            sender_core.fail_transfer(&tid, "Receiver reported full-file integrity verification failure");
+            Err(CoreError::IoError {
+                message: "Receiver reported full-file integrity verification failure".to_string(),
+            })
+        }
+    }
+}
+
+/// Sends an instant text/URL snippet over an encrypted LAN peer connection.
+pub async fn send_text_over_lan(
+    sender_core: &NexSendCore,
+    target_addr: SocketAddr,
+    transfer_id: impl Into<String>,
+    text_content: &str,
+) -> CoreResult<CompletedLanTransfer> {
+    let tid = transfer_id.into();
+    let local_id = sender_core.local_identity();
+    let stream = tokio::time::timeout(SOCKET_CONNECT_TIMEOUT, TcpStream::connect(target_addr))
+        .await
+        .map_err(|_| CoreError::IoError {
+            message: format!("Timed out connecting to peer {target_addr}"),
+        })?
+        .map_err(|e| CoreError::IoError {
+            message: format!("Failed to connect to peer {target_addr}: {e}"),
+        })?;
+
+    let mut channel = EncryptedPeerChannel::handshake(stream, &local_id, true).await?;
+    let hello_nonce_hex = hex::encode(channel.sas_context_bytes);
+    let hello_sig = sign_hello(&local_id, &hello_nonce_hex);
+    channel
+        .send_frame(&ProtocolFrame::Hello {
+            min_version: NEXSEND_MIN_SUPPORTED_VERSION,
+            max_version: NEXSEND_PROTOCOL_VERSION,
+            profile: local_id.profile.clone(),
+            capabilities: default_capabilities(),
+            endpoints: Vec::new(),
+            nonce_hex: hello_nonce_hex.clone(),
+            signature_hex: hello_sig,
+        })
+        .await?;
+    let ProtocolFrame::HelloAck {
+        selected_version,
+        profile: ack_profile,
+        signature_hex: ack_sig,
+        ..
+    } = channel.recv_frame().await?
+    else {
+        return Err(CoreError::IoError {
+            message: "Expected HelloAck frame".to_string(),
+        });
+    };
+    if ack_profile.device_id != channel.peer_profile.device_id
+        || !verify_hello_ack(&channel.peer_profile, &hello_nonce_hex, &ack_sig)
+    {
+        return Err(CoreError::IoError {
+            message: "Receiver HelloAck identity/signature verification failed".to_string(),
+        });
+    }
+    negotiate_version(selected_version, selected_version)?;
+
+    let raw_bytes = text_content.as_bytes();
+    let full_hash = compute_blake3_hex(raw_bytes);
+    let file_id = format!("txt-{}", now_unix_ms());
+    let manifest = TransferItemManifest {
+        file_id: file_id.clone(),
+        relative_path: format!("Received_Note_{}.txt", now_unix_ms()),
+        size_bytes: raw_bytes.len() as u64,
+        mime_type: "text/plain".to_string(),
+        content_kind: TransferContentKind::TextOrLink,
+        total_chunks: 1,
+        full_file_blake3_hex: full_hash.clone(),
+        thumbnail_base64: None,
+        is_executable_warning: false,
+    };
+
+    sender_core.register_outgoing_transfer(
+        &tid,
+        &channel.peer_profile,
+        TransportKind::Lan,
+        vec![manifest.clone()],
+        now_unix_ms(),
+    );
+
+    channel
+        .send_frame(&ProtocolFrame::TransferOffer {
+            transfer_id: tid.clone(),
+            sender_device_id: local_id.profile.device_id.clone(),
+            sender_name: local_id.profile.display_name.clone(),
+            items: vec![manifest],
+            total_bytes: raw_bytes.len() as u64,
+            chunk_size_bytes: raw_bytes.len().max(1) as u32,
+            text_preview: Some(text_content.to_string()),
+        })
+        .await?;
+
+    let ProtocolFrame::TransferDecision { choice, decline_reason, .. } = channel.recv_frame().await? else {
+        return Err(CoreError::IoError {
+            message: "Expected TransferDecision frame".to_string(),
+        });
+    };
+    if choice == ReceiverDecisionChoice::Decline {
+        let msg = decline_reason.unwrap_or_else(|| "Receiver declined text snippet".to_string());
+        sender_core.fail_transfer(&tid, &msg);
+        return Err(CoreError::IoError { message: msg });
+    }
+
+    if let Err(e) = channel
+        .send_frame(&ProtocolFrame::ChunkData {
+            transfer_id: tid.clone(),
+            file_id: file_id.clone(),
+            chunk_index: 0,
+            offset_bytes: 0,
+            blake3_hex: full_hash,
+            compressed: false,
+            payload_base64: BASE64.encode(raw_bytes),
+        })
+        .await
+    {
+        sender_core.fail_transfer(&tid, e.to_string());
+        return Err(e);
+    }
+    match channel.recv_frame().await {
+        Ok(ProtocolFrame::ChunkAck { verified_ok: true, .. }) => {}
+        Ok(_) => {
+            sender_core.fail_transfer(&tid, "Receiver rejected text snippet integrity");
+            return Err(CoreError::ChunkIntegrityMismatch {
+                file_id,
+                chunk_index: 0,
+            });
+        }
+        Err(e) => {
+            sender_core.fail_transfer(&tid, e.to_string());
+            return Err(e);
+        }
+    }
+    let _ = sender_core.mark_outgoing_chunk_acked(&tid, &file_id, 0, raw_bytes.len() as u64, now_unix_ms());
     channel
         .send_frame(&ProtocolFrame::TransferComplete {
             transfer_id: tid.clone(),
         })
         .await?;
-
-    let verified = channel.recv_frame().await?;
-    match verified {
-        ProtocolFrame::TransferVerified {
+    match channel.recv_frame().await {
+        Ok(ProtocolFrame::TransferVerified {
             all_files_verified: true,
             ..
-        } => Ok(CompletedLanTransfer {
-            transfer_id: tid,
-            peer_profile: channel.peer_profile,
-            sas: channel.sas,
-            saved_files: files.iter().map(|f| f.local_disk_path.clone()).collect(),
-            total_bytes,
-        }),
-        _ => Err(CoreError::IoError {
-            message: "Receiver reported full-file integrity verification failure".to_string(),
-        }),
+        }) => {}
+        Ok(_) => {
+            sender_core.fail_transfer(&tid, "Receiver failed final verification for text snippet");
+            return Err(CoreError::IoError {
+                message: "Receiver failed final verification for text snippet".to_string(),
+            });
+        }
+        Err(e) => {
+            sender_core.fail_transfer(&tid, e.to_string());
+            return Err(e);
+        }
     }
+    sender_core.complete_outgoing_transfer(&tid, now_unix_ms());
+
+    Ok(CompletedLanTransfer {
+        transfer_id: tid,
+        peer_profile: channel.peer_profile,
+        sas: channel.sas,
+        saved_files: Vec::new(),
+        total_bytes: raw_bytes.len() as u64,
+    })
 }
 
 /// Recursively scans a folder and transfers all contained files to `target_addr` over an encrypted LAN session,
@@ -498,9 +798,7 @@ pub async fn send_directory_over_lan(
     send_files_over_lan(sender_core, target_addr, transfer_id, &specs, chunk_size_bytes).await
 }
 
-/// Accepts one incoming encrypted LAN transfer on `listener`, writes verified chunks to `.nexsend.part`
-/// files inside `save_dir` (supporting resume if `.nexsend.part` already has verified chunks),
-/// verifies full-file BLAKE3 hashes, and renames files into place.
+/// Accepts one incoming encrypted LAN transfer on `listener` and processes it via `receive_stream_over_lan`.
 pub async fn receive_once_over_lan(
     receiver_core: &NexSendCore,
     listener: &TcpListener,
@@ -510,16 +808,41 @@ pub async fn receive_once_over_lan(
     let (stream, _peer_addr) = listener.accept().await.map_err(|e| CoreError::IoError {
         message: e.to_string(),
     })?;
+    receive_stream_over_lan(receiver_core, stream, save_dir, pre_existing_resume_bitmap)
+        .await?
+        .ok_or_else(|| CoreError::IoError {
+            message: "Incoming transfer was declined or cancelled".to_string(),
+        })
+}
 
+/// Handles an already-accepted TCP `stream` for an incoming encrypted LAN transfer,
+/// enforcing receiver consent (when `QuickSaveMode != On` / untrusted peer), wire pause/resume/cancel,
+/// `.nexsend.part` resumable disk streaming, `SaveLocationRules` routing, and full BLAKE3 verification.
+pub async fn receive_stream_over_lan(
+    receiver_core: &NexSendCore,
+    stream: TcpStream,
+    save_dir: &Path,
+    pre_existing_resume_bitmap: BTreeMap<String, Vec<u32>>,
+) -> CoreResult<Option<CompletedLanTransfer>> {
+    ensure_no_symlink_path(save_dir).await?;
     let local_id = receiver_core.local_identity();
     let mut channel = EncryptedPeerChannel::handshake(stream, &local_id, false).await?;
 
-    // 1. Receive Hello & reply with HelloAck
+    if receiver_core.is_peer_blocked(&channel.peer_profile.device_id) {
+        return Err(CoreError::DeviceBlocked {
+            device_id: channel.peer_profile.device_id,
+        });
+    }
+
+    // 1. Receive Hello & reply with signed HelloAck
     let hello = channel.recv_frame().await?;
     let ProtocolFrame::Hello {
         min_version,
         max_version,
+        profile: hello_profile,
         capabilities: peer_caps,
+        nonce_hex,
+        signature_hex,
         ..
     } = hello
     else {
@@ -528,8 +851,19 @@ pub async fn receive_once_over_lan(
         });
     };
 
+    let expected_nonce_hex = hex::encode(channel.sas_context_bytes);
+    if hello_profile.device_id != channel.peer_profile.device_id
+        || nonce_hex != expected_nonce_hex
+        || !verify_hello(&channel.peer_profile, &nonce_hex, &signature_hex)
+    {
+        return Err(CoreError::IoError {
+            message: "Peer Hello identity/signature verification failed".to_string(),
+        });
+    }
+
     let selected_version = negotiate_version(min_version, max_version)?;
     let agreed_capabilities = negotiate_capabilities(&default_capabilities(), &peer_caps);
+    let ack_sig = sign_hello_ack(&local_id, &nonce_hex);
 
     channel
         .send_frame(&ProtocolFrame::HelloAck {
@@ -537,17 +871,18 @@ pub async fn receive_once_over_lan(
             profile: local_id.profile.clone(),
             agreed_capabilities,
             endpoints: Vec::new(),
-            requires_sas_confirmation: false,
-            signature_hex: String::new(),
+            requires_sas_confirmation: !receiver_core.is_peer_trusted(&channel.peer_profile.device_id),
+            signature_hex: ack_sig,
         })
         .await?;
 
-    // 2. Receive TransferOffer & register in NexSendCore
+    // 2. Receive TransferOffer & evaluate receiver consent in NexSendCore
     let offer = channel.recv_frame().await?;
     let ProtocolFrame::TransferOffer {
         transfer_id,
         items,
         total_bytes,
+        chunk_size_bytes,
         text_preview,
         ..
     } = offer
@@ -557,32 +892,82 @@ pub async fn receive_once_over_lan(
         });
     };
 
+    if chunk_size_bytes == 0 || chunk_size_bytes > 16 * 1024 * 1024 {
+        return Err(CoreError::InvalidConfiguration {
+            reason: format!("Invalid chunk_size_bytes {chunk_size_bytes} in TransferOffer"),
+        });
+    }
+
     let now = now_unix_ms();
     receiver_core.handle_incoming_transfer_offer(
         &transfer_id,
         channel.peer_profile.clone(),
         items.clone(),
-        text_preview,
+        text_preview.clone(),
         TransportKind::Lan,
         &channel.sas_context_bytes,
         now,
     )?;
 
-    // Auto-accept or approve in core for this session
-    receiver_core.dispatch(
-        crate::boundary::CoreCommand::RespondToIncomingTransfer {
-            transfer_id: transfer_id.clone(),
-            decision: ReceiverDecisionChoice::Accept,
-        },
-        now,
-    )?;
+    let initial_status = receiver_core
+        .state_snapshot(now)
+        .active_transfers
+        .into_iter()
+        .find(|t| t.transfer_id == transfer_id)
+        .map(|t| t.status)
+        .unwrap_or(TransferStatus::AwaitingReceiverApproval);
 
-    // Merge any on-disk crash-recovery ResumeJournal with caller's pre_existing_resume_bitmap
-    let mut journal = ResumeJournal::load_from_dir(save_dir, &transfer_id)
-        .await
-        .unwrap_or_else(|| {
-            ResumeJournal::new(&transfer_id, &channel.peer_profile.device_id, 0)
-        });
+    let decision = if initial_status == TransferStatus::InProgress {
+        ReceiverDecisionChoice::Accept
+    } else {
+        receiver_core
+            .wait_for_incoming_transfer_decision(&transfer_id)
+            .await
+    };
+
+    if decision == ReceiverDecisionChoice::Decline {
+        let _ = channel
+            .send_frame(&ProtocolFrame::TransferDecision {
+                transfer_id: transfer_id.clone(),
+                choice: ReceiverDecisionChoice::Decline,
+                completed_chunks_by_file: BTreeMap::new(),
+                decline_reason: Some("Transfer declined by recipient".to_string()),
+            })
+            .await;
+        return Ok(None);
+    }
+
+    // Load & validate ResumeJournal parameters against this offer before trusting prior chunks
+    let expected_hashes: BTreeMap<String, String> = items
+        .iter()
+        .map(|i| (i.file_id.clone(), i.full_file_blake3_hex.clone()))
+        .collect();
+    let mut journal = match ResumeJournal::load_from_dir(save_dir, &transfer_id).await {
+        Some(loaded)
+            if loaded.peer_device_id == channel.peer_profile.device_id
+                && loaded.chunk_size_bytes == chunk_size_bytes
+                && (loaded.file_hashes.is_empty() || loaded.file_hashes == expected_hashes) =>
+        {
+            let mut j = loaded;
+            if j.file_hashes.is_empty() {
+                j.file_hashes = expected_hashes.clone();
+            }
+            j
+        }
+        Some(_) => {
+            cleanup_part_files(save_dir, &items, &transfer_id).await;
+            let mut j =
+                ResumeJournal::new(&transfer_id, &channel.peer_profile.device_id, chunk_size_bytes);
+            j.file_hashes = expected_hashes.clone();
+            j
+        }
+        None => {
+            let mut j =
+                ResumeJournal::new(&transfer_id, &channel.peer_profile.device_id, chunk_size_bytes);
+            j.file_hashes = expected_hashes.clone();
+            j
+        }
+    };
     for (fid, indices) in &pre_existing_resume_bitmap {
         for &idx in indices {
             journal.record_verified_chunk(fid, idx);
@@ -591,23 +976,34 @@ pub async fn receive_once_over_lan(
     let merged_resume_bitmap = journal.to_decision_bitmap();
     receiver_core.restore_verified_chunks(&transfer_id, &merged_resume_bitmap)?;
 
-    // Pre-mark any resumed chunks in core
-    channel
+    if let Err(e) = channel
         .send_frame(&ProtocolFrame::TransferDecision {
             transfer_id: transfer_id.clone(),
-            choice: ReceiverDecisionChoice::Accept,
+            choice: decision,
             completed_chunks_by_file: merged_resume_bitmap,
             decline_reason: None,
         })
-        .await?;
+        .await
+    {
+        receiver_core.fail_transfer(&transfer_id, e.to_string());
+        return Err(e);
+    }
 
     fs::create_dir_all(save_dir).await.map_err(|e| CoreError::IoError {
         message: e.to_string(),
     })?;
 
-    // 3. Receive ChunkData frames and write directly to `.nexsend.part` at `offset_bytes`
+    // 3. Receive ChunkData frames (or TransferControl cancel/pause) and write directly to `.nexsend.part`
+    let mut verified_since_save = 0u32;
     loop {
-        let frame = channel.recv_frame().await?;
+        let frame = match channel.recv_frame().await {
+            Ok(f) => f,
+            Err(e) => {
+                let _ = journal.save_to_dir(save_dir).await;
+                receiver_core.fail_transfer(&transfer_id, e.to_string());
+                return Err(e);
+            }
+        };
         match frame {
             ProtocolFrame::ChunkData {
                 transfer_id: tid,
@@ -619,12 +1015,59 @@ pub async fn receive_once_over_lan(
                 payload_base64,
                 ..
             } => {
+                if tid != transfer_id {
+                    let err = CoreError::IoError {
+                        message: format!("Mismatched transfer_id {tid} in ChunkData"),
+                    };
+                    receiver_core.fail_transfer(&transfer_id, err.to_string());
+                    return Err(err);
+                }
+
+                if let Err(status) = receiver_core
+                    .wait_while_paused_or_cancelled(&tid, &file_id)
+                    .await
+                {
+                    let reason = format!("Transfer stopped: {status:?}");
+                    let _ = channel
+                        .send_frame(&ProtocolFrame::TransferControl {
+                            transfer_id: tid.clone(),
+                            action: TransferControlAction::Cancel {
+                                reason: reason.clone(),
+                            },
+                        })
+                        .await;
+                    cleanup_part_files(save_dir, &items, &tid).await;
+                    return Ok(None);
+                }
+
+                let manifest = items
+                    .iter()
+                    .find(|i| i.file_id == file_id)
+                    .ok_or_else(|| CoreError::IoError {
+                        message: format!("Unknown file_id {file_id}"),
+                    })?;
+
                 let wire_bytes = BASE64.decode(&payload_base64).map_err(|e| CoreError::IoError {
                     message: format!("Invalid base64 chunk payload: {e}"),
                 })?;
                 let raw_bytes = decompress_chunk(&wire_bytes, compressed)?;
 
-                let verify_res = receiver_core.ingest_transfer_chunk(
+                // Strictly validate chunk index and file offset bounds to block sparse seek DoS
+                let expected_offset = (chunk_index as u64).saturating_mul(chunk_size_bytes as u64);
+                let end_offset = expected_offset.saturating_add(raw_bytes.len() as u64);
+                if chunk_index >= manifest.total_chunks
+                    || offset_bytes != expected_offset
+                    || end_offset > manifest.size_bytes
+                {
+                    let err = CoreError::ChunkIntegrityMismatch {
+                        file_id: file_id.clone(),
+                        chunk_index,
+                    };
+                    receiver_core.fail_transfer(&transfer_id, err.to_string());
+                    return Err(err);
+                }
+
+                let verify_res = receiver_core.ingest_transfer_chunk_progress(
                     &tid,
                     &file_id,
                     chunk_index,
@@ -645,14 +1088,9 @@ pub async fn receive_once_over_lan(
                     continue;
                 }
 
-                let manifest = items
-                    .iter()
-                    .find(|i| i.file_id == file_id)
-                    .ok_or_else(|| CoreError::IoError {
-                        message: format!("Unknown file_id {file_id}"),
-                    })?;
                 let clean_rel = sanitize_relative_path(&manifest.relative_path)?;
                 let part_path = save_dir.join(format!("{clean_rel}.nexsend.part"));
+                ensure_no_symlink_path(&part_path).await?;
                 if let Some(parent) = part_path.parent() {
                     fs::create_dir_all(parent).await.map_err(|e| CoreError::IoError {
                         message: e.to_string(),
@@ -661,6 +1099,7 @@ pub async fn receive_once_over_lan(
 
                 let mut file = OpenOptions::new()
                     .create(true)
+                    .truncate(false)
                     .write(true)
                     .open(&part_path)
                     .await
@@ -678,12 +1117,17 @@ pub async fn receive_once_over_lan(
                         message: e.to_string(),
                     })?;
                 file.flush().await.map_err(|e| CoreError::IoError {
-                        message: e.to_string(),
-                    })?;
+                    message: e.to_string(),
+                })?;
 
-                // Persist crash-safe resume journal after every verified chunk
                 journal.record_verified_chunk(&file_id, chunk_index);
-                let _ = journal.save_to_dir(save_dir).await;
+                verified_since_save += 1;
+                if verified_since_save >= JOURNAL_SAVE_BATCH_CHUNKS
+                    || chunk_index + 1 == manifest.total_chunks
+                {
+                    let _ = journal.save_to_dir(save_dir).await;
+                    verified_since_save = 0;
+                }
 
                 channel
                     .send_frame(&ProtocolFrame::ChunkAck {
@@ -695,29 +1139,54 @@ pub async fn receive_once_over_lan(
                     .await?;
             }
 
+            ProtocolFrame::TransferControl {
+                transfer_id: tid,
+                action: TransferControlAction::Cancel { reason },
+            } => {
+                cleanup_part_files(save_dir, &items, &tid).await;
+                receiver_core.fail_transfer(&tid, reason);
+                return Ok(None);
+            }
+
+            ProtocolFrame::TransferControl { .. } => {}
+
             ProtocolFrame::TransferComplete { .. } => {
                 break;
             }
 
             other => {
-                return Err(CoreError::IoError {
+                let err = CoreError::IoError {
                     message: format!("Unexpected frame during transfer: {other:?}"),
-                });
+                };
+                let _ = journal.save_to_dir(save_dir).await;
+                receiver_core.fail_transfer(&transfer_id, err.to_string());
+                return Err(err);
             }
         }
     }
 
-    // 4. Verify full-file BLAKE3 root hashes using streaming constant-RAM I/O and atomically rename `.nexsend.part`
+    // 4. Verify full-file BLAKE3 root hashes and atomically rename `.nexsend.part` into SaveLocationRules target dir
     let mut saved_files = Vec::with_capacity(items.len());
-    let mut existing_names = BTreeSet::new();
+    let mut existing_names_by_dir: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
 
     for manifest in &items {
         let clean_rel = sanitize_relative_path(&manifest.relative_path)?;
         let part_path = save_dir.join(format!("{clean_rel}.nexsend.part"));
-        let (_size, actual_hash) = stream_hash_file(&part_path).await?;
+        let (_size, actual_hash) = match stream_hash_file(&part_path).await {
+            Ok(v) => v,
+            Err(e) => {
+                receiver_core.fail_transfer(&transfer_id, e.to_string());
+                return Err(e);
+            }
+        };
 
         if !actual_hash.eq_ignore_ascii_case(&manifest.full_file_blake3_hex) {
-            channel
+            let err = CoreError::ChunkIntegrityMismatch {
+                file_id: manifest.file_id.clone(),
+                chunk_index: 0,
+            };
+            receiver_core.fail_transfer(&transfer_id, err.to_string());
+            let _ = channel
                 .send_frame(&ProtocolFrame::TransferVerified {
                     transfer_id: transfer_id.clone(),
                     all_files_verified: false,
@@ -726,16 +1195,56 @@ pub async fn receive_once_over_lan(
                         manifest.relative_path
                     ),
                 })
-                .await?;
-            return Err(CoreError::ChunkIntegrityMismatch {
-                file_id: manifest.file_id.clone(),
-                chunk_index: 0,
-            });
+                .await;
+            return Err(err);
         }
 
-        let safe_rel = resolve_name_conflict(&clean_rel, &existing_names);
-        existing_names.insert(safe_rel.clone());
-        let final_path = save_dir.join(&safe_rel);
+        let dest_base = receiver_core.resolve_save_dir(
+            save_dir,
+            &manifest.mime_type,
+            &channel.peer_profile.display_name,
+        );
+        ensure_no_symlink_path(&dest_base).await?;
+        fs::create_dir_all(&dest_base).await.map_err(|e| CoreError::IoError {
+            message: e.to_string(),
+        })?;
+
+        let rel_path = Path::new(&clean_rel);
+        let (parent_rel, file_name) = match rel_path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => (
+                Some(p.to_path_buf()),
+                rel_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| clean_rel.clone()),
+            ),
+            _ => (None, clean_rel.clone()),
+        };
+        let actual_parent = match &parent_rel {
+            Some(p) => dest_base.join(p),
+            None => dest_base.clone(),
+        };
+
+        let existing_set = if let Some(cached) = existing_names_by_dir.get_mut(&actual_parent) {
+            cached
+        } else {
+            let mut set = BTreeSet::new();
+            if let Ok(mut rd) = fs::read_dir(&actual_parent).await {
+                while let Ok(Some(entry)) = rd.next_entry().await {
+                    let fname = entry.file_name().to_string_lossy().to_string();
+                    if !fname.ends_with(".nexsend.part") {
+                        set.insert(fname);
+                    }
+                }
+            }
+            existing_names_by_dir.insert(actual_parent.clone(), set);
+            existing_names_by_dir.get_mut(&actual_parent).unwrap()
+        };
+
+        let resolved_name = resolve_name_conflict(&file_name, existing_set);
+        existing_set.insert(resolved_name.clone());
+        let final_path = actual_parent.join(&resolved_name);
+        ensure_no_symlink_path(&final_path).await?;
         if let Some(parent) = final_path.parent() {
             fs::create_dir_all(parent).await.map_err(|e| CoreError::IoError {
                 message: e.to_string(),
@@ -746,10 +1255,26 @@ pub async fn receive_once_over_lan(
             .map_err(|e| CoreError::IoError {
                 message: e.to_string(),
             })?;
+
+        if manifest.content_kind == TransferContentKind::TextOrLink {
+            if let Ok(text_body) = fs::read_to_string(&final_path).await {
+                receiver_core.notify_incoming_text_received(
+                    channel.peer_profile.display_name.clone(),
+                    text_body,
+                    Some(final_path.display().to_string()),
+                    now_unix_ms(),
+                );
+            }
+        }
         saved_files.push(final_path);
     }
 
     ResumeJournal::remove_from_dir(save_dir, &transfer_id).await;
+    let saved_path_strings: Vec<String> = saved_files
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    receiver_core.finalize_received_transfer(&transfer_id, saved_path_strings, now_unix_ms());
 
     channel
         .send_frame(&ProtocolFrame::TransferVerified {
@@ -759,13 +1284,66 @@ pub async fn receive_once_over_lan(
         })
         .await?;
 
-    Ok(CompletedLanTransfer {
+    Ok(Some(CompletedLanTransfer {
         transfer_id,
         peer_profile: channel.peer_profile,
         sas: channel.sas,
         saved_files,
         total_bytes,
-    })
+    }))
+}
+
+fn sign_hello(identity: &LocalDeviceIdentity, nonce_hex: &str) -> String {
+    let msg = format!("NEXSEND-HELLO-V1:{}:{nonce_hex}", identity.profile.device_id);
+    hex::encode(identity.sign(msg.as_bytes()))
+}
+
+fn verify_hello(peer: &DeviceProfile, nonce_hex: &str, signature_hex: &str) -> bool {
+    let Ok(sig) = hex::decode(signature_hex) else {
+        return false;
+    };
+    let msg = format!("NEXSEND-HELLO-V1:{}:{nonce_hex}", peer.device_id);
+    verify_peer_signature(&peer.public_key_hex, msg.as_bytes(), &sig)
+}
+
+fn sign_hello_ack(identity: &LocalDeviceIdentity, nonce_hex: &str) -> String {
+    let msg = format!(
+        "NEXSEND-HELLOACK-V1:{}:{nonce_hex}",
+        identity.profile.device_id
+    );
+    hex::encode(identity.sign(msg.as_bytes()))
+}
+
+fn verify_hello_ack(peer: &DeviceProfile, nonce_hex: &str, signature_hex: &str) -> bool {
+    let Ok(sig) = hex::decode(signature_hex) else {
+        return false;
+    };
+    let msg = format!("NEXSEND-HELLOACK-V1:{}:{nonce_hex}", peer.device_id);
+    verify_peer_signature(&peer.public_key_hex, msg.as_bytes(), &sig)
+}
+
+async fn ensure_no_symlink_path(target: &Path) -> CoreResult<()> {
+    let mut cur = PathBuf::new();
+    for comp in target.components() {
+        cur.push(comp);
+        if let Ok(meta) = fs::symlink_metadata(&cur).await {
+            if meta.file_type().is_symlink() {
+                return Err(CoreError::IoError {
+                    message: format!("Refusing symlink path component: {}", cur.display()),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn cleanup_part_files(save_dir: &Path, items: &[TransferItemManifest], transfer_id: &str) {
+    for manifest in items {
+        if let Ok(clean_rel) = sanitize_relative_path(&manifest.relative_path) {
+            let _ = fs::remove_file(save_dir.join(format!("{clean_rel}.nexsend.part"))).await;
+        }
+    }
+    ResumeJournal::remove_from_dir(save_dir, transfer_id).await;
 }
 
 fn now_unix_ms() -> u64 {

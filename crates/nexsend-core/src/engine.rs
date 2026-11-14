@@ -12,22 +12,26 @@ use crate::discovery::{
 };
 use crate::error::{CoreError, CoreResult};
 use crate::history::{HistoryEntry, HistoryQuery, HistoryStore};
+use crate::i18n::{get_localized_bundle, LocalizedBundle};
 use crate::identity::{
-    derive_sas_verification, DeviceFormFactor, DevicePlatform, DeviceProfile, LocalDeviceIdentity,
+    derive_sas_verification, DeviceFormFactor, DeviceId, DevicePlatform, DeviceProfile,
+    LocalDeviceIdentity,
 };
 use crate::persistence::{PersistedCoreState, StatePersistenceManager};
 use crate::protocol::{ReceiverDecisionChoice, TransferControlAction};
-use crate::rooms_and_relay::{GroupRoomSession, RoomDroppedItem};
+use crate::queue::{QueuedTransferJob, TransferQueueScheduler};
+use crate::rooms_and_relay::{ClipboardSyncManager, GroupRoomSession, RoomDroppedItem};
 use crate::settings::{generate_random_alias, AppSettings, QuickSaveMode};
 use crate::transfer::{
     sanitize_relative_path, verify_sufficient_storage, TransferContentKind, TransferDirection,
     TransferItemManifest, TransferSession, TransferStatus,
 };
 use crate::transport::{TransportEndpoint, TransportKind, TransportManager};
-use crate::web_share::BrowserShareController;
+use crate::web_share::{BrowserShareController, BrowserUploadRequest};
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 struct CoreInner {
     identity: LocalDeviceIdentity,
@@ -39,6 +43,8 @@ struct CoreInner {
     transfers: BTreeMap<String, TransferSession>,
     browser_share: BrowserShareController,
     history: HistoryStore,
+    queue_scheduler: TransferQueueScheduler,
+    clipboard_sync: ClipboardSyncManager,
     transfer_counter: u64,
     active_hotspot: Option<HotspotCredentials>,
     active_room: Option<GroupRoomSession>,
@@ -53,9 +59,71 @@ pub struct NexSendCore {
     inner: Arc<Mutex<CoreInner>>,
     hardware: Arc<dyn PlatformHardwareAdapter>,
     event_tx: broadcast::Sender<CoreEvent>,
+    decision_tx: watch::Sender<u64>,
+    reconfig_tx: watch::Sender<u64>,
 }
 
 impl NexSendCore {
+    fn build_from_parts(
+        identity: LocalDeviceIdentity,
+        settings: AppSettings,
+        trust_store: TrustStore,
+        history: HistoryStore,
+        initial_lan_ip: String,
+        hardware: Option<Arc<dyn PlatformHardwareAdapter>>,
+    ) -> Self {
+        let discovery = DiscoveryRegistry::new(settings.visibility_mode);
+        let mut browser_share = BrowserShareController::new(
+            initial_lan_ip.clone(),
+            settings.browser_share_port,
+            settings.browser_share_auto_start,
+        );
+        browser_share.require_upload_approval = settings.browser_share_require_upload_approval;
+        browser_share.expiry_mode = settings.large_file_link_expiry.clone();
+        if settings.large_file_link_password_enabled
+            && settings.large_file_link_password.trim().len() >= 4
+        {
+            let _ = browser_share.set_pin_code(Some(settings.large_file_link_password.clone()));
+        }
+        let hardware_adapter: Arc<dyn PlatformHardwareAdapter> =
+            hardware.unwrap_or_else(|| Arc::new(NoopHardwareAdapter));
+
+        // Acquire multicast lock on startup if visible
+        let _ = hardware_adapter.set_multicast_lock(true);
+
+        let (event_tx, _) = broadcast::channel(256);
+        let (decision_tx, _) = watch::channel(0u64);
+        let (reconfig_tx, _) = watch::channel(0u64);
+
+        let inner = CoreInner {
+            identity,
+            settings,
+            trust_store,
+            rate_limiter: PeerRateLimiter::new(10, 10_000), // Max 10 offers per 10 seconds per peer
+            discovery,
+            transport_manager: TransportManager::default(),
+            transfers: BTreeMap::new(),
+            browser_share,
+            history,
+            queue_scheduler: TransferQueueScheduler::default(),
+            clipboard_sync: ClipboardSyncManager::default(),
+            transfer_counter: 0,
+            active_hotspot: None,
+            active_room: None,
+            server_running: true,
+            local_ips: vec![initial_lan_ip],
+            staged_send_items: Vec::new(),
+        };
+
+        Self {
+            inner: Arc::new(Mutex::new(inner)),
+            hardware: hardware_adapter,
+            event_tx,
+            decision_tx,
+            reconfig_tx,
+        }
+    }
+
     /// Creates a new `NexSendCore` instance with default or restored settings and a hardware adapter.
     pub fn new(
         settings: AppSettings,
@@ -64,50 +132,20 @@ impl NexSendCore {
         initial_lan_ip: impl Into<String>,
         hardware: Option<Arc<dyn PlatformHardwareAdapter>>,
     ) -> Self {
-        let lan_ip_str = initial_lan_ip.into();
         let identity = LocalDeviceIdentity::generate(
             &settings.device_name,
             &settings.avatar_icon,
             form_factor,
             platform,
         );
-        let discovery = DiscoveryRegistry::new(settings.visibility_mode);
-        let browser_share = BrowserShareController::new(
-            lan_ip_str.clone(),
-            settings.browser_share_port,
-            settings.browser_share_auto_start,
-        );
-        let hardware_adapter: Arc<dyn PlatformHardwareAdapter> =
-            hardware.unwrap_or_else(|| Arc::new(NoopHardwareAdapter));
-
-        // Acquire multicast lock on startup if visible
-        let _ = hardware_adapter.set_multicast_lock(true);
-
-        let (event_tx, _) = broadcast::channel(256);
-
-        let inner = CoreInner {
+        Self::build_from_parts(
             identity,
             settings,
-            trust_store: TrustStore::new(),
-            rate_limiter: PeerRateLimiter::new(10, 10_000), // Max 10 offers per 10 seconds per peer
-            discovery,
-            transport_manager: TransportManager::default(),
-            transfers: BTreeMap::new(),
-            browser_share,
-            history: HistoryStore::new(),
-            transfer_counter: 0,
-            active_hotspot: None,
-            active_room: None,
-            server_running: true,
-            local_ips: vec![lan_ip_str],
-            staged_send_items: Vec::new(),
-        };
-
-        Self {
-            inner: Arc::new(Mutex::new(inner)),
-            hardware: hardware_adapter,
-            event_tx,
-        }
+            TrustStore::new(),
+            HistoryStore::new(),
+            initial_lan_ip.into(),
+            hardware,
+        )
     }
 
     /// Loads persisted identity, settings, trust store, and history from `data_dir`,
@@ -124,40 +162,14 @@ impl NexSendCore {
         let lan_ip = initial_lan_ip.into();
 
         if let Some((identity, persisted)) = mgr.load(form_factor, platform)? {
-            let discovery = DiscoveryRegistry::new(persisted.settings.visibility_mode);
-            let browser_share = BrowserShareController::new(
-                lan_ip.clone(),
-                persisted.settings.browser_share_port,
-                persisted.settings.browser_share_auto_start,
-            );
-            let hardware_adapter: Arc<dyn PlatformHardwareAdapter> =
-                hardware.unwrap_or_else(|| Arc::new(NoopHardwareAdapter));
-            let _ = hardware_adapter.set_multicast_lock(true);
-            let (event_tx, _) = broadcast::channel(256);
-
-            let inner = CoreInner {
+            Ok(Self::build_from_parts(
                 identity,
-                settings: persisted.settings,
-                trust_store: persisted.trust_store,
-                rate_limiter: PeerRateLimiter::new(10, 10_000),
-                discovery,
-                transport_manager: TransportManager::default(),
-                transfers: BTreeMap::new(),
-                browser_share,
-                history: persisted.history,
-                transfer_counter: 0,
-                active_hotspot: None,
-                active_room: None,
-                server_running: true,
-                local_ips: vec![lan_ip],
-                staged_send_items: Vec::new(),
-            };
-
-            Ok(Self {
-                inner: Arc::new(Mutex::new(inner)),
-                hardware: hardware_adapter,
-                event_tx,
-            })
+                persisted.settings,
+                persisted.trust_store,
+                persisted.history,
+                lan_ip,
+                hardware,
+            ))
         } else {
             let core = Self::new(default_settings, form_factor, platform, lan_ip, hardware);
             core.save_to_dir(data_dir)?;
@@ -277,7 +289,7 @@ impl NexSendCore {
             .values_mut()
             .map(|t| t.snapshot(now_unix_ms))
             .collect();
-        let browser_share = guard.browser_share.snapshot();
+        let browser_share = guard.browser_share.snapshot_at(now_unix_ms);
         let trusted_devices = guard.trust_store.all_records();
         let history = guard.history.query(&HistoryQuery::default());
 
@@ -301,7 +313,45 @@ impl NexSendCore {
 
     /// Dispatches a `CoreCommand` from a UI shell and returns all `CoreEvent`s produced.
     pub fn dispatch(&self, command: CoreCommand, now_unix_ms: u64) -> CoreResult<Vec<CoreEvent>> {
+        // Perform blocking/OS hardware calls outside `self.inner` mutex to prevent stalls or deadlocks.
+        match command {
+            CoreCommand::StartGuidedHotspot => {
+                let creds = self.hardware.start_local_hotspot()?;
+                let snap = {
+                    let mut guard = self.inner.lock().expect("core mutex poisoned");
+                    guard
+                        .browser_share
+                        .update_network_address(creds.gateway_ip.clone(), None);
+                    guard.active_hotspot = Some(creds);
+                    guard.browser_share.snapshot_at(now_unix_ms)
+                };
+                self.decision_tx.send_modify(|v| *v = v.wrapping_add(1));
+                let ev = CoreEvent::BrowserShareUpdated { snapshot: snap };
+                let _ = self.event_tx.send(ev.clone());
+                return Ok(vec![ev]);
+            }
+            CoreCommand::StopGuidedHotspot => {
+                let _ = self.hardware.stop_local_hotspot();
+                let snap = {
+                    let mut guard = self.inner.lock().expect("core mutex poisoned");
+                    guard.active_hotspot = None;
+                    if let Some(primary_ip) = guard.local_ips.first().cloned() {
+                        guard.browser_share.update_network_address(primary_ip, None);
+                    }
+                    guard.browser_share.snapshot_at(now_unix_ms)
+                };
+                self.decision_tx.send_modify(|v| *v = v.wrapping_add(1));
+                let ev = CoreEvent::BrowserShareUpdated { snapshot: snap };
+                let _ = self.event_tx.send(ev.clone());
+                return Ok(vec![ev]);
+            }
+            _ => {}
+        }
+
         let mut events = Vec::new();
+        let mut notify_decision = false;
+        let mut notify_reconfig = false;
+        let mut post_multicast_lock: Option<bool> = None;
         let mut guard = self.inner.lock().expect("core mutex poisoned");
 
         match command {
@@ -312,6 +362,7 @@ impl NexSendCore {
                     effective_mode: guard.discovery.effective_visibility(now_unix_ms),
                     remaining_timer_secs: None,
                 });
+                notify_reconfig = true;
             }
 
             CoreCommand::EnableEveryoneForTenMinutes => {
@@ -322,6 +373,7 @@ impl NexSendCore {
                         .discovery
                         .temporary_timer_remaining_secs(now_unix_ms),
                 });
+                notify_reconfig = true;
             }
 
             CoreCommand::ConnectByManualCode { code } => {
@@ -348,6 +400,13 @@ impl NexSendCore {
                     sanitize_relative_path(&item.relative_path)?;
                 }
 
+                let fanout_batch_id = if target_device_ids.len() > 1 {
+                    Some(format!("batch-{now_unix_ms}-{}", guard.transfer_counter + 1))
+                } else {
+                    None
+                };
+                let total_bytes: u64 = items.iter().map(|i| i.size_bytes).sum();
+
                 for target_id in target_device_ids {
                     let peer = guard
                         .discovery
@@ -372,6 +431,24 @@ impl NexSendCore {
                         best_kind,
                         items.clone(),
                     );
+                    guard.queue_scheduler.enqueue(QueuedTransferJob {
+                        transfer_id: transfer_id.clone(),
+                        fanout_batch_id: fanout_batch_id.clone(),
+                        target_device_id: peer.profile.device_id.clone(),
+                        target_display_name: peer.profile.display_name.clone(),
+                        transport: best_kind,
+                        items: items.clone(),
+                        total_bytes,
+                        status: TransferStatus::Queued,
+                    });
+                    let promoted = guard
+                        .queue_scheduler
+                        .jobs()
+                        .into_iter()
+                        .any(|j| j.transfer_id == transfer_id && j.status == TransferStatus::InProgress);
+                    if promoted {
+                        session.status = TransferStatus::InProgress;
+                    }
                     let snap = session.snapshot(now_unix_ms);
                     guard.transfers.insert(transfer_id, session);
                     events.push(CoreEvent::TransferProgressUpdated { progress: snap });
@@ -419,53 +496,77 @@ impl NexSendCore {
                         progress: session.snapshot(now_unix_ms),
                     });
                 }
+                notify_decision = true;
             }
 
             CoreCommand::ControlTransfer {
                 transfer_id,
                 action,
             } => {
-                let session = guard.transfers.get_mut(&transfer_id).ok_or_else(|| {
-                    CoreError::TransferNotFound {
-                        transfer_id: transfer_id.clone(),
-                    }
-                })?;
+                let promoted_ids = {
+                    let CoreInner {
+                        ref mut transfers,
+                        ref mut queue_scheduler,
+                        ..
+                    } = *guard;
+                    let session = transfers.get_mut(&transfer_id).ok_or_else(|| {
+                        CoreError::TransferNotFound {
+                            transfer_id: transfer_id.clone(),
+                        }
+                    })?;
 
-                match action {
-                    TransferControlAction::Pause { file_id } => {
-                        if let Some(fid) = file_id {
-                            session.paused_files.insert(fid);
-                        } else {
-                            session.status = TransferStatus::Paused;
+                    match action {
+                        TransferControlAction::Pause { file_id } => {
+                            let whole_transfer = file_id.is_none();
+                            if let Some(fid) = file_id {
+                                session.paused_files.insert(fid);
+                            } else {
+                                session.status = TransferStatus::Paused;
+                            }
+                            events.push(CoreEvent::TransferProgressUpdated {
+                                progress: session.snapshot(now_unix_ms),
+                            });
+                            if whole_transfer {
+                                queue_scheduler.pause_job(&transfer_id)
+                            } else {
+                                Vec::new()
+                            }
                         }
-                        events.push(CoreEvent::TransferProgressUpdated {
-                            progress: session.snapshot(now_unix_ms),
-                        });
-                    }
-                    TransferControlAction::Resume { file_id } => {
-                        if let Some(fid) = file_id {
-                            session.paused_files.remove(&fid);
-                        } else {
-                            session.status = TransferStatus::InProgress;
+                        TransferControlAction::Resume { file_id } => {
+                            let whole_transfer = file_id.is_none();
+                            if let Some(fid) = file_id {
+                                session.paused_files.remove(&fid);
+                            } else {
+                                session.status = TransferStatus::InProgress;
+                            }
+                            events.push(CoreEvent::TransferProgressUpdated {
+                                progress: session.snapshot(now_unix_ms),
+                            });
+                            if whole_transfer {
+                                queue_scheduler.resume_job(&transfer_id)
+                            } else {
+                                Vec::new()
+                            }
                         }
-                        events.push(CoreEvent::TransferProgressUpdated {
-                            progress: session.snapshot(now_unix_ms),
-                        });
+                        TransferControlAction::Cancel { reason } => {
+                            session.status = TransferStatus::Cancelled;
+                            events.push(CoreEvent::TransferFailed {
+                                transfer_id: transfer_id.clone(),
+                                user_message: format!("Transfer cancelled: {reason}"),
+                            });
+                            queue_scheduler.finish_job(&transfer_id, TransferStatus::Cancelled)
+                        }
+                        TransferControlAction::SwitchTransport { new_endpoint } => {
+                            session.active_transport = new_endpoint.kind;
+                            events.push(CoreEvent::TransferProgressUpdated {
+                                progress: session.snapshot(now_unix_ms),
+                            });
+                            Vec::new()
+                        }
                     }
-                    TransferControlAction::Cancel { reason } => {
-                        session.status = TransferStatus::Cancelled;
-                        events.push(CoreEvent::TransferFailed {
-                            transfer_id,
-                            user_message: format!("Transfer cancelled: {reason}"),
-                        });
-                    }
-                    TransferControlAction::SwitchTransport { new_endpoint } => {
-                        session.active_transport = new_endpoint.kind;
-                        events.push(CoreEvent::TransferProgressUpdated {
-                            progress: session.snapshot(now_unix_ms),
-                        });
-                    }
-                }
+                };
+                promote_queued_sessions(&mut guard, &promoted_ids, now_unix_ms, &mut events);
+                notify_decision = true;
             }
 
             CoreCommand::SetPeerTrust {
@@ -492,29 +593,45 @@ impl NexSendCore {
             CoreCommand::SetBrowserShareStatus { status } => {
                 guard.browser_share.set_status(status);
                 events.push(CoreEvent::BrowserShareUpdated {
-                    snapshot: guard.browser_share.snapshot(),
+                    snapshot: guard.browser_share.snapshot_at(now_unix_ms),
                 });
+                notify_decision = true;
             }
 
             CoreCommand::SetBrowserSharePin { pin } => {
                 guard.browser_share.set_pin_code(pin)?;
                 events.push(CoreEvent::BrowserShareUpdated {
-                    snapshot: guard.browser_share.snapshot(),
+                    snapshot: guard.browser_share.snapshot_at(now_unix_ms),
                 });
+                notify_decision = true;
+            }
+
+            CoreCommand::SetBrowserShareRequireApproval { require_approval } => {
+                guard.browser_share.require_upload_approval = require_approval;
+                guard.settings.browser_share_require_upload_approval = require_approval;
+                events.push(CoreEvent::SettingsUpdated {
+                    settings: guard.settings.clone(),
+                });
+                events.push(CoreEvent::BrowserShareUpdated {
+                    snapshot: guard.browser_share.snapshot_at(now_unix_ms),
+                });
+                notify_decision = true;
             }
 
             CoreCommand::AddBrowserSharedItem { item } => {
                 guard.browser_share.add_shared_item(item);
                 events.push(CoreEvent::BrowserShareUpdated {
-                    snapshot: guard.browser_share.snapshot(),
+                    snapshot: guard.browser_share.snapshot_at(now_unix_ms),
                 });
+                notify_decision = true;
             }
 
             CoreCommand::RemoveBrowserSharedItem { item_id } => {
                 guard.browser_share.remove_shared_item(&item_id);
                 events.push(CoreEvent::BrowserShareUpdated {
-                    snapshot: guard.browser_share.snapshot(),
+                    snapshot: guard.browser_share.snapshot_at(now_unix_ms),
                 });
+                notify_decision = true;
             }
 
             CoreCommand::RespondToBrowserUpload {
@@ -529,8 +646,9 @@ impl NexSendCore {
                     now_unix_ms,
                 )?;
                 events.push(CoreEvent::BrowserShareUpdated {
-                    snapshot: guard.browser_share.snapshot(),
+                    snapshot: guard.browser_share.snapshot_at(now_unix_ms),
                 });
+                notify_decision = true;
             }
 
             CoreCommand::UpdateSettings { settings } => {
@@ -576,6 +694,7 @@ impl NexSendCore {
                     events.push(CoreEvent::BrowserShareUpdated {
                         snapshot: guard.browser_share.snapshot(),
                     });
+                    notify_reconfig = true;
                 }
             }
 
@@ -653,20 +772,8 @@ impl NexSendCore {
                 }
             }
 
-            CoreCommand::StartGuidedHotspot => {
-                let creds = self.hardware.start_local_hotspot()?;
-                guard
-                    .browser_share
-                    .update_network_address(creds.gateway_ip.clone(), None);
-                guard.active_hotspot = Some(creds);
-                events.push(CoreEvent::BrowserShareUpdated {
-                    snapshot: guard.browser_share.snapshot(),
-                });
-            }
-
-            CoreCommand::StopGuidedHotspot => {
-                let _ = self.hardware.stop_local_hotspot();
-                guard.active_hotspot = None;
+            CoreCommand::StartGuidedHotspot | CoreCommand::StopGuidedHotspot => {
+                unreachable!("handled prior to acquiring core mutex")
             }
 
             CoreCommand::CreateOrJoinRoom { room_code } => {
@@ -674,15 +781,14 @@ impl NexSendCore {
                 if trimmed.len() < 4 {
                     return Err(CoreError::InvalidPairingCode);
                 }
-                let mut room = GroupRoomSession::create(trimmed, guard.identity.profile.clone());
-                for peer in guard.discovery.sorted_peers().into_iter().take(4) {
-                    room.join_member(peer.profile);
-                }
+                let room = GroupRoomSession::create(trimmed, guard.identity.profile.clone());
                 guard.active_room = Some(room);
+                notify_reconfig = true;
             }
 
             CoreCommand::LeaveRoom => {
                 guard.active_room = None;
+                notify_reconfig = true;
             }
 
             CoreCommand::DropRoomItem { title, size_bytes } => {
@@ -708,6 +814,7 @@ impl NexSendCore {
                     events.push(CoreEvent::SettingsUpdated {
                         settings: guard.settings.clone(),
                     });
+                    notify_reconfig = true;
                 }
             }
 
@@ -719,6 +826,7 @@ impl NexSendCore {
                 events.push(CoreEvent::SettingsUpdated {
                     settings: guard.settings.clone(),
                 });
+                notify_reconfig = true;
             }
 
             CoreCommand::SetQuickSaveMode { mode } => {
@@ -775,13 +883,15 @@ impl NexSendCore {
                     settings: guard.settings.clone(),
                 });
                 events.push(CoreEvent::BrowserShareUpdated {
-                    snapshot: guard.browser_share.snapshot(),
+                    snapshot: guard.browser_share.snapshot_at(now_unix_ms),
                 });
+                notify_reconfig = true;
             }
 
             CoreCommand::SetServerRunning { running } => {
                 guard.server_running = running;
-                let _ = self.hardware.set_multicast_lock(running);
+                post_multicast_lock = Some(running);
+                notify_reconfig = true;
             }
 
             CoreCommand::RegenerateIdentity => {
@@ -790,6 +900,7 @@ impl NexSendCore {
                 let ff = guard.identity.profile.form_factor;
                 let pf = guard.identity.profile.platform;
                 guard.identity = LocalDeviceIdentity::generate(&name, &icon, ff, pf);
+                notify_reconfig = true;
             }
 
             CoreCommand::AddManualPeer {
@@ -868,6 +979,7 @@ impl NexSendCore {
                         });
                     }
                 }
+                notify_decision = true;
             }
 
             CoreCommand::ResumeAllTransfers => {
@@ -880,6 +992,7 @@ impl NexSendCore {
                         });
                     }
                 }
+                notify_decision = true;
             }
 
             CoreCommand::SetTransferOptions {
@@ -911,22 +1024,42 @@ impl NexSendCore {
                 password_enabled,
                 password,
             } => {
-                guard.settings.large_file_link_expiry = expiry;
-                guard.settings.large_file_link_password_enabled = password_enabled;
-                guard.settings.large_file_link_password = password.clone();
-                let pin_opt = if password_enabled && !password.trim().is_empty() {
-                    Some(password.trim().to_string())
+                let pin_opt = if password_enabled {
+                    let trimmed = password.trim();
+                    if trimmed.len() < 4 {
+                        return Err(CoreError::InvalidConfiguration {
+                            reason: "Browser Share PIN must be at least 4 characters.".to_string(),
+                        });
+                    }
+                    Some(trimmed.to_string())
                 } else {
                     None
                 };
-                let _ = guard.browser_share.set_pin_code(pin_opt);
+                guard.browser_share.set_pin_code(pin_opt)?;
+                guard.settings.large_file_link_expiry = expiry.clone();
+                guard.settings.large_file_link_password_enabled = password_enabled;
+                guard.settings.large_file_link_password = password.trim().to_string();
+                guard.browser_share.set_link_expiry(expiry, now_unix_ms);
                 events.push(CoreEvent::SettingsUpdated {
                     settings: guard.settings.clone(),
                 });
                 events.push(CoreEvent::BrowserShareUpdated {
-                    snapshot: guard.browser_share.snapshot(),
+                    snapshot: guard.browser_share.snapshot_at(now_unix_ms),
                 });
+                notify_decision = true;
             }
+        }
+
+        drop(guard);
+
+        if let Some(lock_running) = post_multicast_lock {
+            let _ = self.hardware.set_multicast_lock(lock_running);
+        }
+        if notify_decision {
+            self.decision_tx.send_modify(|v| *v = v.wrapping_add(1));
+        }
+        if notify_reconfig {
+            self.reconfig_tx.send_modify(|v| *v = v.wrapping_add(1));
         }
 
         for ev in &events {
@@ -964,11 +1097,43 @@ impl NexSendCore {
         Some(dev)
     }
 
+    /// Verifies that `target_dir` has enough free space for `required_bytes` without holding `inner`.
+    pub fn verify_sufficient_storage(
+        &self,
+        target_dir: &Path,
+        required_bytes: u64,
+    ) -> CoreResult<()> {
+        let dir_str = target_dir.to_string_lossy().to_string();
+        let free_bytes = self.hardware.query_available_storage_bytes(&dir_str)?;
+        verify_sufficient_storage(required_bytes, free_bytes)
+    }
+
+    /// Returns whether `device_id` is currently blocked in the trust store.
+    pub fn is_peer_blocked(&self, device_id: &str) -> bool {
+        self.inner
+            .lock()
+            .expect("core mutex poisoned")
+            .trust_store
+            .is_blocked(device_id)
+    }
+
+    /// Returns whether `device_id` is already trusted (`Trusted` or `MyDevice`).
+    pub fn is_peer_trusted(&self, device_id: &str) -> bool {
+        let level = self
+            .inner
+            .lock()
+            .expect("core mutex poisoned")
+            .trust_store
+            .trust_level(device_id);
+        matches!(level, TrustLevel::Trusted | TrustLevel::MyDevice)
+    }
+
     /// Handles an incoming transfer offer from a remote peer:
     /// 1. Rejects blocked peers and enforces rate limits.
     /// 2. Sanitizes every relative path.
     /// 3. Checks available disk space via the `PlatformHardwareAdapter`.
     /// 4. Auto-accepts if the peer is trusted/`MyDevice` and under the size limit; otherwise emits `IncomingTransferRequest`.
+    #[allow(clippy::too_many_arguments)]
     pub fn handle_incoming_transfer_offer(
         &self,
         transfer_id: impl Into<String>,
@@ -979,28 +1144,34 @@ impl NexSendCore {
         session_nonce: &[u8],
         now_unix_ms: u64,
     ) -> CoreResult<Vec<CoreEvent>> {
-        let mut guard = self.inner.lock().expect("core mutex poisoned");
-
-        if guard.trust_store.is_blocked(&sender.device_id) {
-            return Err(CoreError::DeviceBlocked {
-                device_id: sender.device_id,
-            });
-        }
-
-        guard
-            .rate_limiter
-            .check_and_record(&sender.device_id, now_unix_ms)?;
-
         let mut total_bytes = 0u64;
         for item in &items {
             sanitize_relative_path(&item.relative_path)?;
             total_bytes = total_bytes.saturating_add(item.size_bytes);
         }
 
-        let free_bytes = self
-            .hardware
-            .query_available_storage_bytes(&guard.settings.save_rules.default_download_dir)?;
+        let download_dir = {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            if guard.trust_store.is_blocked(&sender.device_id) {
+                return Err(CoreError::DeviceBlocked {
+                    device_id: sender.device_id,
+                });
+            }
+            guard
+                .rate_limiter
+                .check_and_record(&sender.device_id, now_unix_ms)?;
+            guard.settings.save_rules.default_download_dir.clone()
+        };
+
+        let free_bytes = self.hardware.query_available_storage_bytes(&download_dir)?;
         verify_sufficient_storage(total_bytes, free_bytes)?;
+
+        let mut guard = self.inner.lock().expect("core mutex poisoned");
+        if guard.trust_store.is_blocked(&sender.device_id) {
+            return Err(CoreError::DeviceBlocked {
+                device_id: sender.device_id,
+            });
+        }
 
         guard.trust_store.upsert_peer(sender.clone(), now_unix_ms);
         let trust_level = guard.trust_store.trust_level(&sender.device_id);
@@ -1093,6 +1264,50 @@ impl NexSendCore {
         expected_blake3_hex: &str,
         now_unix_ms: u64,
     ) -> CoreResult<Vec<CoreEvent>> {
+        self.ingest_transfer_chunk_internal(
+            transfer_id,
+            file_id,
+            chunk_index,
+            chunk_bytes,
+            expected_blake3_hex,
+            now_unix_ms,
+            true,
+        )
+    }
+
+    /// Ingests and verifies a chunk while deferring `TransferCompleted` until full-file BLAKE3 root
+    /// verification and atomic rename succeed in `finalize_received_transfer`.
+    pub fn ingest_transfer_chunk_progress(
+        &self,
+        transfer_id: &str,
+        file_id: &str,
+        chunk_index: u32,
+        chunk_bytes: &[u8],
+        expected_blake3_hex: &str,
+        now_unix_ms: u64,
+    ) -> CoreResult<Vec<CoreEvent>> {
+        self.ingest_transfer_chunk_internal(
+            transfer_id,
+            file_id,
+            chunk_index,
+            chunk_bytes,
+            expected_blake3_hex,
+            now_unix_ms,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ingest_transfer_chunk_internal(
+        &self,
+        transfer_id: &str,
+        file_id: &str,
+        chunk_index: u32,
+        chunk_bytes: &[u8],
+        expected_blake3_hex: &str,
+        now_unix_ms: u64,
+        finalize_history_on_last: bool,
+    ) -> CoreResult<Vec<CoreEvent>> {
         let mut guard = self.inner.lock().expect("core mutex poisoned");
         let privacy_no_history = guard.settings.privacy_no_history_mode;
 
@@ -1104,33 +1319,13 @@ impl NexSendCore {
             })?;
 
             session.verify_and_mark_chunk(file_id, chunk_index, chunk_bytes, expected_blake3_hex)?;
+            if !finalize_history_on_last && session.status == TransferStatus::Completed {
+                session.status = TransferStatus::VerifyingIntegrity;
+            }
             let snap = session.snapshot(now_unix_ms);
 
-            let entry = if session.status == TransferStatus::Completed {
-                Some(HistoryEntry {
-                    transfer_id: session.transfer_id.clone(),
-                    peer_device_id: session.peer_device_id.clone(),
-                    peer_display_name: session.peer_display_name.clone(),
-                    direction: session.direction,
-                    primary_kind: session
-                        .items
-                        .first()
-                        .map(|i| i.content_kind)
-                        .unwrap_or(TransferContentKind::File),
-                    file_names: session
-                        .items
-                        .iter()
-                        .map(|i| i.relative_path.clone())
-                        .collect(),
-                    saved_paths: session
-                        .items
-                        .iter()
-                        .map(|i| i.relative_path.clone())
-                        .collect(),
-                    total_bytes: session.total_bytes,
-                    status: TransferStatus::Completed,
-                    timestamp_unix_ms: now_unix_ms,
-                })
+            let entry = if finalize_history_on_last && session.status == TransferStatus::Completed {
+                Some(build_history_entry(session, None, now_unix_ms))
             } else {
                 None
             };
@@ -1144,12 +1339,508 @@ impl NexSendCore {
                 transfer_id: transfer_id.to_string(),
                 history_entry: entry,
             });
+            let promoted = guard
+                .queue_scheduler
+                .finish_job(transfer_id, TransferStatus::Completed);
+            promote_queued_sessions(&mut guard, &promoted, now_unix_ms, &mut events);
         }
 
         for ev in &events {
             let _ = self.event_tx.send(ev.clone());
         }
         Ok(events)
+    }
+
+    /// Finalizes a received network transfer after full-file BLAKE3 verification and atomic rename
+    /// succeed, storing actual resolved disk `saved_paths` in history and emitting `TransferCompleted`.
+    pub fn finalize_received_transfer(
+        &self,
+        transfer_id: &str,
+        saved_paths: Vec<String>,
+        now_unix_ms: u64,
+    ) {
+        let mut extra_events = Vec::new();
+        let (snap, entry) = {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            let privacy_no_history = guard.settings.privacy_no_history_mode;
+            let entry_opt = {
+                let Some(session) = guard.transfers.get_mut(transfer_id) else {
+                    return;
+                };
+                session.status = TransferStatus::Completed;
+                let snap = session.snapshot(now_unix_ms);
+                let entry = build_history_entry(session, Some(saved_paths), now_unix_ms);
+                (snap, entry)
+            };
+            guard.history.record(entry_opt.1.clone(), privacy_no_history);
+            let promoted = guard
+                .queue_scheduler
+                .finish_job(transfer_id, TransferStatus::Completed);
+            promote_queued_sessions(&mut guard, &promoted, now_unix_ms, &mut extra_events);
+            entry_opt
+        };
+        let _ = self
+            .event_tx
+            .send(CoreEvent::TransferProgressUpdated { progress: snap });
+        let _ = self.event_tx.send(CoreEvent::TransferCompleted {
+            transfer_id: transfer_id.to_string(),
+            history_entry: entry,
+        });
+        for ev in extra_events {
+            let _ = self.event_tx.send(ev);
+        }
+    }
+
+    /// Subscribes to live network/server reconfiguration notifications for `NexSendRuntime`.
+    pub fn subscribe_reconfig(&self) -> watch::Receiver<u64> {
+        self.reconfig_tx.subscribe()
+    }
+
+    /// Returns whether the background discovery & transfer listeners should currently run.
+    pub fn is_server_running(&self) -> bool {
+        self.inner.lock().expect("core mutex poisoned").server_running
+    }
+
+    /// Returns the active Group Room code if this device is currently in a room.
+    pub fn active_room_code(&self) -> Option<String> {
+        self.inner
+            .lock()
+            .expect("core mutex poisoned")
+            .active_room
+            .as_ref()
+            .map(|r| r.room_code.clone())
+    }
+
+    /// Synchronizes a nearby peer advertising `room_code` into our local active room if matching.
+    pub fn sync_discovered_room_member(&self, room_code: &str, profile: DeviceProfile) {
+        let mut guard = self.inner.lock().expect("core mutex poisoned");
+        if let Some(room) = guard.active_room.as_mut() {
+            if room.room_code.eq_ignore_ascii_case(room_code)
+                && !room.members.contains_key(&profile.device_id)
+                && room.members.len() < 5
+            {
+                room.join_member(profile);
+            }
+        }
+    }
+
+    /// Registers a manual connection ticket (for QR scan or 6-character code entry).
+    pub fn register_manual_ticket(&self, ticket: crate::discovery::ManualConnectTicket) {
+        let mut guard = self.inner.lock().expect("core mutex poisoned");
+        guard.discovery.register_manual_ticket(ticket);
+    }
+
+    /// Emits `IncomingTextReceived` to subscribed UI shells and records it in history.
+    pub fn notify_incoming_text_received(
+        &self,
+        sender_name: String,
+        text_content: String,
+        saved_path: Option<String>,
+        now_unix_ms: u64,
+    ) {
+        let _ = self.event_tx.send(CoreEvent::IncomingTextReceived {
+            sender_name,
+            text_content,
+            saved_path,
+            received_unix_ms: now_unix_ms,
+        });
+    }
+
+    /// Returns whether the active Browser Share link or one-time item has expired.
+    pub fn is_browser_share_expired(&self, item_id: Option<&str>, now_unix_ms: u64) -> bool {
+        let guard = self.inner.lock().expect("core mutex poisoned");
+        guard.browser_share.is_expired(item_id, now_unix_ms)
+    }
+
+    /// Records a completed browser download for one-time expiry enforcement.
+    pub fn record_browser_item_downloaded(&self, item_id: &str) {
+        let snap = {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            guard.browser_share.record_item_downloaded(item_id);
+            guard.browser_share.snapshot()
+        };
+        let _ = self
+            .event_tx
+            .send(CoreEvent::BrowserShareUpdated { snapshot: snap });
+    }
+
+    /// Resolves the target directory for an incoming file using `SaveLocationRules` anchored at `base_dir`.
+    pub fn resolve_save_dir(&self, base_dir: &Path, mime_type: &str, sender_name: &str) -> PathBuf {
+        let mut rules = self
+            .inner
+            .lock()
+            .expect("core mutex poisoned")
+            .settings
+            .save_rules
+            .clone();
+        rules.default_download_dir = base_dir.to_string_lossy().to_string();
+        rules.resolve_target_dir(mime_type, sender_name)
+    }
+
+    /// Checks browser upload approval policy; returns `Ok(true)` if immediately allowed,
+    /// or `Ok(false)` while emitting `BrowserUploadApprovalRequested` for interactive consent.
+    pub fn check_or_request_browser_upload(
+        &self,
+        request_id: &str,
+        visitor_label: &str,
+        session_id: &str,
+        file_name: &str,
+        total_bytes: u64,
+        now_unix_ms: u64,
+    ) -> CoreResult<BrowserUploadRequest> {
+        let (req, snap) = {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            let req = guard.browser_share.submit_upload_request(
+                request_id,
+                visitor_label,
+                session_id,
+                vec![file_name.to_string()],
+                total_bytes,
+                now_unix_ms,
+            )?;
+            let snap = guard.browser_share.snapshot_at(now_unix_ms);
+            (req, snap)
+        };
+        if req.approved.is_none() {
+            let _ = self.event_tx.send(CoreEvent::BrowserUploadApprovalRequested {
+                request: req.clone(),
+            });
+            let _ = self
+                .event_tx
+                .send(CoreEvent::BrowserShareUpdated { snapshot: snap });
+        }
+        Ok(req)
+    }
+
+    /// Waits for a user's `RespondToBrowserUpload` decision (`true` = approved, `false` = declined/timeout).
+    pub async fn wait_for_browser_upload_decision(&self, request_id: &str) -> bool {
+        let mut decision_rx = self.decision_tx.subscribe();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
+        loop {
+            decision_rx.borrow_and_update();
+            let decision = {
+                let guard = self.inner.lock().expect("core mutex poisoned");
+                guard
+                    .browser_share
+                    .snapshot()
+                    .pending_uploads
+                    .into_iter()
+                    .find(|u| u.request_id == request_id)
+                    .and_then(|u| u.approved)
+            };
+            if let Some(approved) = decision {
+                return approved;
+            }
+            if tokio::time::timeout_at(deadline, decision_rx.changed())
+                .await
+                .is_err()
+            {
+                return false;
+            }
+        }
+    }
+
+    /// Registers an outgoing network `TransferSession` in `InProgress` state so pause/cancel/progress work live.
+    pub fn register_outgoing_transfer(
+        &self,
+        transfer_id: &str,
+        peer: &DeviceProfile,
+        transport: TransportKind,
+        items: Vec<TransferItemManifest>,
+        now_unix_ms: u64,
+    ) {
+        let snap = {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            let mut session = TransferSession::new(
+                transfer_id,
+                &peer.device_id,
+                &peer.display_name,
+                TransferDirection::Sending,
+                transport,
+                items,
+            );
+            session.status = TransferStatus::InProgress;
+            let snap = session.snapshot(now_unix_ms);
+            guard.transfers.insert(transfer_id.to_string(), session);
+            snap
+        };
+        let _ = self
+            .event_tx
+            .send(CoreEvent::TransferProgressUpdated { progress: snap });
+    }
+
+    /// Updates progress for an acknowledged outgoing chunk on the sender side.
+    pub fn mark_outgoing_chunk_acked(
+        &self,
+        transfer_id: &str,
+        file_id: &str,
+        chunk_index: u32,
+        _chunk_bytes_len: u64,
+        now_unix_ms: u64,
+    ) -> CoreResult<()> {
+        let snap = {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            let session = guard.transfers.get_mut(transfer_id).ok_or_else(|| {
+                CoreError::TransferNotFound {
+                    transfer_id: transfer_id.to_string(),
+                }
+            })?;
+            session.verified_chunks.entry(file_id.to_string()).or_default().insert(chunk_index);
+            if session.is_all_chunks_verified() {
+                session.status = TransferStatus::Completed;
+            }
+            session.snapshot(now_unix_ms)
+        };
+        let _ = self
+            .event_tx
+            .send(CoreEvent::TransferProgressUpdated { progress: snap });
+        Ok(())
+    }
+
+    /// Marks an outgoing transfer complete, records sender history, and emits `TransferCompleted`.
+    pub fn complete_outgoing_transfer(&self, transfer_id: &str, now_unix_ms: u64) {
+        let mut extra_events = Vec::new();
+        let (snap, entry) = {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            let privacy_no_history = guard.settings.privacy_no_history_mode;
+            let entry_opt = {
+                let Some(session) = guard.transfers.get_mut(transfer_id) else {
+                    return;
+                };
+                session.status = TransferStatus::Completed;
+                let snap = session.snapshot(now_unix_ms);
+                let entry = build_history_entry(session, None, now_unix_ms);
+                (snap, entry)
+            };
+            guard.history.record(entry_opt.1.clone(), privacy_no_history);
+            let promoted = guard
+                .queue_scheduler
+                .finish_job(transfer_id, TransferStatus::Completed);
+            promote_queued_sessions(&mut guard, &promoted, now_unix_ms, &mut extra_events);
+            entry_opt
+        };
+        let _ = self
+            .event_tx
+            .send(CoreEvent::TransferProgressUpdated { progress: snap });
+        let _ = self.event_tx.send(CoreEvent::TransferCompleted {
+            transfer_id: transfer_id.to_string(),
+            history_entry: entry,
+        });
+        for ev in extra_events {
+            let _ = self.event_tx.send(ev);
+        }
+    }
+
+    /// Marks a transfer as failed/cancelled and emits `TransferFailed`.
+    pub fn fail_transfer(&self, transfer_id: &str, user_message: impl Into<String>) {
+        let msg = user_message.into();
+        let mut extra_events = Vec::new();
+        {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            let failed_status = TransferStatus::Failed {
+                user_reason: msg.clone(),
+            };
+            if let Some(session) = guard.transfers.get_mut(transfer_id) {
+                if !matches!(
+                    session.status,
+                    TransferStatus::Declined | TransferStatus::Cancelled | TransferStatus::Completed
+                ) {
+                    session.status = failed_status.clone();
+                }
+            }
+            let promoted = guard.queue_scheduler.finish_job(transfer_id, failed_status);
+            promote_queued_sessions(&mut guard, &promoted, 0, &mut extra_events);
+        }
+        self.decision_tx.send_modify(|v| *v = v.wrapping_add(1));
+        let _ = self.event_tx.send(CoreEvent::TransferFailed {
+            transfer_id: transfer_id.to_string(),
+            user_message: msg,
+        });
+        for ev in extra_events {
+            let _ = self.event_tx.send(ev);
+        }
+    }
+
+    /// Awaits a receiver decision (`Accept`, `AlwaysAcceptFromDevice`, or `Decline`) for `transfer_id`.
+    /// Times out and declines after 90 seconds if the user does not respond.
+    pub async fn wait_for_incoming_transfer_decision(
+        &self,
+        transfer_id: &str,
+    ) -> ReceiverDecisionChoice {
+        let mut decision_rx = self.decision_tx.subscribe();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
+        loop {
+            decision_rx.borrow_and_update();
+            let status = {
+                let guard = self.inner.lock().expect("core mutex poisoned");
+                guard.transfers.get(transfer_id).map(|s| s.status.clone())
+            };
+            match status {
+                Some(TransferStatus::InProgress | TransferStatus::Completed) => {
+                    return ReceiverDecisionChoice::Accept;
+                }
+                Some(
+                    TransferStatus::Declined
+                    | TransferStatus::Cancelled
+                    | TransferStatus::Failed { .. },
+                )
+                | None => {
+                    return ReceiverDecisionChoice::Decline;
+                }
+                Some(
+                    TransferStatus::AwaitingReceiverApproval
+                    | TransferStatus::Queued
+                    | TransferStatus::Paused
+                    | TransferStatus::VerifyingIntegrity,
+                ) => {}
+            }
+            if tokio::time::timeout_at(deadline, decision_rx.changed())
+                .await
+                .is_err()
+            {
+                let _ = self.dispatch(
+                    CoreCommand::RespondToIncomingTransfer {
+                        transfer_id: transfer_id.to_string(),
+                        decision: ReceiverDecisionChoice::Decline,
+                    },
+                    0,
+                );
+                return ReceiverDecisionChoice::Decline;
+            }
+        }
+    }
+
+    /// Returns `Ok(())` when the transfer/file is active, or waits while paused; returns `Err(status)` if cancelled/declined/failed.
+    pub async fn wait_while_paused_or_cancelled(
+        &self,
+        transfer_id: &str,
+        file_id: &str,
+    ) -> Result<(), TransferStatus> {
+        let mut decision_rx = self.decision_tx.subscribe();
+        loop {
+            decision_rx.borrow_and_update();
+            let state = {
+                let guard = self.inner.lock().expect("core mutex poisoned");
+                guard.transfers.get(transfer_id).map(|s| {
+                    (s.status.clone(), s.paused_files.contains(file_id))
+                })
+            };
+            match state {
+                Some((TransferStatus::Cancelled, _)) => return Err(TransferStatus::Cancelled),
+                Some((TransferStatus::Declined, _)) => return Err(TransferStatus::Declined),
+                Some((TransferStatus::Failed { user_reason }, _)) => {
+                    return Err(TransferStatus::Failed { user_reason })
+                }
+                None => return Err(TransferStatus::Cancelled),
+                Some((TransferStatus::Paused, _)) | Some((_, true)) => {
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_millis(250),
+                        decision_rx.changed(),
+                    )
+                    .await;
+                }
+                Some(_) => return Ok(()),
+            }
+        }
+    }
+
+    /// Returns a snapshot of queued and active scheduled transfer jobs.
+    pub fn queued_jobs(&self) -> Vec<QueuedTransferJob> {
+        self.inner
+            .lock()
+            .expect("core mutex poisoned")
+            .queue_scheduler
+            .jobs()
+    }
+
+    /// Returns the localized UI string bundle for `locale_override` (or current configured locale).
+    pub fn localized_bundle(&self, locale_override: Option<&str>) -> LocalizedBundle {
+        let locale = {
+            let guard = self.inner.lock().expect("core mutex poisoned");
+            locale_override
+                .unwrap_or(&guard.settings.locale_code)
+                .to_string()
+        };
+        get_localized_bundle(&locale)
+    }
+
+    /// Enables or disables opt-in clipboard sync restricted to `TrustLevel::MyDevice` peers.
+    pub fn set_clipboard_sync_enabled(&self, enabled: bool) {
+        let mut guard = self.inner.lock().expect("core mutex poisoned");
+        guard.clipboard_sync.enabled_opt_in = enabled;
+    }
+
+    /// Returns target `MyDevice` peer IDs for an outgoing clipboard update (deduplicated).
+    pub fn prepare_outgoing_clipboard_targets(&self, clipboard_text: &str) -> Vec<DeviceId> {
+        let mut guard = self.inner.lock().expect("core mutex poisoned");
+        let CoreInner {
+            ref mut clipboard_sync,
+            ref trust_store,
+            ..
+        } = *guard;
+        clipboard_sync.prepare_outgoing_clipboard(clipboard_text, trust_store)
+    }
+
+    /// Validates and deduplicates an incoming clipboard sync payload from `sender_device_id`.
+    pub fn accept_incoming_clipboard(
+        &self,
+        sender_device_id: &str,
+        clipboard_text: &str,
+    ) -> CoreResult<bool> {
+        let mut guard = self.inner.lock().expect("core mutex poisoned");
+        let CoreInner {
+            ref mut clipboard_sync,
+            ref trust_store,
+            ..
+        } = *guard;
+        clipboard_sync.accept_incoming_clipboard(sender_device_id, clipboard_text, trust_store)
+    }
+}
+
+fn build_history_entry(
+    session: &TransferSession,
+    saved_paths_override: Option<Vec<String>>,
+    now_unix_ms: u64,
+) -> HistoryEntry {
+    let file_names: Vec<String> = session
+        .items
+        .iter()
+        .map(|i| i.relative_path.clone())
+        .collect();
+    let saved_paths = saved_paths_override.unwrap_or_else(|| file_names.clone());
+    HistoryEntry {
+        transfer_id: session.transfer_id.clone(),
+        peer_device_id: session.peer_device_id.clone(),
+        peer_display_name: session.peer_display_name.clone(),
+        direction: session.direction,
+        primary_kind: session
+            .items
+            .first()
+            .map(|i| i.content_kind)
+            .unwrap_or(TransferContentKind::File),
+        file_names,
+        saved_paths,
+        total_bytes: session.total_bytes,
+        status: TransferStatus::Completed,
+        timestamp_unix_ms: now_unix_ms,
+    }
+}
+
+fn promote_queued_sessions(
+    guard: &mut CoreInner,
+    promoted_ids: &[String],
+    now_unix_ms: u64,
+    events: &mut Vec<CoreEvent>,
+) {
+    for tid in promoted_ids {
+        if let Some(session) = guard.transfers.get_mut(tid) {
+            if session.status == TransferStatus::Queued {
+                session.status = TransferStatus::InProgress;
+                events.push(CoreEvent::TransferProgressUpdated {
+                    progress: session.snapshot(now_unix_ms),
+                });
+            }
+        }
     }
 }
 

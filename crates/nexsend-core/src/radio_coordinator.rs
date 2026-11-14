@@ -119,7 +119,7 @@ pub fn start_guided_hotspot_session(
         address: format!("{}:{transfer_port}", creds.gateway_ip),
         rtt_ms: Some(3),
     };
-    let browser_url = format!("https://{}:{browser_share_port}", creds.gateway_ip);
+    let browser_url = format!("http://{}:{browser_share_port}", creds.gateway_ip);
     let combined_qr = format!(
         "{}#NEXSEND:ip={}&port={transfer_port}&code={short_code}",
         creds.wifi_qr_string, creds.gateway_ip

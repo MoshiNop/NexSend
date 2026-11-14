@@ -16,8 +16,10 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::net::UdpSocket;
 
-/// Multicast group address used by NexSend local discovery (`239.255.53.18`).
-pub const NEXSEND_MULTICAST_IPV4: Ipv4Addr = Ipv4Addr::new(239, 255, 53, 18);
+/// Multicast group address used by NexSend local discovery (`224.0.0.167`).
+pub const NEXSEND_MULTICAST_IPV4: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 167);
+
+const MAX_BEACON_SKEW_MS: u64 = 120_000;
 
 /// Type of UDP discovery datagram.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +39,8 @@ pub struct DiscoveryBeacon {
     pub profile: DeviceProfile,
     pub transfer_port: u16,
     pub timestamp_unix_ms: u64,
+    #[serde(default)]
+    pub active_room_code: Option<String>,
     pub signature_hex: String,
 }
 
@@ -48,12 +52,23 @@ impl DiscoveryBeacon {
         transfer_port: u16,
         timestamp_unix_ms: u64,
     ) -> Self {
+        Self::new_signed_with_room(kind, identity, transfer_port, timestamp_unix_ms, None)
+    }
+
+    /// Constructs and signs a `DiscoveryBeacon` optionally advertising an active Group Room code.
+    pub fn new_signed_with_room(
+        kind: BeaconKind,
+        identity: &LocalDeviceIdentity,
+        transfer_port: u16,
+        timestamp_unix_ms: u64,
+        active_room_code: Option<String>,
+    ) -> Self {
         let signing_bytes = Self::canonical_signing_bytes(
             kind,
-            &identity.profile.device_id,
-            &identity.profile.display_name,
+            &identity.profile,
             transfer_port,
             timestamp_unix_ms,
+            active_room_code.as_deref(),
         );
         let sig = identity.sign(&signing_bytes);
         Self {
@@ -61,6 +76,7 @@ impl DiscoveryBeacon {
             profile: identity.profile.clone(),
             transfer_port,
             timestamp_unix_ms,
+            active_room_code,
             signature_hex: hex::encode(sig),
         }
     }
@@ -81,23 +97,34 @@ impl DiscoveryBeacon {
         };
         let signing_bytes = Self::canonical_signing_bytes(
             self.kind,
-            &self.profile.device_id,
-            &self.profile.display_name,
+            &self.profile,
             self.transfer_port,
             self.timestamp_unix_ms,
+            self.active_room_code.as_deref(),
         );
         verify_peer_signature(&self.profile.public_key_hex, &signing_bytes, &sig_bytes)
     }
 
+    /// Verifies signature and guards against replay outside `max_skew_ms` around `now_unix_ms`.
+    pub fn verify_fresh(&self, now_unix_ms: u64, max_skew_ms: u64) -> bool {
+        now_unix_ms.abs_diff(self.timestamp_unix_ms) <= max_skew_ms && self.verify()
+    }
+
     fn canonical_signing_bytes(
         kind: BeaconKind,
-        device_id: &str,
-        display_name: &str,
+        profile: &DeviceProfile,
         transfer_port: u16,
         timestamp_unix_ms: u64,
+        active_room_code: Option<&str>,
     ) -> Vec<u8> {
+        let room = active_room_code.unwrap_or("");
         format!(
-            "NEXSEND-BEACON-V1:{kind:?}:{device_id}:{display_name}:{transfer_port}:{timestamp_unix_ms}"
+            "NEXSEND-BEACON-V2:{kind:?}:{}:{}:{}:{:?}:{:?}:{transfer_port}:{timestamp_unix_ms}:{room}",
+            profile.device_id,
+            profile.display_name,
+            profile.avatar_icon,
+            profile.form_factor,
+            profile.platform,
         )
         .into_bytes()
     }
@@ -111,9 +138,19 @@ pub struct UdpDiscoveryNode {
 }
 
 impl UdpDiscoveryNode {
-    /// Binds a UDP discovery socket on `bind_addr` (e.g. `0.0.0.0:53318` or `127.0.0.1:0` in tests).
+    /// Binds a UDP discovery socket on `bind_addr` using the default `NEXSEND_MULTICAST_IPV4`.
     pub async fn bind(
         bind_addr: SocketAddr,
+        identity: LocalDeviceIdentity,
+        transfer_port: u16,
+    ) -> CoreResult<Self> {
+        Self::bind_with_multicast(bind_addr, NEXSEND_MULTICAST_IPV4, identity, transfer_port).await
+    }
+
+    /// Binds a UDP discovery socket on `bind_addr` and joins `multicast_addr` on non-loopback IPv4.
+    pub async fn bind_with_multicast(
+        bind_addr: SocketAddr,
+        multicast_addr: Ipv4Addr,
         identity: LocalDeviceIdentity,
         transfer_port: u16,
     ) -> CoreResult<Self> {
@@ -124,8 +161,8 @@ impl UdpDiscoveryNode {
             })?;
         let _ = socket.set_broadcast(true);
         if let SocketAddr::V4(v4) = bind_addr {
-            if !v4.ip().is_loopback() {
-                let _ = socket.join_multicast_v4(NEXSEND_MULTICAST_IPV4, *v4.ip());
+            if !v4.ip().is_loopback() && multicast_addr.is_multicast() {
+                let _ = socket.join_multicast_v4(multicast_addr, *v4.ip());
             }
         }
         Ok(Self {
@@ -133,6 +170,20 @@ impl UdpDiscoveryNode {
             identity,
             transfer_port,
         })
+    }
+
+    /// Joins multicast on every non-loopback IPv4 interface address supplied by the host shell.
+    pub fn join_multicast_on_ips(&self, multicast_addr: Ipv4Addr, ips: &[String]) {
+        if !multicast_addr.is_multicast() {
+            return;
+        }
+        for raw_ip in ips {
+            if let Ok(ip) = raw_ip.parse::<Ipv4Addr>() {
+                if !ip.is_loopback() && !ip.is_unspecified() {
+                    let _ = self.socket.join_multicast_v4(multicast_addr, ip);
+                }
+            }
+        }
     }
 
     /// Returns the local socket address bound by this discovery node.
@@ -144,11 +195,41 @@ impl UdpDiscoveryNode {
 
     /// Sends a signed `Presence`, `Probe`, or `Goodbye` beacon to `target`.
     pub async fn send_beacon(&self, kind: BeaconKind, target: SocketAddr) -> CoreResult<()> {
-        let beacon = DiscoveryBeacon::new_signed(
+        self.send_beacon_with_room(kind, target, None).await
+    }
+
+    /// Sends a signed beacon optionally including the local node's active Group Room code.
+    pub async fn send_beacon_with_room(
+        &self,
+        kind: BeaconKind,
+        target: SocketAddr,
+        active_room_code: Option<String>,
+    ) -> CoreResult<()> {
+        self.send_beacon_with_identity(
             kind,
+            target,
             &self.identity,
             self.transfer_port,
+            active_room_code,
+        )
+        .await
+    }
+
+    /// Sends a signed beacon using a dynamically supplied current `identity` and `transfer_port`.
+    pub async fn send_beacon_with_identity(
+        &self,
+        kind: BeaconKind,
+        target: SocketAddr,
+        identity: &LocalDeviceIdentity,
+        transfer_port: u16,
+        active_room_code: Option<String>,
+    ) -> CoreResult<()> {
+        let beacon = DiscoveryBeacon::new_signed_with_room(
+            kind,
+            identity,
+            transfer_port,
             now_unix_ms(),
+            active_room_code,
         );
         let payload = serde_json::to_vec(&beacon).map_err(|e| CoreError::IoError {
             message: e.to_string(),
@@ -165,10 +246,27 @@ impl UdpDiscoveryNode {
     /// Broadcasts a subnet scan fallback (`Probe` datagrams across `base_subnet.1..=254`)
     /// when multicast/broadcast is filtered by the Wi-Fi router.
     pub async fn scan_subnet_fallback(&self, base_subnet: [u8; 3], discovery_port: u16) {
-        let beacon = DiscoveryBeacon::new_signed(
-            BeaconKind::Probe,
+        self.scan_subnet_with_identity(
             &self.identity,
             self.transfer_port,
+            base_subnet,
+            discovery_port,
+        )
+        .await;
+    }
+
+    /// Subnet scan fallback using a live `identity` and `transfer_port`.
+    pub async fn scan_subnet_with_identity(
+        &self,
+        identity: &LocalDeviceIdentity,
+        transfer_port: u16,
+        base_subnet: [u8; 3],
+        discovery_port: u16,
+    ) {
+        let beacon = DiscoveryBeacon::new_signed(
+            BeaconKind::Probe,
+            identity,
+            transfer_port,
             now_unix_ms(),
         );
         let Ok(payload) = serde_json::to_vec(&beacon) else {
@@ -201,17 +299,18 @@ impl UdpDiscoveryNode {
             return Ok(None);
         };
 
+        let local_id = core.local_identity();
         // Ignore our own loopback/reflected announcements
-        if beacon.profile.device_id == self.identity.profile.device_id {
-            return Ok(None);
-        }
-
-        // Verify cryptographic signature and fingerprint match
-        if !beacon.verify() {
+        if beacon.profile.device_id == local_id.profile.device_id {
             return Ok(None);
         }
 
         let now = now_unix_ms();
+        // Verify cryptographic signature, fingerprint match, and replay freshness window
+        if !beacon.verify_fresh(now, MAX_BEACON_SKEW_MS) {
+            return Ok(None);
+        }
+
         match beacon.kind {
             BeaconKind::Presence => {
                 let transfer_ep = TransportEndpoint {
@@ -225,6 +324,9 @@ impl UdpDiscoveryNode {
                     vec![transfer_ep],
                     now,
                 );
+                if let Some(ref room_code) = beacon.active_room_code {
+                    core.sync_discovered_room_member(room_code, beacon.profile.clone());
+                }
             }
             BeaconKind::Probe => {
                 let transfer_ep = TransportEndpoint {
@@ -238,8 +340,20 @@ impl UdpDiscoveryNode {
                     vec![transfer_ep],
                     now,
                 );
+                if let Some(ref room_code) = beacon.active_room_code {
+                    core.sync_discovered_room_member(room_code, beacon.profile.clone());
+                }
                 if core.should_respond_to_discovery_probe(Some(&beacon.profile.device_id), now) {
-                    let _ = self.send_beacon(BeaconKind::Presence, peer_addr).await;
+                    let room = core.active_room_code();
+                    let _ = self
+                        .send_beacon_with_identity(
+                            BeaconKind::Presence,
+                            peer_addr,
+                            &local_id,
+                            self.transfer_port,
+                            room,
+                        )
+                        .await;
                 }
             }
             BeaconKind::Goodbye => {
