@@ -15,8 +15,11 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::sync::{watch, Semaphore};
 use tokio::task::JoinHandle;
+
+const MAX_CONCURRENT_LAN_CONNECTIONS: usize = 64;
+const MAX_CONCURRENT_WEB_CONNECTIONS: usize = 128;
 
 /// Configuration for launching a live `NexSendRuntime`.
 #[derive(Debug, Clone)]
@@ -177,14 +180,17 @@ impl NexSendRuntime {
         // 2. Concurrent Incoming Encrypted Transfer Listener Loop
         {
             let core_tx = core.clone();
-            let save_dir = config.download_dir.clone();
+            let mut save_dir = config.download_dir.clone();
+            let mut last_cfg_dl_dir = snap.settings.save_rules.default_download_dir.clone();
             let base_bind_ip = config.transfer_bind_addr.ip();
             let mut last_cfg_tx_port = snap.settings.transfer_port;
             let mut active_tx_port = transfer_addr.port();
             let tx_port_ref = live_tx_port.clone();
+            let udp_port_sync = udp_node.clone();
             let mut listener = tcp_listener;
             let mut rx = shutdown_rx.clone();
             let mut reconfig_rx = core.subscribe_reconfig();
+            let lan_conn_limit = Arc::new(Semaphore::new(MAX_CONCURRENT_LAN_CONNECTIONS));
 
             tasks.push(tokio::spawn(async move {
                 loop {
@@ -195,16 +201,23 @@ impl NexSendRuntime {
                             }
                         }
                         _ = reconfig_rx.changed() => {
-                            let new_port = core_tx.state_snapshot(now_ms()).settings.transfer_port;
+                            let s = core_tx.state_snapshot(now_ms());
+                            let new_port = s.settings.transfer_port;
                             if new_port != last_cfg_tx_port && new_port != active_tx_port {
                                 if let Ok(new_l) = TcpListener::bind(SocketAddr::new(base_bind_ip, new_port)).await {
                                     if let Ok(addr) = new_l.local_addr() {
                                         active_tx_port = addr.port();
                                         tx_port_ref.store(active_tx_port, Ordering::Relaxed);
+                                        udp_port_sync.set_transfer_port(active_tx_port);
                                     }
                                     listener = new_l;
                                     last_cfg_tx_port = new_port;
                                 }
+                            }
+                            let cur_dl = s.settings.save_rules.default_download_dir;
+                            if !cur_dl.trim().is_empty() && cur_dl != last_cfg_dl_dir {
+                                save_dir = PathBuf::from(&cur_dl);
+                                last_cfg_dl_dir = cur_dl;
                             }
                         }
                         accept_res = listener.accept() => {
@@ -213,9 +226,14 @@ impl NexSendRuntime {
                                     drop(stream);
                                     continue;
                                 }
+                                let Ok(permit) = lan_conn_limit.clone().try_acquire_owned() else {
+                                    drop(stream);
+                                    continue;
+                                };
                                 let c = core_tx.clone();
                                 let dir = save_dir.clone();
                                 tokio::spawn(async move {
+                                    let _permit = permit;
                                     if let Err(err) = receive_stream_over_lan(&c, stream, &dir, BTreeMap::new()).await {
                                         tracing::warn!(%err, "Incoming encrypted LAN transfer failed");
                                     }
@@ -234,9 +252,11 @@ impl NexSendRuntime {
             let base_bind_ip = config.browser_share_bind_addr.ip();
             let mut last_cfg_web_port = snap.settings.browser_share_port;
             let mut active_web_port = browser_share_addr.port();
-            let save_dir = config.download_dir.clone();
+            let mut save_dir = config.download_dir.clone();
+            let mut last_cfg_dl_dir = snap.settings.save_rules.default_download_dir.clone();
             let mut rx = shutdown_rx;
             let mut reconfig_rx = core.subscribe_reconfig();
+            let web_conn_limit = Arc::new(Semaphore::new(MAX_CONCURRENT_WEB_CONNECTIONS));
 
             tasks.push(tokio::spawn(async move {
                 loop {
@@ -247,7 +267,19 @@ impl NexSendRuntime {
                             }
                         }
                         _ = reconfig_rx.changed() => {
-                            let new_port = core_web.state_snapshot(now_ms()).settings.browser_share_port;
+                            let s = core_web.state_snapshot(now_ms());
+                            let cur_dl = s.settings.save_rules.default_download_dir;
+                            if !cur_dl.trim().is_empty() && cur_dl != last_cfg_dl_dir {
+                                save_dir = PathBuf::from(&cur_dl);
+                                last_cfg_dl_dir = cur_dl;
+                                if let Ok(new_srv) = BrowserShareHttpServer::bind(
+                                    SocketAddr::new(base_bind_ip, active_web_port),
+                                    save_dir.clone(),
+                                ).await {
+                                    web_srv = Arc::new(new_srv);
+                                }
+                            }
+                            let new_port = s.settings.browser_share_port;
                             if new_port != last_cfg_web_port && new_port != active_web_port {
                                 if let Ok(new_srv) = BrowserShareHttpServer::bind(
                                     SocketAddr::new(base_bind_ip, new_port),
@@ -267,8 +299,13 @@ impl NexSendRuntime {
                                     drop(stream);
                                     continue;
                                 }
+                                let Ok(permit) = web_conn_limit.clone().try_acquire_owned() else {
+                                    drop(stream);
+                                    continue;
+                                };
                                 let c = core_web.clone();
                                 tokio::spawn(async move {
+                                    let _permit = permit;
                                     let _ = serve_http_stream(stream, peer_addr, c, dir).await;
                                 });
                             }
@@ -287,6 +324,11 @@ impl NexSendRuntime {
             shutdown_tx,
             tasks,
         })
+    }
+
+    /// Returns a cloned handle to the underlying UDP discovery socket for lock-free probes.
+    pub fn udp_node(&self) -> Arc<UdpDiscoveryNode> {
+        self.udp_node.clone()
     }
 
     /// Sends a signed UDP discovery beacon (`Presence`, `Probe`, or `Goodbye`) to `target`.

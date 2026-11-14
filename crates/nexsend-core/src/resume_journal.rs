@@ -52,7 +52,7 @@ impl ResumeJournal {
             .collect()
     }
 
-    fn safe_id(transfer_id: &str) -> String {
+    pub fn safe_id(transfer_id: &str) -> String {
         transfer_id
             .chars()
             .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })

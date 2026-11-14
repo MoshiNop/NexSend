@@ -8,9 +8,10 @@ use crate::crypto::compute_blake3_hex;
 use crate::engine::NexSendCore;
 use crate::error::{CoreError, CoreResult};
 use crate::folder_scanner::guess_mime_type;
+use crate::net_transport::ensure_no_symlink_within_root;
 use crate::qr::QrMatrix;
 use crate::transfer::{resolve_name_conflict, sanitize_relative_path, TransferContentKind};
-use crate::web_share::{BrowserShareStatus, BrowserSharedItem};
+use crate::web_share::{BrowserShareStatus, PublicBrowserSharedItem};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -36,7 +37,7 @@ const SESSION_COOKIE_TTL_MS: u64 = 2 * 3_600 * 1_000;
 const PIN_RATE_WINDOW_MS: u64 = 60_000;
 const PIN_MAX_FAILURES: u32 = 5;
 
-/// Public JSON payload returned by `GET /api/v1/info`.
+/// Public JSON payload returned by `GET /api/v1/info` (never leaks host `local_path`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowserPortalInfoResponse {
     pub device_name: String,
@@ -48,7 +49,7 @@ pub struct BrowserPortalInfoResponse {
     pub authenticated: bool,
     pub expiry_mode: String,
     pub link_expired: bool,
-    pub shared_items: Vec<BrowserSharedItem>,
+    pub shared_items: Vec<PublicBrowserSharedItem>,
 }
 
 /// JSON response returned by `POST /api/v1/upload` or `POST /api/v1/text`.
@@ -121,7 +122,6 @@ pub async fn serve_http_stream(
 struct ParsedHttpHeaders {
     method: String,
     path: String,
-    query: Option<String>,
     headers: HashMap<String, String>,
     content_length: u64,
     has_content_length: bool,
@@ -136,8 +136,70 @@ struct AuthDecision {
 }
 
 enum AuthReject {
-    Unauthorized,
     RateLimited,
+    Unauthorized,
+}
+
+struct TempFileGuard(Option<PathBuf>);
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self(Some(path))
+    }
+
+    fn path(&self) -> Option<&PathBuf> {
+        self.0.as_ref()
+    }
+
+    fn take(&mut self) -> Option<PathBuf> {
+        self.0.take()
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+async fn await_visitor_approval(
+    core: &NexSendCore,
+    stream: &mut TcpStream,
+    peer_addr: SocketAddr,
+    auth: &AuthDecision,
+    require_upload_approval: bool,
+    label_name: &str,
+    content_length: u64,
+    now: u64,
+) -> CoreResult<bool> {
+    if !require_upload_approval {
+        return Ok(true);
+    }
+    let visitor_label = format!("Browser ({})", peer_addr.ip());
+    let req_id = format!("web-req-{now}-{}", rand::random::<u16>());
+    let approval = core.check_or_request_browser_upload(
+        &req_id,
+        &visitor_label,
+        &auth.session_id,
+        label_name,
+        content_length,
+        now,
+    )?;
+    if approval.approved.is_none() && !core.wait_for_browser_upload_decision(&req_id).await {
+        write_http_response(
+            stream,
+            403,
+            "Forbidden",
+            "application/json",
+            br#"{"error":"Upload declined by host."}"#,
+            None,
+        )
+        .await?;
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 async fn handle_http_connection(
@@ -146,7 +208,23 @@ async fn handle_http_connection(
     core: &NexSendCore,
     save_dir: &Path,
 ) -> CoreResult<()> {
-    let req = read_http_headers(stream).await?;
+    let req = match read_http_headers(stream).await {
+        Ok(r) => r,
+        Err(CoreError::InvalidConfiguration { reason }) => {
+            let body = serde_json::json!({ "error": reason }).to_string();
+            let _ = write_http_response(
+                stream,
+                400,
+                "Bad Request",
+                "application/json",
+                body.as_bytes(),
+                None,
+            )
+            .await;
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
     let now = now_unix_ms();
     let snap = core.state_snapshot(now);
 
@@ -162,16 +240,55 @@ async fn handle_http_connection(
         .await;
     }
 
-    if snap.browser_share.status != BrowserShareStatus::Running && req.path != "/api/v1/info" {
-        return write_http_response(
-            stream,
-            503,
-            "Service Unavailable",
-            "application/json",
-            br#"{"error":"Browser sharing is currently paused by the host."}"#,
-            None,
-        )
-        .await;
+    if snap.browser_share.status != BrowserShareStatus::Running {
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/") | ("GET", "/index.html") => {
+                return write_http_response(
+                    stream,
+                    200,
+                    "OK",
+                    "text/html; charset=utf-8",
+                    EMBEDDED_WEB_SHARE_HTML.as_bytes(),
+                    None,
+                )
+                .await;
+            }
+            ("GET", "/api/v1/info") => {
+                let expired = core.is_browser_share_expired(None, now);
+                let info = BrowserPortalInfoResponse {
+                    device_name: snap.local_profile.display_name,
+                    status: snap.browser_share.status,
+                    url: String::new(),
+                    short_access_code: String::new(),
+                    pin_required: snap.browser_share.pin_code.is_some(),
+                    authenticated: false,
+                    expiry_mode: snap.browser_share.expiry_mode,
+                    link_expired: expired,
+                    shared_items: Vec::new(),
+                };
+                let json = serde_json::to_vec(&info).unwrap_or_default();
+                return write_http_response(
+                    stream,
+                    200,
+                    "OK",
+                    "application/json",
+                    &json,
+                    None,
+                )
+                .await;
+            }
+            _ => {
+                return write_http_response(
+                    stream,
+                    503,
+                    "Service Unavailable",
+                    "application/json",
+                    br#"{"error":"Browser sharing is currently paused by the host."}"#,
+                    None,
+                )
+                .await;
+            }
+        }
     }
 
     let auth = match authorize_visitor(
@@ -223,19 +340,32 @@ async fn handle_http_connection(
 
         ("GET", "/api/v1/info") => {
             let expired = core.is_browser_share_expired(None, now);
+            let show_sensitive = !expired && auth.authenticated;
             let info = BrowserPortalInfoResponse {
                 device_name: snap.local_profile.display_name,
                 status: snap.browser_share.status,
-                url: snap.browser_share.url,
-                short_access_code: snap.browser_share.short_access_code,
+                url: if show_sensitive {
+                    snap.browser_share.url
+                } else {
+                    String::new()
+                },
+                short_access_code: if show_sensitive {
+                    snap.browser_share.short_access_code
+                } else {
+                    String::new()
+                },
                 pin_required: snap.browser_share.pin_code.is_some(),
                 authenticated: auth.authenticated,
                 expiry_mode: snap.browser_share.expiry_mode,
                 link_expired: expired,
-                shared_items: if expired || !auth.authenticated {
-                    Vec::new()
+                shared_items: if show_sensitive {
+                    snap.browser_share
+                        .shared_items
+                        .iter()
+                        .map(PublicBrowserSharedItem::from)
+                        .collect()
                 } else {
-                    snap.browser_share.shared_items
+                    Vec::new()
                 },
             };
             let json = serde_json::to_vec(&info).unwrap_or_default();
@@ -252,17 +382,29 @@ async fn handle_http_connection(
         }
 
         ("GET", "/api/v1/qr.svg") => {
+            if !auth.authenticated {
+                return write_http_response(
+                    stream,
+                    401,
+                    "Unauthorized",
+                    "application/json",
+                    br#"{"error":"Invalid or missing PIN code"}"#,
+                    None,
+                )
+                .await;
+            }
             let svg = generate_qr_svg(
                 &snap.browser_share.qr_payload,
                 &snap.browser_share.short_access_code,
             );
-            write_http_response(
+            write_http_response_with_cookie(
                 stream,
                 200,
                 "OK",
                 "image/svg+xml",
                 svg.as_bytes(),
                 None,
+                set_cookie_hdr,
             )
             .await
         }
@@ -280,17 +422,6 @@ async fn handle_http_connection(
                 .await;
             }
             let item_id = percent_decode(&p["/api/v1/download/".len()..]);
-            if core.is_browser_share_expired(Some(&item_id), now) {
-                return write_http_response(
-                    stream,
-                    410,
-                    "Gone",
-                    "application/json",
-                    br#"{"error":"This share link has expired or reached its one-time download limit."}"#,
-                    None,
-                )
-                .await;
-            }
             let Some(item) = snap
                 .browser_share
                 .shared_items
@@ -308,16 +439,75 @@ async fn handle_http_connection(
                 .await;
             };
 
+            let reserved_ids = match core.try_reserve_browser_download(Some(&item_id), now) {
+                Ok(ids) => ids,
+                Err("not_found") => {
+                    return write_http_response(
+                        stream,
+                        404,
+                        "Not Found",
+                        "application/json",
+                        br#"{"error":"Shared item not found"}"#,
+                        None,
+                    )
+                    .await;
+                }
+                Err(_) => {
+                    return write_http_response(
+                        stream,
+                        410,
+                        "Gone",
+                        "application/json",
+                        br#"{"error":"This share link has expired or reached its one-time download limit."}"#,
+                        None,
+                    )
+                    .await;
+                }
+            };
+            let is_one_time = !reserved_ids.is_empty();
+
             if item.is_folder || Path::new(&item.local_path).is_dir() {
                 let mut sources = Vec::new();
                 collect_zip_sources(Path::new(&item.local_path), &item.display_name, &mut sources)
                     .await;
-                let (zip_path, _) = build_store_zip_temp_file(&sources).await?;
+                let estimated_bytes = estimate_zip_bytes(&sources).await;
+                if core
+                    .verify_sufficient_storage(&std::env::temp_dir(), estimated_bytes)
+                    .is_err()
+                {
+                    core.release_browser_download_reservation(&reserved_ids);
+                    return write_http_response(
+                        stream,
+                        507,
+                        "Insufficient Storage",
+                        "application/json",
+                        br#"{"error":"Insufficient disk space to build ZIP archive"}"#,
+                        None,
+                    )
+                    .await;
+                }
+                let zip_guard = match build_store_zip_temp_file(&sources).await {
+                    Ok((path, _)) => TempFileGuard::new(path),
+                    Err(e) => {
+                        core.release_browser_download_reservation(&reserved_ids);
+                        let body = serde_json::json!({ "error": e.user_message() }).to_string();
+                        return write_http_response(
+                            stream,
+                            500,
+                            "Internal Server Error",
+                            "application/json",
+                            body.as_bytes(),
+                            None,
+                        )
+                        .await;
+                    }
+                };
                 let safe_zip_name = sanitize_content_disposition_filename(&format!(
                     "{}.zip",
                     item.display_name
                 ));
                 let disposition = format!("attachment; filename=\"{safe_zip_name}\"");
+                let zip_path = zip_guard.path().unwrap().clone();
                 let res = stream_disk_file_response(
                     stream,
                     &zip_path,
@@ -326,23 +516,38 @@ async fn handle_http_connection(
                     set_cookie_hdr,
                 )
                 .await;
-                let _ = fs::remove_file(&zip_path).await;
-                res?;
-                core.record_browser_item_downloaded(&item_id);
+                drop(zip_guard);
+                if let Err(e) = res {
+                    core.release_browser_download_reservation(&reserved_ids);
+                    return Err(e);
+                }
+                if is_one_time {
+                    core.notify_browser_share_updated(now_unix_ms());
+                } else {
+                    core.record_browser_item_downloaded(&item_id);
+                }
                 return Ok(());
             }
 
             let safe_disp_name = sanitize_content_disposition_filename(&item.display_name);
             let disposition = format!("attachment; filename=\"{safe_disp_name}\"");
-            stream_disk_file_response(
+            if let Err(e) = stream_disk_file_response(
                 stream,
                 Path::new(&item.local_path),
                 &item.mime_type,
                 &disposition,
                 set_cookie_hdr,
             )
-            .await?;
-            core.record_browser_item_downloaded(&item_id);
+            .await
+            {
+                core.release_browser_download_reservation(&reserved_ids);
+                return Err(e);
+            }
+            if is_one_time {
+                core.notify_browser_share_updated(now_unix_ms());
+            } else {
+                core.record_browser_item_downloaded(&item_id);
+            }
             Ok(())
         }
 
@@ -358,23 +563,71 @@ async fn handle_http_connection(
                 )
                 .await;
             }
-            if core.is_browser_share_expired(None, now) {
-                return write_http_response(
-                    stream,
-                    410,
-                    "Gone",
-                    "application/json",
-                    br#"{"error":"This share portal link has expired."}"#,
-                    None,
-                )
-                .await;
-            }
+            let reserved_ids = match core.try_reserve_browser_download(None, now) {
+                Ok(ids) => ids,
+                Err("not_found") => {
+                    return write_http_response(
+                        stream,
+                        404,
+                        "Not Found",
+                        "application/json",
+                        br#"{"error":"No shared items available for download."}"#,
+                        None,
+                    )
+                    .await;
+                }
+                Err(_) => {
+                    return write_http_response(
+                        stream,
+                        410,
+                        "Gone",
+                        "application/json",
+                        br#"{"error":"This share portal link has expired or reached its one-time download limit."}"#,
+                        None,
+                    )
+                    .await;
+                }
+            };
+            let is_one_time = !reserved_ids.is_empty();
+
             let mut sources = Vec::new();
             for item in &snap.browser_share.shared_items {
                 collect_zip_sources(Path::new(&item.local_path), &item.display_name, &mut sources)
                     .await;
             }
-            let (zip_path, _) = build_store_zip_temp_file(&sources).await?;
+            let estimated_bytes = estimate_zip_bytes(&sources).await;
+            if core
+                .verify_sufficient_storage(&std::env::temp_dir(), estimated_bytes)
+                .is_err()
+            {
+                core.release_browser_download_reservation(&reserved_ids);
+                return write_http_response(
+                    stream,
+                    507,
+                    "Insufficient Storage",
+                    "application/json",
+                    br#"{"error":"Insufficient disk space to build ZIP archive"}"#,
+                    None,
+                )
+                .await;
+            }
+            let zip_guard = match build_store_zip_temp_file(&sources).await {
+                Ok((path, _)) => TempFileGuard::new(path),
+                Err(e) => {
+                    core.release_browser_download_reservation(&reserved_ids);
+                    let body = serde_json::json!({ "error": e.user_message() }).to_string();
+                    return write_http_response(
+                        stream,
+                        500,
+                        "Internal Server Error",
+                        "application/json",
+                        body.as_bytes(),
+                        None,
+                    )
+                    .await;
+                }
+            };
+            let zip_path = zip_guard.path().unwrap().clone();
             let res = stream_disk_file_response(
                 stream,
                 &zip_path,
@@ -383,10 +636,17 @@ async fn handle_http_connection(
                 set_cookie_hdr,
             )
             .await;
-            let _ = fs::remove_file(&zip_path).await;
-            res?;
-            for item in &snap.browser_share.shared_items {
-                core.record_browser_item_downloaded(&item.item_id);
+            drop(zip_guard);
+            if let Err(e) = res {
+                core.release_browser_download_reservation(&reserved_ids);
+                return Err(e);
+            }
+            if is_one_time {
+                core.notify_browser_share_updated(now_unix_ms());
+            } else {
+                for item in &snap.browser_share.shared_items {
+                    core.record_browser_item_downloaded(&item.item_id);
+                }
             }
             Ok(())
         }
@@ -454,35 +714,25 @@ async fn handle_http_connection(
                 .await;
             };
 
-            let visitor_label = format!("Browser ({})", peer_addr.ip());
-            // When PIN protection is inactive and host requires upload approval, wait on server-issued session approval.
-            if snap.browser_share.pin_code.is_none() && snap.browser_share.require_upload_approval {
-                let req_id = format!("web-req-{now}-{}", rand::random::<u16>());
-                let approval = core.check_or_request_browser_upload(
-                    &req_id,
-                    &visitor_label,
-                    &auth.session_id,
-                    &clean_rel,
-                    req.content_length,
-                    now,
-                )?;
-                if approval.approved.is_none() && !core.wait_for_browser_upload_decision(&req_id).await
-                {
-                    return write_http_response(
-                        stream,
-                        403,
-                        "Forbidden",
-                        "application/json",
-                        br#"{"error":"Upload declined by host."}"#,
-                        None,
-                    )
-                    .await;
-                }
+            if !await_visitor_approval(
+                core,
+                stream,
+                peer_addr,
+                &auth,
+                snap.browser_share.require_upload_approval,
+                &clean_rel,
+                req.content_length,
+                now,
+            )
+            .await?
+            {
+                return Ok(());
             }
 
+            let visitor_label = format!("Browser ({})", peer_addr.ip());
             let mime_hint = guess_mime_type(&clean_rel);
             let target_dir = core.resolve_save_dir(save_dir, &mime_hint, &visitor_label);
-            ensure_no_symlink_path(&target_dir).await?;
+            ensure_no_symlink_within_root(save_dir, &target_dir).await?;
             fs::create_dir_all(&target_dir)
                 .await
                 .map_err(|e| CoreError::IoError {
@@ -506,7 +756,7 @@ async fn handle_http_connection(
 
             let safe_name = resolve_nested_conflict(&target_dir, &clean_rel).await;
             let final_path = target_dir.join(&safe_name);
-            ensure_no_symlink_path(&final_path).await?;
+            ensure_no_symlink_within_root(&target_dir, &final_path).await?;
             if let Some(parent) = final_path.parent() {
                 fs::create_dir_all(parent)
                     .await
@@ -519,26 +769,21 @@ async fn handle_http_connection(
                 "nexsend.part.{}",
                 rand::random::<u32>()
             ));
-            let (written, digest) = match stream_body_to_file(
+            let mut part_guard = TempFileGuard::new(part_path.clone());
+            let (written, digest) = stream_body_to_file(
                 stream,
                 &req.initial_body,
                 req.content_length,
                 &part_path,
             )
-            .await
-            {
-                Ok(res) => res,
-                Err(e) => {
-                    let _ = fs::remove_file(&part_path).await;
-                    return Err(e);
-                }
-            };
+            .await?;
 
             fs::rename(&part_path, &final_path)
                 .await
                 .map_err(|e| CoreError::IoError {
                     message: e.to_string(),
                 })?;
+            let _ = part_guard.take();
 
             core.record_browser_upload_completed(
                 format!("web-up-{now}"),
@@ -616,6 +861,21 @@ async fn handle_http_connection(
                 .await;
             }
 
+            if !await_visitor_approval(
+                core,
+                stream,
+                peer_addr,
+                &auth,
+                snap.browser_share.require_upload_approval,
+                "Instant_Text_Note.txt",
+                req.content_length,
+                now,
+            )
+            .await?
+            {
+                return Ok(());
+            }
+
             let body = read_bounded_body(stream, &req.initial_body, req.content_length as usize)
                 .await?;
             let snippet = String::from_utf8_lossy(&body).to_string();
@@ -623,11 +883,40 @@ async fn handle_http_connection(
             let visitor_label = format!("Browser ({})", peer_addr.ip());
 
             let target_dir = core.resolve_save_dir(save_dir, "text/plain", &visitor_label);
-            let _ = fs::create_dir_all(&target_dir).await;
-            let note_name = format!("Received_Note_{now}.txt");
+            ensure_no_symlink_within_root(save_dir, &target_dir).await?;
+            fs::create_dir_all(&target_dir)
+                .await
+                .map_err(|e| CoreError::IoError {
+                    message: e.to_string(),
+                })?;
+            if core
+                .verify_sufficient_storage(&target_dir, body.len() as u64)
+                .is_err()
+            {
+                return write_http_response(
+                    stream,
+                    507,
+                    "Insufficient Storage",
+                    "application/json",
+                    br#"{"error":"Insufficient disk space on receiving device"}"#,
+                    None,
+                )
+                .await;
+            }
+
+            let base_note_name = format!("Received_Note_{now}.txt");
+            let note_name = resolve_nested_conflict(&target_dir, &base_note_name).await;
             let note_path = target_dir.join(&note_name);
-            ensure_no_symlink_path(&note_path).await?;
-            let saved_path_str = if fs::write(&note_path, snippet.as_bytes()).await.is_ok() {
+            ensure_no_symlink_within_root(&target_dir, &note_path).await?;
+            let part_path = note_path.with_extension(format!(
+                "nexsend.part.{}",
+                rand::random::<u32>()
+            ));
+            let mut part_guard = TempFileGuard::new(part_path.clone());
+            let saved_path_str = if fs::write(&part_path, snippet.as_bytes()).await.is_ok()
+                && fs::rename(&part_path, &note_path).await.is_ok()
+            {
+                let _ = part_guard.take();
                 note_path.display().to_string()
             } else {
                 String::new()
@@ -648,7 +937,7 @@ async fn handle_http_connection(
                 if saved_path_str.is_empty() {
                     None
                 } else {
-                    Some(saved_path_str.clone())
+                    Some(saved_path_str)
                 },
                 now,
             );
@@ -689,8 +978,9 @@ async fn handle_http_connection(
 async fn read_http_headers(stream: &mut TcpStream) -> CoreResult<ParsedHttpHeaders> {
     let mut buf = Vec::with_capacity(8192);
     let mut temp = [0u8; 4096];
+    let deadline = tokio::time::Instant::now() + HTTP_HEADER_TIMEOUT;
     let header_end = loop {
-        let n = tokio::time::timeout(HTTP_HEADER_TIMEOUT, stream.read(&mut temp))
+        let n = tokio::time::timeout_at(deadline, stream.read(&mut temp))
             .await
             .map_err(|_| CoreError::IoError {
                 message: "Timed out reading HTTP request headers".to_string(),
@@ -708,8 +998,8 @@ async fn read_http_headers(stream: &mut TcpStream) -> CoreResult<ParsedHttpHeade
             break idx;
         }
         if buf.len() > 64 * 1024 {
-            return Err(CoreError::IoError {
-                message: "HTTP headers exceed 64 KiB limit".to_string(),
+            return Err(CoreError::InvalidConfiguration {
+                reason: "HTTP headers exceed 64 KiB limit".to_string(),
             });
         }
     };
@@ -720,16 +1010,31 @@ async fn read_http_headers(stream: &mut TcpStream) -> CoreResult<ParsedHttpHeade
     let mut parts = req_line.split_whitespace();
     let method = parts.next().unwrap_or("GET").to_uppercase();
     let raw_path = parts.next().unwrap_or("/");
-    let (path, query) = match raw_path.split_once('?') {
-        Some((p, q)) => (p.to_string(), Some(q.to_string())),
-        None => (raw_path.to_string(), None),
+    let path = match raw_path.split_once('?') {
+        Some((p, _)) => p.to_string(),
+        None => raw_path.to_string(),
     };
 
     let mut headers = HashMap::new();
+    let mut content_length_values: Vec<u64> = Vec::new();
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
-            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim().to_string();
+            if key == "content-length" {
+                let parsed = val.parse::<u64>().map_err(|_| CoreError::InvalidConfiguration {
+                    reason: "Invalid Content-Length header".to_string(),
+                })?;
+                content_length_values.push(parsed);
+            }
+            headers.insert(key, val);
         }
+    }
+
+    if content_length_values.len() > 1 {
+        return Err(CoreError::InvalidConfiguration {
+            reason: "Duplicate Content-Length header rejected".to_string(),
+        });
     }
 
     let is_chunked = headers
@@ -737,13 +1042,8 @@ async fn read_http_headers(stream: &mut TcpStream) -> CoreResult<ParsedHttpHeade
         .map(|v| v.to_ascii_lowercase().contains("chunked"))
         .unwrap_or(false);
 
-    let (has_content_length, content_length) = match headers.get("content-length") {
-        Some(raw) => {
-            let parsed = raw.parse::<u64>().map_err(|_| CoreError::IoError {
-                message: "Invalid Content-Length header".to_string(),
-            })?;
-            (true, parsed)
-        }
+    let (has_content_length, content_length) = match content_length_values.first().copied() {
+        Some(parsed) => (true, parsed),
         None => (false, 0),
     };
 
@@ -757,7 +1057,6 @@ async fn read_http_headers(stream: &mut TcpStream) -> CoreResult<ParsedHttpHeade
     Ok(ParsedHttpHeaders {
         method,
         path,
-        query,
         headers,
         content_length,
         has_content_length,
@@ -1043,18 +1342,6 @@ fn verify_session_cookie(
     }
 }
 
-fn query_param(query: Option<&str>, key: &str) -> Option<String> {
-    let q = query?;
-    for pair in q.split('&') {
-        if let Some((k, v)) = pair.split_once('=') {
-            if k == key {
-                return Some(percent_decode(v));
-            }
-        }
-    }
-    None
-}
-
 fn pin_failure_tracker() -> &'static Mutex<HashMap<IpAddr, (u32, u64)>> {
     static TRACKER: OnceLock<Mutex<HashMap<IpAddr, (u32, u64)>>> = OnceLock::new();
     TRACKER.get_or_init(|| Mutex::new(HashMap::new()))
@@ -1105,9 +1392,7 @@ fn authorize_visitor(
         });
     }
 
-    let query_pin = query_param(req.query.as_deref(), "pin");
-    let header_pin = req.headers.get("x-nexsend-pin").map(String::as_str);
-    let candidate_pin = header_pin.or(query_pin.as_deref());
+    let candidate_pin = req.headers.get("x-nexsend-pin").map(String::as_str);
 
     if configured_pin.is_none() {
         let (session_id, cookie) = issue_session_cookie(peer_ip, &pin_ctx, now_ms);
@@ -1155,19 +1440,287 @@ fn sanitize_content_disposition_filename(name: &str) -> String {
         .collect()
 }
 
-async fn ensure_no_symlink_path(target: &Path) -> CoreResult<()> {
-    let mut cur = PathBuf::new();
-    for comp in target.components() {
-        cur.push(comp);
-        if let Ok(meta) = fs::symlink_metadata(&cur).await {
-            if meta.file_type().is_symlink() {
-                return Err(CoreError::IoError {
-                    message: format!("Refusing symlink path component: {}", cur.display()),
-                });
+async fn estimate_zip_bytes(sources: &[(String, PathBuf)]) -> u64 {
+    let mut total = 22u64; // EOCD
+    for (zip_name, path) in sources {
+        if let Ok(meta) = fs::symlink_metadata(path).await {
+            if !meta.file_type().is_symlink() && meta.is_file() {
+                total = total
+                    .saturating_add(meta.len())
+                    .saturating_add(80)
+                    .saturating_add((zip_name.len() as u64).saturating_mul(2));
             }
         }
     }
-    Ok(())
+    total
+}
+
+pub(crate) async fn build_store_zip_temp_file(sources: &[(String, PathBuf)]) -> CoreResult<(PathBuf, u64)> {
+    let temp_zip = std::env::temp_dir().join(format!(
+        "nexsend_web_dl_{}_{}.zip.tmp",
+        now_unix_ms(),
+        rand::random::<u32>()
+    ));
+    let mut temp_guard = TempFileGuard::new(temp_zip.clone());
+    let mut out_file = fs::File::create(&temp_zip)
+        .await
+        .map_err(|e| CoreError::IoError {
+            message: e.to_string(),
+        })?;
+
+    struct CentralEntry {
+        name: Vec<u8>,
+        crc32: u32,
+        size: u64,
+        offset: u64,
+    }
+
+    let mut central = Vec::with_capacity(sources.len().min(65_536));
+    let mut offset = 0u64;
+    let mut buf = vec![0u8; HTTP_STREAM_CHUNK_SIZE];
+
+    for (zip_name, disk_path) in sources {
+        let Ok(meta) = fs::symlink_metadata(disk_path).await else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        let Ok(mut src) = fs::File::open(disk_path).await else {
+            continue;
+        };
+        let normalized_name = zip_name.replace('\\', "/");
+        let clean_name = sanitize_relative_path(&normalized_name)?;
+        let name_bytes = clean_name.as_bytes();
+        let name_len16 = u16::try_from(name_bytes.len()).map_err(|_| CoreError::IoError {
+            message: "ZIP member file name exceeds 64 KiB limit".to_string(),
+        })?;
+
+        let entry_offset = offset;
+        let use_local_zip64 = meta.len() >= u32::MAX as u64;
+        let local_extra_len: usize = if use_local_zip64 { 20 } else { 0 };
+
+        // Reserve local file header (30 bytes + name + optional 20-byte ZIP64 extra field)
+        let local_header_pos = offset;
+        let placeholder = vec![0u8; 30 + name_bytes.len() + local_extra_len];
+        out_file
+            .write_all(&placeholder)
+            .await
+            .map_err(|e| CoreError::IoError {
+                message: e.to_string(),
+            })?;
+        offset += placeholder.len() as u64;
+
+        let mut crc = 0u32;
+        let mut size = 0u64;
+        loop {
+            let n = src.read(&mut buf).await.map_err(|e| CoreError::IoError {
+                message: e.to_string(),
+            })?;
+            if n == 0 {
+                break;
+            }
+            crc = crc32_ieee(&buf[..n], crc);
+            size += n as u64;
+            out_file
+                .write_all(&buf[..n])
+                .await
+                .map_err(|e| CoreError::IoError {
+                    message: e.to_string(),
+                })?;
+        }
+        if size >= u32::MAX as u64 && !use_local_zip64 {
+            return Err(CoreError::IoError {
+                message: "Source file grew beyond 4 GiB during ZIP packaging".to_string(),
+            });
+        }
+        offset += size;
+
+        let version_needed: u16 = if use_local_zip64 { 45 } else { 20 };
+        let size32 = if use_local_zip64 {
+            u32::MAX
+        } else {
+            size as u32
+        };
+
+        let mut local_hdr = Vec::with_capacity(30 + name_bytes.len() + local_extra_len);
+        local_hdr.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        local_hdr.extend_from_slice(&version_needed.to_le_bytes());
+        local_hdr.extend_from_slice(&0x0800u16.to_le_bytes()); // UTF-8 flag
+        local_hdr.extend_from_slice(&0u16.to_le_bytes()); // STORE compression
+        local_hdr.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        local_hdr.extend_from_slice(&0x5421u16.to_le_bytes()); // mod date
+        local_hdr.extend_from_slice(&crc.to_le_bytes());
+        local_hdr.extend_from_slice(&size32.to_le_bytes());
+        local_hdr.extend_from_slice(&size32.to_le_bytes());
+        local_hdr.extend_from_slice(&name_len16.to_le_bytes());
+        local_hdr.extend_from_slice(&(local_extra_len as u16).to_le_bytes());
+        local_hdr.extend_from_slice(name_bytes);
+        if use_local_zip64 {
+            local_hdr.extend_from_slice(&0x0001u16.to_le_bytes());
+            local_hdr.extend_from_slice(&16u16.to_le_bytes());
+            local_hdr.extend_from_slice(&size.to_le_bytes());
+            local_hdr.extend_from_slice(&size.to_le_bytes());
+        }
+
+        use tokio::io::AsyncSeekExt;
+        out_file
+            .seek(std::io::SeekFrom::Start(local_header_pos))
+            .await
+            .map_err(|e| CoreError::IoError {
+                message: e.to_string(),
+            })?;
+        out_file
+            .write_all(&local_hdr)
+            .await
+            .map_err(|e| CoreError::IoError {
+                message: e.to_string(),
+            })?;
+        out_file
+            .seek(std::io::SeekFrom::Start(offset))
+            .await
+            .map_err(|e| CoreError::IoError {
+                message: e.to_string(),
+            })?;
+
+        central.push(CentralEntry {
+            name: name_bytes.to_vec(),
+            crc32: crc,
+            size,
+            offset: entry_offset,
+        });
+    }
+
+    let cd_offset = offset;
+    let mut cd_size = 0u64;
+    for entry in &central {
+        let need_size64 = entry.size >= u32::MAX as u64;
+        let need_offset64 = entry.offset >= u32::MAX as u64;
+        let mut extra64 = Vec::new();
+        if need_size64 || need_offset64 {
+            let payload_len = (if need_size64 { 16u16 } else { 0 })
+                + (if need_offset64 { 8u16 } else { 0 });
+            extra64.extend_from_slice(&0x0001u16.to_le_bytes());
+            extra64.extend_from_slice(&payload_len.to_le_bytes());
+            if need_size64 {
+                extra64.extend_from_slice(&entry.size.to_le_bytes());
+                extra64.extend_from_slice(&entry.size.to_le_bytes());
+            }
+            if need_offset64 {
+                extra64.extend_from_slice(&entry.offset.to_le_bytes());
+            }
+        }
+        let ver_needed: u16 = if extra64.is_empty() { 20 } else { 45 };
+        let size32 = if need_size64 { u32::MAX } else { entry.size as u32 };
+        let offset32 = if need_offset64 {
+            u32::MAX
+        } else {
+            entry.offset as u32
+        };
+
+        let mut cd = Vec::with_capacity(46 + entry.name.len() + extra64.len());
+        cd.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        cd.extend_from_slice(&ver_needed.to_le_bytes());
+        cd.extend_from_slice(&ver_needed.to_le_bytes());
+        cd.extend_from_slice(&0x0800u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0x5421u16.to_le_bytes());
+        cd.extend_from_slice(&entry.crc32.to_le_bytes());
+        cd.extend_from_slice(&size32.to_le_bytes());
+        cd.extend_from_slice(&size32.to_le_bytes());
+        cd.extend_from_slice(&(entry.name.len() as u16).to_le_bytes());
+        cd.extend_from_slice(&(extra64.len() as u16).to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u32.to_le_bytes());
+        cd.extend_from_slice(&offset32.to_le_bytes());
+        cd.extend_from_slice(&entry.name);
+        cd.extend_from_slice(&extra64);
+        cd_size += cd.len() as u64;
+        out_file.write_all(&cd).await.map_err(|e| CoreError::IoError {
+            message: e.to_string(),
+        })?;
+    }
+
+    let entry_count = central.len() as u64;
+    let needs_zip64_eocd = entry_count >= u16::MAX as u64
+        || cd_size >= u32::MAX as u64
+        || cd_offset >= u32::MAX as u64;
+
+    let mut tail_bytes = 0u64;
+    if needs_zip64_eocd {
+        let zip64_eocd_offset = cd_offset + cd_size;
+        let mut z64_eocd = Vec::with_capacity(56);
+        z64_eocd.extend_from_slice(&0x0606_4b50u32.to_le_bytes());
+        z64_eocd.extend_from_slice(&44u64.to_le_bytes()); // size of remaining record
+        z64_eocd.extend_from_slice(&45u16.to_le_bytes());
+        z64_eocd.extend_from_slice(&45u16.to_le_bytes());
+        z64_eocd.extend_from_slice(&0u32.to_le_bytes());
+        z64_eocd.extend_from_slice(&0u32.to_le_bytes());
+        z64_eocd.extend_from_slice(&entry_count.to_le_bytes());
+        z64_eocd.extend_from_slice(&entry_count.to_le_bytes());
+        z64_eocd.extend_from_slice(&cd_size.to_le_bytes());
+        z64_eocd.extend_from_slice(&cd_offset.to_le_bytes());
+
+        let mut z64_loc = Vec::with_capacity(20);
+        z64_loc.extend_from_slice(&0x0706_4b50u32.to_le_bytes());
+        z64_loc.extend_from_slice(&0u32.to_le_bytes());
+        z64_loc.extend_from_slice(&zip64_eocd_offset.to_le_bytes());
+        z64_loc.extend_from_slice(&1u32.to_le_bytes());
+
+        tail_bytes += (z64_eocd.len() + z64_loc.len()) as u64;
+        out_file
+            .write_all(&z64_eocd)
+            .await
+            .map_err(|e| CoreError::IoError {
+                message: e.to_string(),
+            })?;
+        out_file
+            .write_all(&z64_loc)
+            .await
+            .map_err(|e| CoreError::IoError {
+                message: e.to_string(),
+            })?;
+    }
+
+    let count16 = if entry_count >= u16::MAX as u64 {
+        u16::MAX
+    } else {
+        entry_count as u16
+    };
+    let cd_size32 = if cd_size >= u32::MAX as u64 {
+        u32::MAX
+    } else {
+        cd_size as u32
+    };
+    let cd_offset32 = if cd_offset >= u32::MAX as u64 {
+        u32::MAX
+    } else {
+        cd_offset as u32
+    };
+
+    let mut eocd = Vec::with_capacity(22);
+    eocd.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    eocd.extend_from_slice(&0u16.to_le_bytes());
+    eocd.extend_from_slice(&0u16.to_le_bytes());
+    eocd.extend_from_slice(&count16.to_le_bytes());
+    eocd.extend_from_slice(&count16.to_le_bytes());
+    eocd.extend_from_slice(&cd_size32.to_le_bytes());
+    eocd.extend_from_slice(&cd_offset32.to_le_bytes());
+    eocd.extend_from_slice(&0u16.to_le_bytes());
+    tail_bytes += eocd.len() as u64;
+
+    out_file.write_all(&eocd).await.map_err(|e| CoreError::IoError {
+        message: e.to_string(),
+    })?;
+    out_file.flush().await.map_err(|e| CoreError::IoError {
+        message: e.to_string(),
+    })?;
+    let total_len = cd_offset + cd_size + tail_bytes;
+    let final_zip = temp_guard.take().unwrap_or(temp_zip);
+    Ok((final_zip, total_len))
 }
 
 async fn resolve_nested_conflict(base_dir: &Path, clean_rel: &str) -> String {
@@ -1250,171 +1803,6 @@ async fn collect_zip_sources(root: &Path, prefix: &str, out: &mut Vec<(String, P
             }
         }
     }
-}
-
-async fn build_store_zip_temp_file(sources: &[(String, PathBuf)]) -> CoreResult<(PathBuf, u64)> {
-    let temp_zip = std::env::temp_dir().join(format!(
-        "nexsend_web_dl_{}_{}.zip.tmp",
-        now_unix_ms(),
-        rand::random::<u32>()
-    ));
-    let mut out_file = fs::File::create(&temp_zip)
-        .await
-        .map_err(|e| CoreError::IoError {
-            message: e.to_string(),
-        })?;
-
-    struct CentralEntry {
-        name: Vec<u8>,
-        crc32: u32,
-        size: u32,
-        offset: u32,
-    }
-
-    let mut central = Vec::with_capacity(sources.len());
-    let mut offset = 0u64;
-    let mut buf = vec![0u8; HTTP_STREAM_CHUNK_SIZE];
-
-    for (zip_name, disk_path) in sources {
-        let Ok(meta) = fs::symlink_metadata(disk_path).await else {
-            continue;
-        };
-        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > u32::MAX as u64 {
-            continue;
-        }
-        let Ok(mut src) = fs::File::open(disk_path).await else {
-            continue;
-        };
-        let clean_name = zip_name.replace('\\', "/");
-        let name_bytes = clean_name.as_bytes();
-        let entry_offset = u32::try_from(offset).map_err(|_| CoreError::IoError {
-            message: "ZIP archive exceeds 4 GiB standard limit".to_string(),
-        })?;
-
-        // Reserve local file header (30 bytes + name) and fill CRC/size after streaming
-        let local_header_pos = offset;
-        let placeholder = vec![0u8; 30 + name_bytes.len()];
-        out_file
-            .write_all(&placeholder)
-            .await
-            .map_err(|e| CoreError::IoError {
-                message: e.to_string(),
-            })?;
-        offset += placeholder.len() as u64;
-
-        let mut crc = 0u32;
-        let mut size = 0u64;
-        loop {
-            let n = src.read(&mut buf).await.map_err(|e| CoreError::IoError {
-                message: e.to_string(),
-            })?;
-            if n == 0 {
-                break;
-            }
-            crc = crc32_ieee(&buf[..n], crc);
-            size += n as u64;
-            out_file
-                .write_all(&buf[..n])
-                .await
-                .map_err(|e| CoreError::IoError {
-                    message: e.to_string(),
-                })?;
-        }
-        offset += size;
-        let size32 = u32::try_from(size).map_err(|_| CoreError::IoError {
-            message: "File exceeds 4 GiB ZIP entry limit".to_string(),
-        })?;
-
-        let mut local_hdr = Vec::with_capacity(30 + name_bytes.len());
-        local_hdr.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
-        local_hdr.extend_from_slice(&20u16.to_le_bytes()); // version needed
-        local_hdr.extend_from_slice(&0x0800u16.to_le_bytes()); // UTF-8 flag
-        local_hdr.extend_from_slice(&0u16.to_le_bytes()); // STORE compression
-        local_hdr.extend_from_slice(&0u16.to_le_bytes()); // mod time
-        local_hdr.extend_from_slice(&0x5421u16.to_le_bytes()); // mod date
-        local_hdr.extend_from_slice(&crc.to_le_bytes());
-        local_hdr.extend_from_slice(&size32.to_le_bytes());
-        local_hdr.extend_from_slice(&size32.to_le_bytes());
-        local_hdr.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
-        local_hdr.extend_from_slice(&0u16.to_le_bytes());
-        local_hdr.extend_from_slice(name_bytes);
-
-        use tokio::io::AsyncSeekExt;
-        out_file
-            .seek(std::io::SeekFrom::Start(local_header_pos))
-            .await
-            .map_err(|e| CoreError::IoError {
-                message: e.to_string(),
-            })?;
-        out_file
-            .write_all(&local_hdr)
-            .await
-            .map_err(|e| CoreError::IoError {
-                message: e.to_string(),
-            })?;
-        out_file
-            .seek(std::io::SeekFrom::Start(offset))
-            .await
-            .map_err(|e| CoreError::IoError {
-                message: e.to_string(),
-            })?;
-
-        central.push(CentralEntry {
-            name: name_bytes.to_vec(),
-            crc32: crc,
-            size: size32,
-            offset: entry_offset,
-        });
-    }
-
-    let cd_offset = u32::try_from(offset).map_err(|_| CoreError::IoError {
-        message: "ZIP central directory offset exceeds 4 GiB".to_string(),
-    })?;
-    let mut cd_size = 0u64;
-    for entry in &central {
-        let mut cd = Vec::with_capacity(46 + entry.name.len());
-        cd.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
-        cd.extend_from_slice(&20u16.to_le_bytes());
-        cd.extend_from_slice(&20u16.to_le_bytes());
-        cd.extend_from_slice(&0x0800u16.to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0x5421u16.to_le_bytes());
-        cd.extend_from_slice(&entry.crc32.to_le_bytes());
-        cd.extend_from_slice(&entry.size.to_le_bytes());
-        cd.extend_from_slice(&entry.size.to_le_bytes());
-        cd.extend_from_slice(&(entry.name.len() as u16).to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0u32.to_le_bytes());
-        cd.extend_from_slice(&entry.offset.to_le_bytes());
-        cd.extend_from_slice(&entry.name);
-        cd_size += cd.len() as u64;
-        out_file.write_all(&cd).await.map_err(|e| CoreError::IoError {
-            message: e.to_string(),
-        })?;
-    }
-
-    let count16 = central.len().min(u16::MAX as usize) as u16;
-    let mut eocd = Vec::with_capacity(22);
-    eocd.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
-    eocd.extend_from_slice(&0u16.to_le_bytes());
-    eocd.extend_from_slice(&0u16.to_le_bytes());
-    eocd.extend_from_slice(&count16.to_le_bytes());
-    eocd.extend_from_slice(&count16.to_le_bytes());
-    eocd.extend_from_slice(&(cd_size as u32).to_le_bytes());
-    eocd.extend_from_slice(&cd_offset.to_le_bytes());
-    eocd.extend_from_slice(&0u16.to_le_bytes());
-    out_file.write_all(&eocd).await.map_err(|e| CoreError::IoError {
-        message: e.to_string(),
-    })?;
-    out_file.flush().await.map_err(|e| CoreError::IoError {
-        message: e.to_string(),
-    })?;
-    let total_len = offset + cd_size + eocd.len() as u64;
-    Ok((temp_zip, total_len))
 }
 
 async fn stream_disk_file_response(

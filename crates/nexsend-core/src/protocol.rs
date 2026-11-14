@@ -24,6 +24,7 @@ pub mod capabilities {
     pub const ZSTD_TEXT: &str = "zstd-text";
     pub const CONNECTION_UPGRADE: &str = "connection-upgrade";
     pub const CLIPBOARD_INSTANT: &str = "clipboard-instant";
+    pub const PAIR_VERIFY_REQUIRED: &str = "pair-verify-required";
 }
 
 /// Returns the default capability set supported by this build of `nexsend-core`.

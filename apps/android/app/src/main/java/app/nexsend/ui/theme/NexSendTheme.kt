@@ -19,6 +19,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
+import app.nexsend.ui.design.LocalMotionPolicy
+import app.nexsend.ui.design.rememberMotionPolicy
+
 @Immutable
 data class NexSendExtendedColors(
     val isDark: Boolean,
@@ -48,126 +51,126 @@ val LocalNexSendColors = staticCompositionLocalOf {
     lightExtendedColors()
 }
 
-private val WarmLightColorScheme: ColorScheme = lightColorScheme(
-    primary = Color(0xFF3A6494),
+private val ShowcaseLightColorScheme: ColorScheme = lightColorScheme(
+    primary = Color(0xFF1663FF),
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFD5E3F7),
-    onPrimaryContainer = Color(0xFF102A47),
-    secondary = Color(0xFFB84F35),
+    primaryContainer = Color(0xFFDCEAFF),
+    onPrimaryContainer = Color(0xFF0E2961),
+    secondary = Color(0xFF4A8CFF),
     onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFF6D9CF),
-    onSecondaryContainer = Color(0xFF4A190C),
-    tertiary = Color(0xFF56735B),
+    secondaryContainer = Color(0xFFE8F1FF),
+    onSecondaryContainer = Color(0xFF12367A),
+    tertiary = Color(0xFF0A7C64),
     onTertiary = Color(0xFFFFFFFF),
-    tertiaryContainer = Color(0xFFD8EAD9),
-    onTertiaryContainer = Color(0xFF162C1A),
-    background = Color(0xFFEAE3D9),
-    onBackground = Color(0xFF1C1915),
-    surface = Color(0xFFF5F0E8),
-    onSurface = Color(0xFF1C1915),
-    surfaceVariant = Color(0xFFE2DAD0),
-    onSurfaceVariant = Color(0xFF524B42),
-    surfaceContainerLowest = Color(0xFFFCF9F5),
-    surfaceContainerLow = Color(0xFFF3EDE4),
-    surfaceContainer = Color(0xFFEDE5DA),
-    surfaceContainerHigh = Color(0xFFE4DDD1),
-    surfaceContainerHighest = Color(0xFFDAD2C5),
-    outline = Color(0xFF7D7469),
-    outlineVariant = Color(0xFFC9C0B4),
-    error = Color(0xFFB3261E),
+    tertiaryContainer = Color(0xFFD6F5EE),
+    onTertiaryContainer = Color(0xFF063D31),
+    background = Color(0xFFEEF4FF),
+    onBackground = Color(0xFF0F1B33),
+    surface = Color(0xFFF7FAFF),
+    onSurface = Color(0xFF0F1B33),
+    surfaceVariant = Color(0xFFE3ECFD),
+    onSurfaceVariant = Color(0xFF4C5E7D),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF4F8FF),
+    surfaceContainer = Color(0xFFEAF1FF),
+    surfaceContainerHigh = Color(0xFFDFEAFF),
+    surfaceContainerHighest = Color(0xFFD3E2FF),
+    outline = Color(0xFF7B93BC),
+    outlineVariant = Color(0xFFCCDCFA),
+    error = Color(0xFFC62828),
     onError = Color(0xFFFFFFFF),
-    errorContainer = Color(0xFFF9DEDC),
-    onErrorContainer = Color(0xFF410E0B)
+    errorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color(0xFF5F1414)
 )
 
-private val WarmDarkColorScheme: ColorScheme = darkColorScheme(
-    primary = Color(0xFF9ECAFF),
-    onPrimary = Color(0xFF00325A),
-    primaryContainer = Color(0xFF1E4876),
-    onPrimaryContainer = Color(0xFFD5E3F7),
-    secondary = Color(0xFFFFB4A0),
-    onSecondary = Color(0xFF5C1B09),
-    secondaryContainer = Color(0xFF7B311D),
-    onSecondaryContainer = Color(0xFFFFDAD0),
-    tertiary = Color(0xFFB2CEB5),
-    onTertiary = Color(0xFF1E3623),
-    tertiaryContainer = Color(0xFF344D39),
-    onTertiaryContainer = Color(0xFFCDEBD0),
-    background = Color(0xFF13161B),
-    onBackground = Color(0xFFECE7DF),
-    surface = Color(0xFF1B1F26),
-    onSurface = Color(0xFFECE7DF),
-    surfaceVariant = Color(0xFF282E38),
-    onSurfaceVariant = Color(0xFFC8C0B4),
-    surfaceContainerLowest = Color(0xFF0F1216),
-    surfaceContainerLow = Color(0xFF171B21),
-    surfaceContainer = Color(0xFF1F242C),
-    surfaceContainerHigh = Color(0xFF272D37),
-    surfaceContainerHighest = Color(0xFF313844),
-    outline = Color(0xFF938B80),
-    outlineVariant = Color(0xFF444A54),
-    error = Color(0xFFF2B8B5),
-    onError = Color(0xFF601410),
-    errorContainer = Color(0xFF8C1D18),
-    onErrorContainer = Color(0xFFF9DEDC)
+private val ShowcaseDarkColorScheme: ColorScheme = darkColorScheme(
+    primary = Color(0xFF4F93FF),
+    onPrimary = Color(0xFF03193F),
+    primaryContainer = Color(0xFF16336B),
+    onPrimaryContainer = Color(0xFFDCEAFF),
+    secondary = Color(0xFF7BB1FF),
+    onSecondary = Color(0xFF07224E),
+    secondaryContainer = Color(0xFF1D3E78),
+    onSecondaryContainer = Color(0xFFE3EFFF),
+    tertiary = Color(0xFF5EEAD4),
+    onTertiary = Color(0xFF04302A),
+    tertiaryContainer = Color(0xFF0D4F45),
+    onTertiaryContainer = Color(0xFFCBFBF1),
+    background = Color(0xFF080E1E),
+    onBackground = Color(0xFFEFF4FF),
+    surface = Color(0xFF101A33),
+    onSurface = Color(0xFFEFF4FF),
+    surfaceVariant = Color(0xFF1A284A),
+    onSurfaceVariant = Color(0xFF9AB0D4),
+    surfaceContainerLowest = Color(0xFF060B18),
+    surfaceContainerLow = Color(0xFF0D152B),
+    surfaceContainer = Color(0xFF131E3C),
+    surfaceContainerHigh = Color(0xFF1B2950),
+    surfaceContainerHighest = Color(0xFF233564),
+    outline = Color(0xFF5F78A8),
+    outlineVariant = Color(0xFF283C6C),
+    error = Color(0xFFF87171),
+    onError = Color(0xFF450A0A),
+    errorContainer = Color(0xFF7F1D1D),
+    onErrorContainer = Color(0xFFFEE2E2)
 )
 
-private val AmoledDarkColorScheme: ColorScheme = WarmDarkColorScheme.copy(
+private val AmoledDarkColorScheme: ColorScheme = ShowcaseDarkColorScheme.copy(
     background = Color(0xFF000000),
-    surface = Color(0xFF0B0E12),
+    surface = Color(0xFF0A0F1D),
     surfaceContainerLowest = Color(0xFF000000),
-    surfaceContainerLow = Color(0xFF0B0E12),
-    surfaceContainer = Color(0xFF12161D),
-    surfaceContainerHigh = Color(0xFF1A2029),
-    surfaceContainerHighest = Color(0xFF222934)
+    surfaceContainerLow = Color(0xFF080C17),
+    surfaceContainer = Color(0xFF0F1629),
+    surfaceContainerHigh = Color(0xFF162038),
+    surfaceContainerHighest = Color(0xFF1E2B4A)
 )
 
 private fun lightExtendedColors() = NexSendExtendedColors(
     isDark = false,
-    radarField = Color(0xFFF1EAE0),
-    radarRing = Color(0xFFD6CEC2),
-    tilePhotosBg = Color(0xFFD6E4F3),
-    tilePhotosFg = Color(0xFF143150),
-    tileVideosBg = Color(0xFFF3DDD6),
-    tileVideosFg = Color(0xFF531E10),
-    tileAudioBg = Color(0xFFDCEADF),
-    tileAudioFg = Color(0xFF173620),
-    tileDocsBg = Color(0xFFE5DFD5),
-    tileDocsFg = Color(0xFF2C261E),
-    tileAppsBg = Color(0xFFECE4D2),
-    tileAppsFg = Color(0xFF3B2E16),
-    tileArchivesBg = Color(0xFFDFDFEA),
-    tileArchivesFg = Color(0xFF232442),
-    heroReceiveBg = Color(0xFFF4EDE4),
-    heroReceiveFg = Color(0xFF1D1A16),
-    successBg = Color(0xFFD4EAD9),
-    successFg = Color(0xFF133A1D),
-    warningBg = Color(0xFFF6E3C6),
-    warningFg = Color(0xFF4A2E07)
+    radarField = Color(0xFFE8F1FF),
+    radarRing = Color(0xFFBFD7FF),
+    tilePhotosBg = Color(0xFFDDEAFF),
+    tilePhotosFg = Color(0xFF1448B8),
+    tileVideosBg = Color(0xFFEAE5FF),
+    tileVideosFg = Color(0xFF5835D4),
+    tileAudioBg = Color(0xFFD6F5EE),
+    tileAudioFg = Color(0xFF0A7C64),
+    tileDocsBg = Color(0xFFFEF1D6),
+    tileDocsFg = Color(0xFFA45B08),
+    tileAppsBg = Color(0xFFDCF7E6),
+    tileAppsFg = Color(0xFF117440),
+    tileArchivesBg = Color(0xFFE3EAF7),
+    tileArchivesFg = Color(0xFF314873),
+    heroReceiveBg = Color(0xFFF4F8FF),
+    heroReceiveFg = Color(0xFF0F1B33),
+    successBg = Color(0xFFDCFCE7),
+    successFg = Color(0xFF15803D),
+    warningBg = Color(0xFFFEF3C7),
+    warningFg = Color(0xFFB45309)
 )
 
 private fun darkExtendedColors() = NexSendExtendedColors(
     isDark = true,
-    radarField = Color(0xFF182230),
-    radarRing = Color(0xFF33445A),
-    tilePhotosBg = Color(0xFF1E344D),
-    tilePhotosFg = Color(0xFFD6E8FF),
-    tileVideosBg = Color(0xFF45241C),
-    tileVideosFg = Color(0xFFFFD8CD),
-    tileAudioBg = Color(0xFF1E3727),
-    tileAudioFg = Color(0xFFCDEED7),
-    tileDocsBg = Color(0xFF2E2A25),
-    tileDocsFg = Color(0xFFF1E8DC),
-    tileAppsBg = Color(0xFF382E1C),
-    tileAppsFg = Color(0xFFF8E5BD),
-    tileArchivesBg = Color(0xFF27293D),
-    tileArchivesFg = Color(0xFFDCDFFF),
-    heroReceiveBg = Color(0xFF242B35),
-    heroReceiveFg = Color(0xFFECE7DF),
-    successBg = Color(0xFF1B3B25),
-    successFg = Color(0xFFC4F1CE),
-    warningBg = Color(0xFF412F12),
-    warningFg = Color(0xFFFBE0B1)
+    radarField = Color(0xFF121D3A),
+    radarRing = Color(0xFF28437C),
+    tilePhotosBg = Color(0xFF172C57),
+    tilePhotosFg = Color(0xFF93C5FD),
+    tileVideosBg = Color(0xFF2C1E59),
+    tileVideosFg = Color(0xFFC4B5FD),
+    tileAudioBg = Color(0xFF113936),
+    tileAudioFg = Color(0xFF5EEAD4),
+    tileDocsBg = Color(0xFF3F2D15),
+    tileDocsFg = Color(0xFFFCD34D),
+    tileAppsBg = Color(0xFF153B27),
+    tileAppsFg = Color(0xFF86EFAC),
+    tileArchivesBg = Color(0xFF1F2B47),
+    tileArchivesFg = Color(0xFFBAE6FD),
+    heroReceiveBg = Color(0xFF142142),
+    heroReceiveFg = Color(0xFFEFF4FF),
+    successBg = Color(0xFF143A26),
+    successFg = Color(0xFF4ADE80),
+    warningBg = Color(0xFF3F2A10),
+    warningFg = Color(0xFFFBBF24)
 )
 
 val NexSendTypography = Typography(
@@ -194,25 +197,30 @@ fun resolveIsDarkTheme(themeMode: String, systemDark: Boolean): Boolean =
 @Composable
 fun NexSendTheme(
     themeMode: String,
+    reduceMotionOverride: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
     val context = LocalContext.current
     val normalized = themeMode.lowercase()
     val isDark = resolveIsDarkTheme(themeMode, systemDark)
+    val motionPolicy = rememberMotionPolicy(userReduceMotion = reduceMotionOverride)
 
     val colorScheme = when {
         normalized == "amoled" -> AmoledDarkColorScheme
-        (normalized == "system" || normalized == "dynamic") && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+        normalized == "dynamic" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
-        isDark -> WarmDarkColorScheme
-        else -> WarmLightColorScheme
+        isDark -> ShowcaseDarkColorScheme
+        else -> ShowcaseLightColorScheme
     }
 
     val extended = if (isDark) darkExtendedColors() else lightExtendedColors()
 
-    CompositionLocalProvider(LocalNexSendColors provides extended) {
+    CompositionLocalProvider(
+        LocalNexSendColors provides extended,
+        LocalMotionPolicy provides motionPolicy
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = NexSendTypography,

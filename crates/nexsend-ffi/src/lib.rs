@@ -19,12 +19,76 @@ use nexsend_core::settings::AppSettings;
 use nexsend_core::{
     CoreCommand, CoreEvent, HotspotCredentials, NexSendCore, PlatformHardwareAdapter,
 };
+use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::net::SocketAddr;
 use std::os::raw::c_char;
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+static NEXT_HANDLE_ID: AtomicUsize = AtomicUsize::new(1);
+static HANDLE_REGISTRY: OnceLock<RwLock<HashMap<usize, Arc<NexSendFfiHandle>>>> = OnceLock::new();
+
+fn handle_registry() -> &'static RwLock<HashMap<usize, Arc<NexSendFfiHandle>>> {
+    HANDLE_REGISTRY.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn register_handle(handle: NexSendFfiHandle) -> usize {
+    let id = NEXT_HANDLE_ID.fetch_add(1, Ordering::Relaxed);
+    handle_registry()
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(id, Arc::new(handle));
+    id
+}
+
+fn checkout_handle(id: usize) -> Option<Arc<NexSendFfiHandle>> {
+    if id == 0 {
+        return None;
+    }
+    handle_registry()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&id)
+        .cloned()
+}
+
+fn unregister_handle(id: usize) -> Option<Arc<NexSendFfiHandle>> {
+    if id == 0 {
+        return None;
+    }
+    handle_registry()
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&id)
+}
+
+fn clear_jni_exception(env: &mut JNIEnv) -> bool {
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+        true
+    } else {
+        false
+    }
+}
+
+fn extract_jstring_strict(env: &mut JNIEnv, jstr: &JString) -> Result<String, String> {
+    if jstr.is_null() {
+        return Err("Null string argument passed across JNI".to_string());
+    }
+    let res = env.get_string(jstr).map(Into::into);
+    if clear_jni_exception(env) {
+        return Err("Java exception while reading JNI string".to_string());
+    }
+    res.map_err(|e| format!("Invalid UTF-8/JNI string: {e}"))
+}
+
+fn error_json(msg: &str) -> String {
+    serde_json::json!({ "error": msg }).to_string()
+}
 
 /// Callback interface implemented in Kotlin so Android receives live `CoreEvent` notifications.
 pub trait FfiEventListener: Send + Sync {
@@ -34,21 +98,29 @@ pub trait FfiEventListener: Send + Sync {
 /// Optional Kotlin-backed hardware bridge attached via `nativeSetHardwareBridge`.
 #[derive(Clone, Default)]
 struct JniHardwareSlot {
-    jvm: Arc<RwLock<Option<(JavaVM, GlobalRef)>>>,
+    jvm: Arc<RwLock<Option<Arc<(JavaVM, GlobalRef)>>>>,
 }
 
 impl JniHardwareSlot {
     fn attach(&self, vm: JavaVM, bridge_ref: GlobalRef) {
-        *self.jvm.write().expect("hw lock poisoned") = Some((vm, bridge_ref));
+        *self.jvm.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new((vm, bridge_ref)));
+    }
+
+    fn clear(&self) {
+        *self.jvm.write().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    fn current(&self) -> Option<Arc<(JavaVM, GlobalRef)>> {
+        self.jvm.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 
 impl PlatformHardwareAdapter for JniHardwareSlot {
     fn set_multicast_lock(&self, enabled: bool) -> CoreResult<()> {
-        let guard = self.jvm.read().expect("hw lock poisoned");
-        let Some((ref vm, ref obj)) = *guard else {
+        let Some(slot) = self.current() else {
             return NoopHardwareAdapter.set_multicast_lock(enabled);
         };
+        let (ref vm, ref obj) = *slot;
         if let Ok(mut env) = vm.attach_current_thread() {
             let _ = env.call_method(
                 obj.as_obj(),
@@ -56,15 +128,16 @@ impl PlatformHardwareAdapter for JniHardwareSlot {
                 "(Z)V",
                 &[JValue::Bool(if enabled { JNI_TRUE } else { JNI_FALSE })],
             );
+            clear_jni_exception(&mut env);
         }
         Ok(())
     }
 
     fn set_ble_discovery(&self, enabled: bool, payload_bytes: &[u8]) -> CoreResult<()> {
-        let guard = self.jvm.read().expect("hw lock poisoned");
-        let Some((ref vm, ref obj)) = *guard else {
+        let Some(slot) = self.current() else {
             return NoopHardwareAdapter.set_ble_discovery(enabled, payload_bytes);
         };
+        let (ref vm, ref obj) = *slot;
         let payload_hex: String = payload_bytes.iter().map(|b| format!("{b:02x}")).collect();
         if let Ok(mut env) = vm.attach_current_thread() {
             if let Ok(jhex) = env.new_string(&payload_hex) {
@@ -78,21 +151,27 @@ impl PlatformHardwareAdapter for JniHardwareSlot {
                     ],
                 );
             }
+            clear_jni_exception(&mut env);
         }
         Ok(())
     }
 
     fn start_local_hotspot(&self) -> CoreResult<HotspotCredentials> {
-        let guard = self.jvm.read().expect("hw lock poisoned");
-        let Some((ref vm, ref obj)) = *guard else {
+        let Some(slot) = self.current() else {
             return NoopHardwareAdapter.start_local_hotspot();
         };
+        let (ref vm, ref obj) = *slot;
         let Ok(mut env) = vm.attach_current_thread() else {
             return Err(CoreError::IoError {
                 message: "Failed to attach JVM thread for LocalOnlyHotspot".to_string(),
             });
         };
         let res = env.call_method(obj.as_obj(), "startLocalHotspotJson", "()Ljava/lang/String;", &[]);
+        if clear_jni_exception(&mut env) {
+            return Err(CoreError::IoError {
+                message: "Android LocalOnlyHotspot threw an exception".to_string(),
+            });
+        }
         let Ok(val) = res else {
             return Err(CoreError::IoError {
                 message: "Android LocalOnlyHotspot invocation failed".to_string(),
@@ -111,6 +190,7 @@ impl PlatformHardwareAdapter for JniHardwareSlot {
         }
         let jstr = JString::from(jobj);
         let json: String = env.get_string(&jstr).map(Into::into).unwrap_or_default();
+        clear_jni_exception(&mut env);
         if let Some(err) = json.strip_prefix("ERROR:") {
             return Err(CoreError::IoError {
                 message: err.to_string(),
@@ -122,20 +202,21 @@ impl PlatformHardwareAdapter for JniHardwareSlot {
     }
 
     fn stop_local_hotspot(&self) -> CoreResult<()> {
-        let guard = self.jvm.read().expect("hw lock poisoned");
-        if let Some((ref vm, ref obj)) = *guard {
+        if let Some(slot) = self.current() {
+            let (ref vm, ref obj) = *slot;
             if let Ok(mut env) = vm.attach_current_thread() {
                 let _ = env.call_method(obj.as_obj(), "stopLocalHotspot", "()V", &[]);
+                clear_jni_exception(&mut env);
             }
         }
         Ok(())
     }
 
     fn query_available_storage_bytes(&self, target_dir: &str) -> CoreResult<u64> {
-        let guard = self.jvm.read().expect("hw lock poisoned");
-        let Some((ref vm, ref obj)) = *guard else {
+        let Some(slot) = self.current() else {
             return NoopHardwareAdapter.query_available_storage_bytes(target_dir);
         };
+        let (ref vm, ref obj) = *slot;
         if let Ok(mut env) = vm.attach_current_thread() {
             if let Ok(jdir) = env.new_string(target_dir) {
                 if let Ok(val) = env.call_method(
@@ -144,13 +225,16 @@ impl PlatformHardwareAdapter for JniHardwareSlot {
                     "(Ljava/lang/String;)J",
                     &[JValue::Object(&jdir)],
                 ) {
-                    if let Ok(bytes) = val.j() {
-                        if bytes > 0 {
-                            return Ok(bytes as u64);
+                    if !clear_jni_exception(&mut env) {
+                        if let Ok(bytes) = val.j() {
+                            if bytes > 0 {
+                                return Ok(bytes as u64);
+                            }
                         }
                     }
                 }
             }
+            clear_jni_exception(&mut env);
         }
         NoopHardwareAdapter.query_available_storage_bytes(target_dir)
     }
@@ -173,6 +257,7 @@ impl FfiEventListener for JniEventListener {
                     &[JValue::Object(&jstr)],
                 );
             }
+            clear_jni_exception(&mut env);
         }
     }
 }
@@ -186,6 +271,8 @@ pub struct NexSendFfiHandle {
     listeners: Arc<Mutex<Vec<Arc<dyn FfiEventListener>>>>,
     hw_slot: JniHardwareSlot,
     has_event_pump: bool,
+    pump_abort: Mutex<Option<tokio::task::AbortHandle>>,
+    transfer_seq: AtomicU64,
 }
 
 impl NexSendFfiHandle {
@@ -230,6 +317,8 @@ impl NexSendFfiHandle {
             listeners: Arc::new(Mutex::new(Vec::new())),
             hw_slot,
             has_event_pump: false,
+            pump_abort: Mutex::new(None),
+            transfer_seq: AtomicU64::new(0),
         }
     }
 
@@ -324,7 +413,7 @@ impl NexSendFfiHandle {
         let pump_listeners = listeners.clone();
         let pump_core = core.clone();
         let pump_dir = data_dir.clone();
-        tokio_rt.spawn(async move {
+        let pump_handle = tokio_rt.spawn(async move {
             loop {
                 let ev = match rx.recv().await {
                     Ok(ev) => ev,
@@ -349,7 +438,7 @@ impl NexSendFfiHandle {
                 }
                 if let Ok(json) = serde_json::to_string(&ev) {
                     let snapshot_vec = {
-                        let guard = pump_listeners.lock().expect("listener mutex poisoned");
+                        let guard = pump_listeners.lock().unwrap_or_else(|e| e.into_inner());
                         guard.clone()
                     };
                     if !snapshot_vec.is_empty() {
@@ -372,18 +461,20 @@ impl NexSendFfiHandle {
             listeners,
             hw_slot,
             has_event_pump: true,
+            pump_abort: Mutex::new(Some(pump_handle.abort_handle())),
+            transfer_seq: AtomicU64::new(0),
         }
     }
 
     /// Registers a Kotlin event listener to receive real-time events from `nexsend-core`.
     pub fn add_event_listener(&self, listener: Arc<dyn FfiEventListener>) {
-        let mut guard = self.listeners.lock().expect("listener mutex poisoned");
+        let mut guard = self.listeners.lock().unwrap_or_else(|e| e.into_inner());
         guard.push(listener);
     }
 
     /// Replaces registered listeners with a single Kotlin bridge listener (avoids duplicates across recompositions).
     pub fn set_single_event_listener(&self, listener: Arc<dyn FfiEventListener>) {
-        let mut guard = self.listeners.lock().expect("listener mutex poisoned");
+        let mut guard = self.listeners.lock().unwrap_or_else(|e| e.into_inner());
         guard.clear();
         guard.push(listener);
     }
@@ -425,16 +516,29 @@ impl NexSendFfiHandle {
             .map(|ip| ip.octets())
             .unwrap_or([224, 0, 0, 167]);
         let prefix = subnet_prefix.trim().trim_end_matches('.').to_string();
-        let rt_guard = self.net_runtime.lock().expect("net_runtime mutex poisoned");
-        let Some(rt) = rt_guard.as_ref() else {
+
+        // Clone Arc<UdpDiscoveryNode> and release net_runtime lock immediately so shutdown_runtime never deadlocks.
+        let scanner_parts = {
+            let rt_guard = self.net_runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt_guard
+                .as_ref()
+                .map(|rt| (rt.udp_node(), rt.transfer_addr.port()))
+        };
+        let Some((udp_node, tx_port)) = scanner_parts else {
             return false;
         };
 
+        let identity = self.core.local_identity();
+        let room = self.core.active_room_code();
         self.tokio_rt.block_on(async move {
             let bcast = SocketAddr::from(([255, 255, 255, 255], disc_port));
-            let _ = rt.send_beacon(BeaconKind::Probe, bcast).await;
+            let _ = udp_node
+                .send_beacon_with_identity(BeaconKind::Probe, bcast, &identity, tx_port, room.clone())
+                .await;
             let mcast = SocketAddr::from((mcast_ip, disc_port));
-            let _ = rt.send_beacon(BeaconKind::Probe, mcast).await;
+            let _ = udp_node
+                .send_beacon_with_identity(BeaconKind::Probe, mcast, &identity, tx_port, room.clone())
+                .await;
 
             let parts: Vec<u8> = prefix
                 .split('.')
@@ -442,8 +546,12 @@ impl NexSendFfiHandle {
                 .collect();
             if parts.len() == 3 {
                 let subnet_bcast = SocketAddr::from(([parts[0], parts[1], parts[2], 255], disc_port));
-                let _ = rt.send_beacon(BeaconKind::Probe, subnet_bcast).await;
-                rt.scan_subnet([parts[0], parts[1], parts[2]], disc_port).await;
+                let _ = udp_node
+                    .send_beacon_with_identity(BeaconKind::Probe, subnet_bcast, &identity, tx_port, room)
+                    .await;
+                udp_node
+                    .scan_subnet_with_identity(&identity, tx_port, [parts[0], parts[1], parts[2]], disc_port)
+                    .await;
             }
             true
         })
@@ -460,13 +568,14 @@ impl NexSendFfiHandle {
             .map_err(|e| format!("Invalid target address '{target_addr_str}': {e}"))?;
         let core_clone = self.core.clone();
         let paths_vec = paths.to_vec();
+        let seq = self.transfer_seq.fetch_add(1, Ordering::Relaxed);
+        let tx_id = format!("tx-{}-{seq}", current_unix_ms());
 
         let result = self.tokio_rt.block_on(async move {
             let scanned = scan_paths_for_transfer(&paths_vec, 256 * 1024)
                 .await
                 .map_err(|e| e.user_message())?;
             let specs: Vec<OutgoingFileSpec> = scanned.into_iter().map(|(s, _)| s).collect();
-            let tx_id = format!("tx-{}", current_unix_ms());
             send_files_over_lan(&core_clone, target_addr, tx_id, &specs, 0)
                 .await
                 .map_err(|e| e.user_message())
@@ -496,8 +605,9 @@ impl NexSendFfiHandle {
             .map_err(|e| format!("Invalid target address '{target_addr_str}': {e}"))?;
         let core_clone = self.core.clone();
         let msg = text_content.to_string();
+        let seq = self.transfer_seq.fetch_add(1, Ordering::Relaxed);
+        let tx_id = format!("tx-txt-{}-{seq}", current_unix_ms());
         let result = self.tokio_rt.block_on(async move {
-            let tx_id = format!("tx-txt-{}", current_unix_ms());
             send_text_over_lan(&core_clone, target_addr, tx_id, &msg)
                 .await
                 .map_err(|e| e.user_message())
@@ -517,8 +627,26 @@ impl NexSendFfiHandle {
 
     /// Gracefully shuts down the background network daemon (broadcasting `Goodbye`).
     pub fn shutdown_runtime(&self) {
-        let mut rt_guard = self.net_runtime.lock().expect("net_runtime mutex poisoned");
-        if let Some(rt) = rt_guard.take() {
+        if let Some(abort) = self
+            .pump_abort
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            abort.abort();
+        }
+        self.listeners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.hw_slot.clear();
+
+        let rt_opt = self
+            .net_runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(rt) = rt_opt {
             self.tokio_rt.block_on(rt.shutdown());
         }
         if let Some(dir) = &self.data_dir {
@@ -532,7 +660,7 @@ impl NexSendFfiHandle {
     }
 
     fn notify_listeners(&self, events: &[CoreEvent]) {
-        let guard = self.listeners.lock().expect("listener mutex poisoned");
+        let guard = self.listeners.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_empty() {
             return;
         }
@@ -557,6 +685,16 @@ pub use nexsend_core::boundary::NoopHardwareAdapter as DefaultFfiHardwareAdapter
 pub type FfiHotspotCredentials = HotspotCredentials;
 pub type FfiResult<T> = CoreResult<T>;
 
+fn new_jstring_safe(env: &mut JNIEnv, text: String) -> jstring {
+    match env.new_string(text) {
+        Ok(s) => s.into_raw(),
+        Err(_) => {
+            clear_jni_exception(env);
+            std::ptr::null_mut()
+        }
+    }
+}
+
 // ============================================================================
 // C-ABI Entrypoints
 // ============================================================================
@@ -567,41 +705,47 @@ pub unsafe extern "C" fn nexsend_ffi_create(
     is_tablet: bool,
     lan_ip_ptr: *const c_char,
 ) -> *mut NexSendFfiHandle {
-    let device_name = if device_name_ptr.is_null() {
-        "Android Device".to_string()
-    } else {
-        CStr::from_ptr(device_name_ptr).to_string_lossy().to_string()
-    };
-    let lan_ip = if lan_ip_ptr.is_null() {
-        "127.0.0.1".to_string()
-    } else {
-        CStr::from_ptr(lan_ip_ptr).to_string_lossy().to_string()
-    };
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let device_name = if device_name_ptr.is_null() {
+            "Android Device".to_string()
+        } else {
+            CStr::from_ptr(device_name_ptr).to_string_lossy().to_string()
+        };
+        let lan_ip = if lan_ip_ptr.is_null() {
+            "127.0.0.1".to_string()
+        } else {
+            CStr::from_ptr(lan_ip_ptr).to_string_lossy().to_string()
+        };
 
-    let handle = Box::new(NexSendFfiHandle::new(device_name, is_tablet, lan_ip, None));
-    Box::into_raw(handle)
+        let id = register_handle(NexSendFfiHandle::new(device_name, is_tablet, lan_ip, None));
+        id as *mut NexSendFfiHandle
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn nexsend_ffi_destroy(handle_ptr: *mut NexSendFfiHandle) {
-    if !handle_ptr.is_null() {
-        let handle = Box::from_raw(handle_ptr);
-        handle.shutdown_runtime();
-        drop(handle);
-    }
+    let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if let Some(handle) = unregister_handle(handle_ptr as usize) {
+            handle.shutdown_runtime();
+        }
+    }));
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn nexsend_ffi_get_snapshot_json(
     handle_ptr: *const NexSendFfiHandle,
 ) -> *mut c_char {
-    let Some(handle) = handle_ptr.as_ref() else {
-        return std::ptr::null_mut();
-    };
-    let json = handle.state_snapshot_json();
-    CString::new(json)
-        .map(CString::into_raw)
-        .unwrap_or(std::ptr::null_mut())
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let Some(handle) = checkout_handle(handle_ptr as usize) else {
+            return std::ptr::null_mut();
+        };
+        let json = handle.state_snapshot_json();
+        CString::new(json)
+            .map(CString::into_raw)
+            .unwrap_or(std::ptr::null_mut())
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
@@ -609,24 +753,30 @@ pub unsafe extern "C" fn nexsend_ffi_dispatch_command_json(
     handle_ptr: *const NexSendFfiHandle,
     command_json_ptr: *const c_char,
 ) -> *mut c_char {
-    let (Some(handle), false) = (handle_ptr.as_ref(), command_json_ptr.is_null()) else {
-        return std::ptr::null_mut();
-    };
-    let cmd_str = CStr::from_ptr(command_json_ptr).to_string_lossy();
-    let payload = match handle.dispatch_command_json(&cmd_str) {
-        Ok(events_json) => events_json,
-        Err(err_msg) => serde_json::json!({ "error": err_msg }).to_string(),
-    };
-    CString::new(payload)
-        .map(CString::into_raw)
-        .unwrap_or(std::ptr::null_mut())
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let (Some(handle), false) = (checkout_handle(handle_ptr as usize), command_json_ptr.is_null())
+        else {
+            return std::ptr::null_mut();
+        };
+        let cmd_str = CStr::from_ptr(command_json_ptr).to_string_lossy();
+        let payload = match handle.dispatch_command_json(&cmd_str) {
+            Ok(events_json) => events_json,
+            Err(err_msg) => error_json(&err_msg),
+        };
+        CString::new(payload)
+            .map(CString::into_raw)
+            .unwrap_or(std::ptr::null_mut())
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn nexsend_ffi_free_string(str_ptr: *mut c_char) {
-    if !str_ptr.is_null() {
-        drop(CString::from_raw(str_ptr));
-    }
+    let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if !str_ptr.is_null() {
+            drop(CString::from_raw(str_ptr));
+        }
+    }));
 }
 
 // ============================================================================
@@ -642,81 +792,90 @@ pub extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeCreate(
     lan_ip: JString,
     data_dir: JString,
 ) -> jlong {
-    let name: String = env
-        .get_string(&device_name)
-        .map(Into::into)
-        .unwrap_or_else(|_| "NexSend Android".to_string());
-    let ip: String = env
-        .get_string(&lan_ip)
-        .map(Into::into)
-        .unwrap_or_else(|_| "192.168.1.50".to_string());
-    let dir: String = env
-        .get_string(&data_dir)
-        .map(Into::into)
-        .unwrap_or_else(|_| "/data/local/tmp".to_string());
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let name = extract_jstring_strict(&mut env, &device_name)
+            .unwrap_or_else(|_| "NexSend Android".to_string());
+        let ip =
+            extract_jstring_strict(&mut env, &lan_ip).unwrap_or_else(|_| "127.0.0.1".to_string());
+        let dir = extract_jstring_strict(&mut env, &data_dir)
+            .unwrap_or_else(|_| "/data/local/tmp".to_string());
 
-    let handle = Box::new(NexSendFfiHandle::new_with_live_runtime(
-        name,
-        is_tablet == JNI_TRUE,
-        ip,
-        PathBuf::from(dir),
-    ));
-    Box::into_raw(handle) as jlong
+        let id = register_handle(NexSendFfiHandle::new_with_live_runtime(
+            name,
+            is_tablet == JNI_TRUE,
+            ip,
+            PathBuf::from(dir),
+        ));
+        id as jlong
+    }))
+    .unwrap_or(0)
 }
 
 #[no_mangle]
 pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeSetEventListener(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _class: JClass,
     handle_ptr: jlong,
     callback_obj: JObject,
 ) {
-    let ptr = handle_ptr as *const NexSendFfiHandle;
-    let Some(handle) = ptr.as_ref() else {
-        return;
-    };
-    if callback_obj.is_null() {
-        return;
-    }
-    if let (Ok(vm), Ok(callback_ref)) = (env.get_java_vm(), env.new_global_ref(callback_obj)) {
-        handle.set_single_event_listener(Arc::new(JniEventListener { vm, callback_ref }));
-    }
+    let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let Some(handle) = checkout_handle(handle_ptr as usize) else {
+            return;
+        };
+        if callback_obj.is_null() {
+            return;
+        }
+        match (env.get_java_vm(), env.new_global_ref(callback_obj)) {
+            (Ok(vm), Ok(callback_ref)) => {
+                handle.set_single_event_listener(Arc::new(JniEventListener { vm, callback_ref }));
+            }
+            _ => {
+                clear_jni_exception(&mut env);
+            }
+        }
+    }));
 }
 
 #[no_mangle]
 pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeSetHardwareBridge(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _class: JClass,
     handle_ptr: jlong,
     bridge_obj: JObject,
 ) {
-    let ptr = handle_ptr as *const NexSendFfiHandle;
-    let Some(handle) = ptr.as_ref() else {
-        return;
-    };
-    if bridge_obj.is_null() {
-        return;
-    }
-    if let (Ok(vm), Ok(bridge_ref)) = (env.get_java_vm(), env.new_global_ref(bridge_obj)) {
-        handle.hw_slot.attach(vm, bridge_ref);
-    }
+    let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let Some(handle) = checkout_handle(handle_ptr as usize) else {
+            return;
+        };
+        if bridge_obj.is_null() {
+            return;
+        }
+        match (env.get_java_vm(), env.new_global_ref(bridge_obj)) {
+            (Ok(vm), Ok(bridge_ref)) => {
+                handle.hw_slot.attach(vm, bridge_ref);
+            }
+            _ => {
+                clear_jni_exception(&mut env);
+            }
+        }
+    }));
 }
 
 #[no_mangle]
 pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeGetSnapshotJson(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _class: JClass,
     handle_ptr: jlong,
 ) -> jstring {
-    let ptr = handle_ptr as *const NexSendFfiHandle;
-    let json = if let Some(handle) = ptr.as_ref() {
-        handle.state_snapshot_json()
-    } else {
-        "{}".to_string()
-    };
-    env.new_string(json)
-        .map(|s| s.into_raw())
-        .unwrap_or(std::ptr::null_mut())
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let json = if let Some(handle) = checkout_handle(handle_ptr as usize) {
+            handle.state_snapshot_json()
+        } else {
+            "{}".to_string()
+        };
+        new_jstring_safe(&mut env, json)
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
@@ -726,21 +885,20 @@ pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeDispat
     handle_ptr: jlong,
     command_json: JString,
 ) -> jstring {
-    let ptr = handle_ptr as *const NexSendFfiHandle;
-    let Some(handle) = ptr.as_ref() else {
-        return std::ptr::null_mut();
-    };
-    let cmd_str: String = env
-        .get_string(&command_json)
-        .map(Into::into)
-        .unwrap_or_default();
-    let resp = match handle.dispatch_command_json(&cmd_str) {
-        Ok(events) => events,
-        Err(err) => serde_json::json!({ "error": err }).to_string(),
-    };
-    env.new_string(resp)
-        .map(|s| s.into_raw())
-        .unwrap_or(std::ptr::null_mut())
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let Some(handle) = checkout_handle(handle_ptr as usize) else {
+            return new_jstring_safe(&mut env, error_json("Native core is closed"));
+        };
+        let resp = match extract_jstring_strict(&mut env, &command_json) {
+            Ok(cmd_str) => match handle.dispatch_command_json(&cmd_str) {
+                Ok(events) => events,
+                Err(err) => error_json(&err),
+            },
+            Err(err) => error_json(&err),
+        };
+        new_jstring_safe(&mut env, resp)
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
@@ -750,19 +908,18 @@ pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeScanNe
     handle_ptr: jlong,
     subnet_prefix: JString,
 ) -> jboolean {
-    let ptr = handle_ptr as *const NexSendFfiHandle;
-    let Some(handle) = ptr.as_ref() else {
-        return JNI_FALSE;
-    };
-    let prefix: String = env
-        .get_string(&subnet_prefix)
-        .map(Into::into)
-        .unwrap_or_default();
-    if handle.trigger_network_scan(&prefix) {
-        JNI_TRUE
-    } else {
-        JNI_FALSE
-    }
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let Some(handle) = checkout_handle(handle_ptr as usize) else {
+            return JNI_FALSE;
+        };
+        let prefix = extract_jstring_strict(&mut env, &subnet_prefix).unwrap_or_default();
+        if handle.trigger_network_scan(&prefix) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    }))
+    .unwrap_or(JNI_FALSE)
 }
 
 #[no_mangle]
@@ -773,32 +930,31 @@ pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeSendFi
     target_addr: JString,
     paths_newline_sep: JString,
 ) -> jstring {
-    let ptr = handle_ptr as *const NexSendFfiHandle;
-    let Some(handle) = ptr.as_ref() else {
-        return std::ptr::null_mut();
-    };
-    let addr_str: String = env
-        .get_string(&target_addr)
-        .map(Into::into)
-        .unwrap_or_default();
-    let raw_paths: String = env
-        .get_string(&paths_newline_sep)
-        .map(Into::into)
-        .unwrap_or_default();
-    let paths: Vec<PathBuf> = raw_paths
-        .lines()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .collect();
-
-    let resp = match handle.send_files_blocking(&addr_str, &paths) {
-        Ok(ok_json) => ok_json,
-        Err(err) => serde_json::json!({ "error": err }).to_string(),
-    };
-    env.new_string(resp)
-        .map(|s| s.into_raw())
-        .unwrap_or(std::ptr::null_mut())
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let Some(handle) = checkout_handle(handle_ptr as usize) else {
+            return new_jstring_safe(&mut env, error_json("Native core is closed"));
+        };
+        let resp = match (
+            extract_jstring_strict(&mut env, &target_addr),
+            extract_jstring_strict(&mut env, &paths_newline_sep),
+        ) {
+            (Ok(addr_str), Ok(raw_paths)) => {
+                let paths: Vec<PathBuf> = raw_paths
+                    .lines()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                    .collect();
+                match handle.send_files_blocking(&addr_str, &paths) {
+                    Ok(ok_json) => ok_json,
+                    Err(err) => error_json(&err),
+                }
+            }
+            (Err(err), _) | (_, Err(err)) => error_json(&err),
+        };
+        new_jstring_safe(&mut env, resp)
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
@@ -809,25 +965,23 @@ pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeSendTe
     target_addr: JString,
     text_content: JString,
 ) -> jstring {
-    let ptr = handle_ptr as *const NexSendFfiHandle;
-    let Some(handle) = ptr.as_ref() else {
-        return std::ptr::null_mut();
-    };
-    let addr_str: String = env
-        .get_string(&target_addr)
-        .map(Into::into)
-        .unwrap_or_default();
-    let msg: String = env
-        .get_string(&text_content)
-        .map(Into::into)
-        .unwrap_or_default();
-    let resp = match handle.send_text_blocking(&addr_str, &msg) {
-        Ok(ok_json) => ok_json,
-        Err(err) => serde_json::json!({ "error": err }).to_string(),
-    };
-    env.new_string(resp)
-        .map(|s| s.into_raw())
-        .unwrap_or(std::ptr::null_mut())
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let Some(handle) = checkout_handle(handle_ptr as usize) else {
+            return new_jstring_safe(&mut env, error_json("Native core is closed"));
+        };
+        let resp = match (
+            extract_jstring_strict(&mut env, &target_addr),
+            extract_jstring_strict(&mut env, &text_content),
+        ) {
+            (Ok(addr_str), Ok(msg)) => match handle.send_text_blocking(&addr_str, &msg) {
+                Ok(ok_json) => ok_json,
+                Err(err) => error_json(&err),
+            },
+            (Err(err), _) | (_, Err(err)) => error_json(&err),
+        };
+        new_jstring_safe(&mut env, resp)
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
@@ -836,10 +990,11 @@ pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeShutdo
     _class: JClass,
     handle_ptr: jlong,
 ) {
-    let ptr = handle_ptr as *const NexSendFfiHandle;
-    if let Some(handle) = ptr.as_ref() {
-        handle.shutdown_runtime();
-    }
+    let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        if let Some(handle) = checkout_handle(handle_ptr as usize) {
+            handle.shutdown_runtime();
+        }
+    }));
 }
 
 #[no_mangle]
@@ -889,7 +1044,7 @@ mod tests {
     }
 
     #[test]
-    fn test_c_abi_create_dispatch_snapshot_destroy() {
+    fn test_c_abi_create_dispatch_snapshot_destroy_and_stale_handle_safety() {
         let name = CString::new("Pixel 9 Pro").unwrap();
         let ip = CString::new("192.168.1.99").unwrap();
 
@@ -911,6 +1066,33 @@ mod tests {
             nexsend_ffi_free_string(resp_ptr);
 
             nexsend_ffi_destroy(ptr);
+
+            // Stale pointer access after destroy must safely return null instead of UAF.
+            assert!(nexsend_ffi_get_snapshot_json(ptr).is_null());
+            assert!(nexsend_ffi_dispatch_command_json(ptr, cmd.as_ptr()).is_null());
+            nexsend_ffi_destroy(ptr);
         }
+    }
+
+    #[test]
+    fn test_ffi_concurrent_scan_and_shutdown_no_deadlock() {
+        let data_dir = std::env::temp_dir().join(format!(
+            "nexsend_ffi_scan_shutdown_{}_{}",
+            std::process::id(),
+            current_unix_ms()
+        ));
+        let handle = Arc::new(NexSendFfiHandle::new_with_live_runtime(
+            "Concurrent Scan".to_string(),
+            false,
+            "127.0.0.1".to_string(),
+            data_dir.clone(),
+        ));
+        let h_scan = handle.clone();
+        let scan_thread = std::thread::spawn(move || {
+            let _ = h_scan.trigger_network_scan("127.0.0");
+        });
+        handle.shutdown_runtime();
+        scan_thread.join().expect("scan thread completes without deadlock");
+        let _ = std::fs::remove_dir_all(&data_dir);
     }
 }

@@ -1,8 +1,8 @@
 //! Tauri v2 Desktop Rust Shell (Windows & Linux)
 //!
 //! Links `nexsend-core` directly in-process and exposes real IPC command handlers,
-//! live event forwarding, Safe Vault AEAD storage, Trash & Restore, Zip/Unzip,
-//! Storage Analyzer, native dialogs, and firewall diagnostics.
+//! live event forwarding, Safe Vault AEAD storage, Trash & Restore,
+//! Storage Summary, native dialogs, and firewall diagnostics.
 
 pub mod tools;
 
@@ -28,15 +28,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager};
 use tokio::sync::broadcast::error::RecvError;
 use tools::{
-    analyze_desktop_storage, clean_desktop_junk, create_zip_archive, extract_zip_archive,
-    list_download_entries, pick_paths_native, query_disk_space, DesktopFileEntry,
-    DesktopStorageReport, DesktopTrash, DesktopVault, TrashItem, VaultItem, VaultStatus,
+    analyze_desktop_storage, list_download_entries, pick_paths_native, query_disk_space,
+    DesktopFileEntry, DesktopStorageReport, DesktopTrash, DesktopVault, TrashItem, VaultItem,
+    VaultStatus,
 };
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SnapshotWithQr {
     pub snapshot: CoreStateSnapshot,
     pub qr_svg: String,
+    pub pairing_uri: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -78,7 +79,7 @@ impl PlatformHardwareAdapter for DesktopHardwareAdapter {
 pub struct DesktopShellState {
     pub core: NexSendCore,
     pub data_dir: Option<PathBuf>,
-    pub download_dir: PathBuf,
+    download_dir: std::sync::RwLock<PathBuf>,
     runtime: tokio::sync::Mutex<Option<NexSendRuntime>>,
     vault: Arc<Mutex<DesktopVault>>,
     trash: Arc<DesktopTrash>,
@@ -96,7 +97,7 @@ impl DesktopShellState {
         Self {
             core,
             data_dir: None,
-            download_dir: fallback_dir.join("Downloads"),
+            download_dir: std::sync::RwLock::new(fallback_dir.join("Downloads")),
             runtime: tokio::sync::Mutex::new(None),
             vault: Arc::new(Mutex::new(DesktopVault::new(&fallback_dir))),
             trash: Arc::new(DesktopTrash::new(&fallback_dir)),
@@ -147,12 +148,19 @@ impl DesktopShellState {
         Self {
             core,
             data_dir: Some(dir.clone()),
-            download_dir,
+            download_dir: std::sync::RwLock::new(download_dir),
             runtime: tokio::sync::Mutex::new(None),
             vault: Arc::new(Mutex::new(DesktopVault::new(&dir))),
             trash: Arc::new(DesktopTrash::new(&dir)),
             staged_paths: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn current_download_dir(&self) -> PathBuf {
+        self.download_dir
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Starts the unified background network runtime and synchronizes actual bound ports into core state.
@@ -202,27 +210,54 @@ impl DesktopShellState {
         (snap, svg)
     }
 
+    pub fn snapshot_with_qr(&self) -> SnapshotWithQr {
+        let (snapshot, qr_svg) = self.get_snapshot_and_qr();
+        let pairing_uri = self.core.local_pairing_uri();
+        SnapshotWithQr {
+            snapshot,
+            qr_svg,
+            pairing_uri,
+        }
+    }
+
     pub fn dispatch(&self, cmd: CoreCommand) -> Result<(), String> {
-        match &cmd {
+        let updated_dl_dir = match &cmd {
             CoreCommand::RemoveStagedItem { file_id } => {
                 self.staged_paths
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(file_id);
+                None
             }
             CoreCommand::ClearStagedItems => {
                 self.staged_paths
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .clear();
+                None
             }
-            _ => {}
-        }
+            CoreCommand::UpdateSettings { settings } => {
+                let trimmed = settings.save_rules.default_download_dir.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(PathBuf::from(trimmed))
+                }
+            }
+            _ => None,
+        };
 
         self.core
             .dispatch(cmd, now_ms())
             .map(|_| ())
             .map_err(|e| e.user_message())?;
+
+        if let Some(new_dl) = updated_dl_dir {
+            *self
+                .download_dir
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = new_dl;
+        }
 
         if let Some(dir) = &self.data_dir {
             let _ = self.core.save_to_dir(dir);
@@ -420,8 +455,7 @@ fn default_data_dir() -> PathBuf {
 
 #[tauri::command]
 fn cmd_get_snapshot(state: tauri::State<'_, Arc<DesktopShellState>>) -> SnapshotWithQr {
-    let (snapshot, qr_svg) = state.get_snapshot_and_qr();
-    SnapshotWithQr { snapshot, qr_svg }
+    state.snapshot_with_qr()
 }
 
 #[tauri::command]
@@ -430,8 +464,7 @@ fn cmd_dispatch(
     command: CoreCommand,
 ) -> Result<SnapshotWithQr, String> {
     state.dispatch(command)?;
-    let (snapshot, qr_svg) = state.get_snapshot_and_qr();
-    Ok(SnapshotWithQr { snapshot, qr_svg })
+    Ok(state.snapshot_with_qr())
 }
 
 #[tauri::command]
@@ -491,12 +524,14 @@ async fn cmd_pick_paths(pick_folder: bool) -> Result<Vec<String>, String> {
 async fn cmd_stage_paths(
     state: tauri::State<'_, Arc<DesktopShellState>>,
     paths: Vec<String>,
+    share_to_web: Option<bool>,
 ) -> Result<SnapshotWithQr, String> {
     let pb: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
     let scanned = scan_paths_for_transfer(&pb, 256 * 1024)
         .await
         .map_err(|e| e.user_message())?;
 
+    let expose_to_web = share_to_web.unwrap_or(false);
     let now = now_ms();
     {
         let mut map = state
@@ -509,27 +544,69 @@ async fn cmd_stage_paths(
                 .core
                 .dispatch(CoreCommand::StageSendItem { item: manifest.clone() }, now)
                 .map_err(|e| e.user_message())?;
-            let _ = state.core.dispatch(
-                CoreCommand::AddBrowserSharedItem {
-                    item: nexsend_core::web_share::BrowserSharedItem {
-                        item_id: manifest.file_id,
-                        display_name: manifest.relative_path,
-                        local_path: spec.local_disk_path.to_string_lossy().to_string(),
-                        size_bytes: manifest.size_bytes,
-                        mime_type: spec.mime_type,
-                        is_folder: false,
+            if expose_to_web {
+                let _ = state.core.dispatch(
+                    CoreCommand::AddBrowserSharedItem {
+                        item: nexsend_core::web_share::BrowserSharedItem {
+                            item_id: manifest.file_id,
+                            display_name: manifest.relative_path,
+                            local_path: spec.local_disk_path.to_string_lossy().to_string(),
+                            size_bytes: manifest.size_bytes,
+                            mime_type: spec.mime_type,
+                            is_folder: false,
+                        },
                     },
-                },
-                now,
-            );
+                    now,
+                );
+            }
         }
     }
     if let Some(dir) = &state.data_dir {
         let _ = state.core.save_to_dir(dir);
     }
 
-    let (snapshot, qr_svg) = state.get_snapshot_and_qr();
-    Ok(SnapshotWithQr { snapshot, qr_svg })
+    Ok(state.snapshot_with_qr())
+}
+
+#[tauri::command]
+async fn cmd_share_staged_to_web(
+    state: tauri::State<'_, Arc<DesktopShellState>>,
+) -> Result<SnapshotWithQr, String> {
+    let snap = state.core.state_snapshot(now_ms());
+    let map = state
+        .staged_paths
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let now = now_ms();
+
+    for item in snap.staged_send_items {
+        let disk_path = map
+            .get(&item.file_id)
+            .cloned()
+            .unwrap_or_else(|| PathBuf::from(&item.file_id));
+        if !disk_path.exists() {
+            continue;
+        }
+        let _ = state.core.dispatch(
+            CoreCommand::AddBrowserSharedItem {
+                item: nexsend_core::web_share::BrowserSharedItem {
+                    item_id: item.file_id,
+                    display_name: item.relative_path,
+                    local_path: disk_path.to_string_lossy().to_string(),
+                    size_bytes: item.size_bytes,
+                    mime_type: item.mime_type,
+                    is_folder: false,
+                },
+            },
+            now,
+        );
+    }
+    if let Some(dir) = &state.data_dir {
+        let _ = state.core.save_to_dir(dir);
+    }
+
+    Ok(state.snapshot_with_qr())
 }
 
 #[tauri::command]
@@ -541,7 +618,7 @@ async fn cmd_send_files(
 ) -> Result<TransferStartReceipt, String> {
     let (peer, addr) = resolve_peer_socket_addr(&state.core, &target_device_id)?;
     let path_bufs = state.resolve_staged_or_disk_paths(&paths)?;
-    let transfer_id = format!("tx-{}", now_ms());
+    let transfer_id = state.core.next_transfer_id("tx", now_ms());
 
     let scanned = scan_paths_for_transfer(&path_bufs, 256 * 1024)
         .await
@@ -580,7 +657,7 @@ async fn cmd_send_text(
     text: String,
 ) -> Result<TransferStartReceipt, String> {
     let (_, addr) = resolve_peer_socket_addr(&state.core, &target_device_id)?;
-    let tx_id = format!("tx-txt-{}", now_ms());
+    let tx_id = state.core.next_transfer_id("tx-txt", now_ms());
     let done = send_text_over_lan(&state.core, addr, tx_id, &text)
         .await
         .map_err(|e| e.user_message())?;
@@ -595,7 +672,7 @@ async fn cmd_send_text(
 async fn cmd_list_downloads(
     state: tauri::State<'_, Arc<DesktopShellState>>,
 ) -> Result<Vec<DesktopFileEntry>, String> {
-    let dl = state.download_dir.clone();
+    let dl = state.current_download_dir();
     tokio::task::spawn_blocking(move || list_download_entries(&dl))
         .await
         .map_err(|e| e.to_string())
@@ -605,16 +682,8 @@ async fn cmd_list_downloads(
 async fn cmd_storage_report(
     state: tauri::State<'_, Arc<DesktopShellState>>,
 ) -> Result<DesktopStorageReport, String> {
-    let dl = state.download_dir.clone();
+    let dl = state.current_download_dir();
     tokio::task::spawn_blocking(move || analyze_desktop_storage(&dl))
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn cmd_clean_junk(state: tauri::State<'_, Arc<DesktopShellState>>) -> Result<u64, String> {
-    let dl = state.download_dir.clone();
-    tokio::task::spawn_blocking(move || clean_desktop_junk(&dl))
         .await
         .map_err(|e| e.to_string())
 }
@@ -696,7 +765,7 @@ async fn cmd_vault_restore(
     id: String,
 ) -> Result<Vec<VaultItem>, String> {
     let vault = state.vault.clone();
-    let dl = state.download_dir.clone();
+    let dl = state.current_download_dir();
     tokio::task::spawn_blocking(move || {
         vault
             .lock()
@@ -734,7 +803,7 @@ async fn cmd_trash_restore(
     id: String,
 ) -> Result<Vec<TrashItem>, String> {
     let trash = state.trash.clone();
-    let dl = state.download_dir.clone();
+    let dl = state.current_download_dir();
     tokio::task::spawn_blocking(move || trash.restore(&id, &dl))
         .await
         .map_err(|e| e.to_string())?
@@ -751,31 +820,6 @@ async fn cmd_trash_empty(
 }
 
 #[tauri::command]
-async fn cmd_zip_create(
-    state: tauri::State<'_, Arc<DesktopShellState>>,
-    paths: Vec<String>,
-    archive_name: String,
-) -> Result<String, String> {
-    let dest = state.download_dir.clone();
-    let srcs = state.resolve_staged_or_disk_paths(&paths)?;
-    let out = tokio::task::spawn_blocking(move || create_zip_archive(&srcs, &dest, &archive_name))
-        .await
-        .map_err(|e| e.to_string())??;
-    Ok(out.to_string_lossy().to_string())
-}
-
-#[tauri::command]
-async fn cmd_zip_extract(
-    state: tauri::State<'_, Arc<DesktopShellState>>,
-    archive_path: String,
-) -> Result<Vec<String>, String> {
-    let dest = state.download_dir.clone();
-    tokio::task::spawn_blocking(move || extract_zip_archive(Path::new(&archive_path), &dest))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
 fn cmd_firewall_command() -> String {
     let exe = std::env::current_exe()
         .map(|p| p.display().to_string())
@@ -785,18 +829,19 @@ fn cmd_firewall_command() -> String {
 
 #[tauri::command]
 fn cmd_open_downloads(state: tauri::State<'_, Arc<DesktopShellState>>) -> Result<(), String> {
-    let _ = std::fs::create_dir_all(&state.download_dir);
+    let dl = state.current_download_dir();
+    let _ = std::fs::create_dir_all(&dl);
     #[cfg(target_os = "windows")]
     {
         std::process::Command::new("explorer")
-            .arg(&state.download_dir)
+            .arg(&dl)
             .spawn()
             .map_err(|e| e.to_string())?;
     }
     #[cfg(not(target_os = "windows"))]
     {
         std::process::Command::new("xdg-open")
-            .arg(&state.download_dir)
+            .arg(&dl)
             .spawn()
             .map_err(|e| e.to_string())?;
     }
@@ -824,6 +869,28 @@ fn resolve_peer_socket_addr(
     Ok((peer, addr))
 }
 
+fn extract_launch_send_paths<I>(args: I) -> Vec<PathBuf>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut collect_all = false;
+    let mut paths = Vec::new();
+    for arg in args {
+        if arg == "--send" {
+            collect_all = true;
+            continue;
+        }
+        if arg.starts_with("--") {
+            continue;
+        }
+        let pb = PathBuf::from(&arg);
+        if collect_all || pb.exists() {
+            paths.push(pb);
+        }
+    }
+    paths
+}
+
 /// Launches the Tauri v2 desktop window with live background daemon and IPC handlers.
 pub fn run() {
     let _ = tracing_subscriber::fmt()
@@ -833,6 +900,8 @@ pub fn run() {
         )
         .with_target(false)
         .try_init();
+
+    let launch_send_paths = extract_launch_send_paths(std::env::args().skip(1));
 
     let data_dir = default_data_dir();
     let local_ip = detect_local_ipv4();
@@ -848,9 +917,34 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
             let shell_bg = shell_setup.clone();
-            let dl_dir = shell_bg.download_dir.clone();
+            let dl_dir = shell_bg.current_download_dir();
+            let initial_paths = launch_send_paths.clone();
 
             tauri::async_runtime::spawn(async move {
+                if !initial_paths.is_empty() {
+                    if let Ok(scanned) = scan_paths_for_transfer(&initial_paths, 256 * 1024).await {
+                        let now = now_ms();
+                        let mut staged_events = Vec::new();
+                        {
+                            let mut map = shell_bg
+                                .staged_paths
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            for (spec, manifest) in scanned {
+                                map.insert(manifest.file_id.clone(), spec.local_disk_path.clone());
+                                if let Ok(evs) = shell_bg
+                                    .core
+                                    .dispatch(CoreCommand::StageSendItem { item: manifest }, now)
+                                {
+                                    staged_events.extend(evs);
+                                }
+                            }
+                        }
+                        for ev in staged_events {
+                            let _ = handle.emit("nexsend-event", &ev);
+                        }
+                    }
+                }
                 let snap = shell_bg.core.state_snapshot(now_ms());
                 let cfg = RuntimeConfig {
                     discovery_bind_addr: SocketAddr::from((
@@ -873,7 +967,7 @@ pub fn run() {
                         discovery_bind_addr: SocketAddr::from(([0, 0, 0, 0], 0)),
                         transfer_bind_addr: SocketAddr::from(([0, 0, 0, 0], 0)),
                         browser_share_bind_addr: SocketAddr::from(([0, 0, 0, 0], 0)),
-                        download_dir: shell_bg.download_dir.clone(),
+                        download_dir: shell_bg.current_download_dir(),
                         heartbeat_interval: std::time::Duration::from_secs(2),
                     };
                     if let Err(err) = shell_bg.start_runtime(fallback).await {
@@ -914,11 +1008,11 @@ pub fn run() {
             cmd_scan_network,
             cmd_pick_paths,
             cmd_stage_paths,
+            cmd_share_staged_to_web,
             cmd_send_files,
             cmd_send_text,
             cmd_list_downloads,
             cmd_storage_report,
-            cmd_clean_junk,
             cmd_vault_status,
             cmd_vault_list,
             cmd_vault_unlock,
@@ -929,8 +1023,6 @@ pub fn run() {
             cmd_trash_move,
             cmd_trash_restore,
             cmd_trash_empty,
-            cmd_zip_create,
-            cmd_zip_extract,
             cmd_firewall_command,
             cmd_open_downloads,
         ])
@@ -982,6 +1074,7 @@ mod tests {
 
     #[test]
     fn test_desktop_vault_trash_zip_and_staged_path_resolution() {
+        use crate::tools::{create_zip_archive, extract_zip_archive};
         let temp_dir =
             std::env::temp_dir().join(format!("nexsend_tools_test_{}", rand::random::<u32>()));
         let dl_dir = temp_dir.join("Downloads");
@@ -1043,5 +1136,23 @@ mod tests {
         assert!(sample.exists());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_extract_launch_send_paths() {
+        let temp_file = std::env::temp_dir().join(format!("nx_send_arg_{}.txt", rand::random::<u32>()));
+        std::fs::write(&temp_file, b"hello").unwrap();
+
+        let args = vec![
+            "--flag".to_string(),
+            "--send".to_string(),
+            temp_file.to_string_lossy().to_string(),
+            "/nonexistent/but/after/send.bin".to_string(),
+        ];
+        let parsed = extract_launch_send_paths(args);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0], temp_file);
+
+        let _ = std::fs::remove_file(&temp_file);
     }
 }

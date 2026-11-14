@@ -54,7 +54,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
@@ -129,6 +128,13 @@ data class IncomingTransferPromptUiModel(
     val hasExecutableWarning: Boolean
 )
 
+data class SasPairingPromptUiModel(
+    val deviceId: String,
+    val peerName: String,
+    val sasDigits: String,
+    val sasEmojis: List<String>
+)
+
 data class IncomingTextUiModel(
     val senderName: String,
     val textContent: String,
@@ -167,6 +173,16 @@ data class HistoryUiModel(
     val savedPaths: List<String> = emptyList()
 )
 
+data class TrustedDeviceUiModel(
+    val deviceId: String,
+    val displayName: String,
+    val deviceModel: String,
+    val platform: String,
+    val trustLevel: String,
+    val isFavorite: Boolean,
+    val lastSeenUnixMs: Long
+)
+
 data class InstalledAppUiModel(
     val appName: String,
     val packageName: String,
@@ -201,10 +217,12 @@ data class RecentFileUiModel(
 )
 
 data class AndroidUiState(
+    val nativeLibraryLoaded: Boolean = NexSendNative.isLoaded,
     val alias: String = Build.MODEL ?: "Android Phone",
     val deviceModel: String = Build.MODEL ?: "Android Phone",
     val deviceId: String = "90F1-571B",
     val fingerprintHex: String = "90F1571BA43323C2",
+    val publicKeyHex: String = "",
     val serverRunning: Boolean = true,
     val localIps: List<String> = listOf("192.168.1.100"),
     val discoveryPort: Int = 53318,
@@ -226,6 +244,9 @@ data class AndroidUiState(
     val quickSaveMode: String = "Off",
     val sendMode: String = "SingleRecipient",
     val themeMode: String = "Light",
+    val localeCode: String = "en",
+    val isRtl: Boolean = false,
+    val localizedStrings: Map<String, String> = emptyMap(),
     val saveToGallery: Boolean = true,
     val autoFinishTransfers: Boolean = true,
     val downloadDir: String = "Downloads/NexSend",
@@ -242,6 +263,8 @@ data class AndroidUiState(
     val isScanning: Boolean = false,
     val isAllPaused: Boolean = false,
     val isTransferringNow: Boolean = false,
+    val powerLocksActive: Boolean = false,
+    val activeNetworkSummary: String = "Active LAN",
     val activeTransferProgress: Float = 0.0f,
     val activeTransferSpeedMbPerSec: Int = 0,
     val activeTransferRemainingText: String = "Ready to send",
@@ -250,8 +273,8 @@ data class AndroidUiState(
     val storageFreeGb: Int = 64,
     val storagePrimaryFraction: Float = 0.45f,
     val storageSecondaryFraction: Float = 0.15f,
-    val junkCacheBytes: Long = 0L,
     val nearbyPeers: List<PeerUiModel> = emptyList(),
+    val trustedDevices: List<TrustedDeviceUiModel> = emptyList(),
     val stagedItems: List<StagedFileUiModel> = emptyList(),
     val historyItems: List<HistoryUiModel> = emptyList(),
     val installedApps: List<InstalledAppUiModel> = emptyList(),
@@ -260,6 +283,7 @@ data class AndroidUiState(
     val recentFiles: List<RecentFileUiModel> = emptyList(),
     val receivedFiles: List<RecentFileUiModel> = emptyList(),
     val activeTransfers: List<ActiveTransferUiModel> = emptyList(),
+    val sasPrompts: List<SasPairingPromptUiModel> = emptyList(),
     val incomingPrompts: List<IncomingTransferPromptUiModel> = emptyList(),
     val incomingTextAlert: IncomingTextUiModel? = null,
     val browserUploadApprovals: List<BrowserUploadApprovalUiModel> = emptyList(),
@@ -335,11 +359,8 @@ class NexSendAndroidBridge(
 
     private inline fun <T> withNativeHandle(block: (Long) -> T): T? {
         if (isClosed.get()) return null
-        return synchronized(nativeLock) {
-            if (isClosed.get()) return@synchronized null
-            val h = nativeHandleRef.get()
-            if (h == 0L) null else block(h)
-        }
+        val h = nativeHandleRef.get()
+        return if (h == 0L || isClosed.get()) null else block(h)
     }
 
     private val eventCallbackBridge = object {
@@ -427,17 +448,46 @@ class NexSendAndroidBridge(
                             }
                         }
                     }
+                    "sas_pairing_verification_required" -> {
+                        val peerObj = obj.optJSONObject("peer_profile")
+                        val sasObj = obj.optJSONObject("sas")
+                        val deviceId = peerObj?.optString("device_id").orEmpty()
+                        val peerName = peerObj?.optString("display_name").orEmpty().ifBlank { "Nearby Device" }
+                        val emojisArr = sasObj?.optJSONArray("emojis") ?: JSONArray()
+                        val emojis = mutableListOf<String>()
+                        for (i in 0 until emojisArr.length()) {
+                            val emoji = emojisArr.optString(i)
+                            if (emoji.isNotBlank()) emojis.add(emoji)
+                        }
+                        if (deviceId.isNotBlank()) {
+                            val prompt = SasPairingPromptUiModel(
+                                deviceId = deviceId,
+                                peerName = peerName,
+                                sasDigits = sasObj?.optString("digits").orEmpty(),
+                                sasEmojis = emojis
+                            )
+                            _uiState.update { state ->
+                                if (state.sasPrompts.any { it.deviceId == deviceId }) {
+                                    state
+                                } else {
+                                    state.copy(sasPrompts = state.sasPrompts + prompt)
+                                }
+                            }
+                        }
+                    }
                     "browser_upload_approval_requested" -> {
-                        val reqId = obj.optString("request_id")
-                        val clientLabel = obj.optString("client_label", "LAN Browser")
-                        val namesArr = obj.optJSONArray("file_names") ?: JSONArray()
+                        val reqObj = obj.optJSONObject("request") ?: obj
+                        val reqId = reqObj.optString("request_id")
+                        val clientLabel = reqObj.optString("visitor_label")
+                            .ifBlank { reqObj.optString("client_label", "LAN Browser") }
+                        val namesArr = reqObj.optJSONArray("file_names") ?: JSONArray()
                         val names = mutableListOf<String>()
                         for (i in 0 until namesArr.length()) names.add(namesArr.optString(i, "File"))
                         val approval = BrowserUploadApprovalUiModel(
                             requestId = reqId,
                             clientLabel = clientLabel,
                             fileNames = names,
-                            totalBytes = obj.optLong("total_bytes", 0L)
+                            totalBytes = reqObj.optLong("total_bytes", 0L)
                         )
                         _uiState.update { state ->
                             if (reqId.isBlank() || state.browserUploadApprovals.any { it.requestId == reqId }) {
@@ -464,13 +514,17 @@ class NexSendAndroidBridge(
                         val progressObj = obj.optJSONObject("progress")
                         if (progressObj != null) {
                             val totalBytes = progressObj.optLong("total_bytes", 0L)
-                            val doneBytes = progressObj.optLong("total_bytes_transferred", 0L)
+                            val doneBytes = if (progressObj.has("bytes_transferred")) {
+                                progressObj.optLong("bytes_transferred", 0L)
+                            } else {
+                                progressObj.optLong("total_bytes_transferred", 0L)
+                            }
                             val frac = if (totalBytes > 0L) {
                                 (doneBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
                             } else {
                                 (progressObj.optDouble("percent_complete", 0.0).toFloat() / 100f).coerceIn(0f, 1f)
                             }
-                            val bps = progressObj.optLong("smoothed_bytes_per_sec", 0L)
+                            val bps = progressObj.optDouble("smoothed_bytes_per_sec", 0.0).toLong()
                             val mbps = (bps / (1024L * 1024L)).toInt().coerceAtLeast(0)
                             val doneFiles = progressObj.optInt("files_completed", 0)
                             val totalFiles = progressObj.optInt("total_files", 1).coerceAtLeast(1)
@@ -895,11 +949,91 @@ class NexSendAndroidBridge(
 
     suspend fun dispatchCommandSuspend(commandJson: String, toastMessage: String? = null) {
         withContext(Dispatchers.IO) {
-            withNativeHandle { h ->
+            val raw = withNativeHandle { h ->
                 NexSendNative.nativeDispatchCommandJson(h, commandJson)
             }
-            refreshFromRust(toastMessage)
+            val parsedError = raw?.let { response ->
+                runCatching {
+                    val trimmed = response.trim()
+                    if (trimmed.startsWith("{")) {
+                        val obj = JSONObject(trimmed)
+                        obj.optString("error").takeIf { it.isNotBlank() }
+                    } else null
+                }.getOrNull()
+            }
+            refreshFromRust(parsedError ?: toastMessage)
         }
+    }
+
+    fun updatePowerLockStatus(locksHeld: Boolean, networkSummary: String? = null) {
+        _uiState.update { state ->
+            state.copy(
+                powerLocksActive = locksHeld,
+                activeNetworkSummary = networkSummary ?: state.activeNetworkSummary
+            )
+        }
+    }
+
+    fun notifyOsNetworkChanged(networkSummary: String? = null) {
+        if (networkSummary != null) {
+            _uiState.update { it.copy(activeNetworkSummary = networkSummary) }
+        }
+        scope.launch(Dispatchers.IO) {
+            val ifaces = detectLocalInterfaceDescriptorsJson()
+            val cmd = JSONObject().apply {
+                put("command", "notify_network_changed")
+                put("interfaces", ifaces)
+            }
+            withNativeHandle { h ->
+                NexSendNative.nativeDispatchCommandJson(h, cmd.toString())
+            }
+            val currentIps = detectLocalIpv4Addresses()
+            val firstIp = currentIps.firstOrNull() ?: primaryIp
+            val subnetPrefix = firstIp.substringBeforeLast('.', "192.168.1")
+            withNativeHandle { h ->
+                NexSendNative.nativeScanNetwork(h, subnetPrefix)
+            }
+            refreshFromRust()
+        }
+    }
+
+    private fun detectLocalInterfaceDescriptorsJson(): JSONArray {
+        val arr = JSONArray()
+        try {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return arr
+            for (nif in interfaces) {
+                val name = nif.name ?: ""
+                val lower = name.lowercase(Locale.US)
+                val isVpn = lower.startsWith("tun") ||
+                    lower.startsWith("tap") ||
+                    lower.startsWith("wg") ||
+                    lower.startsWith("utun") ||
+                    lower.startsWith("tailscale") ||
+                    lower.startsWith("zerotier") ||
+                    lower.startsWith("ppp") ||
+                    lower.startsWith("rmnet") ||
+                    lower.startsWith("dummy") ||
+                    lower.startsWith("veth") ||
+                    lower.startsWith("docker") ||
+                    lower.startsWith("br-")
+                for (addr in nif.inetAddresses) {
+                    if (addr is Inet4Address) {
+                        val ip = addr.hostAddress ?: continue
+                        arr.put(
+                            JSONObject().apply {
+                                put("name", name)
+                                put("ip_address", ip)
+                                put("is_loopback", nif.isLoopback || addr.isLoopbackAddress)
+                                put("is_up", nif.isUp)
+                                put("is_vpn_or_tunnel", isVpn)
+                            }
+                        )
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return arr
     }
 
     fun scanNetwork() {
@@ -1003,7 +1137,10 @@ class NexSendAndroidBridge(
         scope.launch {
             try {
                 val srcApk = File(app.apkPath)
-                if (!srcApk.exists()) return@launch
+                if (!srcApk.exists() || !srcApk.canRead()) {
+                    showToast("Unable to access APK for ${app.appName}")
+                    return@launch
+                }
                 val safeName = "${app.appName.replace(Regex("[^a-zA-Z0-9._-]"), "_")}.apk"
                 val fileId = "apk-${app.packageName}"
                 stageAndShareLocalFile(
@@ -1014,7 +1151,8 @@ class NexSendAndroidBridge(
                     kind = "File"
                 )
                 refreshFromRust("Staged ${app.appName} (${formatShortSize(app.sizeBytes)})")
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                showToast("Could not stage ${app.appName}: ${t.message ?: "Access denied"}")
             }
         }
     }
@@ -1380,7 +1518,14 @@ class NexSendAndroidBridge(
                     "NXV3" -> decryptVaultV3(vFile, tempDecrypted, effectivePin)
                     "NXV2" -> decryptVaultV2(vFile, tempDecrypted, effectivePin)
                     else -> {
-                        val allBytes = vFile.readBytes()
+                        val fileLen = vFile.length()
+                        if (fileLen > 64L * 1024L * 1024L) {
+                            throw IllegalStateException("Legacy vault file exceeds 64 MB limit")
+                        }
+                        val allBytes = ByteArray(fileLen.toInt())
+                        DataInputStream(BufferedInputStream(FileInputStream(vFile))).use { dis ->
+                            dis.readFully(allBytes)
+                        }
                         val iv = allBytes.copyOfRange(0, 12)
                         val cipherBytes = allBytes.copyOfRange(12, allBytes.size)
                         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -1551,115 +1696,8 @@ class NexSendAndroidBridge(
     }
 
     // =========================================================================
-    // Scoped-Storage Safe Zip / Unzip / Phone Clone
+    // Scoped-Storage Safe File Helpers / Phone Clone
     // =========================================================================
-    fun createZipArchiveFromStaged(archiveName: String = "NexSend_Archive_${System.currentTimeMillis() % 10000}.zip") {
-        scope.launch {
-            val current = _uiState.value.stagedItems
-            if (current.isEmpty()) {
-                refreshFromRust("Select files first before creating a .zip archive")
-                return@launch
-            }
-            val cleanBase = sanitizeSingleName(archiveName)
-            val cleanName = if (cleanBase.endsWith(".zip", true)) cleanBase else "$cleanBase.zip"
-            val stagingZip = resolveUniqueFile(stageDir, cleanName)
-            try {
-                val seenEntries = HashSet<String>()
-                ZipOutputStream(BufferedOutputStream(FileOutputStream(stagingZip))).use { zos ->
-                    for (item in current) {
-                        val src = File(localStagedPaths[item.fileId] ?: item.localPath)
-                        if (src.exists() && src.isFile) {
-                            var entryName = sanitizeSingleName(item.name)
-                            if (!seenEntries.add(entryName.lowercase(Locale.US))) {
-                                entryName = "${seenEntries.size}_$entryName"
-                            }
-                            zos.putNextEntry(ZipEntry(entryName))
-                            BufferedInputStream(FileInputStream(src)).use { bis ->
-                                bis.copyTo(zos)
-                            }
-                            zos.closeEntry()
-                        }
-                    }
-                }
-                exportFileToConfiguredDownloads(stagingZip, cleanName)
-                val fid = nextUniqueId("zip")
-                stageAndShareLocalFile(fid, cleanName, stagingZip, "application/zip", "File")
-                refreshStorageAndLocalCollections()
-                refreshFromRust("Created $cleanName (${formatShortSize(stagingZip.length())}) in Downloads/NexSend")
-            } catch (e: Throwable) {
-                runCatching { stagingZip.delete() }
-                refreshFromRust("Zip error: ${e.message}")
-            }
-        }
-    }
-
-    fun extractAllZipArchivesInQueue() {
-        scope.launch {
-            val zipItems = _uiState.value.stagedItems.filter { it.name.endsWith(".zip", ignoreCase = true) }
-            if (zipItems.isEmpty()) {
-                refreshFromRust("Stage a .zip file first to extract it")
-                return@launch
-            }
-            var extractedCount = 0
-            val extractDir = File(stageDir, "unzip_${System.currentTimeMillis()}").apply { mkdirs() }
-            val rootCanonical = extractDir.canonicalPath + File.separator
-            val buf = ByteArray(64 * 1024)
-            var totalExtractedBytes = 0L
-
-            for (zipItem in zipItems) {
-                try {
-                    val src = File(localStagedPaths[zipItem.fileId] ?: zipItem.localPath)
-                    if (!src.exists()) continue
-                    val seenNames = HashSet<String>()
-                    ZipInputStream(BufferedInputStream(FileInputStream(src))).use { zis ->
-                        var entry = zis.nextEntry
-                        var entries = 0
-                        while (entry != null) {
-                            entries++
-                            if (entries > MAX_ZIP_ENTRIES) {
-                                throw IllegalStateException("Archive exceeds maximum entry limit")
-                            }
-                            if (!entry.isDirectory) {
-                                val cleanName = sanitizeSingleName(File(entry.name).name)
-                                if (seenNames.add(cleanName.lowercase(Locale.US))) {
-                                    val candidate = resolveUniqueFile(extractDir, cleanName)
-                                    if (candidate.canonicalPath.startsWith(rootCanonical)) {
-                                        FileOutputStream(candidate).use { fos ->
-                                            while (true) {
-                                                val read = zis.read(buf)
-                                                if (read <= 0) break
-                                                totalExtractedBytes += read
-                                                if (totalExtractedBytes > MAX_ZIP_TOTAL_BYTES) {
-                                                    throw IllegalStateException("Archive uncompressed data exceeds 512 MB limit")
-                                                }
-                                                fos.write(buf, 0, read)
-                                            }
-                                        }
-                                        exportFileToConfiguredDownloads(candidate, candidate.name)
-                                        val fid = nextUniqueId("unz")
-                                        stageAndShareLocalFile(
-                                            fid,
-                                            candidate.name,
-                                            candidate,
-                                            guessMimeType(candidate.name),
-                                            "File"
-                                        )
-                                        extractedCount++
-                                    }
-                                }
-                            }
-                            zis.closeEntry()
-                            entry = zis.nextEntry
-                        }
-                    }
-                } catch (_: Throwable) {
-                }
-            }
-            refreshStorageAndLocalCollections()
-            refreshFromRust("Extracted $extractedCount file(s) safely to Downloads/NexSend")
-        }
-    }
-
     private fun sanitizeSingleName(raw: String): String {
         val clean = raw
             .replace('\\', '_')
@@ -1683,27 +1721,6 @@ class NexSendAndroidBridge(
             idx++
         }
         return File(dir, "${stem}_${System.currentTimeMillis()}$ext")
-    }
-
-    fun cleanJunkAndTempCache() {
-        scope.launch {
-            var freedBytes = 0L
-            val activePaths = localStagedPaths.values.toSet()
-            stageDir.walkTopDown().forEach { f ->
-                if (f.isFile && !activePaths.contains(f.absolutePath)) {
-                    freedBytes += f.length()
-                    f.delete()
-                }
-            }
-            context.cacheDir.listFiles()?.forEach { f ->
-                if (f.isFile) {
-                    freedBytes += f.length()
-                    f.delete()
-                }
-            }
-            refreshStorageAndLocalCollections()
-            refreshFromRust("Cleaned ${formatShortSize(freedBytes)} of temporary cache")
-        }
     }
 
     fun startPhoneCloneBundle(
@@ -1898,26 +1915,58 @@ class NexSendAndroidBridge(
         }
     }
 
+    fun respondToSasVerification(deviceId: String, confirmed: Boolean, trustDevice: Boolean) {
+        _uiState.update { state ->
+            state.copy(sasPrompts = state.sasPrompts.filterNot { it.deviceId == deviceId })
+        }
+        val cmd = JSONObject().apply {
+            put("command", "respond_to_sas_verification")
+            put("device_id", deviceId)
+            put("confirmed", confirmed)
+            put("trust_device", trustDevice)
+        }
+        dispatchCommand(
+            cmd.toString(),
+            if (!confirmed) {
+                "Rejected mismatched pairing code"
+            } else if (trustDevice) {
+                "Verified and trusted device"
+            } else {
+                "Verified pairing code for this session"
+            }
+        )
+    }
+
     fun respondToIncomingTransfer(transferId: String, decision: String) {
         _uiState.update { state ->
             state.copy(incomingPrompts = state.incomingPrompts.filterNot { it.transferId == transferId })
         }
+        val normalizedDecision = when (decision.trim().lowercase(Locale.US)) {
+            "accept" -> "Accept"
+            "alwaysacceptfromdevice", "always_accept_from_device", "always" -> "AlwaysAcceptFromDevice"
+            "decline" -> "Decline"
+            else -> decision
+        }
         val cmd = JSONObject().apply {
             put("command", "respond_to_incoming_transfer")
             put("transfer_id", transferId)
-            put("decision", decision)
+            put("decision", normalizedDecision)
         }
-        dispatchCommand(cmd.toString(), if (decision == "Decline") "Declined transfer" else "Accepted incoming transfer")
+        dispatchCommand(
+            cmd.toString(),
+            if (normalizedDecision == "Decline") "Declined transfer" else "Accepted incoming transfer"
+        )
     }
 
-    fun respondToBrowserUpload(requestId: String, allow: Boolean) {
+    fun respondToBrowserUpload(requestId: String, allow: Boolean, trustSession: Boolean = false) {
         _uiState.update { state ->
             state.copy(browserUploadApprovals = state.browserUploadApprovals.filterNot { it.requestId == requestId })
         }
         val cmd = JSONObject().apply {
             put("command", "respond_to_browser_upload")
             put("request_id", requestId)
-            put("allow", allow)
+            put("approve", allow)
+            put("trust_session", trustSession)
         }
         dispatchCommand(cmd.toString(), if (allow) "Approved browser upload" else "Declined browser upload")
     }
@@ -1962,29 +2011,18 @@ class NexSendAndroidBridge(
         val trimmed = rawPayload.trim()
         if (trimmed.isBlank()) return
         scope.launch {
-            val hostPortRegex = Regex("(\\d{1,3}(?:\\.\\d{1,3}){3}):(\\d{2,5})")
-            val match = hostPortRegex.find(trimmed)
             if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
                 openUrlInBrowser(trimmed)
+                refreshFromRust("Opened Web Share link in browser")
+                return@launch
             }
-            if (match != null) {
-                val ip = match.groupValues[1]
-                val port = match.groupValues[2].toIntOrNull() ?: _uiState.value.transferPort
-                val addCmd = JSONObject().apply {
-                    put("command", "add_manual_peer")
-                    put("ip_address", ip)
-                    put("port", port)
-                    put("alias", "QR Peer ($ip)")
-                    put("is_favorite", false)
-                }
-                withNativeHandle { h -> NexSendNative.nativeDispatchCommandJson(h, addCmd.toString()) }
-            }
-            val codeCmd = JSONObject().apply {
-                put("command", "connect_by_manual_code")
-                put("code", trimmed)
-            }
-            withNativeHandle { h -> NexSendNative.nativeDispatchCommandJson(h, codeCmd.toString()) }
-            refreshFromRust("Processed QR / pairing code")
+            dispatchCommandSuspend(
+                JSONObject().apply {
+                    put("command", "connect_by_manual_code")
+                    put("code", trimmed)
+                }.toString(),
+                "Processed pairing code"
+            )
         }
     }
 
@@ -2236,9 +2274,6 @@ class NexSendAndroidBridge(
 
             val recents = queryMediaStoreRecents()
 
-            var cacheSum = 0L
-            context.cacheDir.walkTopDown().forEach { if (it.isFile) cacheSum += it.length() }
-
             _uiState.update {
                 it.copy(
                     storageTotalGb = totalGb,
@@ -2246,7 +2281,6 @@ class NexSendAndroidBridge(
                     storageFreeGb = freeGb,
                     storagePrimaryFraction = (usedFrac * 0.68f).coerceIn(0.12f, 0.70f),
                     storageSecondaryFraction = (usedFrac * 0.32f).coerceIn(0.05f, 0.25f),
-                    junkCacheBytes = cacheSum,
                     vaultItems = vaultList,
                     trashItems = trashList,
                     recentFiles = recents,
@@ -2283,6 +2317,24 @@ class NexSendAndroidBridge(
             val browser = root.optJSONObject("browser_share")
             val room = root.optJSONObject("active_room")
             val hotspot = root.optJSONObject("active_hotspot")
+
+            val trustedArr = root.optJSONArray("trusted_devices") ?: JSONArray()
+            val trustedList = mutableListOf<TrustedDeviceUiModel>()
+            for (i in 0 until trustedArr.length()) {
+                val tObj = trustedArr.getJSONObject(i)
+                val prof = tObj.getJSONObject("profile")
+                trustedList.add(
+                    TrustedDeviceUiModel(
+                        deviceId = prof.optString("device_id"),
+                        displayName = prof.optString("display_name", "Peer"),
+                        deviceModel = prof.optString("device_model", "Device"),
+                        platform = prof.optString("platform", "Desktop"),
+                        trustLevel = tObj.optString("trust_level", "Unknown"),
+                        isFavorite = tObj.optBoolean("is_favorite", false),
+                        lastSeenUnixMs = tObj.optLong("last_seen_unix_ms", 0L)
+                    )
+                )
+            }
 
             val peersArr = root.optJSONArray("nearby_devices") ?: JSONArray()
             val peers = mutableListOf<PeerUiModel>()
@@ -2372,9 +2424,29 @@ class NexSendAndroidBridge(
                     is JSONObject -> statusAny.optJSONObject("Failed")?.optString("user_reason") ?: "Failed"
                     else -> "Active"
                 }
-                val pct = tObj.optDouble("percent_complete", 0.0).toFloat().coerceIn(0f, 100f) / 100f
-                val speedBps = tObj.optLong("speed_bytes_per_sec", 0L)
+                val totalBytes = tObj.optLong("total_bytes", 0L)
+                val doneBytes = if (tObj.has("bytes_transferred")) {
+                    tObj.optLong("bytes_transferred", 0L)
+                } else {
+                    tObj.optLong("total_bytes_transferred", 0L)
+                }
+                val pct = if (totalBytes > 0L) {
+                    (doneBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+                } else {
+                    (tObj.optDouble("percent_complete", 0.0).toFloat() / 100f).coerceIn(0f, 1f)
+                }
+                val speedBps = if (tObj.has("smoothed_bytes_per_sec")) {
+                    tObj.optDouble("smoothed_bytes_per_sec", 0.0).toLong()
+                } else {
+                    tObj.optLong("speed_bytes_per_sec", 0L)
+                }
+                val etaSeconds = when {
+                    !tObj.isNull("estimated_remaining_secs") -> tObj.optLong("estimated_remaining_secs")
+                    !tObj.isNull("eta_seconds") -> tObj.optLong("eta_seconds")
+                    else -> null
+                }
                 val itemsArr = tObj.optJSONArray("items")
+                val totalFiles = tObj.optInt("total_files", itemsArr?.length() ?: 1).coerceAtLeast(1)
                 activeList.add(
                     ActiveTransferUiModel(
                         transferId = tObj.optString("transfer_id"),
@@ -2384,8 +2456,8 @@ class NexSendAndroidBridge(
                         isPaused = statusStr.contains("Paused", ignoreCase = true),
                         percentComplete = pct,
                         speedMbPerSec = (speedBps / (1024L * 1024L)).toInt().coerceAtLeast(0),
-                        etaSeconds = if (tObj.isNull("eta_seconds")) null else tObj.optLong("eta_seconds"),
-                        itemCount = itemsArr?.length() ?: 1
+                        etaSeconds = etaSeconds,
+                        itemCount = totalFiles
                     )
                 )
             }
@@ -2393,6 +2465,21 @@ class NexSendAndroidBridge(
             val ips = detectLocalIpv4Addresses()
             val mainIp = ips.firstOrNull() ?: primaryIp
             val webPort = settings?.optInt("browser_share_port", 53320) ?: 53320
+            val locObj = root.optJSONObject("localized_bundle")
+            val locCode = locObj?.optString("locale_code")
+                ?.takeIf { it.isNotBlank() }
+                ?: settings?.optString("locale_code", "en")
+                ?: "en"
+            val locRtl = locObj?.optBoolean("is_rtl", locCode == "ar") ?: (locCode == "ar")
+            val locMap = mutableMapOf<String, String>()
+            val stringsJson = locObj?.optJSONObject("strings")
+            if (stringsJson != null) {
+                val keys = stringsJson.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    locMap[k] = stringsJson.optString(k)
+                }
+            }
 
             _uiState.update { prev ->
                 prev.copy(
@@ -2400,6 +2487,7 @@ class NexSendAndroidBridge(
                     deviceId = profile?.optString("device_id") ?: prev.deviceId,
                     fingerprintHex = profile?.optString("public_key_hex")?.take(16)?.uppercase()
                         ?: prev.fingerprintHex,
+                    publicKeyHex = profile?.optString("public_key_hex").orEmpty().ifBlank { prev.publicKeyHex },
                     serverRunning = root.optBoolean("server_running", true),
                     localIps = ips,
                     discoveryPort = settings?.optInt("discovery_port", 53318) ?: 53318,
@@ -2422,6 +2510,9 @@ class NexSendAndroidBridge(
                     quickSaveMode = settings?.optString("quick_save_mode", "Off") ?: "Off",
                     sendMode = settings?.optString("send_mode", "SingleRecipient") ?: "SingleRecipient",
                     themeMode = settings?.optString("theme", "Light") ?: "Light",
+                    localeCode = locCode,
+                    isRtl = locRtl,
+                    localizedStrings = locMap,
                     browserShareRunning = browser?.optString("status", "Running") == "Running",
                     browserShareUrl = browser?.optString("url", "http://$mainIp:$webPort") ?: "http://$mainIp:$webPort",
                     browserShareCode = browser?.optString("short_access_code", "482-910") ?: "482-910",
@@ -2433,6 +2524,7 @@ class NexSendAndroidBridge(
                     hotspotSsid = hotspot?.optString("ssid", "NexSend-Direct") ?: "NexSend-Direct",
                     hotspotPass = hotspot?.optString("passphrase", "88442211") ?: "88442211",
                     nearbyPeers = peers,
+                    trustedDevices = trustedList,
                     stagedItems = staged,
                     activeTransfers = activeList,
                     historyItems = hist,
@@ -2441,6 +2533,20 @@ class NexSendAndroidBridge(
             }
         } catch (_: Throwable) {
         }
+    }
+
+    fun setPeerTrust(deviceId: String, trustLevel: String) {
+        val cmd = JSONObject().apply {
+            put("command", "set_peer_trust")
+            put("device_id", deviceId)
+            put("trust_level", trustLevel)
+        }
+        val label = when (trustLevel) {
+            "Blocked" -> "Blocked peer"
+            "Trusted" -> "Trusted peer"
+            else -> "Reset peer trust"
+        }
+        dispatchCommand(cmd.toString(), label)
     }
 
     fun close() {
@@ -2460,8 +2566,6 @@ class NexSendAndroidBridge(
 
     companion object {
         private const val VAULT_PBKDF2_ROUNDS = 100_000
-        private const val MAX_ZIP_ENTRIES = 10_000
-        private const val MAX_ZIP_TOTAL_BYTES = 512L * 1024L * 1024L
         private const val KEY_CUSTOM_TREE_URI = "custom_download_tree_uri"
         private const val KEY_CUSTOM_TREE_LABEL = "custom_download_tree_label"
         private const val SYNC_PREF_PREFIX = "synced_"

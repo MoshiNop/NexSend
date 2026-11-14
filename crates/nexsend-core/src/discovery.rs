@@ -2,10 +2,14 @@
 
 use crate::crypto::{TrustLevel, TrustStore};
 use crate::error::{CoreError, CoreResult};
-use crate::identity::{DeviceId, DeviceProfile};
+use crate::identity::{
+    derive_device_id, DeviceFormFactor, DeviceId, DevicePlatform, DeviceProfile,
+    LocalDeviceIdentity,
+};
 use crate::transport::{TransportEndpoint, TransportKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, SocketAddr};
 
 /// Default UDP broadcast/multicast discovery port.
 pub const DEFAULT_DISCOVERY_PORT: u16 = 53318;
@@ -300,35 +304,283 @@ impl DiscoveryRegistry {
             .insert(ticket.short_code.to_uppercase(), ticket);
     }
 
-    /// Resolves a 6-character manual pairing code and adds the peer to the discovery registry.
+    /// Resolves a manual pairing code, `nexsend://` URI, or `IP:Port` endpoint and adds the peer
+    /// to the discovery registry.
     pub fn connect_by_short_code(
         &mut self,
         short_code: &str,
         trust_store: &mut TrustStore,
         now_unix_ms: u64,
     ) -> CoreResult<DiscoveredDevice> {
-        let normalized = short_code.trim().to_uppercase();
-        let ticket = self
-            .short_code_tickets
-            .get(&normalized)
-            .cloned()
-            .ok_or(CoreError::InvalidPairingCode)?;
-
-        if now_unix_ms > ticket.expires_at_unix_ms {
-            self.short_code_tickets.remove(&normalized);
+        let trimmed = short_code.trim();
+        if trimmed.is_empty() {
             return Err(CoreError::InvalidPairingCode);
         }
 
+        // 1. Parse `nexsend://...` URIs (`nexsend://pair?ip=...&port=...` or `nexsend://ip:port?id=...`)
+        if let Some(rest) = trimmed
+            .strip_prefix("nexsend://")
+            .or_else(|| trimmed.strip_prefix("NEXSEND://"))
+        {
+            return self.connect_by_pairing_uri(rest, trust_store, now_unix_ms);
+        }
+
+        // 2. Match registered short-code tickets (accepting with or without hyphens/spaces)
+        let compact_upper: String = trimmed
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect::<String>()
+            .to_ascii_uppercase();
+        let exact_upper = trimmed.to_ascii_uppercase();
+        let matched_key = if self.short_code_tickets.contains_key(&exact_upper) {
+            Some(exact_upper)
+        } else {
+            self.short_code_tickets
+                .keys()
+                .find(|k| {
+                    k.chars()
+                        .filter(|c| c.is_ascii_alphanumeric())
+                        .collect::<String>()
+                        .eq_ignore_ascii_case(&compact_upper)
+                })
+                .cloned()
+        };
+
+        if let Some(key) = matched_key {
+            let ticket = self
+                .short_code_tickets
+                .get(&key)
+                .cloned()
+                .ok_or(CoreError::InvalidPairingCode)?;
+            if now_unix_ms > ticket.expires_at_unix_ms {
+                self.short_code_tickets.remove(&key);
+                return Err(CoreError::InvalidPairingCode);
+            }
+            return self
+                .record_peer_observation(
+                    ticket.profile.clone(),
+                    DiscoveryMethod::ManualCodeOrQr,
+                    ticket.endpoints,
+                    trust_store,
+                    now_unix_ms,
+                )
+                .ok_or(CoreError::DeviceBlocked {
+                    device_id: ticket.profile.device_id,
+                });
+        }
+
+        // 3. Direct `IP:Port` or bare `IpAddr` fallback
+        if let Ok(sock) = trimmed.parse::<SocketAddr>() {
+            return self.connect_manual_endpoint(
+                &sock.ip().to_string(),
+                sock.port(),
+                None,
+                None,
+                None,
+                trust_store,
+                now_unix_ms,
+            );
+        }
+        if let Ok(ip) = trimmed
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+        {
+            return self.connect_manual_endpoint(
+                &ip.to_string(),
+                DEFAULT_TRANSFER_PORT,
+                None,
+                None,
+                None,
+                trust_store,
+                now_unix_ms,
+            );
+        }
+
+        Err(CoreError::InvalidPairingCode)
+    }
+
+    fn connect_by_pairing_uri(
+        &mut self,
+        after_scheme: &str,
+        trust_store: &mut TrustStore,
+        now_unix_ms: u64,
+    ) -> CoreResult<DiscoveredDevice> {
+        let (authority_and_path, query) = match after_scheme.split_once('?') {
+            Some((a, q)) => (a, Some(q)),
+            None => (after_scheme, None),
+        };
+        let authority = authority_and_path.trim_end_matches('/');
+
+        let mut ip_param: Option<String> = None;
+        let mut port_param: Option<u16> = None;
+        let mut id_param: Option<String> = None;
+        let mut pk_param: Option<String> = None;
+        let mut name_param: Option<String> = None;
+
+        if let Some(q) = query {
+            for pair in q.split('&') {
+                let Some((k, v)) = pair.split_once('=') else {
+                    continue;
+                };
+                let decoded_v = percent_decode_lossy(v);
+                match k.trim().to_ascii_lowercase().as_str() {
+                    "ip" | "host" => ip_param = Some(decoded_v),
+                    "port" => {
+                        if let Ok(p) = decoded_v.parse::<u16>() {
+                            port_param = Some(p);
+                        }
+                    }
+                    "id" => id_param = Some(decoded_v),
+                    "pk" | "pub" => pk_param = Some(decoded_v),
+                    "name" | "alias" => name_param = Some(decoded_v),
+                    _ => {}
+                }
+            }
+        }
+
+        // Handle both `nexsend://pair?ip=...&port=...` and `nexsend://192.168.1.5:53319?id=...`
+        if !authority.is_empty() && !authority.eq_ignore_ascii_case("pair") {
+            if let Ok(sock) = authority.parse::<SocketAddr>() {
+                if ip_param.is_none() {
+                    ip_param = Some(sock.ip().to_string());
+                }
+                if port_param.is_none() {
+                    port_param = Some(sock.port());
+                }
+            } else if let Ok(ip) = authority
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<IpAddr>()
+            {
+                if ip_param.is_none() {
+                    ip_param = Some(ip.to_string());
+                }
+            }
+        }
+
+        let ip_str = ip_param.ok_or(CoreError::InvalidPairingCode)?;
+        let parsed_ip: IpAddr = ip_str
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse()
+            .map_err(|_| CoreError::InvalidPairingCode)?;
+        let port = port_param.unwrap_or(DEFAULT_TRANSFER_PORT);
+        if port == 0 {
+            return Err(CoreError::InvalidPairingCode);
+        }
+
+        self.connect_manual_endpoint(
+            &parsed_ip.to_string(),
+            port,
+            id_param,
+            pk_param,
+            name_param,
+            trust_store,
+            now_unix_ms,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn connect_manual_endpoint(
+        &mut self,
+        ip: &str,
+        port: u16,
+        peer_id: Option<String>,
+        public_key_hex: Option<String>,
+        name: Option<String>,
+        trust_store: &mut TrustStore,
+        now_unix_ms: u64,
+    ) -> CoreResult<DiscoveredDevice> {
+        let ep_addr = if ip.contains(':') {
+            format!("[{ip}]:{port}")
+        } else {
+            format!("{ip}:{port}")
+        };
+        let display = name
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("Peer ({ep_addr})"));
+
+        let profile = match (peer_id, public_key_hex) {
+            (Some(id), Some(pk)) => {
+                let pub_vec = hex::decode(&pk).map_err(|_| CoreError::InvalidPairingCode)?;
+                let pub_arr: [u8; 32] =
+                    pub_vec.try_into().map_err(|_| CoreError::InvalidPairingCode)?;
+                if derive_device_id(&pub_arr) != id {
+                    return Err(CoreError::InvalidPairingCode);
+                }
+                DeviceProfile {
+                    device_id: id,
+                    display_name: display,
+                    avatar_icon: "radar_teal".to_string(),
+                    form_factor: DeviceFormFactor::Desktop,
+                    platform: DevicePlatform::Linux,
+                    public_key_hex: pk,
+                }
+            }
+            _ => {
+                LocalDeviceIdentity::generate(
+                    &display,
+                    "radar_teal",
+                    DeviceFormFactor::Desktop,
+                    DevicePlatform::Linux,
+                )
+                .profile
+            }
+        };
+
+        let target_id = profile.device_id.clone();
         self.record_peer_observation(
-            ticket.profile.clone(),
+            profile,
             DiscoveryMethod::ManualCodeOrQr,
-            ticket.endpoints,
+            vec![TransportEndpoint {
+                kind: TransportKind::Lan,
+                address: ep_addr,
+                rtt_ms: Some(3),
+            }],
             trust_store,
             now_unix_ms,
         )
         .ok_or(CoreError::DeviceBlocked {
-            device_id: ticket.profile.device_id,
+            device_id: target_id,
         })
+    }
+}
+
+fn percent_decode_lossy(input: &str) -> String {
+    let mut bytes = Vec::with_capacity(input.len());
+    let raw = input.as_bytes();
+    let mut i = 0usize;
+    while i < raw.len() {
+        match raw[i] {
+            b'+' => {
+                bytes.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < raw.len() => {
+                if let (Some(hi), Some(lo)) = (hex_nibble(raw[i + 1]), hex_nibble(raw[i + 2])) {
+                    bytes.push((hi << 4) | lo);
+                    i += 3;
+                } else {
+                    bytes.push(raw[i]);
+                    i += 1;
+                }
+            }
+            b => {
+                bytes.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
     }
 }
 

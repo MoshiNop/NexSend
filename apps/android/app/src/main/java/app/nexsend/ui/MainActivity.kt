@@ -152,6 +152,9 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(Unit) {
                 val perms = mutableListOf<String>()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    perms.add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     perms.add(Manifest.permission.NEARBY_WIFI_DEVICES)
                     perms.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -251,8 +254,12 @@ class MainActivity : ComponentActivity() {
         intent.getStringExtra("nexsend_open_tab")?.let { tab ->
             requestedTabState = tab
         }
+        if (intent.getBooleanExtra("nexsend_intent_consumed", false)) {
+            return
+        }
         when (intent.action) {
             Intent.ACTION_SEND -> {
+                intent.putExtra("nexsend_intent_consumed", true)
                 var stagedAny = false
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT)
                 if (!text.isNullOrBlank()) {
@@ -274,6 +281,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             Intent.ACTION_SEND_MULTIPLE -> {
+                intent.putExtra("nexsend_intent_consumed", true)
                 val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
                 } else {

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useId, useState } from "react";
 import {
   BrowserUploadRequest,
   CoreCommand,
@@ -8,10 +8,12 @@ import {
   DiscoveredDevice,
   IncomingTransferPrompt,
   ReceiverDecisionChoice,
+  SasPairingPrompt,
   TrashItem,
   VaultItem,
 } from "../bridge";
 import { DesktopTheme, formatBytes } from "../theme";
+import { SegmentedCodeStrip } from "./ShowcaseArtwork";
 
 export type ActiveModal =
   | null
@@ -21,8 +23,6 @@ export type ActiveModal =
   | { type: "alias_edit"; currentAlias: string }
   | { type: "vault" }
   | { type: "trash" }
-  | { type: "zip" }
-  | { type: "storage" }
   | { type: "lan_config" };
 
 export interface IncomingTextModalState {
@@ -42,7 +42,7 @@ export function QrSvgPreview({ svg, size = 176 }: { svg: string; size?: number }
           display: "grid",
           placeItems: "center",
           background: "#FFFFFF",
-          color: "#6F6B65",
+          color: "#524E48",
           fontSize: 12,
         }}
       >
@@ -95,7 +95,7 @@ function ModalShell({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const titleId = "nexsend-modal-title";
+  const titleId = useId();
 
   return (
     <div
@@ -103,8 +103,9 @@ function ModalShell({
         position: "fixed",
         inset: 0,
         zIndex: 80,
-        background: "rgba(18, 16, 14, 0.56)",
-        backdropFilter: "blur(6px)",
+        background: "rgba(8, 14, 30, 0.56)",
+        backdropFilter: "blur(10px)",
+        WebkitBackdropFilter: "blur(10px)",
         display: "grid",
         placeItems: "center",
         padding: 20,
@@ -115,16 +116,19 @@ function ModalShell({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
+        className="ns-modal-pop"
         style={{
-          width: "min(540px, 100%)",
+          width: "min(550px, 100%)",
           maxHeight: "86vh",
           overflowY: "auto",
-          background: theme.bgCard,
+          background: theme.glassFrost,
           color: theme.textPrimary,
-          borderRadius: 24,
+          borderRadius: 28,
           border: `1px solid ${theme.borderSubtle}`,
-          boxShadow: "0 24px 60px rgba(0, 0, 0, 0.35)",
-          padding: 22,
+          backdropFilter: "blur(24px) saturate(170%)",
+          WebkitBackdropFilter: "blur(24px) saturate(170%)",
+          boxShadow: `0 28px 64px rgba(8, 18, 44, 0.38), inset 0 1px 0 ${theme.glassRim}`,
+          padding: 24,
           display: "flex",
           flexDirection: "column",
           gap: 14,
@@ -133,24 +137,25 @@ function ModalShell({
       >
         <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
           <div>
-            <div id={titleId} style={{ fontSize: 18, fontWeight: 700 }}>
+            <div id={titleId} style={{ fontSize: 18.5, fontWeight: 800, letterSpacing: -0.3 }}>
               {title}
             </div>
             {subtitle && (
-              <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 3 }}>{subtitle}</div>
+              <div style={{ fontSize: 12.5, color: theme.textMuted, marginTop: 3 }}>{subtitle}</div>
             )}
           </div>
           <button
+            className="ns-pressable"
             onClick={onClose}
             aria-label="Close dialog"
             style={{
-              border: "none",
-              background: theme.bgPill,
+              border: `1px solid ${theme.borderSubtle}`,
+              background: theme.bgCardAlt,
               color: theme.textPrimary,
               borderRadius: 999,
-              padding: "6px 12px",
+              padding: "6px 13px",
               fontSize: 12,
-              fontWeight: 600,
+              fontWeight: 700,
               cursor: "pointer",
             }}
           >
@@ -170,7 +175,7 @@ function pillButtonStyle(
 ): React.CSSProperties {
   const bg =
     variant === "primary"
-      ? theme.brandBlue
+      ? `linear-gradient(135deg, ${theme.brandBlue}, ${theme.brandBlueEnd})`
       : variant === "danger"
       ? theme.dangerBg
       : theme.bgCardAlt;
@@ -181,15 +186,16 @@ function pillButtonStyle(
       ? theme.dangerText
       : theme.textPrimary;
   return {
-    border: "none",
-    borderRadius: 12,
-    padding: "9px 14px",
+    border: variant === "primary" ? "none" : `1px solid ${theme.borderSubtle}`,
+    borderRadius: 14,
+    padding: "9px 15px",
     fontSize: 13,
-    fontWeight: 600,
+    fontWeight: 700,
     background: bg,
     color: fg,
     cursor: disabled ? "not-allowed" : "pointer",
     opacity: disabled ? 0.55 : 1,
+    boxShadow: variant === "primary" && !disabled ? "0 8px 20px rgba(22, 99, 255, 0.25)" : "none",
   };
 }
 
@@ -197,11 +203,11 @@ function inputStyle(theme: DesktopTheme): React.CSSProperties {
   return {
     width: "100%",
     boxSizing: "border-box",
-    borderRadius: 12,
+    borderRadius: 14,
     border: `1px solid ${theme.borderSubtle}`,
     background: theme.bgCardAlt,
     color: theme.textPrimary,
-    padding: "10px 12px",
+    padding: "10px 13px",
     fontSize: 13,
     outline: "none",
   };
@@ -222,6 +228,69 @@ function InlineError({ theme, message }: { theme: DesktopTheme; message: string 
     >
       {message}
     </div>
+  );
+}
+
+export function SasPairingVerificationModal({
+  theme,
+  prompt,
+  onRespond,
+}: {
+  theme: DesktopTheme;
+  prompt: SasPairingPrompt;
+  onRespond: (deviceId: string, confirmed: boolean, trustDevice: boolean) => void;
+}) {
+  return (
+    <ModalShell
+      theme={theme}
+      title={`Verify Security Code for ${prompt.peer_profile.display_name}`}
+      subtitle="Compare this 6-digit code and 4 emojis with the other device before transferring."
+      onClose={() => onRespond(prompt.peer_profile.device_id, false, false)}
+      dismissOnBackdropClick={false}
+    >
+      <div
+        style={{
+          background: theme.brandBlueSoft,
+          border: `1px solid ${theme.borderSubtle}`,
+          borderRadius: 18,
+          padding: 16,
+          display: "flex",
+          flexDirection: "column",
+          gap: 10,
+        }}
+      >
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <div style={{ fontSize: 11, fontWeight: 800, color: theme.brandBlue, letterSpacing: 0.4 }}>
+            SAS VERIFICATION
+          </div>
+          <div style={{ fontSize: 22 }}>{prompt.sas.emojis.join(" ")}</div>
+        </div>
+        <div style={{ display: "flex", justifyContent: "center" }}>
+          <SegmentedCodeStrip code={prompt.sas.digits} dark={theme.isDark} />
+        </div>
+      </div>
+
+      <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
+        <button
+          style={pillButtonStyle(theme, "danger")}
+          onClick={() => onRespond(prompt.peer_profile.device_id, false, false)}
+        >
+          Mismatch / Cancel
+        </button>
+        <button
+          style={pillButtonStyle(theme, "secondary")}
+          onClick={() => onRespond(prompt.peer_profile.device_id, true, false)}
+        >
+          Confirm Once
+        </button>
+        <button
+          style={pillButtonStyle(theme, "primary")}
+          onClick={() => onRespond(prompt.peer_profile.device_id, true, true)}
+        >
+          Confirm & Trust Device
+        </button>
+      </div>
+    </ModalShell>
   );
 }
 
@@ -247,19 +316,21 @@ export function IncomingConsentModal({
         <div
           style={{
             background: theme.brandBlueSoft,
-            borderRadius: 14,
-            padding: 12,
+            border: `1px solid ${theme.borderSubtle}`,
+            borderRadius: 18,
+            padding: 14,
             display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            gap: 10,
+            flexDirection: "column",
+            gap: 8,
           }}
         >
-          <div>
-            <div style={{ fontSize: 11, fontWeight: 700, color: theme.brandBlue }}>SAS VERIFICATION</div>
-            <div style={{ fontSize: 18, fontWeight: 800, letterSpacing: 2 }}>{prompt.sas.digits}</div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div style={{ fontSize: 11, fontWeight: 800, color: theme.brandBlue, letterSpacing: 0.4 }}>
+              SAS VERIFICATION
+            </div>
+            <div style={{ fontSize: 20 }}>{prompt.sas.emojis.join(" ")}</div>
           </div>
-          <div style={{ fontSize: 20 }}>{prompt.sas.emojis.join(" ")}</div>
+          <SegmentedCodeStrip code={prompt.sas.digits} dark={theme.isDark} />
         </div>
       )}
 
@@ -444,6 +515,7 @@ export interface UtilityModalsProps {
   theme: DesktopTheme;
   snapshot: CoreStateSnapshot;
   qrSvg: string;
+  pairingUri: string;
   downloads: DesktopFileEntry[];
   storageReport: DesktopStorageReport | null;
   vaultStatus: { initialized: boolean; unlocked: boolean };
@@ -460,9 +532,6 @@ export interface UtilityModalsProps {
   onVaultRestore: (id: string) => Promise<void>;
   onTrashRestore: (id: string) => Promise<void>;
   onTrashEmpty: () => Promise<void>;
-  onZipCreate: (archiveName: string) => Promise<void>;
-  onZipExtract: () => Promise<void>;
-  onCleanJunk: () => Promise<void>;
   onCopy: (value: string, label: string) => void;
 }
 
@@ -475,7 +544,7 @@ function parsePort(raw: string, label: string): { ok: true; value: number } | { 
 }
 
 export function UtilityModals(props: UtilityModalsProps) {
-  const { modal, theme, snapshot, qrSvg } = props;
+  const { modal, theme, snapshot, qrSvg, pairingUri } = props;
   const [manualIp, setManualIp] = useState("");
   const [manualPort, setManualPort] = useState(String(snapshot.settings.transfer_port || 53319));
   const [manualCode, setManualCode] = useState("");
@@ -486,7 +555,6 @@ export function UtilityModals(props: UtilityModalsProps) {
   const [vaultConfirmPin, setVaultConfirmPin] = useState("");
   const [showVaultPin, setShowVaultPin] = useState(false);
   const [confirmTrashEmpty, setConfirmTrashEmpty] = useState(false);
-  const [zipName, setZipName] = useState("NexSend_Archive.zip");
   const [formError, setFormError] = useState<string | null>(null);
 
   const [multicastAddr, setMulticastAddr] = useState(snapshot.settings.multicast_address);
@@ -659,10 +727,27 @@ export function UtilityModals(props: UtilityModalsProps) {
         onClose={props.onClose}
       >
         <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
-          <QrSvgPreview svg={qrSvg} size={196} />
-          <div style={{ fontSize: 12, color: theme.textMuted, textAlign: "center", wordBreak: "break-all" }}>
-            {snapshot.browser_share.url}
+          <div
+            style={{
+              position: "relative",
+              padding: 18,
+              borderRadius: 24,
+              background: "#0B1224",
+              border: "1px solid rgba(56, 189, 248, 0.36)",
+              boxShadow: "0 18px 40px rgba(8, 14, 30, 0.40)",
+            }}
+          >
+            <QrSvgPreview svg={qrSvg} size={190} />
           </div>
+          <SegmentedCodeStrip code={snapshot.browser_share.short_access_code} dark={theme.isDark} />
+          <div style={{ fontSize: 12, color: theme.textMuted, textAlign: "center", wordBreak: "break-all" }}>
+            Web Share: {snapshot.browser_share.url}
+          </div>
+          {pairingUri && (
+            <div style={{ fontSize: 11, color: theme.textMuted, textAlign: "center", wordBreak: "break-all" }}>
+              Peer Pairing URI: {pairingUri}
+            </div>
+          )}
         </div>
         <div style={{ display: "flex", gap: 8 }}>
           <input
@@ -672,7 +757,7 @@ export function UtilityModals(props: UtilityModalsProps) {
               setFormError(null);
               setManualCode(e.target.value);
             }}
-            placeholder="Paste scanned QR URI or peer access code..."
+            placeholder="Paste nexsend:// URI, IP:port, or 6-digit code..."
           />
           <button
             style={pillButtonStyle(theme, "primary")}
@@ -689,13 +774,21 @@ export function UtilityModals(props: UtilityModalsProps) {
           </button>
         </div>
         <InlineError theme={theme} message={formError} />
-        <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
           <button
             style={pillButtonStyle(theme, "secondary")}
             onClick={() => props.onCopy(snapshot.browser_share.url, "Browser Share URL")}
           >
-            Copy URL
+            Copy Web URL
           </button>
+          {pairingUri && (
+            <button
+              style={pillButtonStyle(theme, "secondary")}
+              onClick={() => props.onCopy(pairingUri, "Peer Pairing URI")}
+            >
+              Copy Pairing URI
+            </button>
+          )}
           <button
             style={pillButtonStyle(theme, "secondary")}
             onClick={() => props.onCopy(snapshot.browser_share.short_access_code, "Access Code")}
@@ -970,104 +1063,6 @@ export function UtilityModals(props: UtilityModalsProps) {
               </>
             )}
           </div>
-        )}
-      </ModalShell>
-    );
-  }
-
-  if (modal.type === "zip") {
-    return (
-      <ModalShell
-        theme={theme}
-        title="Zip / Unzip Utility"
-        subtitle="Compress staged files or extract an archive safely into Downloads"
-        onClose={props.onClose}
-      >
-        <div style={{ fontSize: 12, color: theme.textMuted }}>
-          Currently staged files: {snapshot.staged_send_items.length}. Creating a Zip will compress staged items (or prompt you to pick files).
-        </div>
-        <div style={{ display: "flex", gap: 8 }}>
-          <input
-            style={inputStyle(theme)}
-            value={zipName}
-            onChange={(e) => {
-              setFormError(null);
-              setZipName(e.target.value);
-            }}
-            placeholder="Archive name (.zip)"
-          />
-          <button
-            style={pillButtonStyle(theme, "primary")}
-            onClick={() => {
-              if (!zipName.trim()) {
-                setFormError("Archive name cannot be empty.");
-                return;
-              }
-              void props.onZipCreate(zipName.trim());
-            }}
-          >
-            Create Zip
-          </button>
-        </div>
-        <InlineError theme={theme} message={formError} />
-        <button style={pillButtonStyle(theme, "secondary")} onClick={props.onZipExtract}>
-          Pick .zip Archive to Extract Safely
-        </button>
-      </ModalShell>
-    );
-  }
-
-  if (modal.type === "storage") {
-    const r = props.storageReport;
-    return (
-      <ModalShell theme={theme} title="Storage Analyzer" subtitle="Live filesystem capacity & Downloads cleanup" onClose={props.onClose}>
-        {r ? (
-          <>
-            <div style={{ background: theme.bgCardAlt, borderRadius: 14, padding: 14 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, fontWeight: 700 }}>
-                <span>Used: {formatBytes(r.used_bytes)}</span>
-                <span>Total: {formatBytes(r.total_bytes)}</span>
-              </div>
-              <div style={{ height: 10, borderRadius: 99, background: theme.bgPill, overflow: "hidden", marginTop: 8 }}>
-                <div
-                  style={{
-                    width: `${r.total_bytes > 0 ? Math.min(100, (r.used_bytes / r.total_bytes) * 100) : 0}%`,
-                    height: "100%",
-                    background: theme.brandBlue,
-                  }}
-                />
-              </div>
-              <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 8 }}>
-                Free: {formatBytes(r.free_bytes)} • Downloads: {formatBytes(r.downloads_bytes)} • Stale partials/junk:{" "}
-                {formatBytes(r.junk_bytes)}
-              </div>
-            </div>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-              {Object.entries(r.category_bytes).map(([cat, bytes]) => (
-                <div
-                  key={cat}
-                  style={{
-                    background: theme.bgCardAlt,
-                    borderRadius: 12,
-                    padding: "9px 12px",
-                    display: "flex",
-                    justifyContent: "space-between",
-                    fontSize: 12,
-                  }}
-                >
-                  <span style={{ fontWeight: 600 }}>{cat}</span>
-                  <span style={{ color: theme.textMuted }}>{formatBytes(bytes)}</span>
-                </div>
-              ))}
-            </div>
-            <div style={{ display: "flex", justifyContent: "flex-end" }}>
-              <button style={pillButtonStyle(theme, "primary")} onClick={props.onCleanJunk}>
-                Clean Junk & Partial Files
-              </button>
-            </div>
-          </>
-        ) : (
-          <div style={{ fontSize: 13, color: theme.textMuted }}>Loading storage report...</div>
         )}
       </ModalShell>
     );

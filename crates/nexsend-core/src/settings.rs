@@ -225,7 +225,7 @@ impl Default for AppSettings {
             encrypt_files_before_send: true,
             secure_share_aes256: true,
             large_file_link_expiry: "24 hours".to_string(),
-            large_file_link_password_enabled: true,
+            large_file_link_password_enabled: false,
             large_file_link_password: String::new(),
             browser_share_auto_start: true,
             browser_share_auto_open_desktop_window: false,

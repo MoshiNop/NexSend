@@ -2,7 +2,10 @@
 
 package app.nexsend.ui.sheets
 
+import android.net.Uri
 import android.os.Build
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -63,9 +66,10 @@ import app.nexsend.bridge.BrowserUploadApprovalUiModel
 import app.nexsend.bridge.IncomingTextUiModel
 import app.nexsend.bridge.IncomingTransferPromptUiModel
 import app.nexsend.bridge.NexSendAndroidBridge
+import app.nexsend.bridge.SasPairingPromptUiModel
 import app.nexsend.ui.components.NexSendIcons
 import app.nexsend.ui.components.RealQrCodeView
-import app.nexsend.ui.components.StorageBreakdownBar
+import app.nexsend.ui.design.SegmentedCodeStrip
 import app.nexsend.ui.theme.LocalNexSendColors
 import org.json.JSONObject
 
@@ -80,8 +84,10 @@ private fun NexSendSheetContainer(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        scrimColor = androidx.compose.ui.graphics.Color(0xFF080E1E).copy(alpha = 0.52f)
     ) {
         Column(
             modifier = Modifier
@@ -216,7 +222,8 @@ fun ReceiveRadarSheet(
     onDismiss: () -> Unit
 ) {
     val primaryIp = state.localIps.firstOrNull() ?: "127.0.0.1"
-    val qrPayload = "nexsend://$primaryIp:${state.transferPort}?id=${state.deviceId}"
+    val pkParam = if (state.publicKeyHex.isNotBlank()) "&pk=${state.publicKeyHex}" else ""
+    val qrPayload = "nexsend://pair?ip=$primaryIp&port=${state.transferPort}&id=${state.deviceId}$pkParam&name=${Uri.encode(state.alias)}&code=${state.browserShareCode}"
 
     NexSendSheetContainer(
         title = "Receive files",
@@ -233,19 +240,27 @@ fun ReceiveRadarSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                RealQrCodeView(
-                    payload = qrPayload,
-                    modifier = Modifier.size(132.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(androidx.compose.ui.graphics.Color(0xFF0B1224))
+                        .border(1.dp, androidx.compose.ui.graphics.Color(0xFF38BDF8).copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                        .padding(10.dp)
+                ) {
+                    RealQrCodeView(
+                        payload = qrPayload,
+                        modifier = Modifier.size(120.dp)
+                    )
+                }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(state.alias, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(state.alias, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         "Endpoint: $primaryIp:${state.transferPort}",
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        "Fingerprint: ${state.fingerprintHex.take(16)}",
+                        "Pair Code: ${state.browserShareCode} • FP: ${state.fingerprintHex.take(16)}",
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -263,16 +278,23 @@ fun ReceiveRadarSheet(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            listOf("Everyone", "Contacts", "Hidden").forEach { mode ->
+            listOf(
+                "Everyone" to "Everyone",
+                "ContactsOnly" to "Contacts",
+                "Hidden" to "Hidden"
+            ).forEach { (modeValue, modeLabel) ->
                 FilterChip(
-                    selected = state.visibilityMode.equals(mode, ignoreCase = true),
+                    selected = state.visibilityMode.equals(modeValue, ignoreCase = true),
                     onClick = {
                         bridge.dispatchCommand(
-                            JSONObject().put("SetVisibility", mode).toString(),
-                            "Visibility: $mode"
+                            JSONObject()
+                                .put("command", "set_visibility_mode")
+                                .put("mode", modeValue)
+                                .toString(),
+                            "Visibility: $modeLabel"
                         )
                     },
-                    label = { Text(mode) },
+                    label = { Text(modeLabel) },
                     modifier = Modifier.defaultMinSize(minHeight = 44.dp)
                 )
             }
@@ -281,7 +303,7 @@ fun ReceiveRadarSheet(
         Button(
             onClick = {
                 bridge.dispatchCommand(
-                    JSONObject().put("EnableTemporaryEveryone", 600).toString(),
+                    JSONObject().put("command", "enable_everyone_for_ten_minutes").toString(),
                     "Visible to nearby devices for 10 minutes"
                 )
             },
@@ -339,9 +361,9 @@ fun HotspotAndBluetoothSheet(
                 ) {
                     Button(
                         onClick = {
-                            val cmd = if (state.hotspotActive) "StopHotspot" else "StartHotspot"
+                            val cmdName = if (state.hotspotActive) "stop_guided_hotspot" else "start_guided_hotspot"
                             bridge.dispatchCommand(
-                                JSONObject().put(cmd, true).toString(),
+                                JSONObject().put("command", cmdName).toString(),
                                 if (state.hotspotActive) "Stopping hotspot..." else "Starting local hotspot..."
                             )
                         },
@@ -773,97 +795,6 @@ private fun CloneToggleRow(label: String, checked: Boolean, onCheckedChange: (Bo
 }
 
 @Composable
-fun ZipUtilitySheet(
-    state: AndroidUiState,
-    bridge: NexSendAndroidBridge,
-    onDismiss: () -> Unit
-) {
-    var archiveName by remember { mutableStateOf("NexSend_Bundle.zip") }
-
-    NexSendSheetContainer(
-        title = "Zip & Archive Tools",
-        subtitle = "Compress staged files before sending, or unpack queued .zip files.",
-        onDismiss = onDismiss
-    ) {
-        OutlinedTextField(
-            value = archiveName,
-            onValueChange = { archiveName = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Output archive filename") },
-            singleLine = true
-        )
-        Text(
-            "Currently staged: ${state.stagedItems.size} file(s)",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Button(
-            onClick = {
-                bridge.createZipArchiveFromStaged(archiveName.ifBlank { "NexSend_Bundle.zip" })
-                onDismiss()
-            },
-            enabled = state.stagedItems.isNotEmpty(),
-            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
-        ) {
-            Text("Create .ZIP from Staged Files")
-        }
-        OutlinedButton(
-            onClick = {
-                bridge.extractAllZipArchivesInQueue()
-                onDismiss()
-            },
-            enabled = state.stagedItems.any { it.name.endsWith(".zip", ignoreCase = true) },
-            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
-        ) {
-            Text("Extract .zip Archives in Queue")
-        }
-    }
-}
-
-@Composable
-fun StorageAnalyzerSheet(
-    state: AndroidUiState,
-    bridge: NexSendAndroidBridge,
-    onPickCustomDownloadFolder: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    NexSendSheetContainer(
-        title = "Storage Analyzer",
-        subtitle = "${state.storageUsedGb} GB used of ${state.storageTotalGb} GB (${state.storageFreeGb} GB free)",
-        onDismiss = onDismiss
-    ) {
-        StorageBreakdownBar(
-            primaryFraction = state.storagePrimaryFraction,
-            secondaryFraction = state.storageSecondaryFraction
-        )
-        Text(
-            "Temporary staging/cache size: ${NexSendAndroidBridge.formatShortSize(state.junkCacheBytes)}",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Text(
-            "Save destination: ${state.downloadDir}",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-        Button(
-            onClick = { bridge.cleanJunkAndTempCache() },
-            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
-        ) {
-            Text("Clean Temp Cache")
-        }
-        FilledTonalButton(
-            onClick = { onDismiss(); onPickCustomDownloadFolder() },
-            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
-        ) {
-            Text("Choose Custom Save Folder")
-        }
-    }
-}
-
-@Composable
 fun LanConfigSheet(
     state: AndroidUiState,
     bridge: NexSendAndroidBridge,
@@ -926,16 +857,24 @@ fun LanConfigSheet(
         )
         Button(
             onClick = {
-                val payload = JSONObject().put(
-                    "ApplyLanConfig",
-                    JSONObject()
-                        .put("alias", alias.ifBlank { state.alias })
-                        .put("discovery_port", discoveryPort.toIntOrNull() ?: state.discoveryPort)
-                        .put("transfer_port", transferPort.toIntOrNull() ?: state.transferPort)
-                        .put("browser_share_port", webPort.toIntOrNull() ?: state.browserSharePort)
-                        .put("multicast_address", multicast.ifBlank { state.multicastAddress })
-                )
-                bridge.dispatchCommand(payload.toString(), "LAN settings applied")
+                val trimmedAlias = alias.trim()
+                if (trimmedAlias.isNotEmpty() && trimmedAlias != state.alias) {
+                    bridge.dispatchCommand(
+                        JSONObject()
+                            .put("command", "set_device_alias")
+                            .put("alias", trimmedAlias)
+                            .toString()
+                    )
+                }
+                val netPayload = JSONObject()
+                    .put("command", "update_network_config")
+                    .put("discovery_port", discoveryPort.toIntOrNull() ?: state.discoveryPort)
+                    .put("transfer_port", transferPort.toIntOrNull() ?: state.transferPort)
+                    .put("browser_share_port", webPort.toIntOrNull() ?: state.browserSharePort)
+                    .put("multicast_address", multicast.ifBlank { state.multicastAddress })
+                    .put("ignore_vpn", state.ignoreVpn)
+                    .put("encryption_enabled", state.encryptionEnabled)
+                bridge.dispatchCommand(netPayload.toString(), "LAN settings applied")
                 onDismiss()
             },
             modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
@@ -958,11 +897,21 @@ fun LanConfigSheet(
             onClick = {
                 val target = manualEndpoint.trim()
                 if (target.isNotEmpty()) {
-                    val hostPort = if (target.contains(":")) target else "$target:53319"
-                    bridge.dispatchCommand(
-                        JSONObject().put("AddManualPeer", hostPort).toString(),
-                        "Added peer $hostPort"
-                    )
+                    val lastColon = target.lastIndexOf(':')
+                    val (ipAddr, portNum) = if (lastColon > 0 && target.indexOf(']') < lastColon) {
+                        val hostPart = target.substring(0, lastColon).trim().removePrefix("[").removeSuffix("]")
+                        val parsedPort = target.substring(lastColon + 1).toIntOrNull() ?: state.transferPort
+                        hostPart to parsedPort
+                    } else {
+                        target to state.transferPort
+                    }
+                    val addCmd = JSONObject()
+                        .put("command", "add_manual_peer")
+                        .put("ip_address", ipAddr)
+                        .put("port", portNum)
+                        .put("alias", JSONObject.NULL)
+                        .put("is_favorite", false)
+                    bridge.dispatchCommand(addCmd.toString(), "Added peer $ipAddr:$portNum")
                     manualEndpoint = ""
                 }
             },
@@ -1019,7 +968,7 @@ fun GroupRoomSheet(
                         OutlinedButton(
                             onClick = {
                                 bridge.dispatchCommand(
-                                    JSONObject().put("LeaveGroupRoom", true).toString(),
+                                    JSONObject().put("command", "leave_room").toString(),
                                     "Left group room"
                                 )
                             },
@@ -1033,9 +982,13 @@ fun GroupRoomSheet(
         } else {
             Button(
                 onClick = {
+                    val generatedCode = "NX" + ((1000..9999).random())
                     bridge.dispatchCommand(
-                        JSONObject().put("CreateGroupRoom", true).toString(),
-                        "Creating group share room..."
+                        JSONObject()
+                            .put("command", "create_or_join_room")
+                            .put("room_code", generatedCode)
+                            .toString(),
+                        "Created room $generatedCode"
                     )
                 },
                 modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
@@ -1054,13 +1007,18 @@ fun GroupRoomSheet(
             )
             FilledTonalButton(
                 onClick = {
-                    val code = joinCode.trim()
-                    if (code.isNotEmpty()) {
+                    val code = joinCode.trim().uppercase()
+                    if (code.length >= 4) {
                         bridge.dispatchCommand(
-                            JSONObject().put("JoinGroupRoom", code).toString(),
+                            JSONObject()
+                                .put("command", "create_or_join_room")
+                                .put("room_code", code)
+                                .toString(),
                             "Joining room $code..."
                         )
                         joinCode = ""
+                    } else {
+                        bridge.showToast("Room code must be at least 4 characters")
                     }
                 },
                 enabled = joinCode.isNotBlank(),
@@ -1349,13 +1307,13 @@ fun IncomingTransferConsentDialog(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh
                     ) {
-                        Column(modifier = Modifier.fillMaxWidth().padding(10.dp)) {
-                            Text("Verify Security Code (SAS)", style = MaterialTheme.typography.labelMedium)
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("Verify Security Code (SAS)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                             if (!prompt.sasDigits.isNullOrBlank()) {
-                                Text(
-                                    prompt.sasDigits,
-                                    style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Monospace)
-                                )
+                                SegmentedCodeStrip(code = prompt.sasDigits)
                             }
                             if (prompt.sasEmojis.isNotEmpty()) {
                                 Text(prompt.sasEmojis.joinToString("  "), style = MaterialTheme.typography.titleMedium)
@@ -1379,19 +1337,98 @@ fun IncomingTransferConsentDialog(
             }
         },
         confirmButton = {
-            Button(
-                onClick = { onDecision("accept") },
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-            ) {
-                Text("Accept")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(
+                    onClick = { onDecision("AlwaysAcceptFromDevice") },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Always")
+                }
+                Button(
+                    onClick = { onDecision("Accept") },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Accept")
+                }
             }
         },
         dismissButton = {
             OutlinedButton(
-                onClick = { onDecision("decline") },
+                onClick = { onDecision("Decline") },
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp)
             ) {
                 Text("Decline")
+            }
+        }
+    )
+}
+
+@Composable
+fun SasPairingVerificationDialog(
+    prompt: SasPairingPromptUiModel,
+    onDecision: (confirmed: Boolean, trustDevice: Boolean) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = {},
+        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+        title = { Text("Verify Security Code") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Confirm the 6-digit code and emojis below match ${prompt.peerName} before starting transfer.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "One-time SAS Code",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (prompt.sasDigits.isNotBlank()) {
+                            SegmentedCodeStrip(code = prompt.sasDigits)
+                        }
+                        if (prompt.sasEmojis.isNotEmpty()) {
+                            Text(
+                                prompt.sasEmojis.joinToString("  "),
+                                style = MaterialTheme.typography.titleLarge
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(
+                    onClick = { onDecision(true, false) },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Once")
+                }
+                Button(
+                    onClick = { onDecision(true, true) },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Match & Trust")
+                }
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = { onDecision(false, false) },
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+            ) {
+                Text("Mismatch")
             }
         }
     )

@@ -5,6 +5,14 @@ use crate::error::{CoreError, CoreResult};
 use crate::transfer::sanitize_relative_path;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn wall_clock_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 /// Default port for the Browser Sharing server.
 pub const DEFAULT_BROWSER_SHARE_PORT: u16 = 53320;
@@ -26,6 +34,28 @@ pub struct BrowserSharedItem {
     pub size_bytes: u64,
     pub mime_type: String,
     pub is_folder: bool,
+}
+
+/// Sanitized item metadata exposed to remote browser visitors (never includes host `local_path`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicBrowserSharedItem {
+    pub item_id: String,
+    pub display_name: String,
+    pub size_bytes: u64,
+    pub mime_type: String,
+    pub is_folder: bool,
+}
+
+impl From<&BrowserSharedItem> for PublicBrowserSharedItem {
+    fn from(item: &BrowserSharedItem) -> Self {
+        Self {
+            item_id: item.item_id.clone(),
+            display_name: item.display_name.clone(),
+            size_bytes: item.size_bytes,
+            mime_type: item.mime_type.clone(),
+            is_folder: item.is_folder,
+        }
+    }
 }
 
 /// Incoming upload request initiated from a web browser.
@@ -100,7 +130,7 @@ impl BrowserShareController {
             pin_code: None,
             require_upload_approval: true,
             expiry_mode: "24h".to_string(),
-            created_unix_ms: 0,
+            created_unix_ms: wall_clock_unix_ms(),
             shared_items: Vec::new(),
             download_counts: HashMap::new(),
             trusted_sessions: HashMap::new(),
@@ -117,10 +147,14 @@ impl BrowserShareController {
     }
 
     pub fn set_status(&mut self, status: BrowserShareStatus) {
+        let was_stopped = self.status == BrowserShareStatus::Stopped;
         self.status = status;
         if status == BrowserShareStatus::Stopped {
             self.trusted_sessions.clear();
             self.pending_uploads.clear();
+        } else if status == BrowserShareStatus::Running && (was_stopped || self.created_unix_ms == 0)
+        {
+            self.created_unix_ms = wall_clock_unix_ms();
         }
     }
 
@@ -161,6 +195,9 @@ impl BrowserShareController {
 
     /// Adds a file or folder to the "Shared Items" tray available for browser download.
     pub fn add_shared_item(&mut self, item: BrowserSharedItem) {
+        if self.created_unix_ms == 0 {
+            self.created_unix_ms = wall_clock_unix_ms();
+        }
         if !self.shared_items.iter().any(|i| i.item_id == item.item_id) {
             self.shared_items.push(item);
         }
@@ -220,6 +257,68 @@ impl BrowserShareController {
     pub fn record_item_downloaded(&mut self, item_id: &str) {
         let count = self.download_counts.entry(item_id.to_string()).or_insert(0);
         *count = count.saturating_add(1);
+    }
+
+    /// Atomically verifies non-expiry and reserves download slots before streaming bytes
+    /// so concurrent requests cannot race past `"one-time"` download enforcement.
+    /// Returns the list of reserved `item_id`s (to roll back via `release_download_reservation` if I/O fails pre-send).
+    pub fn try_reserve_download(
+        &mut self,
+        item_id: Option<&str>,
+        now_unix_ms: u64,
+    ) -> Result<Vec<String>, &'static str> {
+        if self.is_expired(item_id, now_unix_ms) {
+            return Err("expired");
+        }
+        let norm = self.expiry_mode.trim().to_ascii_lowercase();
+        let is_one_time = norm == "one-time"
+            || norm == "one_time"
+            || norm == "onetime"
+            || norm == "1-time"
+            || norm == "1 download";
+        if !is_one_time {
+            return Ok(Vec::new());
+        }
+
+        match item_id {
+            Some(id) => {
+                if !self.shared_items.iter().any(|i| i.item_id == id) {
+                    return Err("not_found");
+                }
+                let count = self.download_counts.entry(id.to_string()).or_insert(0);
+                if *count >= 1 {
+                    return Err("expired");
+                }
+                *count = count.saturating_add(1);
+                Ok(vec![id.to_string()])
+            }
+            None => {
+                if self.shared_items.is_empty() {
+                    return Err("not_found");
+                }
+                let mut reserved = Vec::new();
+                for item in &self.shared_items {
+                    let count = self.download_counts.entry(item.item_id.clone()).or_insert(0);
+                    if *count == 0 {
+                        *count = 1;
+                        reserved.push(item.item_id.clone());
+                    }
+                }
+                if reserved.is_empty() {
+                    return Err("expired");
+                }
+                Ok(reserved)
+            }
+        }
+    }
+
+    /// Releases previously reserved one-time download slots if streaming fails before transfer begins.
+    pub fn release_download_reservation(&mut self, item_ids: &[String]) {
+        for id in item_ids {
+            if let Some(count) = self.download_counts.get_mut(id) {
+                *count = count.saturating_sub(1);
+            }
+        }
     }
 
     /// Removes a file or folder from the "Shared Items" tray.
@@ -303,7 +402,12 @@ impl BrowserShareController {
 
     /// Builds the `BrowserShareSnapshot` evaluated at `now_unix_ms`.
     pub fn snapshot_at(&self, now_unix_ms: u64) -> BrowserShareSnapshot {
-        let url = format!("http://{}:{}", self.local_ip, self.port);
+        let host = if self.local_ip.contains(':') && !self.local_ip.starts_with('[') {
+            format!("[{}]", self.local_ip)
+        } else {
+            self.local_ip.clone()
+        };
+        let url = format!("http://{}:{}", host, self.port);
         let qr_payload = format!("{url}/?code={}", self.short_access_code);
         let expired = if now_unix_ms > 0 {
             self.is_expired(None, now_unix_ms)

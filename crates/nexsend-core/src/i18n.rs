@@ -11,7 +11,7 @@ pub struct LocalizedBundle {
     pub strings: BTreeMap<String, String>,
 }
 
-fn normalize_locale(locale_code: &str) -> &'static str {
+pub fn normalize_locale(locale_code: &str) -> &'static str {
     let base = locale_code
         .trim()
         .split(['-', '_'])

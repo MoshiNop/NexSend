@@ -8,6 +8,7 @@ import {
   DesktopStorageReport,
   IncomingTransferPrompt,
   ReceiverDecisionChoice,
+  SasPairingPrompt,
   TrashItem,
   VaultItem,
   desktopApi,
@@ -20,6 +21,7 @@ import {
   IncomingConsentModal,
   IncomingTextModal,
   IncomingTextModalState,
+  SasPairingVerificationModal,
   UtilityModals,
 } from "./components/Modals";
 import {
@@ -29,6 +31,10 @@ import {
   TransferScreen,
   UtilitiesScreen,
 } from "./components/Screens";
+import {
+  NexSendLogoMark,
+  NexSendElephantMascot,
+} from "./components/ShowcaseArtwork";
 import { resolveDesktopTheme } from "./theme";
 
 type TabId = "start" | "browse" | "transfer" | "connect" | "utilities";
@@ -36,6 +42,7 @@ type TabId = "start" | "browse" | "transfer" | "connect" | "utilities";
 export function NexSendDesktopApp() {
   const [snapshot, setSnapshot] = useState<CoreStateSnapshot | null>(null);
   const [qrSvg, setQrSvg] = useState<string>("");
+  const [pairingUri, setPairingUri] = useState<string>("");
   const [tab, setTab] = useState<TabId>("start");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedPeerId, setSelectedPeerId] = useState("");
@@ -50,14 +57,23 @@ export function NexSendDesktopApp() {
   const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
   const [firewallCommand, setFirewallCommand] = useState("");
   const [modal, setModal] = useState<ActiveModal>(null);
+  const [sasQueue, setSasQueue] = useState<SasPairingPrompt[]>([]);
   const [incomingQueue, setIncomingQueue] = useState<IncomingTransferPrompt[]>([]);
   const [browserUploadQueue, setBrowserUploadQueue] = useState<BrowserUploadRequest[]>([]);
   const [incomingText, setIncomingText] = useState<IncomingTextModalState | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [systemDarkSeq, setSystemDarkSeq] = useState(0);
+  const [reduceMotion, setReduceMotion] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("nexsend.reduceMotion") === "true";
+    } catch {
+      return false;
+    }
+  });
   const [toast, setToast] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const toastTimer = useRef<number | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -92,6 +108,7 @@ export function NexSendDesktopApp() {
       const res = await desktopApi.getSnapshot();
       setSnapshot(res.snapshot);
       setQrSvg(res.qr_svg);
+      setPairingUri(res.pairing_uri);
       setLoadError(null);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : String(err));
@@ -113,6 +130,13 @@ export function NexSendDesktopApp() {
     let unlistenDrag: (() => void) | null = null;
 
     subscribeCoreEvents((ev: CoreEvent) => {
+      if (ev.event === "sas_pairing_verification_required") {
+        setSasQueue((prev) => [
+          ...prev.filter((p) => p.peer_profile.device_id !== ev.peer_profile.device_id),
+          { peer_profile: ev.peer_profile, sas: ev.sas },
+        ]);
+        return;
+      }
       if (ev.event === "incoming_transfer_request") {
         setIncomingQueue((prev) => [
           ...prev.filter((p) => p.transfer_id !== ev.transfer_id),
@@ -202,12 +226,13 @@ export function NexSendDesktopApp() {
               if (payload.paths.length > 0) {
                 const droppedPaths = payload.paths;
                 desktopApi
-                  .stagePaths(droppedPaths)
+                  .stagePaths(droppedPaths, false)
                   .then((res) => {
                     setSnapshot(res.snapshot);
                     setQrSvg(res.qr_svg);
+                    setPairingUri(res.pairing_uri);
                     setTab("transfer");
-                    notify(`Staged ${droppedPaths.length} dropped item(s)`);
+                    notify(`Queued ${droppedPaths.length} dropped item(s) for LAN transfer`);
                   })
                   .catch((e) => notify(String(e)));
               }
@@ -230,6 +255,7 @@ export function NexSendDesktopApp() {
         const res = await desktopApi.dispatch(cmd);
         setSnapshot(res.snapshot);
         setQrSvg(res.qr_svg);
+        setPairingUri(res.pairing_uri);
         return true;
       } catch (err) {
         notify(err instanceof Error ? err.message : String(err));
@@ -240,13 +266,18 @@ export function NexSendDesktopApp() {
   );
 
   const stagePaths = useCallback(
-    async (paths: string[]) => {
+    async (paths: string[], shareToWeb = false) => {
       if (paths.length === 0) return;
       try {
-        const res = await desktopApi.stagePaths(paths);
+        const res = await desktopApi.stagePaths(paths, shareToWeb);
         setSnapshot(res.snapshot);
         setQrSvg(res.qr_svg);
-        notify(`Staged ${paths.length} item(s)`);
+        setPairingUri(res.pairing_uri);
+        notify(
+          shareToWeb
+            ? `Shared ${paths.length} item(s) to Web Share`
+            : `Staged ${paths.length} item(s) for LAN transfer`,
+        );
       } catch (err) {
         notify(err instanceof Error ? err.message : String(err));
       }
@@ -255,11 +286,11 @@ export function NexSendDesktopApp() {
   );
 
   const pickAndStage = useCallback(
-    async (folder: boolean, navigateToTransfer = true) => {
+    async (folder: boolean, navigateToTransfer = true, shareToWeb = false) => {
       try {
         const paths = await desktopApi.pickPaths(folder);
         if (paths.length > 0) {
-          await stagePaths(paths);
+          await stagePaths(paths, shareToWeb);
           if (navigateToTransfer) {
             setTab("transfer");
           }
@@ -271,6 +302,18 @@ export function NexSendDesktopApp() {
     [notify, stagePaths],
   );
 
+  const shareStagedToWeb = useCallback(async () => {
+    try {
+      const res = await desktopApi.shareStagedToWeb();
+      setSnapshot(res.snapshot);
+      setQrSvg(res.qr_svg);
+      setPairingUri(res.pairing_uri);
+      notify(`Exposed ${res.snapshot.browser_share.shared_items.length} item(s) on Web Share`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err));
+    }
+  }, [notify]);
+
   const sendStagedToPeer = useCallback(
     async (deviceId: string) => {
       if (!snapshot) return;
@@ -279,9 +322,10 @@ export function NexSendDesktopApp() {
         if (itemRefs.length === 0) {
           const picked = await desktopApi.pickPaths(false);
           if (picked.length === 0) return;
-          const staged = await desktopApi.stagePaths(picked);
+          const staged = await desktopApi.stagePaths(picked, false);
           setSnapshot(staged.snapshot);
           setQrSvg(staged.qr_svg);
+          setPairingUri(staged.pairing_uri);
           itemRefs = staged.snapshot.staged_send_items.map((i) => i.file_id);
         }
         const res = await desktopApi.sendToPeer(deviceId, itemRefs);
@@ -303,6 +347,21 @@ export function NexSendDesktopApp() {
         .catch(() => notify(`Clipboard unavailable`));
     },
     [notify],
+  );
+
+  const handleSasResponse = useCallback(
+    async (deviceId: string, confirmed: boolean, trustDevice: boolean) => {
+      const ok = await dispatchCommand({
+        command: "respond_to_sas_verification",
+        device_id: deviceId,
+        confirmed,
+        trust_device: trustDevice,
+      });
+      if (ok) {
+        setSasQueue((prev) => prev.filter((item) => item.peer_profile.device_id !== deviceId));
+      }
+    },
+    [dispatchCommand],
   );
 
   const handleConsentResponse = useCallback(
@@ -399,36 +458,164 @@ export function NexSendDesktopApp() {
     document.body.style.color = theme.textPrimary;
   }, [theme.bgPage, theme.textPrimary]);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("nexsend.reduceMotion", String(reduceMotion));
+    } catch {
+      // Ignore storage failures in restricted contexts
+    }
+  }, [reduceMotion]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const key = e.key.toLowerCase();
+      if (key === "1") {
+        e.preventDefault();
+        setTab("start");
+      } else if (key === "2") {
+        e.preventDefault();
+        setTab("browse");
+      } else if (key === "3") {
+        e.preventDefault();
+        setTab("transfer");
+      } else if (key === "4") {
+        e.preventDefault();
+        setTab("connect");
+      } else if (key === "5") {
+        e.preventDefault();
+        setTab("utilities");
+      } else if (key === "k") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      } else if (key === "o") {
+        e.preventDefault();
+        void pickAndStage(false);
+      } else if (key === "r" && !e.shiftKey) {
+        e.preventDefault();
+        void handleScanNetwork();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleScanNetwork, pickAndStage]);
+
+  const rootVars = {
+    "--ns-border": theme.borderSubtle,
+    "--ns-shadow": theme.shadowCard,
+    "--ns-rim": theme.glassRim,
+  } as React.CSSProperties;
+
   if (!snapshot) {
     return (
       <div
+        className="ns-app-root"
+        data-reduce-motion={reduceMotion ? "true" : "false"}
         style={{
-          minHeight: "100vh",
+          ...rootVars,
           background: theme.bgPage,
           color: theme.textPrimary,
-          fontFamily: "system-ui, -apple-system, Segoe UI, sans-serif",
           display: "grid",
           placeItems: "center",
           padding: 24,
         }}
       >
-        <div style={{ maxWidth: 460, textAlign: "center" }}>
-          <div style={{ fontSize: 24, fontWeight: 800, marginBottom: 8 }}>NexSend Desktop</div>
-          <div style={{ fontSize: 13, color: theme.textMuted }}>
-            {loadError ?? "Starting local discovery & transport engine..."}
+        <div className="ns-aurora-bg">
+          <div
+            className="ns-aurora-blob"
+            style={{
+              width: 520,
+              height: 520,
+              top: -160,
+              left: -120,
+              background: theme.isDark
+                ? "radial-gradient(circle, rgba(37,99,235,0.34), transparent 70%)"
+                : "radial-gradient(circle, rgba(82,152,255,0.34), transparent 70%)",
+            }}
+          />
+        </div>
+        <div
+          className="ns-glass-card ns-view-enter"
+          style={{
+            position: "relative",
+            zIndex: 1,
+            background: theme.glassFrost,
+            padding: "36px 40px",
+            maxWidth: 420,
+            textAlign: "center",
+            display: "grid",
+            justifyItems: "center",
+            gap: 14,
+          }}
+        >
+          <NexSendLogoMark size={74} />
+          <div style={{ fontSize: 26, fontWeight: 800, letterSpacing: -0.6 }}>NexSend</div>
+          <div style={{ fontSize: 13.5, color: theme.textMuted, lineHeight: 1.5 }}>
+            {loadError ?? "Starting local discovery & encrypted transport engine..."}
           </div>
         </div>
       </div>
     );
   }
 
-  const navItems: { id: TabId; label: string; icon: string }[] = [
-    { id: "start", label: "Home", icon: "⌂" },
-    { id: "browse", label: "Files", icon: "▤" },
-    { id: "transfer", label: "Transfer", icon: "⇅" },
-    { id: "connect", label: "Connect", icon: "∞" },
-    { id: "utilities", label: "Settings", icon: "⚙" },
+  const locStrings = snapshot.localized_bundle?.strings ?? {};
+  const navItems: { id: TabId; label: string; badge?: number }[] = [
+    { id: "start", label: locStrings["nav.nearby"] ?? "Home", badge: snapshot.nearby_devices.length || undefined },
+    { id: "browse", label: "Files", badge: downloads.length || undefined },
+    {
+      id: "transfer",
+      label: locStrings["nav.transfers"] ?? "Transfer",
+      badge:
+        snapshot.active_transfers.length > 0
+          ? snapshot.active_transfers.length
+          : snapshot.staged_send_items.length || undefined,
+    },
+    { id: "connect", label: locStrings["nav.browser_share"] ?? "Connect" },
+    { id: "utilities", label: locStrings["nav.settings"] ?? "Settings" },
   ];
+
+  const renderNavIcon = (id: TabId, active: boolean) => {
+    const stroke = active ? theme.brandBlue : theme.textMuted;
+    switch (id) {
+      case "start":
+        return (
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={stroke} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1z" />
+          </svg>
+        );
+      case "browse":
+        return (
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={stroke} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3 7a2 2 0 0 1 2-2h4.5l2 2.5H19a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+          </svg>
+        );
+      case "transfer":
+        return (
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={stroke} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M7 16V4m0 0-3.5 3.5M7 4l3.5 3.5" />
+            <path d="M17 8v12m0 0 3.5-3.5M17 20l-3.5-3.5" />
+          </svg>
+        );
+      case "connect":
+        return (
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={stroke} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M3.6 9h16.8M3.6 15h16.8" />
+            <path d="M12 3a13 13 0 0 0 0 18M12 3a13 13 0 0 1 0 18" />
+          </svg>
+        );
+      case "utilities":
+        return (
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={stroke} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+        );
+    }
+  };
+
+  const activeNavTitle = navItems.find((n) => n.id === tab)?.label ?? "NexSend";
 
   const sharedScreenProps = {
     theme,
@@ -446,6 +633,7 @@ export function NexSendDesktopApp() {
     onOpenModal: setModal,
     onPickAndStage: pickAndStage,
     onStagePaths: stagePaths,
+    onShareStagedToWeb: shareStagedToWeb,
     onSendStagedToPeer: sendStagedToPeer,
     onScanNetwork: handleScanNetwork,
     onCopy: copyText,
@@ -458,124 +646,324 @@ export function NexSendDesktopApp() {
 
   return (
     <div
+      dir={snapshot.localized_bundle?.is_rtl ? "rtl" : "ltr"}
+      data-reduce-motion={reduceMotion ? "true" : "false"}
+      className="ns-app-root"
       style={{
-        minHeight: "100vh",
+        ...rootVars,
         background: theme.bgPage,
         color: theme.textPrimary,
-        fontFamily: "system-ui, -apple-system, Segoe UI, sans-serif",
-        display: "flex",
-        flexDirection: "column",
       }}
     >
-      {/* Top App Bar */}
-      <header
-        style={{
-          position: "sticky",
-          top: 0,
-          zIndex: 30,
-          background: theme.bgPage,
-          borderBottom: `1px solid ${theme.borderSubtle}`,
-          padding: "12px 20px",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 14,
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+      {/* Ambient Showcase Aurora Backdrop */}
+      {!theme.isAmoled && (
+        <div className="ns-aurora-bg" aria-hidden="true">
           <div
+            className="ns-aurora-blob"
             style={{
-              width: 34,
-              height: 34,
-              borderRadius: 11,
-              background: theme.brandBlue,
-              color: "#FFFFFF",
-              display: "grid",
-              placeItems: "center",
-              fontWeight: 800,
-              fontSize: 16,
+              width: 580,
+              height: 580,
+              top: -210,
+              left: -140,
+              background: theme.isDark
+                ? "radial-gradient(circle, rgba(22,99,255,0.28), transparent 70%)"
+                : "radial-gradient(circle, rgba(82,152,255,0.34), transparent 70%)",
+              transform:
+                tab === "transfer"
+                  ? "translate3d(40px, 24px, 0)"
+                  : tab === "connect"
+                  ? "translate3d(-20px, 50px, 0)"
+                  : "translate3d(0, 0, 0)",
             }}
-          >
-            N
-          </div>
-          <div>
-            <div style={{ fontSize: 17, fontWeight: 800, lineHeight: 1.1 }}>NexSend</div>
-            <div style={{ fontSize: 11, color: theme.textMuted }}>
-              {snapshot.local_ips[0] ?? "127.0.0.1"} • {snapshot.active_transfers.length} active
+          />
+          <div
+            className="ns-aurora-blob"
+            style={{
+              width: 500,
+              height: 500,
+              bottom: -180,
+              right: -120,
+              background: theme.isDark
+                ? "radial-gradient(circle, rgba(56,189,248,0.18), transparent 70%)"
+                : "radial-gradient(circle, rgba(167,204,255,0.42), transparent 70%)",
+            }}
+          />
+        </div>
+      )}
+
+      <div className="ns-shell">
+        {/* Desktop Left Frosted Navigation Rail */}
+        <aside
+          className="ns-sidebar"
+          aria-label="Primary navigation"
+          style={{
+            background: theme.isAmoled ? "rgba(8,10,16,0.92)" : theme.glassBg,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 11, padding: "4px 6px" }}>
+            <NexSendLogoMark size={38} />
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 17, fontWeight: 800, letterSpacing: -0.4, lineHeight: 1.1 }}>
+                NexSend
+              </div>
+              <div
+                style={{
+                  fontSize: 11,
+                  color: theme.textMuted,
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                }}
+              >
+                {snapshot.active_transfers.length > 0
+                  ? `${snapshot.active_transfers.length} active transfer`
+                  : `${snapshot.nearby_devices.length} nearby device${snapshot.nearby_devices.length === 1 ? "" : "s"}`}
+              </div>
             </div>
           </div>
-        </div>
 
-        <input
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="Search peers or downloaded files..."
-          style={{
-            flex: 1,
-            maxWidth: 380,
-            borderRadius: 999,
-            border: `1px solid ${theme.borderSubtle}`,
-            background: theme.bgCardAlt,
-            color: theme.textPrimary,
-            padding: "8px 14px",
-            fontSize: 13,
-            outline: "none",
-          }}
-        />
-
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <button
-            onClick={() =>
-              setModal({ type: "alias_edit", currentAlias: snapshot.local_profile.display_name })
-            }
+            className="ns-pressable"
+            onClick={() => void pickAndStage(false)}
+            title="Pick and stage files (Ctrl+O)"
             style={{
-              border: `1px solid ${theme.borderSubtle}`,
-              borderRadius: 999,
-              background: theme.bgCard,
-              color: theme.textPrimary,
-              padding: "7px 13px",
-              fontSize: 12,
+              border: "none",
+              borderRadius: 16,
+              padding: "11px 14px",
+              background: `linear-gradient(135deg, ${theme.brandBlue}, ${theme.brandBlueEnd})`,
+              color: "#FFFFFF",
               fontWeight: 700,
+              fontSize: 13.5,
               cursor: "pointer",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              boxShadow: "0 10px 24px rgba(22, 99, 255, 0.28)",
             }}
           >
-            {snapshot.local_profile.display_name}
+            <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <span style={{ fontSize: 17, lineHeight: 1 }}>+</span>
+              <span>Send Files</span>
+            </span>
+            <span
+              style={{
+                fontSize: 10.5,
+                padding: "2px 7px",
+                borderRadius: 999,
+                background: "rgba(255,255,255,0.22)",
+                fontWeight: 600,
+              }}
+            >
+              Ctrl+O
+            </span>
           </button>
+
+          <nav style={{ display: "grid", gap: 4 }}>
+            {navItems.map((item, idx) => {
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => setTab(item.id)}
+                  className={`ns-nav-btn ${active ? "is-active" : ""}`}
+                  style={{
+                    color: active ? theme.textPrimary : theme.textMuted,
+                  }}
+                >
+                  {renderNavIcon(item.id, active)}
+                  <span style={{ flex: 1 }}>{item.label}</span>
+                  {item.badge !== undefined && item.badge > 0 ? (
+                    <span
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 700,
+                        padding: "2px 8px",
+                        borderRadius: 999,
+                        background: active ? theme.brandBlue : theme.bgPill,
+                        color: active ? "#FFFFFF" : theme.textPrimary,
+                      }}
+                    >
+                      {item.badge}
+                    </span>
+                  ) : (
+                    <span style={{ fontSize: 10, color: theme.textMuted, opacity: 0.55 }}>
+                      ^{idx + 1}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div style={{ marginTop: "auto", display: "grid", gap: 8 }}>
+            <button
+              className="ns-pressable"
+              onClick={() => setReduceMotion((v) => !v)}
+              title="Toggle reduced UI animations"
+              style={{
+                border: `1px solid ${theme.borderSubtle}`,
+                borderRadius: 14,
+                background: theme.bgCardAlt,
+                color: theme.textMuted,
+                padding: "8px 11px",
+                fontSize: 11.5,
+                fontWeight: 600,
+                cursor: "pointer",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+              }}
+            >
+              <span>Fluid Motion</span>
+              <span style={{ color: reduceMotion ? theme.textMuted : theme.brandBlue, fontWeight: 700 }}>
+                {reduceMotion ? "Reduced" : "On"}
+              </span>
+            </button>
+
+            <button
+              className="ns-pressable"
+              onClick={() =>
+                setModal({ type: "alias_edit", currentAlias: snapshot.local_profile.display_name })
+              }
+              style={{
+                border: `1px solid ${theme.borderSubtle}`,
+                borderRadius: 18,
+                background: theme.bgCardAlt,
+                color: theme.textPrimary,
+                padding: "11px 12px",
+                cursor: "pointer",
+                textAlign: "start",
+                display: "grid",
+                gap: 3,
+              }}
+            >
+              <div style={{ fontSize: 12.5, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                {snapshot.local_profile.display_name}
+              </div>
+              <div style={{ fontSize: 11, color: theme.textMuted }}>
+                {snapshot.local_ips[0] ?? "127.0.0.1"} • {snapshot.effective_visibility}
+              </div>
+            </button>
+          </div>
+        </aside>
+
+        {/* Right Workspace Pane */}
+        <div className="ns-workspace">
+          <header
+            className="ns-topbar"
+            style={{
+              background: theme.isAmoled ? "rgba(8,10,16,0.88)" : theme.glassBg,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 120 }}>
+              <span className="ns-compact-brand">
+                <NexSendLogoMark size={30} />
+              </span>
+              <div>
+                <div style={{ fontSize: 16, fontWeight: 800, letterSpacing: -0.3 }}>{activeNavTitle}</div>
+                <div style={{ fontSize: 11.5, color: theme.textMuted }}>
+                  {locStrings["app.tagline"] ? `${locStrings["app.tagline"]} • ` : ""}
+                  {snapshot.browser_share.status === "Running" ? "Web Share Live" : "Encrypted LAN Ready"}
+                </div>
+              </div>
+            </div>
+
+            <div style={{ position: "relative", flex: 1, maxWidth: 420 }}>
+              <input
+                ref={searchInputRef}
+                className="ns-input"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search peers, files, or history... (Ctrl+K)"
+                aria-label="Search peers or downloaded files"
+                style={{
+                  width: "100%",
+                  boxSizing: "border-box",
+                  borderRadius: 999,
+                  border: `1px solid ${theme.borderSubtle}`,
+                  background: theme.bgCardAlt,
+                  color: theme.textPrimary,
+                  padding: "9px 34px 9px 16px",
+                  fontSize: 13,
+                  outline: "none",
+                }}
+              />
+              {searchQuery && (
+                <button
+                  onClick={() => setSearchQuery("")}
+                  aria-label="Clear search"
+                  style={{
+                    position: "absolute",
+                    right: 10,
+                    top: "50%",
+                    transform: "translateY(-50%)",
+                    border: "none",
+                    background: "transparent",
+                    color: theme.textMuted,
+                    cursor: "pointer",
+                    fontSize: 14,
+                    fontWeight: 700,
+                  }}
+                >
+                  ×
+                </button>
+              )}
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <button
+                className="ns-pressable"
+                onClick={() => void handleScanNetwork()}
+                style={{
+                  border: `1px solid ${theme.borderSubtle}`,
+                  borderRadius: 999,
+                  background: theme.bgCard,
+                  color: theme.textPrimary,
+                  padding: "8px 13px",
+                  fontSize: 12,
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
+                Scan LAN
+              </button>
+              <button
+                className="ns-pressable"
+                onClick={() => setModal({ type: "qr_connect" })}
+                style={{
+                  border: `1px solid ${theme.borderSubtle}`,
+                  borderRadius: 999,
+                  background: theme.brandBlueSoft,
+                  color: theme.brandBlue,
+                  padding: "8px 13px",
+                  fontSize: 12,
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
+                Pair QR
+              </button>
+            </div>
+          </header>
+
+          <main className="ns-main">
+            <div key={tab} className="ns-view-enter">
+              {tab === "start" && <StartScreen {...sharedScreenProps} />}
+              {tab === "browse" && <BrowseScreen {...sharedScreenProps} />}
+              {tab === "transfer" && <TransferScreen {...sharedScreenProps} />}
+              {tab === "connect" && <CrossPlatformScreen {...sharedScreenProps} />}
+              {tab === "utilities" && <UtilitiesScreen {...sharedScreenProps} />}
+            </div>
+          </main>
         </div>
-      </header>
+      </div>
 
-      {/* Main Content */}
-      <main
-        style={{
-          flex: 1,
-          width: "min(980px, 100%)",
-          margin: "0 auto",
-          padding: "18px 20px 92px",
-          boxSizing: "border-box",
-        }}
-      >
-        {tab === "start" && <StartScreen {...sharedScreenProps} />}
-        {tab === "browse" && <BrowseScreen {...sharedScreenProps} />}
-        {tab === "transfer" && <TransferScreen {...sharedScreenProps} />}
-        {tab === "connect" && <CrossPlatformScreen {...sharedScreenProps} />}
-        {tab === "utilities" && <UtilitiesScreen {...sharedScreenProps} />}
-      </main>
-
-      {/* Bottom 5-Tab Bar */}
+      {/* Narrow-Window Floating Glass Dock (hidden >= 821px) */}
       <nav
+        className="ns-compact-dock"
+        aria-label="Compact navigation"
         style={{
-          position: "fixed",
-          bottom: 12,
-          left: "50%",
-          transform: "translateX(-50%)",
-          zIndex: 40,
-          background: theme.bgCard,
-          border: `1px solid ${theme.borderSubtle}`,
-          borderRadius: 999,
-          padding: "6px 10px",
-          display: "flex",
-          gap: 6,
-          boxShadow: "0 10px 30px rgba(0, 0, 0, 0.14)",
+          background: theme.glassFrost,
         }}
       >
         {navItems.map((item) => {
@@ -584,73 +972,130 @@ export function NexSendDesktopApp() {
             <button
               key={item.id}
               onClick={() => setTab(item.id)}
+              className="ns-pressable"
               style={{
                 border: "none",
                 borderRadius: 999,
-                padding: "8px 16px",
-                background: active ? theme.sandBeige : "transparent",
-                color: active ? theme.textPrimary : theme.textMuted,
-                fontSize: 12,
+                padding: "8px 12px",
+                background: active ? theme.brandBlueSoft : "transparent",
+                color: active ? theme.brandBlue : theme.textMuted,
+                fontSize: 11.5,
                 fontWeight: active ? 700 : 600,
                 cursor: "pointer",
                 display: "flex",
                 alignItems: "center",
-                gap: 6,
+                gap: 5,
               }}
             >
-              <span>{item.icon}</span>
+              {renderNavIcon(item.id, active)}
               <span>{item.label}</span>
             </button>
           );
         })}
       </nav>
 
-      {/* Drag-Drop Overlay */}
+      {/* Drag-Drop Frosted Overlay */}
       {isDragOver && (
         <div
           style={{
             position: "fixed",
-            inset: 14,
+            inset: 16,
             zIndex: 95,
-            borderRadius: 24,
+            borderRadius: 28,
             border: `2.5px dashed ${theme.brandBlue}`,
-            background: theme.isDark ? "rgba(23, 21, 19, 0.86)" : "rgba(251, 248, 243, 0.88)",
+            background: theme.isDark ? "rgba(8, 14, 30, 0.84)" : "rgba(238, 244, 255, 0.86)",
+            backdropFilter: "blur(18px)",
+            WebkitBackdropFilter: "blur(18px)",
             display: "grid",
             placeItems: "center",
             pointerEvents: "none",
           }}
         >
-          <div style={{ textAlign: "center" }}>
+          <div style={{ textAlign: "center", display: "grid", justifyItems: "center", gap: 10 }}>
+            <NexSendElephantMascot size={110} floating />
             <div style={{ fontSize: 22, fontWeight: 800, color: theme.brandBlue }}>
               Drop files or folders to stage
             </div>
-            <div style={{ fontSize: 13, color: theme.textMuted, marginTop: 4 }}>
-              Items are added to both LAN Transfer Queue and Web Share
+            <div style={{ fontSize: 13, color: theme.textMuted }}>
+              Added to your LAN Transfer Queue (private from Web Share until shared)
             </div>
           </div>
         </div>
       )}
 
-      {/* Toast Feedback */}
+      {/* Frosted Glass Toast Pill */}
       {toast && (
         <div
           style={{
             position: "fixed",
-            bottom: 76,
-            left: "50%",
-            transform: "translateX(-50%)",
+            bottom: 24,
+            left: 0,
+            right: 0,
             zIndex: 90,
-            background: theme.textPrimary,
-            color: theme.bgPage,
-            borderRadius: 999,
-            padding: "9px 18px",
-            fontSize: 12,
-            fontWeight: 600,
-            boxShadow: "0 12px 30px rgba(0, 0, 0, 0.25)",
+            display: "flex",
+            justifyContent: "center",
+            padding: "0 16px",
+            pointerEvents: "none",
           }}
         >
-          {toast}
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            className="ns-modal-pop ns-pressable"
+            style={{
+              pointerEvents: "auto",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 10,
+              maxWidth: 520,
+              background: theme.isDark
+                ? "rgba(16, 28, 58, 0.92)"
+                : "rgba(246, 250, 255, 0.94)",
+              color: theme.textPrimary,
+              border: `1px solid ${
+                theme.isDark ? "rgba(147, 197, 253, 0.32)" : "rgba(22, 99, 255, 0.20)"
+              }`,
+              borderRadius: 999,
+              padding: "8px 18px 8px 10px",
+              fontSize: 12.5,
+              fontWeight: 650,
+              backdropFilter: "blur(20px) saturate(170%)",
+              WebkitBackdropFilter: "blur(20px) saturate(170%)",
+              boxShadow:
+                "0 16px 38px rgba(16, 62, 160, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.65)",
+              cursor: "pointer",
+            }}
+          >
+            <span
+              style={{
+                width: 24,
+                height: 24,
+                borderRadius: "50%",
+                background: "linear-gradient(135deg, #1663FF, #5298FF)",
+                color: "#FFFFFF",
+                display: "grid",
+                placeItems: "center",
+                fontSize: 11,
+                fontWeight: 900,
+                flexShrink: 0,
+              }}
+            >
+              N
+            </span>
+            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {toast}
+            </span>
+          </button>
         </div>
+      )}
+
+      {/* Pre-transfer SAS Pairing Prompt */}
+      {sasQueue.length > 0 && (
+        <SasPairingVerificationModal
+          theme={theme}
+          prompt={sasQueue[0]}
+          onRespond={handleSasResponse}
+        />
       )}
 
       {/* Incoming Consent + SAS Prompt */}
@@ -687,6 +1132,7 @@ export function NexSendDesktopApp() {
         theme={theme}
         snapshot={snapshot}
         qrSvg={qrSvg}
+        pairingUri={pairingUri}
         downloads={downloads}
         storageReport={storageReport}
         vaultStatus={vaultStatus}
@@ -770,42 +1216,6 @@ export function NexSendDesktopApp() {
             setTrashItems(items);
             void refreshFilesAndStorage();
             notify("Trash emptied");
-          } catch (err) {
-            notify(err instanceof Error ? err.message : String(err));
-          }
-        }}
-        onZipCreate={async (archiveName) => {
-          try {
-            let paths = snapshot.staged_send_items.map((i) => i.file_id);
-            if (paths.length === 0) {
-              paths = await desktopApi.pickPaths(false);
-            }
-            if (paths.length === 0) return;
-            const out = await desktopApi.zipCreate(paths, archiveName);
-            void refreshFilesAndStorage();
-            notify(`Created archive: ${out}`);
-            setModal(null);
-          } catch (err) {
-            notify(err instanceof Error ? err.message : String(err));
-          }
-        }}
-        onZipExtract={async () => {
-          try {
-            const picked = await desktopApi.pickPaths(false);
-            if (!picked[0]) return;
-            const extracted = await desktopApi.zipExtract(picked[0]);
-            void refreshFilesAndStorage();
-            notify(`Extracted ${extracted.length} entry(ies) safely`);
-            setModal(null);
-          } catch (err) {
-            notify(err instanceof Error ? err.message : String(err));
-          }
-        }}
-        onCleanJunk={async () => {
-          try {
-            const removed = await desktopApi.cleanJunkFiles();
-            void refreshFilesAndStorage();
-            notify(`Cleaned ${removed} bytes of junk/partial files`);
           } catch (err) {
             notify(err instanceof Error ? err.message : String(err));
           }

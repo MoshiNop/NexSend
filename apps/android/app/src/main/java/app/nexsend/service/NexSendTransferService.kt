@@ -8,8 +8,16 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import app.nexsend.R
 import app.nexsend.bridge.AndroidUiState
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.NexSendAppHolder
@@ -28,26 +36,44 @@ import kotlinx.coroutines.launch
  */
 class NexSendTransferService : Service() {
 
+    private val brandLargeIcon: Bitmap? by lazy {
+        runCatching { BitmapFactory.decodeResource(resources, R.drawable.ic_nexsend_brand) }.getOrNull()
+    }
+
     companion object {
         const val CHANNEL_ID = "nexsend_transfer_channel"
         const val NOTIFICATION_ID = 1001
         const val ACTION_STOP = "app.nexsend.action.STOP_SERVICE"
         const val ACTION_TOGGLE_PAUSE = "app.nexsend.action.TOGGLE_PAUSE"
         const val ACTION_CANCEL_ACTIVE = "app.nexsend.action.CANCEL_ACTIVE"
+        const val ACTION_ACCEPT_INCOMING = "app.nexsend.action.ACCEPT_INCOMING"
+        const val ACTION_DECLINE_INCOMING = "app.nexsend.action.DECLINE_INCOMING"
+        const val EXTRA_TRANSFER_ID = "transfer_id"
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var observerJob: Job? = null
     private var lastNotificationSignature: String = ""
     private var lastNotifyAtMs: Long = 0L
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile
+    private var currentNetworkSummary: String = "Active LAN"
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ensureChannel()
+
         when (intent?.action) {
             ACTION_STOP -> {
                 observerJob?.cancel()
-                NexSendAppHolder.shutdown()
+                releaseTransferLocks()
+                unregisterNetworkMonitor()
+                CoroutineScope(Dispatchers.IO).launch {
+                    NexSendAppHolder.shutdown()
+                }
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
@@ -58,11 +84,24 @@ class NexSendTransferService : Service() {
             ACTION_CANCEL_ACTIVE -> {
                 NexSendAppHolder.getIfAlive()?.cancelAllActiveTransfers()
             }
+            ACTION_ACCEPT_INCOMING -> {
+                val tid = intent.getStringExtra(EXTRA_TRANSFER_ID)
+                if (!tid.isNullOrBlank()) {
+                    NexSendAppHolder.getIfAlive()?.respondToIncomingTransfer(tid, "Accept")
+                }
+            }
+            ACTION_DECLINE_INCOMING -> {
+                val tid = intent.getStringExtra(EXTRA_TRANSFER_ID)
+                if (!tid.isNullOrBlank()) {
+                    NexSendAppHolder.getIfAlive()?.respondToIncomingTransfer(tid, "Decline")
+                }
+            }
         }
 
-        val bridge = NexSendAppHolder.getOrCreate(applicationContext)
-        ensureChannel()
-        val initialNotification = buildNotification(bridge.uiState.value)
+        registerNetworkMonitor()
+
+        val initialState = NexSendAppHolder.getIfAlive()?.uiState?.value ?: AndroidUiState()
+        val initialNotification = buildNotification(initialState)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
@@ -75,12 +114,35 @@ class NexSendTransferService : Service() {
             startForeground(NOTIFICATION_ID, initialNotification)
         }
 
-        startObservingBridge(bridge)
+        val existing = NexSendAppHolder.getIfAlive()
+        if (existing != null) {
+            startObservingBridge(existing)
+        } else {
+            serviceScope.launch(Dispatchers.IO) {
+                val bridge = NexSendAppHolder.getOrCreate(applicationContext)
+                launch(Dispatchers.Main.immediate) {
+                    startObservingBridge(bridge)
+                }
+            }
+        }
         return START_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        observerJob?.cancel()
+        releaseTransferLocks()
+        unregisterNetworkMonitor()
+        CoroutineScope(Dispatchers.IO).launch {
+            NexSendAppHolder.shutdown()
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
     }
 
     override fun onDestroy() {
         observerJob?.cancel()
+        releaseTransferLocks()
+        unregisterNetworkMonitor()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -91,10 +153,12 @@ class NexSendTransferService : Service() {
             bridge.uiState.collectLatest { state ->
                 val active = state.activeTransfers.firstOrNull()
                 val transferring = state.isTransferringNow || active != null
+                syncTransferLocks(transferring, bridge)
                 val pct = ((active?.percentComplete ?: state.activeTransferProgress) * 100f)
                     .toInt()
                     .coerceIn(0, 100)
-                val sig = "$transferring|$pct|${state.isAllPaused}|${state.alias}|${state.visibilityMode}|${state.browserShareUrl}"
+                val promptId = state.incomingPrompts.firstOrNull()?.transferId.orEmpty()
+                val sig = "$transferring|$pct|${state.isAllPaused}|${state.alias}|${state.visibilityMode}|${state.browserShareUrl}|$promptId"
                 val now = System.currentTimeMillis()
                 if (sig != lastNotificationSignature && (!transferring || now - lastNotifyAtMs >= 400L || pct == 100)) {
                     lastNotificationSignature = sig
@@ -104,6 +168,120 @@ class NexSendTransferService : Service() {
                 }
             }
         }
+    }
+
+    @Synchronized
+    private fun syncTransferLocks(shouldHold: Boolean, bridge: NexSendAndroidBridge? = NexSendAppHolder.getIfAlive()) {
+        if (shouldHold) {
+            if (wakeLock == null) {
+                val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NexSend:TransferWakeLock")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wakeLock?.isHeld == false) {
+                runCatching { wakeLock?.acquire(4L * 60L * 60L * 1000L) }
+            }
+            if (wifiLock == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm?.createWifiLock(lockMode, "NexSend:TransferWifiLock")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wifiLock?.isHeld == false) {
+                runCatching { wifiLock?.acquire() }
+            }
+            val held = (wakeLock?.isHeld == true) || (wifiLock?.isHeld == true)
+            bridge?.updatePowerLockStatus(held, currentNetworkSummary)
+        } else {
+            val wasHeld = (wakeLock?.isHeld == true) || (wifiLock?.isHeld == true)
+            releaseTransferLocks()
+            if (wasHeld) {
+                bridge?.updatePowerLockStatus(false, currentNetworkSummary)
+            }
+        }
+    }
+
+    @Synchronized
+    private fun releaseTransferLocks() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
+        runCatching {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        }
+    }
+
+    @Synchronized
+    private fun registerNetworkMonitor() {
+        if (networkCallback != null) return
+        val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                updateNetworkFromCapabilities(cm.getNetworkCapabilities(network))
+            }
+
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                updateNetworkFromCapabilities(caps)
+            }
+
+            override fun onLost(network: Network) {
+                val activeCaps = cm.getNetworkCapabilities(cm.activeNetwork)
+                if (activeCaps == null) {
+                    currentNetworkSummary = "Offline / No active route"
+                    NexSendAppHolder.getIfAlive()?.notifyOsNetworkChanged(currentNetworkSummary)
+                } else {
+                    updateNetworkFromCapabilities(activeCaps)
+                }
+            }
+        }
+        runCatching {
+            cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+            cm.getNetworkCapabilities(cm.activeNetwork)?.let { caps ->
+                currentNetworkSummary = describeCapabilities(caps)
+                NexSendAppHolder.getIfAlive()?.updatePowerLockStatus(
+                    (wakeLock?.isHeld == true) || (wifiLock?.isHeld == true),
+                    currentNetworkSummary
+                )
+            }
+        }
+    }
+
+    @Synchronized
+    private fun unregisterNetworkMonitor() {
+        val cb = networkCallback ?: return
+        val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        runCatching { cm?.unregisterNetworkCallback(cb) }
+        networkCallback = null
+    }
+
+    private fun describeCapabilities(caps: NetworkCapabilities): String {
+        val transport = when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Cellular"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
+            else -> "Network"
+        }
+        val metered = if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) {
+            "Unmetered"
+        } else {
+            "Metered"
+        }
+        return "$transport • $metered"
+    }
+
+    private fun updateNetworkFromCapabilities(caps: NetworkCapabilities?) {
+        val summary = if (caps == null) "Offline" else describeCapabilities(caps)
+        currentNetworkSummary = summary
+        NexSendAppHolder.getIfAlive()?.notifyOsNetworkChanged(summary)
     }
 
     private fun buildNotification(state: AndroidUiState): Notification {
@@ -130,6 +308,9 @@ class NexSendTransferService : Service() {
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setColor(0xFF1663FF.toInt())
+            .setSmallIcon(R.drawable.ic_stat_nexsend)
+            .apply { brandLargeIcon?.let { setLargeIcon(it) } }
             .setContentIntent(openPending)
 
         if (transferring) {
@@ -163,7 +344,6 @@ class NexSendTransferService : Service() {
             )
 
             builder
-                .setSmallIcon(android.R.drawable.stat_sys_upload)
                 .setContentTitle(title)
                 .setContentText(subText)
                 .setProgress(100, pct, pct == 0 && !paused)
@@ -180,9 +360,40 @@ class NexSendTransferService : Service() {
                 .addAction(
                     Notification.Action.Builder(null, "Stop", stopPending).build()
                 )
+        } else if (state.incomingPrompts.isNotEmpty()) {
+            val prompt = state.incomingPrompts.first()
+            val acceptPending = PendingIntent.getService(
+                this,
+                4,
+                Intent(this, NexSendTransferService::class.java).apply {
+                    action = ACTION_ACCEPT_INCOMING
+                    putExtra(EXTRA_TRANSFER_ID, prompt.transferId)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val declinePending = PendingIntent.getService(
+                this,
+                5,
+                Intent(this, NexSendTransferService::class.java).apply {
+                    action = ACTION_DECLINE_INCOMING
+                    putExtra(EXTRA_TRANSFER_ID, prompt.transferId)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder
+                .setContentTitle("Incoming from ${prompt.senderName}")
+                .setContentText("${prompt.itemCount} item(s) • ${NexSendAndroidBridge.formatShortSize(prompt.totalBytes)}")
+                .addAction(
+                    Notification.Action.Builder(null, "Accept", acceptPending).build()
+                )
+                .addAction(
+                    Notification.Action.Builder(null, "Decline", declinePending).build()
+                )
+                .addAction(
+                    Notification.Action.Builder(null, "Stop", stopPending).build()
+                )
         } else {
             builder
-                .setSmallIcon(android.R.drawable.stat_sys_upload_done)
                 .setContentTitle("NexSend Ready (${state.alias})")
                 .setContentText("Web Share: ${state.browserShareUrl} • Visibility: ${state.visibilityMode}")
                 .addAction(

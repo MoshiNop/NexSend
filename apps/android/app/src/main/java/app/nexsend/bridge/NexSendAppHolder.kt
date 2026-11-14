@@ -32,16 +32,18 @@ object NexSendAppHolder {
 
     fun getIfAlive(): NexSendAndroidBridge? = bridgeInstance
 
-    fun startBackgroundService(context: Context) {
+    fun startBackgroundService(context: Context): Boolean {
         val appCtx = context.applicationContext
         val svcIntent = Intent(appCtx, NexSendTransferService::class.java)
-        try {
+        return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 appCtx.startForegroundService(svcIntent)
             } else {
                 appCtx.startService(svcIntent)
             }
+            true
         } catch (_: Throwable) {
+            false
         }
     }
 

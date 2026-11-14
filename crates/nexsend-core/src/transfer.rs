@@ -103,21 +103,51 @@ impl SpeedEstimator {
         total_bytes: u64,
         now_unix_ms: u64,
     ) -> (f64, Option<u64>) {
-        if let Some(prev_ms) = self.last_sample_ms {
-            let dt_ms = now_unix_ms.saturating_sub(prev_ms);
-            if dt_ms > 0 && cumulative_bytes >= self.last_bytes {
-                let delta_bytes = (cumulative_bytes - self.last_bytes) as f64;
-                let instant_bps = (delta_bytes * 1000.0) / (dt_ms as f64);
-                if self.smoothed_bps <= 0.0 {
-                    self.smoothed_bps = instant_bps;
-                } else {
-                    self.smoothed_bps =
-                        self.alpha * instant_bps + (1.0 - self.alpha) * self.smoothed_bps;
+        self.record_sample_with_active(cumulative_bytes, total_bytes, now_unix_ms, true)
+    }
+
+    /// Feeds cumulative progress while distinguishing active streaming from paused/idle UI polls
+    /// so repeated `state_snapshot()` polls do not decay smoothed speed toward zero.
+    pub fn record_sample_with_active(
+        &mut self,
+        cumulative_bytes: u64,
+        total_bytes: u64,
+        now_unix_ms: u64,
+        is_active: bool,
+    ) -> (f64, Option<u64>) {
+        if !is_active {
+            // Reset time baseline while paused/waiting so resuming does not average idle time.
+            self.last_sample_ms = Some(now_unix_ms);
+            self.last_bytes = cumulative_bytes;
+            return (self.smoothed_bps, None);
+        }
+
+        match self.last_sample_ms {
+            None => {
+                self.last_sample_ms = Some(now_unix_ms);
+                self.last_bytes = cumulative_bytes;
+            }
+            Some(prev_ms) => {
+                if cumulative_bytes > self.last_bytes {
+                    let dt_ms = now_unix_ms.saturating_sub(prev_ms).max(1);
+                    let delta_bytes = (cumulative_bytes - self.last_bytes) as f64;
+                    let instant_bps = (delta_bytes * 1000.0) / (dt_ms as f64);
+                    if self.smoothed_bps <= 0.0 {
+                        self.smoothed_bps = instant_bps;
+                    } else {
+                        self.smoothed_bps =
+                            self.alpha * instant_bps + (1.0 - self.alpha) * self.smoothed_bps;
+                    }
+                    self.last_sample_ms = Some(now_unix_ms);
+                    self.last_bytes = cumulative_bytes;
+                } else if cumulative_bytes < self.last_bytes {
+                    self.last_sample_ms = Some(now_unix_ms);
+                    self.last_bytes = cumulative_bytes;
                 }
+                // When cumulative_bytes == self.last_bytes during an active transfer, leave
+                // `last_sample_ms` and `smoothed_bps` intact so UI polling preserves accurate rate.
             }
         }
-        self.last_sample_ms = Some(now_unix_ms);
-        self.last_bytes = cumulative_bytes;
 
         let remaining_bytes = total_bytes.saturating_sub(cumulative_bytes);
         let eta = if self.smoothed_bps > 1.0 && remaining_bytes > 0 {
@@ -159,8 +189,28 @@ impl TransferSession {
         active_transport: TransportKind,
         items: Vec<TransferItemManifest>,
     ) -> Self {
+        Self::new_with_chunk_size(
+            transfer_id,
+            peer_device_id,
+            peer_display_name,
+            direction,
+            active_transport,
+            items,
+            active_transport.recommended_chunk_bytes(),
+        )
+    }
+
+    pub fn new_with_chunk_size(
+        transfer_id: impl Into<String>,
+        peer_device_id: impl Into<String>,
+        peer_display_name: impl Into<String>,
+        direction: TransferDirection,
+        active_transport: TransportKind,
+        items: Vec<TransferItemManifest>,
+        chunk_size_bytes: u32,
+    ) -> Self {
         let total_bytes = items.iter().map(|i| i.size_bytes).sum();
-        let chunk_size_bytes = active_transport.recommended_chunk_bytes();
+        let effective_chunk = chunk_size_bytes.max(1);
         let mut verified_chunks = BTreeMap::new();
         for item in &items {
             verified_chunks.insert(item.file_id.clone(), BTreeSet::new());
@@ -175,7 +225,7 @@ impl TransferSession {
             active_transport,
             items,
             total_bytes,
-            chunk_size_bytes,
+            chunk_size_bytes: effective_chunk,
             verified_chunks,
             paused_files: BTreeSet::new(),
             speed_estimator: SpeedEstimator::default(),
@@ -277,9 +327,16 @@ impl TransferSession {
     /// Produces a live UI progress snapshot at `now_unix_ms`.
     pub fn snapshot(&mut self, now_unix_ms: u64) -> TransferProgressSnapshot {
         let transferred = self.bytes_transferred();
-        let (bps, eta) =
-            self.speed_estimator
-                .record_sample(transferred, self.total_bytes, now_unix_ms);
+        let is_active = matches!(
+            self.status,
+            TransferStatus::InProgress | TransferStatus::VerifyingIntegrity
+        );
+        let (bps, eta) = self.speed_estimator.record_sample_with_active(
+            transferred,
+            self.total_bytes,
+            now_unix_ms,
+            is_active,
+        );
 
         TransferProgressSnapshot {
             transfer_id: self.transfer_id.clone(),

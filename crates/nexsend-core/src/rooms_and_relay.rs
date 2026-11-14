@@ -6,60 +6,89 @@ use crate::error::{CoreError, CoreResult};
 use crate::identity::{DeviceId, DeviceProfile};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chacha20poly1305::{
-    aead::{Aead, KeyInit},
+    aead::{Aead, KeyInit, Payload},
     ChaCha20Poly1305, Key, Nonce,
 };
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use zeroize::Zeroize;
 
 /// Ciphertext envelope transmitted through an opt-in Internet Relay.
-/// The relay server sees only `room_code`, `sequence`, and `ciphertext_base64` — never file names or contents.
+/// The relay server sees only `room_code`, `sequence`, random `nonce_hex`, and `ciphertext_base64`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelayEnvelope {
     pub room_code: String,
     pub sequence: u64,
+    #[serde(default)]
+    pub nonce_hex: String,
     pub ciphertext_base64: String,
 }
 
 impl RelayEnvelope {
-    /// Encrypts a plaintext payload end-to-end using a key derived from the shared `room_code` and `shared_secret`.
+    /// Encrypts a plaintext payload end-to-end using a random 96-bit nonce and key derived from
+    /// `room_code` + `shared_secret`, authenticating `(room_code, sequence)` as AEAD AAD.
     pub fn seal(
         room_code: &str,
         shared_secret: &[u8],
         sequence: u64,
         plaintext: &[u8],
     ) -> CoreResult<Self> {
-        let key_bytes = derive_relay_key(room_code, shared_secret);
+        let normalized_room = room_code.trim().to_uppercase();
+        let mut key_bytes = derive_relay_key(&normalized_room, shared_secret);
         let cipher = ChaCha20Poly1305::new(Key::from_slice(&key_bytes));
+        key_bytes.zeroize();
+
         let mut nonce = [0u8; 12];
-        nonce[4..12].copy_from_slice(&sequence.to_be_bytes());
+        rand::thread_rng().fill_bytes(&mut nonce);
+        let aad = format!("{normalized_room}:{sequence}");
 
         let ciphertext = cipher
-            .encrypt(Nonce::from_slice(&nonce), plaintext)
+            .encrypt(
+                Nonce::from_slice(&nonce),
+                Payload {
+                    msg: plaintext,
+                    aad: aad.as_bytes(),
+                },
+            )
             .map_err(|_| CoreError::IoError {
                 message: "Relay E2EE seal failed".to_string(),
             })?;
 
         Ok(Self {
-            room_code: room_code.to_uppercase(),
+            room_code: normalized_room,
             sequence,
+            nonce_hex: hex::encode(nonce),
             ciphertext_base64: BASE64.encode(&ciphertext),
         })
     }
 
-    /// Decrypts and authenticates an incoming `RelayEnvelope` using the shared `room_code` and `shared_secret`.
+    /// Decrypts and authenticates an incoming `RelayEnvelope` using `room_code`, `shared_secret`,
+    /// `nonce_hex`, and authenticated `(room_code, sequence)` AAD.
     pub fn open(&self, shared_secret: &[u8]) -> CoreResult<Vec<u8>> {
-        let key_bytes = derive_relay_key(&self.room_code, shared_secret);
+        let normalized_room = self.room_code.trim().to_uppercase();
+        let mut key_bytes = derive_relay_key(&normalized_room, shared_secret);
         let cipher = ChaCha20Poly1305::new(Key::from_slice(&key_bytes));
-        let mut nonce = [0u8; 12];
-        nonce[4..12].copy_from_slice(&self.sequence.to_be_bytes());
+        key_bytes.zeroize();
+
+        let nonce_vec = hex::decode(&self.nonce_hex).map_err(|_| CoreError::InvalidPairingCode)?;
+        let nonce_arr: [u8; 12] = nonce_vec
+            .try_into()
+            .map_err(|_| CoreError::InvalidPairingCode)?;
+        let aad = format!("{normalized_room}:{}", self.sequence);
 
         let ciphertext = BASE64
             .decode(&self.ciphertext_base64)
             .map_err(|_| CoreError::InvalidPairingCode)?;
 
         cipher
-            .decrypt(Nonce::from_slice(&nonce), ciphertext.as_ref())
+            .decrypt(
+                Nonce::from_slice(&nonce_arr),
+                Payload {
+                    msg: ciphertext.as_ref(),
+                    aad: aad.as_bytes(),
+                },
+            )
             .map_err(|_| CoreError::InvalidPairingCode)
     }
 }
@@ -69,7 +98,9 @@ fn derive_relay_key(room_code: &str, shared_secret: &[u8]) -> [u8; 32] {
     material.extend_from_slice(room_code.trim().to_uppercase().as_bytes());
     material.push(b':');
     material.extend_from_slice(shared_secret);
-    blake3::derive_key("NEXSEND-RELAY-E2EE-V1", &material)
+    let derived = blake3::derive_key("NEXSEND-RELAY-E2EE-V1", &material);
+    material.zeroize();
+    derived
 }
 
 /// A shared item dropped into a temporary Group Room.

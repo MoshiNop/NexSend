@@ -120,12 +120,12 @@ export interface BrowserShareSnapshot {
 }
 
 export interface TrustRecord {
-  device_id: string;
-  display_name: string;
-  public_key_hex: string;
+  profile: DeviceProfile;
   trust_level: TrustLevel;
   is_favorite: boolean;
-  added_unix_ms: number;
+  auto_accept_max_bytes: number | null;
+  first_seen_unix_ms: number;
+  last_seen_unix_ms: number;
 }
 
 export interface HistoryEntry {
@@ -176,7 +176,14 @@ export interface AppSettings {
   large_file_link_password: string;
   browser_share_port: number;
   browser_share_require_upload_approval?: boolean;
+  locale_code?: string;
   theme: ThemePreference;
+}
+
+export interface LocalizedBundle {
+  locale_code: string;
+  is_rtl: boolean;
+  strings: Record<string, string>;
 }
 
 export interface CoreStateSnapshot {
@@ -194,11 +201,13 @@ export interface CoreStateSnapshot {
   server_running: boolean;
   local_ips: string[];
   staged_send_items: TransferItemManifest[];
+  localized_bundle?: LocalizedBundle;
 }
 
 export interface SnapshotWithQr {
   snapshot: CoreStateSnapshot;
   qr_svg: string;
+  pairing_uri: string;
 }
 
 export interface VaultItem {
@@ -232,6 +241,11 @@ export interface DesktopStorageReport {
   junk_bytes: number;
   category_bytes: Record<string, number>;
 }
+
+export type SasPairingPrompt = {
+  peer_profile: DeviceProfile;
+  sas: SasVerification;
+};
 
 export type IncomingTransferPrompt = {
   transfer_id: string;
@@ -270,6 +284,7 @@ export type CoreCommand =
   | { command: "set_quick_save_mode"; mode: QuickSaveMode }
   | { command: "set_send_mode"; mode: SendMode }
   | { command: "respond_to_incoming_transfer"; transfer_id: string; decision: ReceiverDecisionChoice }
+  | { command: "respond_to_sas_verification"; device_id: string; confirmed: boolean; trust_device: boolean }
   | { command: "control_transfer"; transfer_id: string; action: { Pause: { file_id: string | null } } | { Resume: { file_id: string | null } } | { Cancel: { reason: string } } }
   | { command: "pause_all_transfers" }
   | { command: "resume_all_transfers" }
@@ -283,6 +298,7 @@ export type CoreCommand =
   | { command: "set_transfer_options"; speed_boost_enabled: boolean; auto_close_when_done: boolean }
   | { command: "set_security_options"; encrypt_files_before_send: boolean; secure_share_aes256: boolean }
   | { command: "set_large_file_link_options"; expiry: string; password_enabled: boolean; password: string }
+  | { command: "set_locale"; locale_code: string }
   | { command: "update_network_config"; multicast_address: string; discovery_port: number; transfer_port: number; browser_share_port: number; ignore_vpn: boolean; encryption_enabled: boolean }
   | { command: "set_server_running"; running: boolean }
   | { command: "regenerate_identity" }
@@ -323,7 +339,9 @@ export const desktopApi = {
   dispatch: (cmd: CoreCommand) => tauriInvoke<SnapshotWithQr>("cmd_dispatch", { command: cmd }),
   scanNetwork: (subnetPrefix?: string) => tauriInvoke<boolean>("cmd_scan_network", { subnetPrefix: subnetPrefix ?? null }),
   pickPaths: (pickFolder: boolean) => tauriInvoke<string[]>("cmd_pick_paths", { pickFolder }),
-  stagePaths: (paths: string[]) => tauriInvoke<SnapshotWithQr>("cmd_stage_paths", { paths }),
+  stagePaths: (paths: string[], shareToWeb = false) =>
+    tauriInvoke<SnapshotWithQr>("cmd_stage_paths", { paths, shareToWeb }),
+  shareStagedToWeb: () => tauriInvoke<SnapshotWithQr>("cmd_share_staged_to_web"),
   sendToPeer: (targetDeviceId: string, paths: string[]) =>
     tauriInvoke<{ transfer_id: string; total_bytes: number; peer_name: string }>("cmd_send_files", {
       targetDeviceId,
@@ -333,7 +351,6 @@ export const desktopApi = {
     tauriInvoke<{ transfer_id: string; total_bytes: number; peer_name: string }>("cmd_send_text", { targetDeviceId, text }),
   listDownloads: () => tauriInvoke<DesktopFileEntry[]>("cmd_list_downloads"),
   getStorageReport: () => tauriInvoke<DesktopStorageReport>("cmd_storage_report"),
-  cleanJunkFiles: () => tauriInvoke<number>("cmd_clean_junk"),
   vaultStatus: () => tauriInvoke<{ initialized: boolean; unlocked: boolean }>("cmd_vault_status"),
   vaultList: () => tauriInvoke<VaultItem[]>("cmd_vault_list"),
   vaultUnlockOrSetup: (pin: string) => tauriInvoke<VaultItem[]>("cmd_vault_unlock", { pin }),
@@ -344,9 +361,6 @@ export const desktopApi = {
   trashMoveFile: (path: string) => tauriInvoke<TrashItem[]>("cmd_trash_move", { path }),
   trashRestoreItem: (id: string) => tauriInvoke<TrashItem[]>("cmd_trash_restore", { id }),
   trashEmpty: () => tauriInvoke<TrashItem[]>("cmd_trash_empty"),
-  zipCreate: (paths: string[], archiveName: string) =>
-    tauriInvoke<string>("cmd_zip_create", { paths, archiveName }),
-  zipExtract: (archivePath: string) => tauriInvoke<string[]>("cmd_zip_extract", { archivePath }),
   getFirewallCommand: () => tauriInvoke<string>("cmd_firewall_command"),
   openDownloadsFolder: () => tauriInvoke<void>("cmd_open_downloads"),
 };

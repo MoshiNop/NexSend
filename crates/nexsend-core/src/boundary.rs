@@ -9,6 +9,7 @@ use crate::discovery::{DiscoveredDevice, NetworkInterfaceInfo, VisibilityMode};
 use crate::error::CoreResult;
 use crate::history::{HistoryEntry, HistoryQuery};
 use crate::identity::{DeviceId, DeviceProfile, SasVerification};
+use crate::i18n::LocalizedBundle;
 use crate::protocol::{ReceiverDecisionChoice, TransferControlAction};
 use crate::rooms_and_relay::GroupRoomSession;
 use crate::settings::{AppSettings, QuickSaveMode, SendMode, ThemePreference};
@@ -42,6 +43,13 @@ pub enum CoreCommand {
     RespondToIncomingTransfer {
         transfer_id: String,
         decision: ReceiverDecisionChoice,
+    },
+
+    /// Confirms or rejects a pre-transfer SAS pairing verification code on first connection.
+    RespondToSasVerification {
+        device_id: DeviceId,
+        confirmed: bool,
+        trust_device: bool,
     },
 
     /// Pauses, resumes, cancels, or upgrades an active transfer.
@@ -194,6 +202,9 @@ pub enum CoreCommand {
         password_enabled: bool,
         password: String,
     },
+
+    /// Sets the active UI language locale code (`"en"`, `"es"`, `"fr"`, `"de"`, `"ar"`).
+    SetLocale { locale_code: String },
 }
 
 /// Events emitted from `nexsend-core` to subscribed UI shells.
@@ -284,6 +295,7 @@ pub struct CoreStateSnapshot {
     pub server_running: bool,
     pub local_ips: Vec<String>,
     pub staged_send_items: Vec<TransferItemManifest>,
+    pub localized_bundle: LocalizedBundle,
 }
 
 /// Hotspot credentials created by the OS hardware adapter when entering Guided Hotspot Mode.

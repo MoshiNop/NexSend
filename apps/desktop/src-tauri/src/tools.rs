@@ -6,7 +6,7 @@ use chacha20poly1305::{
     aead::{Aead, KeyInit, Payload},
     ChaCha20Poly1305, Key, Nonce,
 };
-use nexsend_core::transfer::{resolve_name_conflict, sanitize_relative_path};
+use nexsend_core::transfer::{resolve_name_conflict, sanitize_relative_path, verify_sufficient_storage};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -43,6 +43,10 @@ struct VaultMeta {
     kdf_version: u32,
     #[serde(default)]
     iterations: u32,
+    #[serde(default)]
+    failed_attempts: u32,
+    #[serde(default)]
+    locked_until_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,11 +99,15 @@ impl Drop for DesktopVault {
 
 impl DesktopVault {
     pub fn new(data_dir: &Path) -> Self {
+        let vault_dir = data_dir.join("vault");
+        let meta = fs::read_to_string(vault_dir.join("meta.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<VaultMeta>(&s).ok());
         Self {
-            vault_dir: data_dir.join("vault"),
+            vault_dir,
             unlocked_key: None,
-            failed_attempts: 0,
-            locked_until_ms: 0,
+            failed_attempts: meta.as_ref().map(|m| m.failed_attempts).unwrap_or(0),
+            locked_until_ms: meta.as_ref().map(|m| m.locked_until_ms).unwrap_or(0),
         }
     }
 
@@ -133,7 +141,7 @@ impl DesktopVault {
         fs::create_dir_all(&self.vault_dir).map_err(|e| e.to_string())?;
 
         if let Ok(raw_meta) = fs::read_to_string(self.meta_path()) {
-            let meta: VaultMeta = serde_json::from_str(&raw_meta).map_err(|e| e.to_string())?;
+            let mut meta: VaultMeta = serde_json::from_str(&raw_meta).map_err(|e| e.to_string())?;
             let salt = hex::decode(&meta.salt_hex).map_err(|e| e.to_string())?;
             if salt.len() != 16 {
                 return Err("Corrupted Safe Vault metadata (invalid salt length).".to_string());
@@ -153,13 +161,26 @@ impl DesktopVault {
                 if self.failed_attempts >= 3 {
                     let shift = (self.failed_attempts - 3).min(5);
                     let cooldown_ms = (2_000u64 << shift).min(60_000);
-                    self.locked_until_ms = now.saturating_add(cooldown_ms);
+                    // Anchor cooldown after key derivation finishes so slow debug KDF does not consume it.
+                    self.locked_until_ms = now_ms().saturating_add(cooldown_ms);
+                }
+                meta.failed_attempts = self.failed_attempts;
+                meta.locked_until_ms = self.locked_until_ms;
+                if let Ok(encoded) = serde_json::to_string_pretty(&meta) {
+                    let _ = atomic_write_bytes(&self.meta_path(), encoded.as_bytes());
                 }
                 return Err("Incorrect Safe Vault PIN.".to_string());
             }
 
             self.failed_attempts = 0;
             self.locked_until_ms = 0;
+            if meta.failed_attempts != 0 || meta.locked_until_ms != 0 {
+                meta.failed_attempts = 0;
+                meta.locked_until_ms = 0;
+                if let Ok(encoded) = serde_json::to_string_pretty(&meta) {
+                    let _ = atomic_write_bytes(&self.meta_path(), encoded.as_bytes());
+                }
+            }
             self.lock_vault();
             self.unlocked_key = Some(key);
         } else {
@@ -170,6 +191,8 @@ impl DesktopVault {
                 verifier_hex: compute_verifier(&key),
                 kdf_version: 2,
                 iterations: VAULT_PBKDF2_ROUNDS,
+                failed_attempts: 0,
+                locked_until_ms: 0,
             };
             let encoded = serde_json::to_string_pretty(&meta).map_err(|e| e.to_string())?;
             atomic_write_bytes(&self.meta_path(), encoded.as_bytes())?;
@@ -255,7 +278,8 @@ impl DesktopVault {
         let clean_name = sanitize_single_filename(&item.name).unwrap_or_else(|_| "restored.bin".into());
         let existing = list_dir_names(dest_dir);
         let safe_name = resolve_name_conflict(&clean_name, &existing);
-        let enc_path = self.vault_dir.join(format!("{}.nexvault", item.id));
+        let safe_id = sanitize_single_filename(&item.id)?;
+        let enc_path = self.vault_dir.join(format!("{safe_id}.nexvault"));
         let out_path = dest_dir.join(safe_name);
 
         stream_decrypt_file(&key, &enc_path, &out_path)?;
@@ -384,6 +408,48 @@ impl DesktopTrash {
     }
 }
 
+fn collect_dir_zip_bytes(dir: &Path, total: &mut u64, count: &mut usize) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        let p = entry.path();
+        if ft.is_dir() {
+            collect_dir_zip_bytes(&p, total, count);
+        } else if ft.is_file() {
+            if let Ok(meta) = entry.metadata() {
+                *total = total.saturating_add(meta.len());
+                *count += 1;
+            }
+        }
+    }
+}
+
+fn compute_zip_input_stats(sources: &[PathBuf]) -> Result<(u64, usize), String> {
+    let mut total = 0u64;
+    let mut count = 0usize;
+    for src in sources {
+        reject_if_symlink(src)?;
+        if src.is_file() {
+            let meta = fs::metadata(src).map_err(|e| e.to_string())?;
+            total = total.saturating_add(meta.len());
+            count += 1;
+        } else if src.is_dir() {
+            collect_dir_zip_bytes(src, &mut total, &mut count);
+        }
+    }
+    if count == 0 {
+        return Err("No regular files found to compress.".to_string());
+    }
+    Ok((total, count))
+}
+
 /// Compresses selected files/directories into a `.zip` archive in `dest_dir` (skipping symlinks).
 pub fn create_zip_archive(
     sources: &[PathBuf],
@@ -393,7 +459,11 @@ pub fn create_zip_archive(
     if sources.is_empty() {
         return Err("Select at least one file or folder to compress.".to_string());
     }
+    let (input_bytes, _) = compute_zip_input_stats(sources)?;
     fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
+    let (_, avail_bytes) = query_disk_space(dest_dir);
+    verify_sufficient_storage(input_bytes, avail_bytes).map_err(|e| e.to_string())?;
+
     let trimmed_name = archive_name.trim();
     let raw_name = if trimmed_name.is_empty() {
         "NexSend_Archive.zip".to_string()
@@ -404,10 +474,12 @@ pub fn create_zip_archive(
     };
     let clean_name = sanitize_single_filename(&raw_name)?;
     let existing = list_dir_names(dest_dir);
-    let out_path = dest_dir.join(resolve_name_conflict(&clean_name, &existing));
+    let final_name = resolve_name_conflict(&clean_name, &existing);
+    let out_path = dest_dir.join(&final_name);
+    let temp_path = dest_dir.join(format!(".{final_name}.{}.nexsend.tmp", std::process::id()));
 
     let res = (|| -> Result<(), String> {
-        let out_file = File::create(&out_path).map_err(|e| e.to_string())?;
+        let out_file = File::create(&temp_path).map_err(|e| e.to_string())?;
         let mut writer = ZipWriter::new(out_file);
         let options = SimpleFileOptions::default()
             .compression_method(CompressionMethod::Deflated)
@@ -436,11 +508,12 @@ pub fn create_zip_archive(
             return Err("No regular files found to compress.".to_string());
         }
         writer.finish().map_err(|e| e.to_string())?;
+        fs::rename(&temp_path, &out_path).map_err(|e| e.to_string())?;
         Ok(())
     })();
 
     if let Err(err) = res {
-        let _ = fs::remove_file(&out_path);
+        let _ = fs::remove_file(&temp_path);
         return Err(err);
     }
     Ok(out_path)
@@ -751,7 +824,8 @@ fn collect_files_recursive(dir: &Path, out: &mut Vec<DesktopFileEntry>) {
             collect_files_recursive(&p, out);
         } else if ft.is_file() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if name.ends_with(".nexsend.part") || name.ends_with(".resume.json") {
+            let lower = name.to_ascii_lowercase();
+            if is_nexsend_temp_artifact(&lower) {
                 continue;
             }
             let meta = entry.metadata().ok();
@@ -770,6 +844,13 @@ fn collect_files_recursive(dir: &Path, out: &mut Vec<DesktopFileEntry>) {
             });
         }
     }
+}
+
+fn is_nexsend_temp_artifact(lower: &str) -> bool {
+    lower.ends_with(".nexsend.part")
+        || (lower.contains(".nexsend.") && lower.ends_with(".part"))
+        || lower.ends_with(".resume.json")
+        || lower.ends_with(".nexsend.resume.tmp")
 }
 
 fn walk_storage_stats(
@@ -796,7 +877,7 @@ fn walk_storage_stats(
             let lower = name.to_ascii_lowercase();
             let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
             *total = total.saturating_add(len);
-            if lower.ends_with(".nexsend.part") || lower.ends_with(".tmp") || lower.ends_with(".log")
+            if is_nexsend_temp_artifact(&lower) || lower.ends_with(".tmp") || lower.ends_with(".log")
             {
                 *junk = junk.saturating_add(len);
             } else {
@@ -823,7 +904,7 @@ fn clean_junk_recursive(dir: &Path, reclaimed: &mut u64) {
             clean_junk_recursive(&p, reclaimed);
         } else if ft.is_file() {
             let lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if lower.ends_with(".nexsend.part") || lower.ends_with(".tmp") {
+            if is_nexsend_temp_artifact(&lower) || lower.ends_with(".tmp") {
                 let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
                 if fs::remove_file(&p).is_ok() {
                     *reclaimed = reclaimed.saturating_add(len);
@@ -1332,6 +1413,65 @@ mod tests {
             zw.finish().unwrap();
         }
         assert!(extract_zip_archive(&dup_zip, &dl).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_create_zip_archive_atomic_and_storage_preflight() {
+        let dir = std::env::temp_dir().join(format!("nx_zip_preflight_{}", rand::random::<u32>()));
+        let src_dir = dir.join("src");
+        let dst_dir = dir.join("out");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+
+        let file_a = src_dir.join("alpha.txt");
+        fs::write(&file_a, b"Alpha archive payload").unwrap();
+
+        let (input_bytes, count) = compute_zip_input_stats(std::slice::from_ref(&src_dir)).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(input_bytes, 21);
+
+        // Storage preflight rejects huge archive requests exceeding available bytes + 32 MiB margin
+        assert!(verify_sufficient_storage(u64::MAX / 2, 64 * 1024).is_err());
+
+        let archive_path = create_zip_archive(&[src_dir], &dst_dir, "bundle").unwrap();
+        assert!(archive_path.exists());
+        assert!(archive_path.to_string_lossy().ends_with(".zip"));
+
+        // Verify no leftover atomic temp files remain in destination directory
+        for entry in fs::read_dir(&dst_dir).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            assert!(!name.contains(".nexsend.tmp"), "stale temp file found: {name}");
+        }
+
+        // Verify archive can be opened and extracted back cleanly
+        let extracted = extract_zip_archive(&archive_path, &dst_dir).unwrap();
+        assert_eq!(extracted.len(), 1);
+        assert_eq!(fs::read(&extracted[0]).unwrap(), b"Alpha archive payload");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_vault_lockout_persists_across_restarts() {
+        let dir = std::env::temp_dir().join(format!("nx_v_lock_{}", rand::random::<u32>()));
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut vault = DesktopVault::new(&dir);
+        vault.setup_or_unlock("9876").unwrap();
+        vault.lock_vault();
+
+        // Fail 3 times -> triggers persisted lockout
+        for _ in 0..3 {
+            assert!(vault.setup_or_unlock("0000").is_err());
+        }
+        drop(vault);
+
+        // Recreate DesktopVault from disk (simulating app restart): lockout must still hold
+        let mut reopened = DesktopVault::new(&dir);
+        let err = reopened.setup_or_unlock("9876").unwrap_err();
+        assert!(err.contains("Too many incorrect PIN attempts"), "unexpected err: {err}");
 
         let _ = fs::remove_dir_all(&dir);
     }

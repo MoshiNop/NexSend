@@ -13,6 +13,7 @@ use crate::identity::{
 use crate::transport::{TransportEndpoint, TransportKind};
 use serde::{Deserialize, Serialize};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::net::UdpSocket;
 
@@ -134,10 +135,14 @@ impl DiscoveryBeacon {
 pub struct UdpDiscoveryNode {
     socket: UdpSocket,
     identity: LocalDeviceIdentity,
-    transfer_port: u16,
+    transfer_port: AtomicU16,
 }
 
 impl UdpDiscoveryNode {
+    /// Updates the advertised TCP LAN transfer port in-place without rebinding the UDP socket.
+    pub fn set_transfer_port(&self, port: u16) {
+        self.transfer_port.store(port, Ordering::Relaxed);
+    }
     /// Binds a UDP discovery socket on `bind_addr` using the default `NEXSEND_MULTICAST_IPV4`.
     pub async fn bind(
         bind_addr: SocketAddr,
@@ -168,7 +173,7 @@ impl UdpDiscoveryNode {
         Ok(Self {
             socket,
             identity,
-            transfer_port,
+            transfer_port: AtomicU16::new(transfer_port),
         })
     }
 
@@ -209,7 +214,7 @@ impl UdpDiscoveryNode {
             kind,
             target,
             &self.identity,
-            self.transfer_port,
+            self.transfer_port.load(Ordering::Relaxed),
             active_room_code,
         )
         .await
@@ -248,7 +253,7 @@ impl UdpDiscoveryNode {
     pub async fn scan_subnet_fallback(&self, base_subnet: [u8; 3], discovery_port: u16) {
         self.scan_subnet_with_identity(
             &self.identity,
-            self.transfer_port,
+            self.transfer_port.load(Ordering::Relaxed),
             base_subnet,
             discovery_port,
         )
@@ -345,12 +350,13 @@ impl UdpDiscoveryNode {
                 }
                 if core.should_respond_to_discovery_probe(Some(&beacon.profile.device_id), now) {
                     let room = core.active_room_code();
+                    let live_port = self.transfer_port.load(Ordering::Relaxed);
                     let _ = self
                         .send_beacon_with_identity(
                             BeaconKind::Presence,
                             peer_addr,
                             &local_id,
-                            self.transfer_port,
+                            live_port,
                             room,
                         )
                         .await;

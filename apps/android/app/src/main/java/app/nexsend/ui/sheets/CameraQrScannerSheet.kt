@@ -14,6 +14,7 @@ import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -57,6 +58,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.nexsend.ui.components.NexSendIcons
 import app.nexsend.ui.components.RealQrCodeView
+import app.nexsend.ui.design.QrScannerReticleOverlay
+import app.nexsend.ui.design.SegmentedCodeStrip
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
@@ -126,22 +129,26 @@ fun CameraQrScannerSheet(
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    RealQrCodeView(
-                        payload = localQrPayload,
-                        modifier = Modifier.size(216.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(Color(0xFF0B1224))
+                            .border(1.5.dp, Color(0xFF38BDF8).copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+                            .padding(14.dp)
+                    ) {
+                        RealQrCodeView(
+                            payload = localQrPayload,
+                            modifier = Modifier.size(196.dp)
+                        )
+                    }
+                    SegmentedCodeStrip(code = localShortCode)
                     Text(
                         text = localQrPayload,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = "Pairing Code: $localShortCode",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     OutlinedButton(
                         onClick = onCopyUrl,
@@ -357,8 +364,9 @@ private fun CameraQrPreviewBox(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(240.dp)
-            .clip(RoundedCornerShape(18.dp)),
+            .height(248.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(Color(0xFF0B1224)),
         contentAlignment = Alignment.Center
     ) {
         AndroidView(
@@ -381,10 +389,6 @@ private fun CameraQrPreviewBox(
                 }
             }
         )
-        Box(
-            modifier = Modifier
-                .size(164.dp)
-                .border(2.5.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(18.dp))
-        )
+        QrScannerReticleOverlay()
     }
 }
