@@ -25,6 +25,7 @@ import app.nexsend.ui.design.rememberMotionPolicy
 @Immutable
 data class NexSendExtendedColors(
     val isDark: Boolean,
+    val isAmoled: Boolean = false,
     val radarField: Color,
     val radarRing: Color,
     val tilePhotosBg: Color,
@@ -117,12 +118,13 @@ private val ShowcaseDarkColorScheme: ColorScheme = darkColorScheme(
 
 private val AmoledDarkColorScheme: ColorScheme = ShowcaseDarkColorScheme.copy(
     background = Color(0xFF000000),
-    surface = Color(0xFF0A0F1D),
+    surface = Color(0xFF060608),
     surfaceContainerLowest = Color(0xFF000000),
-    surfaceContainerLow = Color(0xFF080C17),
-    surfaceContainer = Color(0xFF0F1629),
-    surfaceContainerHigh = Color(0xFF162038),
-    surfaceContainerHighest = Color(0xFF1E2B4A)
+    surfaceContainerLow = Color(0xFF07070A),
+    surfaceContainer = Color(0xFF0C0D12),
+    surfaceContainerHigh = Color(0xFF13151C),
+    surfaceContainerHighest = Color(0xFF1B1E28),
+    outlineVariant = Color(0xFF232736)
 )
 
 private fun lightExtendedColors() = NexSendExtendedColors(
@@ -173,6 +175,14 @@ private fun darkExtendedColors() = NexSendExtendedColors(
     warningFg = Color(0xFFFBBF24)
 )
 
+private fun amoledExtendedColors() = darkExtendedColors().copy(
+    isDark = true,
+    isAmoled = true,
+    radarField = Color(0xFF05070B),
+    radarRing = Color(0xFF1C2538),
+    heroReceiveBg = Color(0xFF0A0C12)
+)
+
 val NexSendTypography = Typography(
     displaySmall = TextStyle(fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp),
     headlineMedium = TextStyle(fontSize = 24.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.2).sp),
@@ -215,7 +225,11 @@ fun NexSendTheme(
         else -> ShowcaseLightColorScheme
     }
 
-    val extended = if (isDark) darkExtendedColors() else lightExtendedColors()
+    val extended = when {
+        normalized == "amoled" -> amoledExtendedColors()
+        isDark -> darkExtendedColors()
+        else -> lightExtendedColors()
+    }
 
     CompositionLocalProvider(
         LocalNexSendColors provides extended,

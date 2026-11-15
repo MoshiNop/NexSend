@@ -1,23 +1,30 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   BrowserUploadRequest,
+  BrowserVisitorRequest,
   CoreCommand,
   CoreEvent,
   CoreStateSnapshot,
   DesktopFileEntry,
   DesktopStorageReport,
+  DiagnosticReport,
   IncomingTransferPrompt,
   ReceiverDecisionChoice,
   SasPairingPrompt,
+  SaveLocationRules,
   TrashItem,
   VaultItem,
   desktopApi,
   isTauriRuntime,
+  subscribeCloseRequested,
   subscribeCoreEvents,
+  subscribeLaunchSend,
 } from "./bridge";
 import {
   ActiveModal,
   BrowserUploadApprovalModal,
+  BrowserVisitorApprovalModal,
+  CloseConfirmationModal,
   IncomingConsentModal,
   IncomingTextModal,
   IncomingTextModalState,
@@ -37,7 +44,11 @@ import {
 } from "./components/ShowcaseArtwork";
 import { resolveDesktopTheme } from "./theme";
 
-type TabId = "start" | "browse" | "transfer" | "connect" | "utilities";
+export type TabId = "start" | "browse" | "transfer" | "connect" | "utilities";
+
+const IS_MAC_PLATFORM =
+  typeof navigator !== "undefined" && /Mac|iPhone|iPad|Darwin/i.test(navigator.platform || navigator.userAgent);
+const MOD_SHORTCUT_PREFIX = IS_MAC_PLATFORM ? "⌘" : "Ctrl+";
 
 export function NexSendDesktopApp() {
   const [snapshot, setSnapshot] = useState<CoreStateSnapshot | null>(null);
@@ -60,6 +71,7 @@ export function NexSendDesktopApp() {
   const [sasQueue, setSasQueue] = useState<SasPairingPrompt[]>([]);
   const [incomingQueue, setIncomingQueue] = useState<IncomingTransferPrompt[]>([]);
   const [browserUploadQueue, setBrowserUploadQueue] = useState<BrowserUploadRequest[]>([]);
+  const [browserVisitorQueue, setBrowserVisitorQueue] = useState<BrowserVisitorRequest[]>([]);
   const [incomingText, setIncomingText] = useState<IncomingTextModalState | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [systemDarkSeq, setSystemDarkSeq] = useState(0);
@@ -72,8 +84,33 @@ export function NexSendDesktopApp() {
   });
   const [toast, setToast] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [filesLoadError, setFilesLoadError] = useState<string | null>(null);
+  const [diagnosticReport, setDiagnosticReport] = useState<DiagnosticReport | null>(null);
+  const [diagnosticLoading, setDiagnosticLoading] = useState(false);
+  const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const toastTimer = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const tabRef = useRef<TabId>(tab);
+  tabRef.current = tab;
+  const anyModalOpen =
+    modal !== null ||
+    sasQueue.length > 0 ||
+    incomingQueue.length > 0 ||
+    browserUploadQueue.length > 0 ||
+    browserVisitorQueue.length > 0 ||
+    incomingText !== null ||
+    closeConfirmOpen;
+  const anyModalOpenRef = useRef(anyModalOpen);
+  anyModalOpenRef.current = anyModalOpen;
+  const blockingPromptOpen =
+    sasQueue.length > 0 ||
+    incomingQueue.length > 0 ||
+    browserUploadQueue.length > 0 ||
+    browserVisitorQueue.length > 0 ||
+    closeConfirmOpen;
+  const blockingPromptOpenRef = useRef(blockingPromptOpen);
+  blockingPromptOpenRef.current = blockingPromptOpen;
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -94,12 +131,13 @@ export function NexSendDesktopApp() {
       setStorageReport(report);
       setTrashItems(trash);
       setVaultStatus(vs);
+      setFilesLoadError(null);
       if (vs.unlocked) {
         const vItems = await desktopApi.vaultList();
         setVaultItems(vItems);
       }
-    } catch {
-      // Non-fatal background refresh error
+    } catch (err) {
+      setFilesLoadError(err instanceof Error ? err.message : "Could not refresh local Downloads folder.");
     }
   }, []);
 
@@ -120,6 +158,12 @@ export function NexSendDesktopApp() {
     void refreshFilesAndStorage();
     if (isTauriRuntime()) {
       desktopApi.getFirewallCommand().then(setFirewallCommand).catch(() => {});
+      desktopApi
+        .consumeLaunchRoute()
+        .then((route) => {
+          if (route === "transfer") setTab("transfer");
+        })
+        .catch(() => {});
     }
 
     const media = window.matchMedia?.("(prefers-color-scheme: dark)");
@@ -128,6 +172,28 @@ export function NexSendDesktopApp() {
 
     let unlistenEvents: (() => void) | null = null;
     let unlistenDrag: (() => void) | null = null;
+    let unlistenLaunchSend: (() => void) | null = null;
+    let unlistenCloseReq: (() => void) | null = null;
+
+    subscribeLaunchSend((paths) => {
+      if (paths.length > 0) {
+        setTab("transfer");
+        notify(`Added ${paths.length} item(s) from OS shortcut to Transfer Queue`);
+        void refreshSnapshot();
+      }
+    })
+      .then((fn) => {
+        unlistenLaunchSend = fn;
+      })
+      .catch(() => {});
+
+    subscribeCloseRequested(() => {
+      setCloseConfirmOpen(true);
+    })
+      .then((fn) => {
+        unlistenCloseReq = fn;
+      })
+      .catch(() => {});
 
     subscribeCoreEvents((ev: CoreEvent) => {
       if (ev.event === "sas_pairing_verification_required") {
@@ -153,6 +219,13 @@ export function NexSendDesktopApp() {
       }
       if (ev.event === "browser_upload_approval_requested") {
         setBrowserUploadQueue((prev) => [
+          ...prev.filter((r) => r.request_id !== ev.request.request_id),
+          ev.request,
+        ]);
+        return;
+      }
+      if (ev.event === "browser_visitor_approval_requested") {
+        setBrowserVisitorQueue((prev) => [
           ...prev.filter((r) => r.request_id !== ev.request.request_id),
           ev.request,
         ]);
@@ -217,6 +290,10 @@ export function NexSendDesktopApp() {
         .then(async ({ getCurrentWebview }) => {
           unlistenDrag = await getCurrentWebview().onDragDropEvent((event) => {
             const payload = event.payload;
+            if (blockingPromptOpenRef.current) {
+              setIsDragOver(false);
+              return;
+            }
             if (payload.type === "enter" || payload.type === "over") {
               setIsDragOver(true);
             } else if (payload.type === "leave") {
@@ -225,14 +302,19 @@ export function NexSendDesktopApp() {
               setIsDragOver(false);
               if (payload.paths.length > 0) {
                 const droppedPaths = payload.paths;
+                const onConnectTab = tabRef.current === "connect";
                 desktopApi
-                  .stagePaths(droppedPaths, false)
+                  .stagePaths(droppedPaths, onConnectTab)
                   .then((res) => {
                     setSnapshot(res.snapshot);
                     setQrSvg(res.qr_svg);
                     setPairingUri(res.pairing_uri);
-                    setTab("transfer");
-                    notify(`Queued ${droppedPaths.length} dropped item(s) for LAN transfer`);
+                    if (onConnectTab) {
+                      notify(`Shared ${droppedPaths.length} dropped item(s) to Web Share`);
+                    } else {
+                      setTab("transfer");
+                      notify(`Queued ${droppedPaths.length} dropped item(s) for LAN transfer`);
+                    }
                   })
                   .catch((e) => notify(String(e)));
               }
@@ -246,6 +328,8 @@ export function NexSendDesktopApp() {
       media?.removeEventListener?.("change", onSchemeChange);
       unlistenEvents?.();
       unlistenDrag?.();
+      unlistenLaunchSend?.();
+      unlistenCloseReq?.();
     };
   }, [notify, refreshFilesAndStorage, refreshSnapshot]);
 
@@ -256,6 +340,18 @@ export function NexSendDesktopApp() {
         setSnapshot(res.snapshot);
         setQrSvg(res.qr_svg);
         setPairingUri(res.pairing_uri);
+        if (cmd.command === "connect_by_manual_code" || cmd.command === "add_manual_peer") {
+          const newest = res.snapshot.nearby_devices.find(
+            (d) =>
+              d.discovery_methods?.includes("ManualCodeOrQr") ||
+              d.discovery_methods?.includes("ManualEndpoint"),
+          );
+          notify(
+            newest
+              ? `Paired with ${newest.profile.display_name}`
+              : "Peer connected & added to Nearby Devices",
+          );
+        }
         return true;
       } catch (err) {
         notify(err instanceof Error ? err.message : String(err));
@@ -393,6 +489,21 @@ export function NexSendDesktopApp() {
     [dispatchCommand],
   );
 
+  const handleBrowserVisitorResponse = useCallback(
+    async (requestId: string, approve: boolean, trustSession: boolean) => {
+      const ok = await dispatchCommand({
+        command: "respond_to_browser_visitor_access",
+        request_id: requestId,
+        approve,
+        trust_session: trustSession,
+      });
+      if (ok) {
+        setBrowserVisitorQueue((prev) => prev.filter((r) => r.request_id !== requestId));
+      }
+    },
+    [dispatchCommand],
+  );
+
   const handleScanNetwork = useCallback(async () => {
     try {
       await desktopApi.scanNetwork();
@@ -408,6 +519,70 @@ export function NexSendDesktopApp() {
       await desktopApi.openDownloadsFolder();
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err));
+    }
+  }, [notify]);
+
+  const handleOpenFile = useCallback(
+    async (path: string) => {
+      try {
+        await desktopApi.openFile(path);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [notify],
+  );
+
+  const handleRevealInFolder = useCallback(
+    async (path: string) => {
+      try {
+        await desktopApi.revealInFolder(path);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [notify],
+  );
+
+  const handlePickDownloadFolder = useCallback(async () => {
+    try {
+      const updated = await desktopApi.pickDownloadFolder();
+      if (updated) {
+        setSnapshot(updated.snapshot);
+        setQrSvg(updated.qr_svg);
+        setPairingUri(updated.pairing_uri);
+        void refreshFilesAndStorage();
+        notify(`Download folder set to ${updated.snapshot.settings.save_rules.default_download_dir}`);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err));
+    }
+  }, [notify, refreshFilesAndStorage]);
+
+  const handleUpdateSaveRules = useCallback(
+    async (rules: SaveLocationRules) => {
+      try {
+        const updated = await desktopApi.updateSaveRules(rules);
+        setSnapshot(updated.snapshot);
+        setQrSvg(updated.qr_svg);
+        setPairingUri(updated.pairing_uri);
+        notify("Save location rules updated");
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [notify],
+  );
+
+  const handleRunDiagnostics = useCallback(async () => {
+    setDiagnosticLoading(true);
+    try {
+      const rep = await desktopApi.runDiagnostics();
+      setDiagnosticReport(rep);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDiagnosticLoading(false);
     }
   }, [notify]);
 
@@ -456,7 +631,37 @@ export function NexSendDesktopApp() {
   useEffect(() => {
     document.body.style.background = theme.bgPage;
     document.body.style.color = theme.textPrimary;
-  }, [theme.bgPage, theme.textPrimary]);
+    document.documentElement.style.colorScheme = theme.isDark ? "dark" : "light";
+  }, [theme.bgPage, theme.textPrimary, theme.isDark]);
+
+  const themePref = snapshot?.settings.theme;
+  useEffect(() => {
+    if (!themePref) return;
+    try {
+      window.localStorage.setItem("nexsend.themePref", themePref);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [themePref]);
+
+  const timerActive = (snapshot?.visibility_timer_remaining_secs ?? 0) > 0;
+  useEffect(() => {
+    if (!timerActive) return;
+    const id = window.setInterval(() => {
+      setSnapshot((prev) => {
+        if (!prev || prev.visibility_timer_remaining_secs === null) return prev;
+        if (prev.visibility_timer_remaining_secs <= 1) {
+          void refreshSnapshot();
+          return { ...prev, visibility_timer_remaining_secs: 0 };
+        }
+        return {
+          ...prev,
+          visibility_timer_remaining_secs: prev.visibility_timer_remaining_secs - 1,
+        };
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [timerActive, refreshSnapshot]);
 
   useEffect(() => {
     try {
@@ -468,6 +673,7 @@ export function NexSendDesktopApp() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (anyModalOpenRef.current) return;
       if (!(e.ctrlKey || e.metaKey)) return;
       const key = e.key.toLowerCase();
       if (key === "1") {
@@ -505,6 +711,8 @@ export function NexSendDesktopApp() {
     "--ns-border": theme.borderSubtle,
     "--ns-shadow": theme.shadowCard,
     "--ns-rim": theme.glassRim,
+    "--ns-select-bg": theme.isDark ? "#121D36" : "#FFFFFF",
+    "--ns-select-fg": theme.textPrimary,
   } as React.CSSProperties;
 
   if (!snapshot) {
@@ -550,10 +758,28 @@ export function NexSendDesktopApp() {
           }}
         >
           <NexSendLogoMark size={74} />
-          <div style={{ fontSize: 26, fontWeight: 800, letterSpacing: -0.6 }}>NexSend</div>
+          <h1 style={{ margin: 0, fontSize: 26, fontWeight: 800, letterSpacing: -0.6 }}>NexSend</h1>
           <div style={{ fontSize: 13.5, color: theme.textMuted, lineHeight: 1.5 }}>
             {loadError ?? "Starting local discovery & encrypted transport engine..."}
           </div>
+          {loadError && (
+            <button
+              className="ns-pressable"
+              onClick={() => void refreshSnapshot()}
+              style={{
+                border: "none",
+                borderRadius: 14,
+                padding: "9px 18px",
+                background: `linear-gradient(135deg, ${theme.brandBlue}, ${theme.brandBlueEnd})`,
+                color: "#FFFFFF",
+                fontWeight: 700,
+                fontSize: 13,
+                cursor: "pointer",
+              }}
+            >
+              Retry Connection
+            </button>
+          )}
         </div>
       </div>
     );
@@ -629,8 +855,10 @@ export function NexSendDesktopApp() {
     selectedCategory,
     setSelectedCategory,
     storageReport,
+    filesLoadError,
     onDispatch: dispatchCommand,
     onOpenModal: setModal,
+    onNavigateTab: setTab,
     onPickAndStage: pickAndStage,
     onStagePaths: stagePaths,
     onShareStagedToWeb: shareStagedToWeb,
@@ -638,6 +866,14 @@ export function NexSendDesktopApp() {
     onScanNetwork: handleScanNetwork,
     onCopy: copyText,
     onOpenDownloads: handleOpenDownloads,
+    onOpenFile: handleOpenFile,
+    onRevealInFolder: handleRevealInFolder,
+    onPickDownloadFolder: handlePickDownloadFolder,
+    onUpdateSaveRules: handleUpdateSaveRules,
+    onRunDiagnostics: () => {
+      setModal({ type: "diagnostics" });
+      void handleRunDiagnostics();
+    },
     onVaultLockPath: handleVaultLockPath,
     onTrashMovePath: handleTrashMovePath,
     onCloneDownloads: handleCloneDownloads,
@@ -725,7 +961,7 @@ export function NexSendDesktopApp() {
           <button
             className="ns-pressable"
             onClick={() => void pickAndStage(false)}
-            title="Pick and stage files (Ctrl+O)"
+            title={`Pick and stage files (${MOD_SHORTCUT_PREFIX}O)`}
             style={{
               border: "none",
               borderRadius: 16,
@@ -754,17 +990,19 @@ export function NexSendDesktopApp() {
                 fontWeight: 600,
               }}
             >
-              Ctrl+O
+              {MOD_SHORTCUT_PREFIX}O
             </span>
           </button>
 
-          <nav style={{ display: "grid", gap: 4 }}>
+          <nav aria-label="Primary navigation" style={{ display: "grid", gap: 4 }}>
             {navItems.map((item, idx) => {
               const active = tab === item.id;
               return (
                 <button
                   key={item.id}
                   onClick={() => setTab(item.id)}
+                  aria-current={active ? "page" : undefined}
+                  title={`${item.label} (${MOD_SHORTCUT_PREFIX}${idx + 1})`}
                   className={`ns-nav-btn ${active ? "is-active" : ""}`}
                   style={{
                     color: active ? theme.textPrimary : theme.textMuted,
@@ -786,8 +1024,8 @@ export function NexSendDesktopApp() {
                       {item.badge}
                     </span>
                   ) : (
-                    <span style={{ fontSize: 10, color: theme.textMuted, opacity: 0.55 }}>
-                      ^{idx + 1}
+                    <span style={{ fontSize: 10, color: theme.textMuted, opacity: 0.65 }}>
+                      {MOD_SHORTCUT_PREFIX}{idx + 1}
                     </span>
                   )}
                 </button>
@@ -874,7 +1112,7 @@ export function NexSendDesktopApp() {
                 className="ns-input"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search peers, files, or history... (Ctrl+K)"
+                placeholder={`Search peers, files, or history... (${MOD_SHORTCUT_PREFIX}K)`}
                 aria-label="Search peers or downloaded files"
                 style={{
                   width: "100%",
@@ -883,9 +1121,10 @@ export function NexSendDesktopApp() {
                   border: `1px solid ${theme.borderSubtle}`,
                   background: theme.bgCardAlt,
                   color: theme.textPrimary,
-                  padding: "9px 34px 9px 16px",
+                  paddingBlock: 9,
+                  paddingInlineStart: 16,
+                  paddingInlineEnd: 34,
                   fontSize: 13,
-                  outline: "none",
                 }}
               />
               {searchQuery && (
@@ -894,7 +1133,7 @@ export function NexSendDesktopApp() {
                   aria-label="Clear search"
                   style={{
                     position: "absolute",
-                    right: 10,
+                    insetInlineEnd: 10,
                     top: "50%",
                     transform: "translateY(-50%)",
                     border: "none",
@@ -934,7 +1173,7 @@ export function NexSendDesktopApp() {
                   border: `1px solid ${theme.borderSubtle}`,
                   borderRadius: 999,
                   background: theme.brandBlueSoft,
-                  color: theme.brandBlue,
+                  color: theme.accentText,
                   padding: "8px 13px",
                   fontSize: 12,
                   fontWeight: 700,
@@ -972,19 +1211,21 @@ export function NexSendDesktopApp() {
             <button
               key={item.id}
               onClick={() => setTab(item.id)}
+              aria-current={active ? "page" : undefined}
               className="ns-pressable"
               style={{
                 border: "none",
                 borderRadius: 999,
                 padding: "8px 12px",
                 background: active ? theme.brandBlueSoft : "transparent",
-                color: active ? theme.brandBlue : theme.textMuted,
+                color: active ? theme.accentText : theme.textMuted,
                 fontSize: 11.5,
                 fontWeight: active ? 700 : 600,
                 cursor: "pointer",
                 display: "flex",
                 alignItems: "center",
                 gap: 5,
+                flexShrink: 0,
               }}
             >
               {renderNavIcon(item.id, active)}
@@ -1026,6 +1267,8 @@ export function NexSendDesktopApp() {
       {/* Frosted Glass Toast Pill */}
       {toast && (
         <div
+          role="status"
+          aria-live="polite"
           style={{
             position: "fixed",
             bottom: 24,
@@ -1062,7 +1305,7 @@ export function NexSendDesktopApp() {
               backdropFilter: "blur(20px) saturate(170%)",
               WebkitBackdropFilter: "blur(20px) saturate(170%)",
               boxShadow:
-                "0 16px 38px rgba(16, 62, 160, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.65)",
+                "0 16px 38px rgba(16, 62, 160, 0.22), inset 0 1px 0 var(--ns-rim, rgba(255, 255, 255, 0.16))",
               cursor: "pointer",
             }}
           >
@@ -1116,6 +1359,15 @@ export function NexSendDesktopApp() {
         />
       )}
 
+      {/* First-Time Browser Visitor Access Approval Prompt */}
+      {browserVisitorQueue.length > 0 && (
+        <BrowserVisitorApprovalModal
+          theme={theme}
+          request={browserVisitorQueue[0]}
+          onRespond={handleBrowserVisitorResponse}
+        />
+      )}
+
       {/* Incoming Text Note */}
       {incomingText && (
         <IncomingTextModal
@@ -1123,6 +1375,22 @@ export function NexSendDesktopApp() {
           data={incomingText}
           onClose={() => setIncomingText(null)}
           onCopy={(txt) => copyText(txt, "Note text")}
+        />
+      )}
+
+      {/* Window Close Confirmation (active transfer / Web Share live) */}
+      {closeConfirmOpen && (
+        <CloseConfirmationModal
+          theme={theme}
+          onCancel={() => setCloseConfirmOpen(false)}
+          onHideToTray={() => {
+            setCloseConfirmOpen(false);
+            void desktopApi.hideToTray();
+          }}
+          onQuitNow={() => {
+            setCloseConfirmOpen(false);
+            void desktopApi.quitApp();
+          }}
         />
       )}
 
@@ -1139,6 +1407,8 @@ export function NexSendDesktopApp() {
         vaultItems={vaultItems}
         trashItems={trashItems}
         firewallCommand={firewallCommand}
+        diagnosticReport={diagnosticReport}
+        diagnosticLoading={diagnosticLoading}
         onClose={() => setModal(null)}
         onDispatch={dispatchCommand}
         onSendText={async (targetId, text) => {
@@ -1158,12 +1428,13 @@ export function NexSendDesktopApp() {
             setVaultItems(items);
             setVaultStatus({ initialized: true, unlocked: true });
             notify("Safe Vault unlocked");
-            return true;
+            return { ok: true };
           } catch (err) {
-            notify(err instanceof Error ? err.message : String(err));
-            return false;
+            const msg = err instanceof Error ? err.message : String(err);
+            return { ok: false, error: msg };
           }
         }}
+        onRunDiagnostics={handleRunDiagnostics}
         onVaultLockVault={async () => {
           try {
             const vs = await desktopApi.vaultLockVault();

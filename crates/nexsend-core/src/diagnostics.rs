@@ -107,26 +107,28 @@ pub fn analyze_diagnostics(probe: &DiagnosticProbeInput) -> DiagnosticReport {
                 "Android's Wi-Fi chip is dropping nearby device announcements to save battery."
                     .to_string(),
             suggested_fix: Some(
-                "Tap 'Re-acquire Multicast Lock' or grant Nearby Wi-Fi Devices permission."
+                "Grant Nearby Wi-Fi Devices permission in Android Settings or toggle Discovery off and back on in NexSend."
                     .to_string(),
             ),
         });
     }
 
-    // 3. Windows / Linux Firewall check
-    if matches!(probe.platform, DevicePlatform::Windows | DevicePlatform::Linux)
-        && !probe.firewall_rule_installed
+    // 3. Desktop Firewall check
+    if matches!(
+        probe.platform,
+        DevicePlatform::Windows | DevicePlatform::Linux | DevicePlatform::MacOs
+    ) && !probe.firewall_rule_installed
     {
         findings.push(DiagnosticFinding {
             check_id: "desktop.firewall".to_string(),
             title: "System firewall may block incoming connections".to_string(),
             severity: DiagnosticSeverity::ActionRequired,
             plain_explanation: format!(
-                "{:?} Firewall does not yet have an allow rule for NexSend on private networks.",
-                probe.platform
+                "{} Firewall does not yet have an allow rule for NexSend on private networks.",
+                platform_label(probe.platform)
             ),
             suggested_fix: Some(
-                "Click 'Configure Firewall Automatically' to allow NexSend on Private/Home networks (ports 53318–53320)."
+                "Open LAN Network Settings and click 'Copy Firewall Cmd' to allow NexSend on Private/Home networks."
                     .to_string(),
             ),
         });
@@ -146,7 +148,7 @@ pub fn analyze_diagnostics(probe: &DiagnosticProbeInput) -> DiagnosticReport {
                 "Your Wi-Fi network prevents connected devices from talking directly to each other (common on hotel, campus, or guest Wi-Fi)."
                     .to_string(),
             suggested_fix: Some(
-                "Switch to 'Hotspot Mode' or 'Wi-Fi Direct' in NexSend to connect directly without the router."
+                "Switch to 'Hotspot Mode' or 'Web Share' in NexSend to connect directly without the router."
                     .to_string(),
             ),
         });
@@ -158,8 +160,10 @@ pub fn analyze_diagnostics(probe: &DiagnosticProbeInput) -> DiagnosticReport {
 
     let mut log_lines = Vec::new();
     log_lines.push("=== NexSend Privacy-Safe Diagnostic Report ===".to_string());
-    log_lines.push(format!("Platform: {:?}", probe.platform));
-    log_lines.push(format!("Active LAN interfaces: {active_lan_count} (VPN active: {vpn_active})"));
+    log_lines.push(format!("Platform: {}", platform_label(probe.platform)));
+    log_lines.push(format!(
+        "Active LAN interfaces: {active_lan_count} (VPN active: {vpn_active})"
+    ));
     log_lines.push(format!(
         "Probes: mDNS={}, UDPBroadcast={}, TCPListener={}, FirewallRule={}",
         probe.multicast_receiving,
@@ -168,14 +172,41 @@ pub fn analyze_diagnostics(probe: &DiagnosticProbeInput) -> DiagnosticReport {
         probe.firewall_rule_installed
     ));
     for f in &findings {
-        log_lines.push(format!("[{:?}] {}: {}", f.severity, f.check_id, f.title));
+        log_lines.push(format!(
+            "[{}] {}: {}",
+            severity_label(f.severity),
+            f.check_id,
+            f.title
+        ));
     }
-    log_lines.push("(No file names, paths, or personal identifiers are included in this log.)".to_string());
+    log_lines.push(
+        "(No file names, paths, or personal identifiers are included in this log.)".to_string(),
+    );
 
     DiagnosticReport {
         overall_healthy,
         findings,
         privacy_scrubbed_log: log_lines.join("\n"),
+    }
+}
+
+fn platform_label(platform: DevicePlatform) -> &'static str {
+    match platform {
+        DevicePlatform::Android => "Android",
+        DevicePlatform::Windows => "Windows",
+        DevicePlatform::Linux => "Linux",
+        DevicePlatform::MacOs => "macOS",
+        DevicePlatform::Ios => "iOS",
+        DevicePlatform::Browser => "Browser",
+        DevicePlatform::ChromeOs => "ChromeOS",
+    }
+}
+
+fn severity_label(severity: DiagnosticSeverity) -> &'static str {
+    match severity {
+        DiagnosticSeverity::Healthy => "Healthy",
+        DiagnosticSeverity::Warning => "Warning",
+        DiagnosticSeverity::ActionRequired => "Action Required",
     }
 }
 

@@ -2,8 +2,16 @@
 
 package app.nexsend.ui.sheets
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,6 +27,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -47,6 +56,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,15 +64,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
 import app.nexsend.bridge.AndroidUiState
 import app.nexsend.bridge.BrowserUploadApprovalUiModel
+import app.nexsend.bridge.BrowserVisitorApprovalUiModel
 import app.nexsend.bridge.IncomingTextUiModel
 import app.nexsend.bridge.IncomingTransferPromptUiModel
 import app.nexsend.bridge.NexSendAndroidBridge
@@ -131,7 +147,9 @@ private fun NexSendSheetContainer(
 
 @Composable
 fun SendPickerSheet(
+    targetPeerName: String? = null,
     onPickFiles: () -> Unit,
+    onPickFolder: () -> Unit,
     onPickPhotos: () -> Unit,
     onPickVideos: () -> Unit,
     onPasteClipboard: () -> Unit,
@@ -141,8 +159,12 @@ fun SendPickerSheet(
     var quickNote by remember { mutableStateOf("") }
 
     NexSendSheetContainer(
-        title = "Send files or notes",
-        subtitle = "Stage items into your transfer queue without leaving this screen.",
+        title = if (!targetPeerName.isNullOrBlank()) "Send to $targetPeerName" else "Send files or notes",
+        subtitle = if (!targetPeerName.isNullOrBlank()) {
+            "Pick files to stage and send straight to $targetPeerName."
+        } else {
+            "Stage items into your transfer queue without leaving this screen."
+        },
         onDismiss = onDismiss
     ) {
         Row(
@@ -158,6 +180,19 @@ fun SendPickerSheet(
                 Text("Any Files")
             }
             FilledTonalButton(
+                onClick = { onDismiss(); onPickFolder() },
+                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+            ) {
+                Icon(NexSendIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(8.dp))
+                Text("Folder")
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            FilledTonalButton(
                 onClick = { onDismiss(); onPickPhotos() },
                 modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
             ) {
@@ -165,11 +200,6 @@ fun SendPickerSheet(
                 Spacer(Modifier.size(8.dp))
                 Text("Photos")
             }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
             FilledTonalButton(
                 onClick = { onDismiss(); onPickVideos() },
                 modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
@@ -178,9 +208,14 @@ fun SendPickerSheet(
                 Spacer(Modifier.size(8.dp))
                 Text("Videos")
             }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
             OutlinedButton(
                 onClick = { onPasteClipboard(); onDismiss() },
-                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
             ) {
                 Icon(NexSendIcons.Paste, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.size(8.dp))
@@ -223,7 +258,8 @@ fun ReceiveRadarSheet(
 ) {
     val primaryIp = state.localIps.firstOrNull() ?: "127.0.0.1"
     val pkParam = if (state.publicKeyHex.isNotBlank()) "&pk=${state.publicKeyHex}" else ""
-    val qrPayload = "nexsend://pair?ip=$primaryIp&port=${state.transferPort}&id=${state.deviceId}$pkParam&name=${Uri.encode(state.alias)}&code=${state.browserShareCode}"
+    val fallbackQr = "nexsend://pair?ip=$primaryIp&port=${state.transferPort}&id=${state.deviceId}$pkParam&name=${Uri.encode(state.alias)}&code=${state.browserShareCode}"
+    val qrPayload = state.localPairingUri.ifBlank { fallbackQr }
 
     NexSendSheetContainer(
         title = "Receive files",
@@ -260,7 +296,7 @@ fun ReceiveRadarSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        "Pair Code: ${state.browserShareCode} • FP: ${state.fingerprintHex.take(16)}",
+                        "Pairing Code: ${state.browserShareCode} • FP: ${state.fingerprintHex.take(16)}",
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -280,7 +316,7 @@ fun ReceiveRadarSheet(
         ) {
             listOf(
                 "Everyone" to "Everyone",
-                "ContactsOnly" to "Contacts",
+                "ContactsOnly" to "Trusted Only",
                 "Hidden" to "Hidden"
             ).forEach { (modeValue, modeLabel) ->
                 FilterChip(
@@ -321,9 +357,23 @@ fun HotspotAndBluetoothSheet(
     bridge: NexSendAndroidBridge,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val hotspotPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            bridge.dispatchCommand(
+                JSONObject().put("command", "start_guided_hotspot").toString(),
+                "Starting local hotspot..."
+            )
+        } else {
+            bridge.showToast("Location / Nearby Wi-Fi permission is required for Local-Only Hotspot.")
+        }
+    }
+
     NexSendSheetContainer(
-        title = "Wi-Fi Hotspot & Bluetooth",
-        subtitle = "Offline peer-to-peer link without an external router.",
+        title = "Wi-Fi Hotspot & Nearby Wake",
+        subtitle = "Offline peer-to-peer Wi-Fi AP and Bluetooth LE wake beacon.",
         onDismiss = onDismiss
     ) {
         Surface(
@@ -361,11 +411,26 @@ fun HotspotAndBluetoothSheet(
                 ) {
                     Button(
                         onClick = {
-                            val cmdName = if (state.hotspotActive) "stop_guided_hotspot" else "start_guided_hotspot"
-                            bridge.dispatchCommand(
-                                JSONObject().put("command", cmdName).toString(),
-                                if (state.hotspotActive) "Stopping hotspot..." else "Starting local hotspot..."
-                            )
+                            if (state.hotspotActive) {
+                                bridge.dispatchCommand(
+                                    JSONObject().put("command", "stop_guided_hotspot").toString(),
+                                    "Stopping hotspot..."
+                                )
+                            } else {
+                                val requiredPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    Manifest.permission.NEARBY_WIFI_DEVICES
+                                } else {
+                                    Manifest.permission.ACCESS_FINE_LOCATION
+                                }
+                                if (ContextCompat.checkSelfPermission(context, requiredPerm) == PackageManager.PERMISSION_GRANTED) {
+                                    bridge.dispatchCommand(
+                                        JSONObject().put("command", "start_guided_hotspot").toString(),
+                                        "Starting local hotspot..."
+                                    )
+                                } else {
+                                    hotspotPermLauncher.launch(requiredPerm)
+                                }
+                            }
                         },
                         modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                     ) {
@@ -523,6 +588,9 @@ fun SafeVaultSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else {
+                var confirmDeleteVaultItem by remember {
+                    mutableStateOf<app.nexsend.bridge.VaultFileUiModel?>(null)
+                }
                 state.vaultItems.forEach { item ->
                     Card(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
@@ -545,18 +613,46 @@ fun SafeVaultSheet(
                             }
                             TextButton(
                                 onClick = { bridge.unlockFromSafeVault(item, null) },
-                                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                             ) {
                                 Text("Export")
                             }
                             TextButton(
-                                onClick = { bridge.deleteFromSafeVault(item) },
-                                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                                onClick = { confirmDeleteVaultItem = item },
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                             ) {
                                 Text("Delete", color = MaterialTheme.colorScheme.error)
                             }
                         }
                     }
+                }
+                confirmDeleteVaultItem?.let { itemToDelete ->
+                    AlertDialog(
+                        onDismissRequest = { confirmDeleteVaultItem = null },
+                        title = { Text("Delete from Safe Vault?", fontWeight = FontWeight.Bold) },
+                        text = {
+                            Text("Permanently remove encrypted file \"${itemToDelete.name}\"? This cannot be undone.")
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    bridge.deleteFromSafeVault(itemToDelete)
+                                    confirmDeleteVaultItem = null
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError
+                                )
+                            ) {
+                                Text("Delete Permanently")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { confirmDeleteVaultItem = null }) {
+                                Text("Cancel")
+                            }
+                        }
+                    )
                 }
             }
         }
@@ -573,7 +669,7 @@ fun TrashRestoreSheet(
 
     NexSendSheetContainer(
         title = "Trash Bin (${state.trashItems.size})",
-        subtitle = "Removed items stay recoverable here until permanently cleared.",
+        subtitle = "Deleted Received Files stay recoverable here until permanently cleared.",
         onDismiss = onDismiss
     ) {
         if (state.trashItems.isEmpty()) {
@@ -702,7 +798,7 @@ fun AppsPickerSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(NexSendIcons.Apps, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        InstalledAppIconBadge(packageName = app.packageName)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(app.appName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
@@ -884,35 +980,29 @@ fun LanConfigSheet(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-        Text("Add Manual Peer", style = MaterialTheme.typography.titleSmall)
+        var manualError by remember { mutableStateOf<String?>(null) }
+        Text("Add Manual Peer (Direct LAN / VPN)", style = MaterialTheme.typography.titleSmall)
         OutlinedTextField(
             value = manualEndpoint,
-            onValueChange = { manualEndpoint = it },
+            onValueChange = {
+                manualEndpoint = it
+                manualError = null
+            },
             modifier = Modifier.fillMaxWidth(),
-            label = { Text("Peer IP or IP:Port") },
+            label = { Text("Peer IPv4 / IPv6 or nexsend:// link") },
             placeholder = { Text("192.168.1.42:53319") },
+            isError = manualError != null,
+            supportingText = manualError?.let { err -> { Text(err) } },
             singleLine = true
         )
         FilledTonalButton(
             onClick = {
-                val target = manualEndpoint.trim()
-                if (target.isNotEmpty()) {
-                    val lastColon = target.lastIndexOf(':')
-                    val (ipAddr, portNum) = if (lastColon > 0 && target.indexOf(']') < lastColon) {
-                        val hostPart = target.substring(0, lastColon).trim().removePrefix("[").removeSuffix("]")
-                        val parsedPort = target.substring(lastColon + 1).toIntOrNull() ?: state.transferPort
-                        hostPart to parsedPort
-                    } else {
-                        target to state.transferPort
-                    }
-                    val addCmd = JSONObject()
-                        .put("command", "add_manual_peer")
-                        .put("ip_address", ipAddr)
-                        .put("port", portNum)
-                        .put("alias", JSONObject.NULL)
-                        .put("is_favorite", false)
-                    bridge.dispatchCommand(addCmd.toString(), "Added peer $ipAddr:$portNum")
+                val err = bridge.addManualPeerChecked(manualEndpoint, null, favorite = true)
+                if (err == null) {
                     manualEndpoint = ""
+                    manualError = null
+                } else {
+                    manualError = err
                 }
             },
             enabled = manualEndpoint.isNotBlank(),
@@ -930,6 +1020,7 @@ fun GroupRoomSheet(
     onDismiss: () -> Unit
 ) {
     var joinCode by remember { mutableStateOf("") }
+    var dropTitle by remember { mutableStateOf("") }
 
     NexSendSheetContainer(
         title = "Group Share Room",
@@ -955,6 +1046,15 @@ fun GroupRoomSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
+                    if (state.roomMembers.isNotEmpty()) {
+                        state.roomMembers.forEach { member ->
+                            Text(
+                                "• ${member.displayName} (${member.platform})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -963,7 +1063,7 @@ fun GroupRoomSheet(
                             onClick = { bridge.copyTextToClipboard("Room Code", state.activeRoomCode) },
                             modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                         ) {
-                            Text("Copy Room Code")
+                            Text("Copy Code")
                         }
                         OutlinedButton(
                             onClick = {
@@ -975,6 +1075,65 @@ fun GroupRoomSheet(
                             modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                         ) {
                             Text("Leave Room")
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text("Broadcast Item / Note to Room", style = MaterialTheme.typography.titleSmall)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = dropTitle,
+                    onValueChange = { dropTitle = it },
+                    label = { Text("Message or item label") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = {
+                        bridge.dropRoomItem(dropTitle, dropTitle.toByteArray().size.toLong())
+                        dropTitle = ""
+                    },
+                    enabled = dropTitle.isNotBlank(),
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Drop")
+                }
+            }
+            if (state.stagedItems.isNotEmpty()) {
+                FilledTonalButton(
+                    onClick = {
+                        state.stagedItems.forEach { item ->
+                            bridge.dropRoomItem(item.name, item.sizeBytes)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Share Queued (${state.stagedItems.size}) into Room")
+                }
+            }
+            if (state.roomDroppedItems.isNotEmpty()) {
+                Text("Room Shared Feed (${state.roomDroppedItems.size})", style = MaterialTheme.typography.titleSmall)
+                state.roomDroppedItems.forEach { dropped ->
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(dropped.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "From ${dropped.senderName} • ${NexSendAndroidBridge.formatShortSize(dropped.sizeBytes)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -1034,11 +1193,11 @@ fun GroupRoomSheet(
 fun ProfileSheet(
     state: AndroidUiState,
     bridge: NexSendAndroidBridge,
-    onPickCustomDownloadFolder: () -> Unit,
+    @Suppress("UNUSED_PARAMETER") onPickCustomDownloadFolder: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     NexSendSheetContainer(
-        title = "Device Identity & Storage",
+        title = "Device Identity",
         subtitle = state.deviceModel,
         onDismiss = onDismiss
     ) {
@@ -1070,43 +1229,13 @@ fun ProfileSheet(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-            }
-        }
-
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text("Receive Folder", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    state.downloadDir,
+                    "Receive Folder: ${state.downloadDir} (manage in Settings)",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilledTonalButton(
-                        onClick = { onDismiss(); onPickCustomDownloadFolder() },
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text("Choose Folder")
-                    }
-                    OutlinedButton(
-                        onClick = { bridge.resetDefaultDownloadFolder() },
-                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text("Reset Default")
-                    }
-                }
             }
         }
 
@@ -1116,6 +1245,45 @@ fun ProfileSheet(
         ) {
             Text("Copy Fingerprint")
         }
+    }
+}
+
+@Composable
+private fun InstalledAppIconBadge(packageName: String) {
+    val context = LocalContext.current
+    var iconBitmap by remember(packageName) { mutableStateOf<ImageBitmap?>(null) }
+
+    LaunchedEffect(packageName) {
+        iconBitmap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val drawable = context.packageManager.getApplicationIcon(packageName)
+                val w = drawable.intrinsicWidth.coerceIn(48, 128)
+                val h = drawable.intrinsicHeight.coerceIn(48, 128)
+                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bmp)
+                drawable.setBounds(0, 0, w, h)
+                drawable.draw(canvas)
+                bmp.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+
+    val bmp = iconBitmap
+    if (bmp != null) {
+        Image(
+            bitmap = bmp,
+            contentDescription = null,
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(8.dp))
+        )
+    } else {
+        Icon(
+            NexSendIcons.Apps,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(28.dp)
+        )
     }
 }
 
@@ -1272,8 +1440,8 @@ fun IncomingTransferConsentDialog(
 ) {
     val ext = LocalNexSendColors.current
     AlertDialog(
-        onDismissRequest = {},
-        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+        onDismissRequest = { onDecision("Decline") },
+        properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false),
         title = {
             Text("Incoming transfer from ${prompt.senderName}")
         },
@@ -1342,13 +1510,13 @@ fun IncomingTransferConsentDialog(
                     onClick = { onDecision("AlwaysAcceptFromDevice") },
                     modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                 ) {
-                    Text("Always")
+                    Text("Always", maxLines = 1, softWrap = false)
                 }
                 Button(
                     onClick = { onDecision("Accept") },
                     modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                 ) {
-                    Text("Accept")
+                    Text("Accept", maxLines = 1, softWrap = false)
                 }
             }
         },
@@ -1357,7 +1525,7 @@ fun IncomingTransferConsentDialog(
                 onClick = { onDecision("Decline") },
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp)
             ) {
-                Text("Decline")
+                Text("Decline", maxLines = 1, softWrap = false)
             }
         }
     )
@@ -1369,8 +1537,8 @@ fun SasPairingVerificationDialog(
     onDecision: (confirmed: Boolean, trustDevice: Boolean) -> Unit
 ) {
     AlertDialog(
-        onDismissRequest = {},
-        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+        onDismissRequest = { onDecision(false, false) },
+        properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false),
         title = { Text("Verify Security Code") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1413,13 +1581,13 @@ fun SasPairingVerificationDialog(
                     onClick = { onDecision(true, false) },
                     modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                 ) {
-                    Text("Once")
+                    Text("Once", maxLines = 1, softWrap = false)
                 }
                 Button(
                     onClick = { onDecision(true, true) },
                     modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                 ) {
-                    Text("Match & Trust")
+                    Text("Trust", maxLines = 1, softWrap = false)
                 }
             }
         },
@@ -1428,10 +1596,287 @@ fun SasPairingVerificationDialog(
                 onClick = { onDecision(false, false) },
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp)
             ) {
-                Text("Mismatch")
+                Text("Mismatch", maxLines = 1, softWrap = false)
             }
         }
     )
+}
+
+@Composable
+fun BrowserVisitorApprovalDialog(
+    approval: BrowserVisitorApprovalUiModel,
+    onDecision: (allow: Boolean, trustSession: Boolean) -> Unit
+) {
+    Dialog(
+        onDismissRequest = { onDecision(false, false) },
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false
+        )
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .widthIn(max = 400.dp),
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 8.dp
+        ) {
+            Column(
+                modifier = Modifier.padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Allow Browser Access?",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = approval.visitorLabel,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Wants to open your Web Share portal for the first time.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Text(
+                    text = "Once approved, Web Share stays active and keeps the device awake until you explicitly stop the server.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { onDecision(true, true) },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Text("Allow & Keep Active", maxLines = 1, softWrap = false, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = { onDecision(false, false) },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Text("Decline Visit", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PeerTrustDialog(
+    deviceId: String,
+    displayName: String,
+    platform: String,
+    trustLevel: String,
+    onSetTrust: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val ext = LocalNexSendColors.current
+    val isTrusted = trustLevel.equals("Trusted", ignoreCase = true) ||
+        trustLevel.equals("Paired", ignoreCase = true)
+    val isBlocked = trustLevel.equals("Blocked", ignoreCase = true)
+    val isMyDevice = trustLevel.equals("MyDevice", ignoreCase = true)
+
+    val statusLabel = when {
+        isMyDevice -> "My Device"
+        isTrusted -> "Paired & Trusted"
+        isBlocked -> "Blocked"
+        else -> "Unpaired"
+    }
+    val statusBg = when {
+        isMyDevice || isTrusted -> ext.successBg
+        isBlocked -> MaterialTheme.colorScheme.errorContainer
+        else -> MaterialTheme.colorScheme.surfaceContainerHighest
+    }
+    val statusFg = when {
+        isMyDevice || isTrusted -> ext.successFg
+        isBlocked -> MaterialTheme.colorScheme.onErrorContainer
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true,
+            usePlatformDefaultWidth = false
+        )
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                .widthIn(max = 400.dp),
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 8.dp
+        ) {
+            Column(
+                modifier = Modifier.padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = displayName,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = statusBg
+                    ) {
+                        Text(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = statusFg,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Platform: $platform",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Device ID: ${deviceId.take(16)}${if (deviceId.length > 16) "…" else ""}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Text(
+                    text = when {
+                        isBlocked -> "This device is blocked from discovering or sending files to you."
+                        isTrusted -> "Trusted peers appear as Paired and can auto-save when Quick Save is set to Favorites."
+                        else -> "Mark this device as Trusted after pairing, or Block it to ignore discovery and transfers."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (isBlocked) {
+                        Button(
+                            onClick = {
+                                onSetTrust("Unknown")
+                                onDismiss()
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text("Unblock Device", maxLines = 1, softWrap = false, fontWeight = FontWeight.Bold)
+                        }
+                    } else if (!isMyDevice) {
+                        Button(
+                            onClick = {
+                                onSetTrust(if (isTrusted) "Unknown" else "Trusted")
+                                onDismiss()
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text(
+                                text = if (isTrusted) "Remove Trust" else "Trust Device",
+                                maxLines = 1,
+                                softWrap = false,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onSetTrust("Blocked")
+                                onDismiss()
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text("Block Device", maxLines = 1, softWrap = false)
+                        }
+                    }
+                    TextButton(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Text("Close", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -1440,8 +1885,8 @@ fun BrowserUploadApprovalDialog(
     onDecision: (Boolean) -> Unit
 ) {
     AlertDialog(
-        onDismissRequest = {},
-        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+        onDismissRequest = { onDecision(false) },
+        properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false),
         title = { Text("Browser Upload Request") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1466,7 +1911,7 @@ fun BrowserUploadApprovalDialog(
                 onClick = { onDecision(true) },
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp)
             ) {
-                Text("Allow Upload")
+                Text("Allow Upload", maxLines = 1, softWrap = false)
             }
         },
         dismissButton = {
@@ -1474,7 +1919,7 @@ fun BrowserUploadApprovalDialog(
                 onClick = { onDecision(false) },
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp)
             ) {
-                Text("Reject")
+                Text("Reject", maxLines = 1, softWrap = false)
             }
         }
     )
@@ -1511,7 +1956,7 @@ fun IncomingTextDialog(
                 },
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp)
             ) {
-                Text("Copy Text")
+                Text("Copy Text", maxLines = 1, softWrap = false)
             }
         },
         dismissButton = {
@@ -1519,8 +1964,71 @@ fun IncomingTextDialog(
                 onClick = onDismiss,
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp)
             ) {
-                Text("Close")
+                Text("Close", maxLines = 1, softWrap = false)
             }
         }
     )
+}
+
+@Composable
+fun AddManualPeerSheet(
+    state: AndroidUiState,
+    bridge: NexSendAndroidBridge,
+    onDismiss: () -> Unit
+) {
+    var endpoint by remember { mutableStateOf("") }
+    var aliasInput by remember { mutableStateOf("") }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    NexSendSheetContainer(
+        title = "Add Manual Peer",
+        subtitle = "Connect directly by LAN/VPN IP address or pairing link.",
+        onDismiss = onDismiss
+    ) {
+        OutlinedTextField(
+            value = endpoint,
+            onValueChange = {
+                endpoint = it
+                errorMessage = null
+            },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Peer IP, nexsend:// link, or 6-digit code") },
+            placeholder = { Text("192.168.1.42:${state.transferPort} or 482-910") },
+            isError = errorMessage != null,
+            supportingText = errorMessage?.let { msg -> { Text(msg) } },
+            singleLine = true
+        )
+        OutlinedTextField(
+            value = aliasInput,
+            onValueChange = { aliasInput = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Optional device nickname") },
+            singleLine = true
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+            ) {
+                Text("Cancel")
+            }
+            Button(
+                onClick = {
+                    val err = bridge.addManualPeerChecked(endpoint, aliasInput, favorite = true)
+                    if (err == null) {
+                        onDismiss()
+                    } else {
+                        errorMessage = err
+                    }
+                },
+                enabled = endpoint.isNotBlank(),
+                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+            ) {
+                Text("Add Peer")
+            }
+        }
+    }
 }

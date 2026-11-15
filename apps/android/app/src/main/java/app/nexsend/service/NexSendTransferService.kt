@@ -44,6 +44,7 @@ class NexSendTransferService : Service() {
         const val CHANNEL_ID = "nexsend_transfer_channel"
         const val NOTIFICATION_ID = 1001
         const val ACTION_STOP = "app.nexsend.action.STOP_SERVICE"
+        const val ACTION_STOP_WEB_SHARE = "app.nexsend.action.STOP_WEB_SHARE"
         const val ACTION_TOGGLE_PAUSE = "app.nexsend.action.TOGGLE_PAUSE"
         const val ACTION_CANCEL_ACTIVE = "app.nexsend.action.CANCEL_ACTIVE"
         const val ACTION_ACCEPT_INCOMING = "app.nexsend.action.ACCEPT_INCOMING"
@@ -77,6 +78,9 @@ class NexSendTransferService : Service() {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
+            }
+            ACTION_STOP_WEB_SHARE -> {
+                NexSendAppHolder.getIfAlive()?.setBrowserShareStatus(false)
             }
             ACTION_TOGGLE_PAUSE -> {
                 NexSendAppHolder.getIfAlive()?.togglePauseAllTransfers()
@@ -153,12 +157,14 @@ class NexSendTransferService : Service() {
             bridge.uiState.collectLatest { state ->
                 val active = state.activeTransfers.firstOrNull()
                 val transferring = state.isTransferringNow || active != null
-                syncTransferLocks(transferring, bridge)
+                val webServerAwake = state.browserShareRunning && state.browserShareHasApprovedVisitor
+                syncTransferLocks(transferring || webServerAwake, bridge)
                 val pct = ((active?.percentComplete ?: state.activeTransferProgress) * 100f)
                     .toInt()
                     .coerceIn(0, 100)
                 val promptId = state.incomingPrompts.firstOrNull()?.transferId.orEmpty()
-                val sig = "$transferring|$pct|${state.isAllPaused}|${state.alias}|${state.visibilityMode}|${state.browserShareUrl}|$promptId"
+                val visitorId = state.browserVisitorApprovals.firstOrNull()?.requestId.orEmpty()
+                val sig = "$transferring|$webServerAwake|${state.browserShareRunning}|$pct|${state.isAllPaused}|${state.alias}|${state.visibilityMode}|${state.browserShareUrl}|$promptId|$visitorId"
                 val now = System.currentTimeMillis()
                 if (sig != lastNotificationSignature && (!transferring || now - lastNotifyAtMs >= 400L || pct == 100)) {
                     lastNotificationSignature = sig
@@ -180,7 +186,7 @@ class NexSendTransferService : Service() {
                 }
             }
             if (wakeLock?.isHeld == false) {
-                runCatching { wakeLock?.acquire(4L * 60L * 60L * 1000L) }
+                runCatching { wakeLock?.acquire() }
             }
             if (wifiLock == null) {
                 val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -392,10 +398,39 @@ class NexSendTransferService : Service() {
                 .addAction(
                     Notification.Action.Builder(null, "Stop", stopPending).build()
                 )
+        } else if (state.browserVisitorApprovals.isNotEmpty()) {
+            val visitor = state.browserVisitorApprovals.first()
+            builder
+                .setContentTitle("Browser Portal Request")
+                .setContentText("${visitor.visitorLabel} wants to open ${state.browserShareUrl}")
+                .addAction(
+                    Notification.Action.Builder(null, "Stop", stopPending).build()
+                )
+        } else if (state.browserShareRunning && state.browserShareHasApprovedVisitor) {
+            val stopWebPending = PendingIntent.getService(
+                this,
+                6,
+                Intent(this, NexSendTransferService::class.java).apply { action = ACTION_STOP_WEB_SHARE },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder
+                .setContentTitle("Web Share Active • Device Kept Awake")
+                .setContentText("Serving ${state.browserShareUrl} until you stop the server")
+                .addAction(
+                    Notification.Action.Builder(null, "Stop Server", stopWebPending).build()
+                )
+                .addAction(
+                    Notification.Action.Builder(null, "Exit App", stopPending).build()
+                )
         } else {
+            val webLabel = if (state.browserShareRunning) {
+                "Web Share: ${state.browserShareUrl}"
+            } else {
+                "Web Share: Stopped"
+            }
             builder
                 .setContentTitle("NexSend Ready (${state.alias})")
-                .setContentText("Web Share: ${state.browserShareUrl} • Visibility: ${state.visibilityMode}")
+                .setContentText("$webLabel • Visibility: ${state.visibilityMode}")
                 .addAction(
                     Notification.Action.Builder(null, "Stop", stopPending).build()
                 )

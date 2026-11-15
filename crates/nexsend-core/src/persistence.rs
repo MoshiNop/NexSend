@@ -67,21 +67,17 @@ impl StatePersistenceManager {
             message: format!("Failed to read {}: {e}", self.state_file_path.display()),
         })?;
         let mut persisted: PersistedCoreState =
-            serde_json::from_slice(&raw).map_err(|e| CoreError::IoError {
-                message: format!("Corrupted state file: {e}"),
-            })?;
+            serde_json::from_slice(&raw).map_err(|_| CoreError::CorruptState)?;
 
         if persisted.settings.privacy_no_history_mode {
             persisted.history.clear();
         }
 
         let secret_vec =
-            hex::decode(&persisted.identity_secret_hex).map_err(|_| CoreError::IoError {
-                message: "Invalid hex in persisted identity seed".to_string(),
-            })?;
-        let secret_arr: [u8; 32] = secret_vec.try_into().map_err(|_| CoreError::IoError {
-            message: "Invalid length for persisted identity seed".to_string(),
-        })?;
+            hex::decode(&persisted.identity_secret_hex).map_err(|_| CoreError::CorruptState)?;
+        let secret_arr: [u8; 32] = secret_vec
+            .try_into()
+            .map_err(|_| CoreError::CorruptState)?;
 
         let identity = LocalDeviceIdentity::from_secret_bytes(
             &secret_arr,
@@ -115,10 +111,14 @@ impl StatePersistenceManager {
         })?;
 
         let write_res: std::io::Result<()> = (|| {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp_path)?;
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut file = opts.open(&tmp_path)?;
             file.write_all(&bytes)?;
             file.sync_all()?;
             Ok(())

@@ -1,10 +1,12 @@
-import React, { useEffect, useId, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import {
   BrowserUploadRequest,
+  BrowserVisitorRequest,
   CoreCommand,
   CoreStateSnapshot,
   DesktopFileEntry,
   DesktopStorageReport,
+  DiagnosticReport,
   DiscoveredDevice,
   IncomingTransferPrompt,
   ReceiverDecisionChoice,
@@ -23,7 +25,10 @@ export type ActiveModal =
   | { type: "alias_edit"; currentAlias: string }
   | { type: "vault" }
   | { type: "trash" }
-  | { type: "lan_config" };
+  | { type: "lan_config" }
+  | { type: "diagnostics" };
+
+const openModalStack: symbol[] = [];
 
 export interface IncomingTextModalState {
   senderName: string;
@@ -72,8 +77,10 @@ interface ModalShellProps {
   theme: DesktopTheme;
   title: string;
   subtitle?: string;
-  onClose: () => void;
+  onClose?: () => void;
   dismissOnBackdropClick?: boolean;
+  closeOnEscape?: boolean;
+  showCloseButton?: boolean;
   children: React.ReactNode;
 }
 
@@ -83,17 +90,68 @@ function ModalShell({
   subtitle,
   onClose,
   dismissOnBackdropClick = true,
+  closeOnEscape = true,
+  showCloseButton = true,
   children,
 }: ModalShellProps) {
+  const modalTokenRef = useRef<symbol>(Symbol("ns-modal"));
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
   useEffect(() => {
+    const token = modalTokenRef.current;
+    openModalStack.push(token);
+    previousFocusRef.current = document.activeElement as HTMLElement | null;
+
+    const raf = window.requestAnimationFrame(() => {
+      const root = dialogRef.current;
+      if (!root) return;
+      const autofocused = root.querySelector<HTMLElement>(
+        'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])',
+      );
+      (autofocused ?? root).focus();
+    });
+
+    return () => {
+      window.cancelAnimationFrame(raf);
+      const idx = openModalStack.lastIndexOf(token);
+      if (idx >= 0) openModalStack.splice(idx, 1);
+      previousFocusRef.current?.focus?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    const token = modalTokenRef.current;
     const onKey = (e: KeyboardEvent) => {
+      if (openModalStack[openModalStack.length - 1] !== token) return;
       if (e.key === "Escape") {
-        onClose();
+        if (closeOnEscape && onClose) {
+          e.preventDefault();
+          onClose();
+        }
+        return;
+      }
+      if (e.key === "Tab" && dialogRef.current) {
+        const focusables = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [closeOnEscape, onClose]);
 
   const titleId = useId();
 
@@ -110,12 +168,14 @@ function ModalShell({
         placeItems: "center",
         padding: 20,
       }}
-      onClick={dismissOnBackdropClick ? onClose : undefined}
+      onClick={dismissOnBackdropClick && onClose ? onClose : undefined}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
+        tabIndex={-1}
         className="ns-modal-pop"
         style={{
           width: "min(550px, 100%)",
@@ -137,30 +197,33 @@ function ModalShell({
       >
         <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
           <div>
-            <div id={titleId} style={{ fontSize: 18.5, fontWeight: 800, letterSpacing: -0.3 }}>
+            <h2 id={titleId} style={{ margin: 0, fontSize: 18.5, fontWeight: 800, letterSpacing: -0.3 }}>
               {title}
-            </div>
+            </h2>
             {subtitle && (
               <div style={{ fontSize: 12.5, color: theme.textMuted, marginTop: 3 }}>{subtitle}</div>
             )}
           </div>
-          <button
-            className="ns-pressable"
-            onClick={onClose}
-            aria-label="Close dialog"
-            style={{
-              border: `1px solid ${theme.borderSubtle}`,
-              background: theme.bgCardAlt,
-              color: theme.textPrimary,
-              borderRadius: 999,
-              padding: "6px 13px",
-              fontSize: 12,
-              fontWeight: 700,
-              cursor: "pointer",
-            }}
-          >
-            Close
-          </button>
+          {showCloseButton && onClose && (
+            <button
+              type="button"
+              className="ns-modal-btn ns-pressable"
+              onClick={onClose}
+              aria-label="Close dialog"
+              style={{
+                border: `1px solid ${theme.borderSubtle}`,
+                background: theme.bgCardAlt,
+                color: theme.textPrimary,
+                borderRadius: 999,
+                padding: "6px 13px",
+                fontSize: 12,
+                fontWeight: 700,
+                cursor: "pointer",
+              }}
+            >
+              Close
+            </button>
+          )}
         </div>
         {children}
       </div>
@@ -209,7 +272,6 @@ function inputStyle(theme: DesktopTheme): React.CSSProperties {
     color: theme.textPrimary,
     padding: "10px 13px",
     fontSize: 13,
-    outline: "none",
   };
 }
 
@@ -217,6 +279,7 @@ function InlineError({ theme, message }: { theme: DesktopTheme; message: string 
   if (!message) return null;
   return (
     <div
+      role="alert"
       style={{
         background: theme.dangerBg,
         color: theme.dangerText,
@@ -245,8 +308,9 @@ export function SasPairingVerificationModal({
       theme={theme}
       title={`Verify Security Code for ${prompt.peer_profile.display_name}`}
       subtitle="Compare this 6-digit code and 4 emojis with the other device before transferring."
-      onClose={() => onRespond(prompt.peer_profile.device_id, false, false)}
       dismissOnBackdropClick={false}
+      closeOnEscape={false}
+      showCloseButton={false}
     >
       <div
         style={{
@@ -260,8 +324,8 @@ export function SasPairingVerificationModal({
         }}
       >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <div style={{ fontSize: 11, fontWeight: 800, color: theme.brandBlue, letterSpacing: 0.4 }}>
-            SAS VERIFICATION
+          <div style={{ fontSize: 11, fontWeight: 800, color: theme.accentText, letterSpacing: 0.4 }}>
+            SECURITY VERIFICATION CODE
           </div>
           <div style={{ fontSize: 22 }}>{prompt.sas.emojis.join(" ")}</div>
         </div>
@@ -309,8 +373,9 @@ export function IncomingConsentModal({
       theme={theme}
       title={`Incoming Transfer from ${prompt.sender.display_name}`}
       subtitle={`${prompt.items.length} item(s) • ${formatBytes(prompt.total_bytes)}`}
-      onClose={() => onRespond(prompt.transfer_id, "Decline")}
       dismissOnBackdropClick={false}
+      closeOnEscape={false}
+      showCloseButton={false}
     >
       {prompt.sas && (
         <div
@@ -325,8 +390,8 @@ export function IncomingConsentModal({
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <div style={{ fontSize: 11, fontWeight: 800, color: theme.brandBlue, letterSpacing: 0.4 }}>
-              SAS VERIFICATION
+            <div style={{ fontSize: 11, fontWeight: 800, color: theme.accentText, letterSpacing: 0.4 }}>
+              SECURITY VERIFICATION CODE
             </div>
             <div style={{ fontSize: 20 }}>{prompt.sas.emojis.join(" ")}</div>
           </div>
@@ -418,8 +483,9 @@ export function BrowserUploadApprovalModal({
       theme={theme}
       title={`Browser Upload from ${request.visitor_label}`}
       subtitle={`${request.file_names.length} file(s) • ${formatBytes(request.total_bytes)}`}
-      onClose={() => onRespond(request.request_id, false, false)}
       dismissOnBackdropClick={false}
+      closeOnEscape={false}
+      showCloseButton={false}
     >
       <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 160, overflowY: "auto" }}>
         {request.file_names.map((name, idx) => (
@@ -468,6 +534,64 @@ export function BrowserUploadApprovalModal({
   );
 }
 
+export function BrowserVisitorApprovalModal({
+  theme,
+  request,
+  onRespond,
+}: {
+  theme: DesktopTheme;
+  request: BrowserVisitorRequest;
+  onRespond: (requestId: string, approve: boolean, trustSession: boolean) => void;
+}) {
+  const [trustSession, setTrustSession] = useState(true);
+  return (
+    <ModalShell
+      theme={theme}
+      title="Approve Browser Access"
+      subtitle={`${request.visitor_label} is opening your Web Share portal`}
+      dismissOnBackdropClick={false}
+      closeOnEscape={false}
+      showCloseButton={false}
+    >
+      <div
+        style={{
+          background: theme.bgCardAlt,
+          borderRadius: 12,
+          padding: "10px 12px",
+          fontSize: 13,
+          color: theme.textMuted,
+        }}
+      >
+        Allowing access lets this browser view your shared files and keeps Web Share active until you explicitly stop the server.
+      </div>
+
+      <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+        <input
+          type="checkbox"
+          checked={trustSession}
+          onChange={(e) => setTrustSession(e.target.checked)}
+        />
+        Keep this browser session approved for 30 minutes
+      </label>
+
+      <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+        <button
+          style={pillButtonStyle(theme, "danger")}
+          onClick={() => onRespond(request.request_id, false, false)}
+        >
+          Decline
+        </button>
+        <button
+          style={pillButtonStyle(theme, "primary")}
+          onClick={() => onRespond(request.request_id, true, trustSession)}
+        >
+          Allow Access
+        </button>
+      </div>
+    </ModalShell>
+  );
+}
+
 export function IncomingTextModal({
   theme,
   data,
@@ -510,6 +634,60 @@ export function IncomingTextModal({
   );
 }
 
+export function CloseConfirmationModal({
+  theme,
+  onHideToTray,
+  onCancel,
+  onQuitNow,
+}: {
+  theme: DesktopTheme;
+  onHideToTray: () => void;
+  onCancel: () => void;
+  onQuitNow: () => void;
+}) {
+  return (
+    <ModalShell
+      theme={theme}
+      title="Active Transfers or Web Share Running"
+      subtitle="Closing now will interrupt active transfers or stop your Web Share portal."
+      onClose={onCancel}
+      dismissOnBackdropClick={false}
+      closeOnEscape={true}
+      showCloseButton={true}
+    >
+      <div style={{ fontSize: 13, color: theme.textMuted, lineHeight: 1.5 }}>
+        Choose <b>Keep Running in Tray</b> to continue sharing in the background, or quit NexSend immediately.
+      </div>
+      <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
+        <button
+          type="button"
+          className="ns-modal-btn ns-pressable"
+          style={pillButtonStyle(theme, "secondary")}
+          onClick={onCancel}
+        >
+          Stay Open
+        </button>
+        <button
+          type="button"
+          className="ns-modal-btn ns-pressable"
+          style={pillButtonStyle(theme, "primary")}
+          onClick={onHideToTray}
+        >
+          Keep Running in Tray
+        </button>
+        <button
+          type="button"
+          className="ns-modal-btn ns-pressable"
+          style={pillButtonStyle(theme, "danger")}
+          onClick={onQuitNow}
+        >
+          Quit Anyway
+        </button>
+      </div>
+    </ModalShell>
+  );
+}
+
 export interface UtilityModalsProps {
   modal: ActiveModal;
   theme: DesktopTheme;
@@ -522,16 +700,19 @@ export interface UtilityModalsProps {
   vaultItems: VaultItem[];
   trashItems: TrashItem[];
   firewallCommand: string;
+  diagnosticReport: DiagnosticReport | null;
+  diagnosticLoading: boolean;
   onClose: () => void;
   onDispatch: (cmd: CoreCommand) => Promise<boolean>;
   onSendText: (targetDeviceId: string, text: string) => Promise<boolean>;
-  onVaultUnlock: (pin: string) => Promise<boolean>;
+  onVaultUnlock: (pin: string) => Promise<{ ok: boolean; error?: string }>;
   onVaultLockVault: () => Promise<void>;
   onVaultLockPick: () => Promise<void>;
   onVaultLockPath: (path: string) => Promise<void>;
   onVaultRestore: (id: string) => Promise<void>;
   onTrashRestore: (id: string) => Promise<void>;
   onTrashEmpty: () => Promise<void>;
+  onRunDiagnostics: () => Promise<void>;
   onCopy: (value: string, label: string) => void;
 }
 
@@ -554,6 +735,7 @@ export function UtilityModals(props: UtilityModalsProps) {
   const [vaultPin, setVaultPin] = useState("");
   const [vaultConfirmPin, setVaultConfirmPin] = useState("");
   const [showVaultPin, setShowVaultPin] = useState(false);
+  const [pendingVaultLock, setPendingVaultLock] = useState<{ path: string; name: string } | null>(null);
   const [confirmTrashEmpty, setConfirmTrashEmpty] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -562,72 +744,89 @@ export function UtilityModals(props: UtilityModalsProps) {
   const [xferPort, setXferPort] = useState(String(snapshot.settings.transfer_port));
   const [webPort, setWebPort] = useState(String(snapshot.settings.browser_share_port));
   const [ignoreVpn, setIgnoreVpn] = useState(snapshot.settings.ignore_virtual_vpn_interfaces);
-  const [encEnabled, setEncEnabled] = useState(snapshot.settings.encryption_enabled);
+
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
+  const modalType = modal?.type ?? null;
+  const modalAlias = modal?.type === "alias_edit" ? modal.currentAlias : undefined;
+  const modalPreselectedPeer = modal?.type === "send_text" ? modal.preselectedDeviceId : undefined;
 
   useEffect(() => {
     setFormError(null);
     setConfirmTrashEmpty(false);
-    if (!modal) return;
-    if (modal.type === "alias_edit") {
-      setAliasInput(modal.currentAlias || snapshot.local_profile.display_name);
-    } else if (modal.type === "manual_connect" || modal.type === "qr_connect") {
-      setManualPort(String(snapshot.settings.transfer_port || 53319));
+    setPendingVaultLock(null);
+    if (!modalType) return;
+    const cur = snapshotRef.current;
+    if (modalType === "alias_edit") {
+      setAliasInput(modalAlias || cur.local_profile.display_name);
+    } else if (modalType === "manual_connect" || modalType === "qr_connect") {
+      setManualPort(String(cur.settings.transfer_port || 53319));
       setManualCode("");
-    } else if (modal.type === "send_text") {
-      setTextTargetId(modal.preselectedDeviceId ?? snapshot.nearby_devices[0]?.profile.device_id ?? "");
-    } else if (modal.type === "lan_config") {
-      setMulticastAddr(snapshot.settings.multicast_address);
-      setDiscPort(String(snapshot.settings.discovery_port));
-      setXferPort(String(snapshot.settings.transfer_port));
-      setWebPort(String(snapshot.settings.browser_share_port));
-      setIgnoreVpn(snapshot.settings.ignore_virtual_vpn_interfaces);
-      setEncEnabled(snapshot.settings.encryption_enabled);
-    } else if (modal.type === "vault") {
+    } else if (modalType === "send_text") {
+      setTextTargetId(modalPreselectedPeer ?? cur.nearby_devices[0]?.profile.device_id ?? "");
+    } else if (modalType === "lan_config") {
+      setMulticastAddr(cur.settings.multicast_address);
+      setDiscPort(String(cur.settings.discovery_port));
+      setXferPort(String(cur.settings.transfer_port));
+      setWebPort(String(cur.settings.browser_share_port));
+      setIgnoreVpn(cur.settings.ignore_virtual_vpn_interfaces);
+    } else if (modalType === "vault") {
       setVaultPin("");
       setVaultConfirmPin("");
       setShowVaultPin(false);
     }
-  }, [modal, snapshot.local_profile.display_name, snapshot.nearby_devices, snapshot.settings]);
+  }, [modalType, modalAlias, modalPreselectedPeer]);
 
   if (!modal) return null;
 
   if (modal.type === "alias_edit") {
     return (
       <ModalShell theme={theme} title="Device Identity" subtitle="Visible to nearby peers" onClose={props.onClose}>
-        <input
-          style={inputStyle(theme)}
-          value={aliasInput}
-          onChange={(e) => {
-            setFormError(null);
-            setAliasInput(e.target.value);
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!aliasInput.trim()) {
+              setFormError("Device alias cannot be empty.");
+              return;
+            }
+            const ok = await props.onDispatch({ command: "set_device_alias", alias: aliasInput.trim() });
+            if (ok) props.onClose();
           }}
-          placeholder="Device alias"
-        />
-        <InlineError theme={theme} message={formError} />
-        <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-          <button
-            style={pillButtonStyle(theme, "secondary")}
-            onClick={async () => {
-              const ok = await props.onDispatch({ command: "generate_random_alias" });
-              if (ok) props.onClose();
+          style={{ display: "flex", flexDirection: "column", gap: 12 }}
+        >
+          <input
+            className="ns-input"
+            style={inputStyle(theme)}
+            value={aliasInput}
+            onChange={(e) => {
+              setFormError(null);
+              setAliasInput(e.target.value);
             }}
-          >
-            Randomize
-          </button>
-          <button
-            style={pillButtonStyle(theme, "primary")}
-            onClick={async () => {
-              if (!aliasInput.trim()) {
-                setFormError("Device alias cannot be empty.");
-                return;
-              }
-              const ok = await props.onDispatch({ command: "set_device_alias", alias: aliasInput.trim() });
-              if (ok) props.onClose();
-            }}
-          >
-            Save Alias
-          </button>
-        </div>
+            placeholder="Device alias"
+            aria-label="Device alias"
+          />
+          <InlineError theme={theme} message={formError} />
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+            <button
+              type="button"
+              className="ns-modal-btn ns-pressable"
+              style={pillButtonStyle(theme, "secondary")}
+              onClick={async () => {
+                const ok = await props.onDispatch({ command: "generate_random_alias" });
+                if (ok) props.onClose();
+              }}
+            >
+              Randomize
+            </button>
+            <button
+              type="submit"
+              className="ns-modal-btn ns-pressable"
+              style={pillButtonStyle(theme, "primary")}
+            >
+              Save Alias
+            </button>
+          </div>
+        </form>
       </ModalShell>
     );
   }
@@ -640,59 +839,46 @@ export function UtilityModals(props: UtilityModalsProps) {
         subtitle="Enter an IPv4 + port or a short QR/room ticket"
         onClose={props.onClose}
       >
-        <div style={{ fontSize: 12, fontWeight: 700, color: theme.textMuted }}>CONNECT BY SHORT CODE OR TICKET</div>
-        <div style={{ display: "flex", gap: 8 }}>
-          <input
-            style={inputStyle(theme)}
-            value={manualCode}
-            onChange={(e) => {
-              setFormError(null);
-              setManualCode(e.target.value);
-            }}
-            placeholder="e.g. nexsend://pair?... or 6-char code"
-          />
-          <button
-            style={pillButtonStyle(theme, "primary")}
-            onClick={async () => {
-              if (!manualCode.trim()) {
-                setFormError("Enter a pairing code or ticket URI.");
-                return;
-              }
-              const ok = await props.onDispatch({ command: "connect_by_manual_code", code: manualCode.trim() });
-              if (ok) props.onClose();
-            }}
-          >
-            Join
-          </button>
-        </div>
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!manualCode.trim()) {
+              setFormError("Enter a pairing code or ticket URI.");
+              return;
+            }
+            const ok = await props.onDispatch({ command: "connect_by_manual_code", code: manualCode.trim() });
+            if (ok) props.onClose();
+          }}
+          style={{ display: "flex", flexDirection: "column", gap: 8 }}
+        >
+          <div style={{ fontSize: 12, fontWeight: 700, color: theme.textMuted }}>CONNECT BY SHORT CODE OR TICKET</div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <input
+              className="ns-input"
+              style={inputStyle(theme)}
+              value={manualCode}
+              onChange={(e) => {
+                setFormError(null);
+                setManualCode(e.target.value);
+              }}
+              placeholder="e.g. nexsend://pair?... or 6-char code"
+              aria-label="Pairing code or ticket URI"
+            />
+            <button
+              type="submit"
+              className="ns-modal-btn ns-pressable"
+              style={pillButtonStyle(theme, "primary")}
+            >
+              Join
+            </button>
+          </div>
+        </form>
 
         <div style={{ height: 1, background: theme.borderSubtle, margin: "4px 0" }} />
 
-        <div style={{ fontSize: 12, fontWeight: 700, color: theme.textMuted }}>CONNECT DIRECTLY BY IP & PORT</div>
-        <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 8 }}>
-          <input
-            style={inputStyle(theme)}
-            value={manualIp}
-            onChange={(e) => {
-              setFormError(null);
-              setManualIp(e.target.value);
-            }}
-            placeholder="192.168.1.42"
-          />
-          <input
-            style={inputStyle(theme)}
-            value={manualPort}
-            onChange={(e) => {
-              setFormError(null);
-              setManualPort(e.target.value);
-            }}
-            placeholder="53319"
-          />
-        </div>
-        <InlineError theme={theme} message={formError} />
-        <button
-          style={pillButtonStyle(theme, "primary")}
-          onClick={async () => {
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
             if (!manualIp.trim()) {
               setFormError("Enter the peer IPv4 address.");
               return;
@@ -711,9 +897,42 @@ export function UtilityModals(props: UtilityModalsProps) {
             });
             if (ok) props.onClose();
           }}
+          style={{ display: "flex", flexDirection: "column", gap: 8 }}
         >
-          Add Peer Endpoint
-        </button>
+          <div style={{ fontSize: 12, fontWeight: 700, color: theme.textMuted }}>CONNECT DIRECTLY BY IP & PORT</div>
+          <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 8 }}>
+            <input
+              className="ns-input"
+              style={inputStyle(theme)}
+              value={manualIp}
+              onChange={(e) => {
+                setFormError(null);
+                setManualIp(e.target.value);
+              }}
+              placeholder="192.168.1.42"
+              aria-label="Peer IPv4 address"
+            />
+            <input
+              className="ns-input"
+              style={inputStyle(theme)}
+              value={manualPort}
+              onChange={(e) => {
+                setFormError(null);
+                setManualPort(e.target.value);
+              }}
+              placeholder="53319"
+              aria-label="Peer port"
+            />
+          </div>
+          <InlineError theme={theme} message={formError} />
+          <button
+            type="submit"
+            className="ns-modal-btn ns-pressable"
+            style={pillButtonStyle(theme, "primary")}
+          >
+            Add Peer Endpoint
+          </button>
+        </form>
       </ModalShell>
     );
   }
@@ -723,7 +942,7 @@ export function UtilityModals(props: UtilityModalsProps) {
       <ModalShell
         theme={theme}
         title="Scan QR & Local Access"
-        subtitle={`Access code: ${snapshot.browser_share.short_access_code}`}
+        subtitle={`Pairing code: ${snapshot.browser_share.short_access_code}`}
         onClose={props.onClose}
       >
         <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
@@ -732,16 +951,25 @@ export function UtilityModals(props: UtilityModalsProps) {
               position: "relative",
               padding: 18,
               borderRadius: 24,
-              background: "#0B1224",
-              border: "1px solid rgba(56, 189, 248, 0.36)",
-              boxShadow: "0 18px 40px rgba(8, 14, 30, 0.40)",
+              background: theme.isDark ? "#0B1224" : "#FFFFFF",
+              border: theme.isDark
+                ? "1px solid rgba(56, 189, 248, 0.36)"
+                : "1px solid rgba(22, 99, 255, 0.18)",
+              boxShadow: theme.isDark
+                ? "0 18px 40px rgba(8, 14, 30, 0.40)"
+                : "0 14px 32px rgba(18, 62, 160, 0.12)",
             }}
           >
             <QrSvgPreview svg={qrSvg} size={190} />
           </div>
-          <SegmentedCodeStrip code={snapshot.browser_share.short_access_code} dark={theme.isDark} />
+          <div style={{ textAlign: "center" }}>
+            <div style={{ fontSize: 11, fontWeight: 700, color: theme.textMuted, marginBottom: 4 }}>
+              PEER PAIRING CODE (LAN)
+            </div>
+            <SegmentedCodeStrip code={snapshot.browser_share.short_access_code} dark={theme.isDark} />
+          </div>
           <div style={{ fontSize: 12, color: theme.textMuted, textAlign: "center", wordBreak: "break-all" }}>
-            Web Share: {snapshot.browser_share.url}
+            Web Share URL: {snapshot.browser_share.url}
           </div>
           {pairingUri && (
             <div style={{ fontSize: 11, color: theme.textMuted, textAlign: "center", wordBreak: "break-all" }}>
@@ -749,8 +977,20 @@ export function UtilityModals(props: UtilityModalsProps) {
             </div>
           )}
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!manualCode.trim()) {
+              setFormError("Paste a QR link or pairing code first.");
+              return;
+            }
+            const ok = await props.onDispatch({ command: "connect_by_manual_code", code: manualCode.trim() });
+            if (ok) props.onClose();
+          }}
+          style={{ display: "flex", gap: 8 }}
+        >
           <input
+            className="ns-input"
             style={inputStyle(theme)}
             value={manualCode}
             onChange={(e) => {
@@ -758,24 +998,21 @@ export function UtilityModals(props: UtilityModalsProps) {
               setManualCode(e.target.value);
             }}
             placeholder="Paste nexsend:// URI, IP:port, or 6-digit code..."
+            aria-label="Pairing code or URI"
           />
           <button
+            type="submit"
+            className="ns-modal-btn ns-pressable"
             style={pillButtonStyle(theme, "primary")}
-            onClick={async () => {
-              if (!manualCode.trim()) {
-                setFormError("Paste a QR link or pairing code first.");
-                return;
-              }
-              const ok = await props.onDispatch({ command: "connect_by_manual_code", code: manualCode.trim() });
-              if (ok) props.onClose();
-            }}
           >
             Pair
           </button>
-        </div>
+        </form>
         <InlineError theme={theme} message={formError} />
         <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
           <button
+            type="button"
+            className="ns-modal-btn ns-pressable"
             style={pillButtonStyle(theme, "secondary")}
             onClick={() => props.onCopy(snapshot.browser_share.url, "Browser Share URL")}
           >
@@ -783,6 +1020,8 @@ export function UtilityModals(props: UtilityModalsProps) {
           </button>
           {pairingUri && (
             <button
+              type="button"
+              className="ns-modal-btn ns-pressable"
               style={pillButtonStyle(theme, "secondary")}
               onClick={() => props.onCopy(pairingUri, "Peer Pairing URI")}
             >
@@ -790,10 +1029,12 @@ export function UtilityModals(props: UtilityModalsProps) {
             </button>
           )}
           <button
+            type="button"
+            className="ns-modal-btn ns-pressable"
             style={pillButtonStyle(theme, "secondary")}
             onClick={() => props.onCopy(snapshot.browser_share.short_access_code, "Access Code")}
           >
-            Copy Code
+            Copy Access Code
           </button>
         </div>
       </ModalShell>
@@ -820,42 +1061,55 @@ export function UtilityModals(props: UtilityModalsProps) {
     };
     return (
       <ModalShell theme={theme} title="Send Text or Link" subtitle="Delivered instantly over LAN" onClose={props.onClose}>
-        {peers.length === 0 ? (
-          <div style={{ fontSize: 13, color: theme.textMuted }}>
-            No peers discovered yet. Connect manually or scan the network first.
-          </div>
-        ) : (
-          <select
-            style={inputStyle(theme)}
-            value={chosenId}
-            onChange={(e) => setTextTargetId(e.target.value)}
-          >
-            {peers.map((p) => (
-              <option key={p.profile.device_id} value={p.profile.device_id}>
-                {p.profile.display_name} ({p.endpoints[0]?.address ?? p.profile.platform})
-              </option>
-            ))}
-          </select>
-        )}
-        <textarea
-          style={{ ...inputStyle(theme), minHeight: 110, resize: "vertical", fontFamily: "inherit" }}
-          placeholder="Paste a URL, snippet, or note..."
-          value={textBody}
-          onChange={(e) => {
-            setFormError(null);
-            setTextBody(e.target.value);
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submitText();
           }}
-        />
-        <InlineError theme={theme} message={formError} />
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-          <button
-            style={pillButtonStyle(theme, "primary", !chosenId || !textBody.trim())}
-            disabled={!chosenId || !textBody.trim()}
-            onClick={submitText}
-          >
-            Send Note
-          </button>
-        </div>
+          style={{ display: "flex", flexDirection: "column", gap: 10 }}
+        >
+          {peers.length === 0 ? (
+            <div style={{ fontSize: 13, color: theme.textMuted }}>
+              No peers discovered yet. Connect manually or scan the network first.
+            </div>
+          ) : (
+            <select
+              className="ns-select ns-input"
+              style={inputStyle(theme)}
+              value={chosenId}
+              onChange={(e) => setTextTargetId(e.target.value)}
+              aria-label="Target device"
+            >
+              {peers.map((p) => (
+                <option key={p.profile.device_id} value={p.profile.device_id}>
+                  {p.profile.display_name} ({p.endpoints[0]?.address ?? p.profile.platform})
+                </option>
+              ))}
+            </select>
+          )}
+          <textarea
+            className="ns-input"
+            style={{ ...inputStyle(theme), minHeight: 110, resize: "vertical", fontFamily: "inherit" }}
+            placeholder="Paste a URL, snippet, or note..."
+            aria-label="Text or URL to send"
+            value={textBody}
+            onChange={(e) => {
+              setFormError(null);
+              setTextBody(e.target.value);
+            }}
+          />
+          <InlineError theme={theme} message={formError} />
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <button
+              type="submit"
+              className="ns-modal-btn ns-pressable"
+              style={pillButtonStyle(theme, "primary", !chosenId || !textBody.trim())}
+              disabled={!chosenId || !textBody.trim()}
+            >
+              Send Note
+            </button>
+          </div>
+        </form>
       </ModalShell>
     );
   }
@@ -871,13 +1125,13 @@ export function UtilityModals(props: UtilityModalsProps) {
         setFormError("PIN confirmation does not match.");
         return;
       }
-      const ok = await props.onVaultUnlock(trimmed);
-      if (ok) {
+      const res = await props.onVaultUnlock(trimmed);
+      if (res.ok) {
         setVaultPin("");
         setVaultConfirmPin("");
         setFormError(null);
       } else {
-        setFormError("Incorrect PIN or vault could not be unlocked.");
+        setFormError(res.error || "Incorrect PIN or vault could not be unlocked.");
       }
     };
 
@@ -895,22 +1149,28 @@ export function UtilityModals(props: UtilityModalsProps) {
         onClose={props.onClose}
       >
         {!props.vaultStatus.unlocked ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleUnlockSubmit();
+            }}
+            style={{ display: "flex", flexDirection: "column", gap: 8 }}
+          >
             <div style={{ display: "flex", gap: 8 }}>
               <input
                 type={showVaultPin ? "text" : "password"}
+                className="ns-input"
                 style={inputStyle(theme)}
                 value={vaultPin}
                 onChange={(e) => {
                   setFormError(null);
                   setVaultPin(e.target.value);
                 }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void handleUnlockSubmit();
-                }}
                 placeholder={props.vaultStatus.initialized ? "Enter vault PIN" : "Choose new PIN (4+ chars)"}
+                aria-label="Vault PIN"
               />
               <button
+                className="ns-modal-btn ns-pressable"
                 style={pillButtonStyle(theme, "secondary")}
                 type="button"
                 onClick={() => setShowVaultPin((v) => !v)}
@@ -921,46 +1181,96 @@ export function UtilityModals(props: UtilityModalsProps) {
             {!props.vaultStatus.initialized && (
               <input
                 type={showVaultPin ? "text" : "password"}
+                className="ns-input"
                 style={inputStyle(theme)}
                 value={vaultConfirmPin}
                 onChange={(e) => {
                   setFormError(null);
                   setVaultConfirmPin(e.target.value);
                 }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") void handleUnlockSubmit();
-                }}
                 placeholder="Confirm vault PIN"
+                aria-label="Confirm vault PIN"
               />
             )}
             <InlineError theme={theme} message={formError} />
             <div style={{ display: "flex", justifyContent: "flex-end" }}>
-              <button style={pillButtonStyle(theme, "primary")} onClick={() => void handleUnlockSubmit()}>
+              <button type="submit" className="ns-modal-btn ns-pressable" style={pillButtonStyle(theme, "primary")}>
                 {props.vaultStatus.initialized ? "Unlock" : "Create & Unlock"}
               </button>
             </div>
-          </div>
+          </form>
         ) : (
           <>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                <button style={pillButtonStyle(theme, "primary")} onClick={props.onVaultLockPick}>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                <button type="button" className="ns-modal-btn ns-pressable" style={pillButtonStyle(theme, "primary")} onClick={props.onVaultLockPick}>
                   + Pick File to Lock
                 </button>
                 {props.downloads.slice(0, 2).map((d) => (
                   <button
                     key={d.path}
-                    style={pillButtonStyle(theme, "secondary")}
-                    onClick={() => props.onVaultLockPath(d.path)}
+                    type="button"
+                    className="ns-modal-btn ns-pressable"
+                    title={`Encrypt and move ${d.name} into Safe Vault`}
+                    style={{
+                      ...pillButtonStyle(theme, "secondary"),
+                      maxWidth: 168,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                    onClick={() => setPendingVaultLock({ path: d.path, name: d.name })}
                   >
                     Lock {d.name}
                   </button>
                 ))}
               </div>
-              <button style={pillButtonStyle(theme, "danger")} onClick={props.onVaultLockVault}>
+              <button type="button" className="ns-modal-btn ns-pressable" style={pillButtonStyle(theme, "danger")} onClick={props.onVaultLockVault}>
                 Lock Vault
               </button>
             </div>
+            {pendingVaultLock && (
+              <div
+                style={{
+                  background: theme.bgCardAlt,
+                  border: `1px solid ${theme.borderSubtle}`,
+                  borderRadius: 14,
+                  padding: "10px 12px",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 10,
+                  flexWrap: "wrap",
+                  fontSize: 12,
+                }}
+              >
+                <span style={{ fontWeight: 600 }}>
+                  Encrypt & move <b>{pendingVaultLock.name}</b> from Downloads into Vault?
+                </span>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button
+                    type="button"
+                    className="ns-modal-btn ns-pressable"
+                    style={pillButtonStyle(theme, "secondary")}
+                    onClick={() => setPendingVaultLock(null)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="ns-modal-btn ns-pressable"
+                    style={pillButtonStyle(theme, "primary")}
+                    onClick={() => {
+                      const target = pendingVaultLock.path;
+                      setPendingVaultLock(null);
+                      void props.onVaultLockPath(target);
+                    }}
+                  >
+                    Confirm Lock
+                  </button>
+                </div>
+              </div>
+            )}
             <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 220, overflowY: "auto" }}>
               {props.vaultItems.length === 0 ? (
                 <div style={{ fontSize: 13, color: theme.textMuted }}>Vault is empty.</div>
@@ -1068,6 +1378,101 @@ export function UtilityModals(props: UtilityModalsProps) {
     );
   }
 
+  if (modal.type === "diagnostics") {
+    const rep = props.diagnosticReport;
+    return (
+      <ModalShell
+        theme={theme}
+        title="Network & Firewall Diagnostics"
+        subtitle={
+          rep
+            ? rep.overall_healthy
+              ? "All local discovery and transfer checks passed"
+              : "One or more items need attention"
+            : "Inspecting local interfaces, ports, and firewall state..."
+        }
+        onClose={props.onClose}
+      >
+        {props.diagnosticLoading && !rep ? (
+          <div style={{ fontSize: 13, color: theme.textMuted }}>Running local socket and firewall probes...</div>
+        ) : rep ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: 280, overflowY: "auto" }}>
+            {rep.findings.map((f) => {
+              const badgeColor =
+                f.severity === "Healthy"
+                  ? theme.okText
+                  : f.severity === "Warning"
+                  ? theme.accentText
+                  : theme.dangerText;
+              const badgeBg =
+                f.severity === "Healthy"
+                  ? theme.okBg
+                  : f.severity === "Warning"
+                  ? theme.brandBlueSoft
+                  : theme.dangerBg;
+              return (
+                <div
+                  key={f.check_id}
+                  style={{
+                    background: theme.bgCardAlt,
+                    border: `1px solid ${theme.borderSubtle}`,
+                    borderRadius: 14,
+                    padding: "10px 12px",
+                    display: "grid",
+                    gap: 4,
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                    <span style={{ fontSize: 13, fontWeight: 700 }}>{f.title}</span>
+                    <span
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        padding: "2px 8px",
+                        borderRadius: 999,
+                        background: badgeBg,
+                        color: badgeColor,
+                      }}
+                    >
+                      {f.severity === "ActionRequired" ? "Action Required" : f.severity}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 12, color: theme.textMuted, lineHeight: 1.4 }}>{f.plain_explanation}</div>
+                  {f.suggested_fix && (
+                    <div style={{ fontSize: 11.5, color: theme.textPrimary, fontWeight: 600 }}>
+                      Fix: {f.suggested_fix}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+
+        <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className="ns-modal-btn ns-pressable"
+            style={pillButtonStyle(theme, "secondary")}
+            disabled={!rep}
+            onClick={() => rep && props.onCopy(rep.privacy_scrubbed_log, "Diagnostic report log")}
+          >
+            Copy Diagnostic Log
+          </button>
+          <button
+            type="button"
+            className="ns-modal-btn ns-pressable"
+            style={pillButtonStyle(theme, "primary", props.diagnosticLoading)}
+            disabled={props.diagnosticLoading}
+            onClick={() => void props.onRunDiagnostics()}
+          >
+            {props.diagnosticLoading ? "Running..." : "Re-run Checks"}
+          </button>
+        </div>
+      </ModalShell>
+    );
+  }
+
   return (
     <ModalShell
       theme={theme}
@@ -1075,82 +1480,121 @@ export function UtilityModals(props: UtilityModalsProps) {
       subtitle={`Server state: ${snapshot.server_running ? "Running" : "Stopped"}`}
       onClose={props.onClose}
     >
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-        <div>
-          <div style={{ fontSize: 11, color: theme.textMuted, marginBottom: 4 }}>Multicast IPv4</div>
-          <input style={inputStyle(theme)} value={multicastAddr} onChange={(e) => setMulticastAddr(e.target.value)} />
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const dp = parsePort(discPort, "Discovery port");
+          const xp = parsePort(xferPort, "Transfer port");
+          const wp = parsePort(webPort, "Web Share port");
+          if (!dp.ok) return setFormError(dp.error);
+          if (!xp.ok) return setFormError(xp.error);
+          if (!wp.ok) return setFormError(wp.error);
+          const ok = await props.onDispatch({
+            command: "update_network_config",
+            multicast_address: multicastAddr.trim() || "224.0.0.167",
+            discovery_port: dp.value,
+            transfer_port: xp.value,
+            browser_share_port: wp.value,
+            ignore_vpn: ignoreVpn,
+            encryption_enabled: true,
+          });
+          if (ok) props.onClose();
+        }}
+        style={{ display: "flex", flexDirection: "column", gap: 12 }}
+      >
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+          <div>
+            <div style={{ fontSize: 11, color: theme.textMuted, marginBottom: 4 }}>Multicast IPv4</div>
+            <input
+              className="ns-input"
+              aria-label="Multicast IPv4"
+              style={inputStyle(theme)}
+              value={multicastAddr}
+              onChange={(e) => setMulticastAddr(e.target.value)}
+            />
+          </div>
+          <div>
+            <div style={{ fontSize: 11, color: theme.textMuted, marginBottom: 4 }}>Discovery UDP Port</div>
+            <input
+              className="ns-input"
+              aria-label="Discovery UDP Port"
+              style={inputStyle(theme)}
+              value={discPort}
+              onChange={(e) => setDiscPort(e.target.value)}
+            />
+          </div>
+          <div>
+            <div style={{ fontSize: 11, color: theme.textMuted, marginBottom: 4 }}>Transfer TCP Port</div>
+            <input
+              className="ns-input"
+              aria-label="Transfer TCP Port"
+              style={inputStyle(theme)}
+              value={xferPort}
+              onChange={(e) => setXferPort(e.target.value)}
+            />
+          </div>
+          <div>
+            <div style={{ fontSize: 11, color: theme.textMuted, marginBottom: 4 }}>Web Share HTTP Port</div>
+            <input
+              className="ns-input"
+              aria-label="Web Share HTTP Port"
+              style={inputStyle(theme)}
+              value={webPort}
+              onChange={(e) => setWebPort(e.target.value)}
+            />
+          </div>
         </div>
-        <div>
-          <div style={{ fontSize: 11, color: theme.textMuted, marginBottom: 4 }}>Discovery UDP Port</div>
-          <input style={inputStyle(theme)} value={discPort} onChange={(e) => setDiscPort(e.target.value)} />
-        </div>
-        <div>
-          <div style={{ fontSize: 11, color: theme.textMuted, marginBottom: 4 }}>Transfer TCP Port</div>
-          <input style={inputStyle(theme)} value={xferPort} onChange={(e) => setXferPort(e.target.value)} />
-        </div>
-        <div>
-          <div style={{ fontSize: 11, color: theme.textMuted, marginBottom: 4 }}>Web Share HTTP Port</div>
-          <input style={inputStyle(theme)} value={webPort} onChange={(e) => setWebPort(e.target.value)} />
-        </div>
-      </div>
 
-      <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
-        <input type="checkbox" checked={ignoreVpn} onChange={(e) => setIgnoreVpn(e.target.checked)} />
-        Ignore virtual VPN interfaces
-      </label>
-      <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
-        <input type="checkbox" checked={encEnabled} onChange={(e) => setEncEnabled(e.target.checked)} />
-        Enable E2EE transport framing
-      </label>
-
-      {props.firewallCommand && (
-        <div style={{ background: theme.bgCardAlt, borderRadius: 12, padding: 10, fontSize: 11, wordBreak: "break-all" }}>
-          <div style={{ fontWeight: 700, marginBottom: 4 }}>OS Firewall Helper Command</div>
-          <div>{props.firewallCommand}</div>
-        </div>
-      )}
-
-      <InlineError theme={theme} message={formError} />
-
-      <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-        <button
-          style={pillButtonStyle(theme, "secondary")}
-          onClick={() => props.onCopy(props.firewallCommand, "Firewall command")}
+        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+          <input type="checkbox" checked={ignoreVpn} onChange={(e) => setIgnoreVpn(e.target.checked)} />
+          Ignore virtual VPN interfaces
+        </label>
+        <div
+          style={{
+            background: theme.brandBlueSoft,
+            color: theme.textPrimary,
+            borderRadius: 12,
+            padding: "8px 11px",
+            fontSize: 12,
+            fontWeight: 600,
+          }}
         >
-          Copy Firewall Cmd
-        </button>
-        <div style={{ display: "flex", gap: 8 }}>
-          <button
-            style={pillButtonStyle(theme, snapshot.server_running ? "danger" : "secondary")}
-            onClick={() => props.onDispatch({ command: "set_server_running", running: !snapshot.server_running })}
-          >
-            {snapshot.server_running ? "Pause Listeners" : "Resume Listeners"}
-          </button>
-          <button
-            style={pillButtonStyle(theme, "primary")}
-            onClick={async () => {
-              const dp = parsePort(discPort, "Discovery port");
-              const xp = parsePort(xferPort, "Transfer port");
-              const wp = parsePort(webPort, "Web Share port");
-              if (!dp.ok) return setFormError(dp.error);
-              if (!xp.ok) return setFormError(xp.error);
-              if (!wp.ok) return setFormError(wp.error);
-              const ok = await props.onDispatch({
-                command: "update_network_config",
-                multicast_address: multicastAddr.trim() || "224.0.0.167",
-                discovery_port: dp.value,
-                transfer_port: xp.value,
-                browser_share_port: wp.value,
-                ignore_vpn: ignoreVpn,
-                encryption_enabled: encEnabled,
-              });
-              if (ok) props.onClose();
-            }}
-          >
-            Apply & Rebind
-          </button>
+          Transport Security: Mandatory E2EE (X25519 + ChaCha20-Poly1305)
         </div>
-      </div>
+
+        {props.firewallCommand && (
+          <div style={{ background: theme.bgCardAlt, borderRadius: 12, padding: 10, fontSize: 11, wordBreak: "break-all" }}>
+            <div style={{ fontWeight: 700, marginBottom: 4 }}>OS Firewall Helper Command</div>
+            <div>{props.firewallCommand}</div>
+          </div>
+        )}
+
+        <InlineError theme={theme} message={formError} />
+
+        <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+          <button
+            type="button"
+            className="ns-modal-btn ns-pressable"
+            style={pillButtonStyle(theme, "secondary")}
+            onClick={() => props.onCopy(props.firewallCommand, "Firewall command")}
+          >
+            Copy Firewall Cmd
+          </button>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button
+              type="button"
+              className="ns-modal-btn ns-pressable"
+              style={pillButtonStyle(theme, snapshot.server_running ? "danger" : "secondary")}
+              onClick={() => props.onDispatch({ command: "set_server_running", running: !snapshot.server_running })}
+            >
+              {snapshot.server_running ? "Pause Listeners" : "Resume Listeners"}
+            </button>
+            <button type="submit" className="ns-modal-btn ns-pressable" style={pillButtonStyle(theme, "primary")}>
+              Apply & Rebind
+            </button>
+          </div>
+        </div>
+      </form>
     </ModalShell>
   );
 }

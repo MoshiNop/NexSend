@@ -10,6 +10,7 @@ import android.bluetooth.le.BluetoothLeAdvertiser
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.net.wifi.SoftApConfiguration
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -23,6 +24,8 @@ import androidx.core.content.ContextCompat
 import app.nexsend.bridge.AndroidPlatformHardwareCallbacks
 import org.json.JSONObject
 import java.io.File
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -57,10 +60,49 @@ class RealAndroidHardwareAdapter(private val context: Context) : AndroidPlatform
         return pm.isIgnoringBatteryOptimizations(context.packageName)
     }
 
-    fun buildBatteryOptimizationSettingsIntent(): Intent =
-        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    @SuppressLint("BatteryLife")
+    fun buildBatteryOptimizationSettingsIntent(): Intent {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val isIgnoring = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+        return if (!isIgnoring) {
+            Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:${context.packageName}")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${context.packageName}")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
         }
+    }
+
+    private fun detectHotspotGatewayIp(): String {
+        return try {
+            val ifaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            val apPreferred = ifaces.firstOrNull { nif ->
+                val name = nif.name.lowercase()
+                nif.isUp && !nif.isLoopback &&
+                    (name.contains("ap") || name.contains("p2p") || name.contains("softap") || name.contains("wlan"))
+            }
+            val addr = apPreferred?.inetAddresses?.toList()?.filterIsInstance<Inet4Address>()?.firstOrNull()
+                ?: ifaces.asSequence()
+                    .filter { it.isUp && !it.isLoopback }
+                    .flatMap { it.inetAddresses.toList().asSequence() }
+                    .filterIsInstance<Inet4Address>()
+                    .firstOrNull { ip ->
+                        val s = ip.hostAddress.orEmpty()
+                        s.startsWith("192.168.") || s.startsWith("10.")
+                    }
+            addr?.hostAddress ?: "192.168.43.1"
+        } catch (_: Throwable) {
+            "192.168.43.1"
+        }
+    }
 
     override fun setMulticastLock(enabled: Boolean) {
         val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
@@ -176,16 +218,16 @@ class RealAndroidHardwareAdapter(private val context: Context) : AndroidPlatform
     @SuppressLint("MissingPermission")
     override fun startLocalHotspot(): Triple<String, String, String> {
         val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            ?: return Triple("", "", "192.168.43.1")
+            ?: return Triple("", "", detectHotspotGatewayIp())
 
         synchronized(lock) {
             extractCredentials(localHotspotReservation)?.let { (ssid, pass) ->
-                if (pass.isNotBlank()) return Triple(ssid, pass, "192.168.43.1")
+                if (pass.isNotBlank()) return Triple(ssid, pass, detectHotspotGatewayIp())
             }
         }
 
         if (!hasHotspotPermission()) {
-            return Triple("", "", "192.168.43.1")
+            return Triple("", "", detectHotspotGatewayIp())
         }
 
         val latch = CountDownLatch(1)
@@ -199,7 +241,7 @@ class RealAndroidHardwareAdapter(private val context: Context) : AndroidPlatform
                             localHotspotReservation = reservation
                         }
                         val (ssid, pass) = extractCredentials(reservation) ?: ("NexSend-Direct" to "")
-                        resultRef.set(Triple(ssid, pass, "192.168.43.1"))
+                        resultRef.set(Triple(ssid, pass, detectHotspotGatewayIp()))
                         latch.countDown()
                     }
 
@@ -211,10 +253,10 @@ class RealAndroidHardwareAdapter(private val context: Context) : AndroidPlatform
             )
             latch.await(6, TimeUnit.SECONDS)
         } catch (_: Throwable) {
-            return Triple("", "", "192.168.43.1")
+            return Triple("", "", detectHotspotGatewayIp())
         }
 
-        return resultRef.get() ?: Triple("", "", "192.168.43.1")
+        return resultRef.get() ?: Triple("", "", detectHotspotGatewayIp())
     }
 
     override fun stopLocalHotspot() {

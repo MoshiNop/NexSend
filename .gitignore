@@ -1,5 +1,7 @@
 # Local scratch / environment files
 _ref0.local.md
+_aud0.local.md
+_aud1.local.md
 /docs/
 *.local
 *.local.*

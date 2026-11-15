@@ -97,4 +97,20 @@ impl ResumeJournal {
         let path = Self::journal_path(save_dir, transfer_id);
         let _ = fs::remove_file(path).await;
     }
+
+    /// Computes a deterministic resume key from `(peer_device_id, chunk_size_bytes, file_hashes)`
+    /// so retries that generate a fresh `transfer_id` still match on-disk `.part` and `.resume.json` state.
+    pub fn deterministic_key(
+        peer_device_id: &str,
+        chunk_size_bytes: u32,
+        file_hashes: &BTreeMap<String, String>,
+    ) -> String {
+        let mut hashes: Vec<&str> = file_hashes.values().map(String::as_str).collect();
+        hashes.sort_unstable();
+        let joined_hashes = hashes.join("|");
+        let digest = crate::crypto::compute_blake3_hex(
+            format!("{peer_device_id}:{chunk_size_bytes}:{joined_hashes}").as_bytes(),
+        );
+        format!("res-{}", &digest[..20])
+    }
 }

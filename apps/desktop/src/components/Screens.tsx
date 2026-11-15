@@ -4,8 +4,10 @@ import {
   CoreStateSnapshot,
   DesktopFileEntry,
   DesktopStorageReport,
+  SaveLocationRules,
   ThemePreference,
 } from "../bridge";
+import type { TabId } from "../App";
 import { DesktopTheme, formatBytes, formatClock, formatEta, formatTimer } from "../theme";
 import { ActiveModal, QrSvgPreview } from "./Modals";
 import {
@@ -28,8 +30,10 @@ export interface ScreenSharedProps {
   selectedCategory: string;
   setSelectedCategory: (cat: string) => void;
   storageReport: DesktopStorageReport | null;
+  filesLoadError: string | null;
   onDispatch: (cmd: CoreCommand) => Promise<boolean>;
   onOpenModal: (m: ActiveModal) => void;
+  onNavigateTab: (tab: TabId) => void;
   onPickAndStage: (folder: boolean, navigateToTransfer?: boolean, shareToWeb?: boolean) => Promise<void>;
   onStagePaths: (paths: string[], shareToWeb?: boolean) => Promise<void>;
   onShareStagedToWeb: () => Promise<void>;
@@ -37,6 +41,11 @@ export interface ScreenSharedProps {
   onScanNetwork: () => Promise<void>;
   onCopy: (value: string, label: string) => void;
   onOpenDownloads: () => Promise<void>;
+  onOpenFile: (path: string) => Promise<void>;
+  onRevealInFolder: (path: string) => Promise<void>;
+  onPickDownloadFolder: () => Promise<void>;
+  onUpdateSaveRules: (rules: SaveLocationRules) => Promise<void>;
+  onRunDiagnostics: () => void;
   onVaultLockPath: (path: string) => Promise<void>;
   onTrashMovePath: (path: string) => Promise<void>;
   onCloneDownloads: () => Promise<void>;
@@ -77,8 +86,8 @@ function btnStyle(
     },
     soft: {
       bg: theme.brandBlueSoft,
-      fg: theme.brandBlue,
-      border: "rgba(22, 99, 255, 0.22)",
+      fg: theme.accentText,
+      border: "rgba(59, 130, 246, 0.24)",
     },
   }[tone];
   return {
@@ -129,6 +138,7 @@ function SwitchToggle({
       <div style={{ position: "relative", flexShrink: 0 }}>
         <input
           type="checkbox"
+          className="ns-switch-input"
           checked={checked}
           onChange={(e) => onChange(e.target.checked)}
           style={{
@@ -141,6 +151,7 @@ function SwitchToggle({
           }}
         />
         <div
+          className="ns-switch-track"
           style={{
             width: 44,
             height: 24,
@@ -216,7 +227,8 @@ export function StartScreen(p: ScreenSharedProps) {
               alignSelf: "flex-start",
               padding: "4px 11px",
               borderRadius: 999,
-              background: "rgba(255, 255, 255, 0.18)",
+              background: "rgba(8, 28, 86, 0.34)",
+              color: "#FFFFFF",
               fontSize: 11.5,
               fontWeight: 700,
               letterSpacing: 0.2,
@@ -242,23 +254,29 @@ export function StartScreen(p: ScreenSharedProps) {
             style={{
               margin: 0,
               fontSize: 13.5,
-              opacity: 0.92,
+              opacity: 0.94,
               maxWidth: 480,
               lineHeight: 1.45,
             }}
           >
-            Pick files or drop folders anywhere in the window for instant ChaCha20-encrypted
+            Pick files or drop folders anywhere in the window for instant encrypted
             peer transfers or zero-install Web Share links.
           </p>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginTop: 4 }}>
             <button
               className="ns-pressable"
-              onClick={() => p.onPickAndStage(false)}
+              onClick={() => {
+                if (snapshot.staged_send_items.length > 0) {
+                  p.onNavigateTab("transfer");
+                } else {
+                  void p.onPickAndStage(false);
+                }
+              }}
               style={{
                 border: "none",
                 borderRadius: 16,
                 background: "#FFFFFF",
-                color: "#1663FF",
+                color: "#1554D9",
                 padding: "11px 20px",
                 fontSize: 13.5,
                 fontWeight: 800,
@@ -266,15 +284,17 @@ export function StartScreen(p: ScreenSharedProps) {
                 boxShadow: "0 10px 24px rgba(8, 32, 92, 0.22)",
               }}
             >
-              Send Files ({snapshot.staged_send_items.length} staged)
+              {snapshot.staged_send_items.length > 0
+                ? `Review & Send (${snapshot.staged_send_items.length})`
+                : "Select Files to Send"}
             </button>
             <button
               className="ns-pressable"
               onClick={() => p.onDispatch({ command: "enable_everyone_for_ten_minutes" })}
               style={{
-                border: "1px solid rgba(255, 255, 255, 0.34)",
+                border: "1px solid rgba(255, 255, 255, 0.36)",
                 borderRadius: 16,
-                background: "rgba(255, 255, 255, 0.16)",
+                background: "rgba(8, 28, 86, 0.32)",
                 color: "#FFFFFF",
                 padding: "11px 18px",
                 fontSize: 13.5,
@@ -284,16 +304,18 @@ export function StartScreen(p: ScreenSharedProps) {
               }}
             >
               {snapshot.effective_visibility === "Everyone"
-                ? `Receive Open (${formatTimer(snapshot.visibility_timer_remaining_secs)})`
-                : `Receive • ${snapshot.effective_visibility}`}
+                ? `Open to Receive (${formatTimer(snapshot.visibility_timer_remaining_secs)})`
+                : snapshot.effective_visibility === "ContactsOnly"
+                ? "Receive: Trusted Only"
+                : "Receive: Hidden"}
             </button>
             <button
               className="ns-pressable"
               onClick={() => p.onPickAndStage(true)}
               style={{
-                border: "1px solid rgba(255, 255, 255, 0.26)",
+                border: "1px solid rgba(255, 255, 255, 0.30)",
                 borderRadius: 16,
-                background: "rgba(255, 255, 255, 0.10)",
+                background: "rgba(8, 28, 86, 0.24)",
                 color: "#FFFFFF",
                 padding: "11px 16px",
                 fontSize: 13,
@@ -315,21 +337,18 @@ export function StartScreen(p: ScreenSharedProps) {
       <div className="ns-method-grid">
         {[
           {
-            id: "wifi",
-            glyph: "⌁",
-            title: "Wi-Fi Direct",
-            subtitle: snapshot.active_hotspot
-              ? `SSID: ${snapshot.active_hotspot.ssid} • ${snapshot.active_hotspot.passphrase}`
-              : "Guided hotspot link",
+            id: "folder",
+            glyph: "📁",
+            title: "Send Folder",
+            subtitle: "Stage an entire folder cleanly",
             fg: theme.tilePhotosFg,
-            bg: theme.isDark
+            bg: theme.isAmoled
+              ? "linear-gradient(180deg, rgba(16,16,20,0.96), rgba(10,10,12,0.94))"
+              : theme.isDark
               ? "linear-gradient(180deg, rgba(25,43,82,0.92), rgba(18,31,60,0.88))"
               : "linear-gradient(180deg, #E8F1FF, #D6E7FF)",
-            active: Boolean(snapshot.active_hotspot),
-            onClick: () =>
-              p.onDispatch({
-                command: snapshot.active_hotspot ? "stop_guided_hotspot" : "start_guided_hotspot",
-              }),
+            active: snapshot.staged_send_items.length > 0,
+            onClick: () => void p.onPickAndStage(true),
           },
           {
             id: "code",
@@ -337,7 +356,9 @@ export function StartScreen(p: ScreenSharedProps) {
             title: "Manual / Code",
             subtitle: "Pair via IP:Port or short code",
             fg: theme.tileVideosFg,
-            bg: theme.isDark
+            bg: theme.isAmoled
+              ? "linear-gradient(180deg, rgba(16,16,20,0.96), rgba(10,10,12,0.94))"
+              : theme.isDark
               ? "linear-gradient(180deg, rgba(33,36,77,0.92), rgba(23,26,56,0.88))"
               : "linear-gradient(180deg, #EFEAFF, #E1D8FF)",
             active: false,
@@ -347,9 +368,11 @@ export function StartScreen(p: ScreenSharedProps) {
             id: "qr",
             glyph: "⊞",
             title: "Scan / Show QR",
-            subtitle: `Code ${snapshot.browser_share.short_access_code}`,
+            subtitle: `Access code ${snapshot.browser_share.short_access_code}`,
             fg: theme.tileAudioFg,
-            bg: theme.isDark
+            bg: theme.isAmoled
+              ? "linear-gradient(180deg, rgba(16,16,20,0.96), rgba(10,10,12,0.94))"
+              : theme.isDark
               ? "linear-gradient(180deg, rgba(19,51,58,0.92), rgba(14,38,43,0.88))"
               : "linear-gradient(180deg, #E2F8F5, #CDF0EC)",
             active: false,
@@ -359,9 +382,11 @@ export function StartScreen(p: ScreenSharedProps) {
             id: "web",
             glyph: "↗",
             title: "Web Link",
-            subtitle: `${snapshot.browser_share.status} • Copy HTTP link`,
+            subtitle: `${snapshot.browser_share.status} • Copy portal URL`,
             fg: theme.tileAppsFg,
-            bg: theme.isDark
+            bg: theme.isAmoled
+              ? "linear-gradient(180deg, rgba(16,16,20,0.96), rgba(10,10,12,0.94))"
+              : theme.isDark
               ? "linear-gradient(180deg, rgba(51,38,32,0.92), rgba(38,28,23,0.88))"
               : "linear-gradient(180deg, #FFF0E6, #FFE2CF)",
             active: snapshot.browser_share.status === "Running",
@@ -392,7 +417,7 @@ export function StartScreen(p: ScreenSharedProps) {
               aria-hidden="true"
               style={{
                 position: "absolute",
-                right: -6,
+                insetInlineEnd: -6,
                 top: -10,
                 fontSize: 56,
                 fontWeight: 900,
@@ -427,13 +452,16 @@ export function StartScreen(p: ScreenSharedProps) {
               {tile.active && (
                 <span
                   style={{
-                    width: 8,
-                    height: 8,
-                    borderRadius: "50%",
-                    background: tile.fg,
-                    boxShadow: `0 0 0 2px ${theme.isDark ? "#0B1224" : "#FFFFFF"}`,
+                    fontSize: 10,
+                    fontWeight: 800,
+                    padding: "2px 7px",
+                    borderRadius: 999,
+                    background: theme.isDark ? "rgba(255,255,255,0.14)" : "rgba(255,255,255,0.88)",
+                    color: tile.fg,
                   }}
-                />
+                >
+                  Active
+                </span>
               )}
             </div>
             <div style={{ zIndex: 1 }}>
@@ -460,14 +488,24 @@ export function StartScreen(p: ScreenSharedProps) {
           style={btnStyle(theme, snapshot.settings.quick_save_mode !== "Off" ? "soft" : "neutral")}
           onClick={() => p.onDispatch({ command: "set_quick_save_mode", mode: nextQuickSaveMode })}
         >
-          QuickSave: {snapshot.settings.quick_save_mode}
+          Auto-Accept:{" "}
+          {snapshot.settings.quick_save_mode === "Off"
+            ? "Ask First"
+            : snapshot.settings.quick_save_mode === "Favorites"
+            ? "Trusted Favorites"
+            : "All Nearby"}
         </button>
         <button
           className="ns-pressable"
           style={btnStyle(theme, "neutral")}
           onClick={() => p.onDispatch({ command: "set_send_mode", mode: nextSendMode })}
         >
-          Send Mode: {snapshot.settings.send_mode}
+          Send Mode:{" "}
+          {snapshot.settings.send_mode === "SingleRecipient"
+            ? "One Device"
+            : snapshot.settings.send_mode === "MultipleRecipients"
+            ? "Multiple Devices"
+            : "Web Link"}
         </button>
         <button
           className="ns-pressable"
@@ -484,7 +522,12 @@ export function StartScreen(p: ScreenSharedProps) {
             })
           }
         >
-          Visibility: {snapshot.effective_visibility}
+          Visibility:{" "}
+          {snapshot.effective_visibility === "Everyone"
+            ? "Everyone"
+            : snapshot.effective_visibility === "ContactsOnly"
+            ? "Trusted Only"
+            : "Hidden"}
         </button>
       </div>
 
@@ -506,14 +549,7 @@ export function StartScreen(p: ScreenSharedProps) {
             </button>
           </div>
 
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "minmax(190px, 230px) minmax(0, 1fr)",
-              gap: 16,
-              alignItems: "center",
-            }}
-          >
+          <div className="ns-grid-home-radar">
             {/* Animated Concentric Radar */}
             <div
               style={{
@@ -605,10 +641,29 @@ export function StartScreen(p: ScreenSharedProps) {
                   </button>
                 );
               })}
+              {peers.length > 6 && (
+                <div
+                  style={{
+                    position: "absolute",
+                    bottom: 8,
+                    insetInlineEnd: 10,
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    padding: "2px 8px",
+                    borderRadius: 999,
+                    background: theme.glassFrost,
+                    border: `1px solid ${theme.borderSubtle}`,
+                    color: theme.accentText,
+                    zIndex: 4,
+                  }}
+                >
+                  +{peers.length - 6} more
+                </div>
+              )}
             </div>
 
             {/* Discovered Peers List */}
-            <div style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: 210, overflowY: "auto" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: 225, overflowY: "auto" }}>
               {peers.length === 0 ? (
                 <div
                   style={{
@@ -632,7 +687,7 @@ export function StartScreen(p: ScreenSharedProps) {
                   return (
                     <div
                       key={peer.profile.device_id}
-                      onClick={() => p.setSelectedPeerId(peer.profile.device_id)}
+                      className="ns-peer-row"
                       style={{
                         background: isSelected ? theme.brandBlueSoft : theme.bgCardAlt,
                         border: `1.5px solid ${isSelected ? theme.brandBlue : theme.borderSubtle}`,
@@ -642,10 +697,24 @@ export function StartScreen(p: ScreenSharedProps) {
                         justifyContent: "space-between",
                         alignItems: "center",
                         gap: 10,
-                        cursor: "pointer",
+                        flexWrap: "wrap",
                       }}
                     >
-                      <div style={{ minWidth: 0 }}>
+                      <button
+                        type="button"
+                        onClick={() => p.setSelectedPeerId(peer.profile.device_id)}
+                        aria-pressed={isSelected}
+                        style={{
+                          minWidth: 0,
+                          flex: "1 1 160px",
+                          background: "transparent",
+                          border: "none",
+                          padding: 0,
+                          textAlign: "start",
+                          color: "inherit",
+                          cursor: "pointer",
+                        }}
+                      >
                         <div
                           style={{
                             fontSize: 13.5,
@@ -661,29 +730,27 @@ export function StartScreen(p: ScreenSharedProps) {
                           {peer.profile.platform} • {peer.endpoints[0]?.address ?? "no IP"} •{" "}
                           {peer.trust_level} • {peer.connection_quality_label}
                         </div>
-                      </div>
+                      </button>
                       <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
                         <button
                           className="ns-pressable"
                           style={btnStyle(theme, "neutral")}
-                          onClick={(e) => {
-                            e.stopPropagation();
+                          onClick={() =>
                             p.onDispatch({
                               command: "set_peer_favorite",
                               device_id: peer.profile.device_id,
                               is_favorite: !peer.is_favorite,
-                            });
-                          }}
+                            })
+                          }
                         >
                           {peer.is_favorite ? "Unstar" : "Star"}
                         </button>
                         <button
                           className="ns-pressable"
                           style={btnStyle(theme, isBlocked ? "danger" : isTrusted ? "soft" : "neutral")}
-                          onClick={(e) => {
-                            e.stopPropagation();
+                          onClick={() => {
                             const nextTrust = isBlocked ? "Unknown" : isTrusted ? "Blocked" : "Trusted";
-                            p.onDispatch({
+                            void p.onDispatch({
                               command: "set_peer_trust",
                               device_id: peer.profile.device_id,
                               trust_level: nextTrust,
@@ -696,10 +763,7 @@ export function StartScreen(p: ScreenSharedProps) {
                           className="ns-pressable"
                           style={btnStyle(theme, "primary", isBlocked)}
                           disabled={isBlocked}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            p.onSendStagedToPeer(peer.profile.device_id);
-                          }}
+                          onClick={() => void p.onSendStagedToPeer(peer.profile.device_id)}
                         >
                           {snapshot.staged_send_items.length > 0
                             ? `Send (${snapshot.staged_send_items.length})`
@@ -809,7 +873,7 @@ export function StartScreen(p: ScreenSharedProps) {
                       style={{
                         fontSize: 11,
                         fontWeight: 700,
-                        color: theme.brandBlue,
+                        color: theme.accentText,
                         flexShrink: 0,
                       }}
                     >
@@ -828,6 +892,12 @@ export function StartScreen(p: ScreenSharedProps) {
 
 export function BrowseScreen(p: ScreenSharedProps) {
   const { theme } = p;
+  const [pageLimit, setPageLimit] = useState(40);
+  const [confirmFileAction, setConfirmFileAction] = useState<{
+    path: string;
+    name: string;
+    kind: "vault" | "trash";
+  } | null>(null);
   const categories = [
     {
       name: "Photos",
@@ -914,7 +984,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
         <div style={{ minWidth: 0 }}>
-          <div style={{ fontSize: 22, fontWeight: 800, letterSpacing: -0.4 }}>Explore Downloads</div>
+          <h1 style={{ margin: 0, fontSize: 22, fontWeight: 800, letterSpacing: -0.4 }}>Explore Downloads</h1>
           <div
             style={{
               fontSize: 12,
@@ -927,7 +997,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
             {p.snapshot.settings.save_rules.default_download_dir}
           </div>
         </div>
-        <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", flexShrink: 0 }}>
           {p.selectedCategory !== "All" && (
             <button
               className="ns-pressable"
@@ -937,6 +1007,9 @@ export function BrowseScreen(p: ScreenSharedProps) {
               Show All ({p.downloads.length})
             </button>
           )}
+          <button className="ns-pressable" style={btnStyle(theme, "neutral")} onClick={p.onPickDownloadFolder}>
+            Change Folder
+          </button>
           <button className="ns-pressable" style={btnStyle(theme, "neutral")} onClick={p.onOpenDownloads}>
             Open Folder
           </button>
@@ -946,6 +1019,22 @@ export function BrowseScreen(p: ScreenSharedProps) {
         </div>
       </div>
 
+      {p.filesLoadError && (
+        <div
+          role="alert"
+          style={{
+            background: theme.dangerBg,
+            color: theme.dangerText,
+            borderRadius: 16,
+            padding: "10px 14px",
+            fontSize: 12.5,
+            fontWeight: 600,
+          }}
+        >
+          Could not scan downloads folder: {p.filesLoadError}
+        </div>
+      )}
+
       {/* Bento Category Tiles */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(156px, 1fr))", gap: 11 }}>
         {categories.map((cat) => {
@@ -953,10 +1042,13 @@ export function BrowseScreen(p: ScreenSharedProps) {
           return (
             <button
               key={cat.name}
+              aria-pressed={active}
               className="ns-bento-tile ns-pressable"
               onClick={() => p.setSelectedCategory(active ? "All" : cat.name)}
               style={{
-                background: cat.bg,
+                background: theme.isAmoled
+                  ? "linear-gradient(180deg, rgba(16,16,20,0.96), rgba(10,10,12,0.94))"
+                  : cat.bg,
                 border: active
                   ? `2px solid ${cat.fg}`
                   : `1px solid ${theme.isDark ? "rgba(255,255,255,0.16)" : "rgba(255,255,255,0.82)"}`,
@@ -977,7 +1069,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
                 aria-hidden="true"
                 style={{
                   position: "absolute",
-                  right: -5,
+                  insetInlineEnd: -5,
                   top: -9,
                   fontSize: 52,
                   fontWeight: 900,
@@ -1120,8 +1212,52 @@ export function BrowseScreen(p: ScreenSharedProps) {
           </div>
         ) : (
           <>
-            <div style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: 300, overflowY: "auto" }}>
-              {filtered.slice(0, 40).map((file) => (
+            {confirmFileAction && (
+              <div
+                style={{
+                  background: theme.bgCardAlt,
+                  border: `1px solid ${theme.borderSubtle}`,
+                  borderRadius: 14,
+                  padding: "10px 12px",
+                  marginBottom: 10,
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 10,
+                  flexWrap: "wrap",
+                  fontSize: 12.5,
+                }}
+              >
+                <span>
+                  {confirmFileAction.kind === "vault"
+                    ? `Encrypt and move "${confirmFileAction.name}" into Safe Vault?`
+                    : `Move "${confirmFileAction.name}" to Trash?`}
+                </span>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button
+                    className="ns-pressable"
+                    style={btnStyle(theme, "neutral")}
+                    onClick={() => setConfirmFileAction(null)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    className="ns-pressable"
+                    style={btnStyle(theme, confirmFileAction.kind === "trash" ? "danger" : "primary")}
+                    onClick={() => {
+                      const act = confirmFileAction;
+                      setConfirmFileAction(null);
+                      if (act.kind === "vault") void p.onVaultLockPath(act.path);
+                      else void p.onTrashMovePath(act.path);
+                    }}
+                  >
+                    {confirmFileAction.kind === "vault" ? "Confirm Lock" : "Move to Trash"}
+                  </button>
+                </div>
+              </div>
+            )}
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: 340, overflowY: "auto" }}>
+              {filtered.slice(0, pageLimit).map((file) => (
                 <div
                   key={file.path}
                   style={{
@@ -1133,9 +1269,10 @@ export function BrowseScreen(p: ScreenSharedProps) {
                     justifyContent: "space-between",
                     alignItems: "center",
                     gap: 12,
+                    flexWrap: "wrap",
                   }}
                 >
-                  <div style={{ minWidth: 0 }}>
+                  <div style={{ minWidth: 0, flex: "1 1 200px" }}>
                     <div
                       style={{
                         fontSize: 13.5,
@@ -1148,10 +1285,17 @@ export function BrowseScreen(p: ScreenSharedProps) {
                       {file.name}
                     </div>
                     <div style={{ fontSize: 11.5, color: theme.textMuted }}>
-                      {file.category} • {formatBytes(file.size_bytes)}
+                      {file.category} • {formatBytes(file.size_bytes)} • {formatClock(file.modified_ms)}
                     </div>
                   </div>
-                  <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                  <div style={{ display: "flex", gap: 6, flexShrink: 0, flexWrap: "wrap" }}>
+                    <button
+                      className="ns-pressable"
+                      style={btnStyle(theme, "neutral")}
+                      onClick={() => void p.onOpenFile(file.path)}
+                    >
+                      Open
+                    </button>
                     <button
                       className="ns-pressable"
                       style={btnStyle(theme, "primary")}
@@ -1162,14 +1306,14 @@ export function BrowseScreen(p: ScreenSharedProps) {
                     <button
                       className="ns-pressable"
                       style={btnStyle(theme, "neutral")}
-                      onClick={() => p.onVaultLockPath(file.path)}
+                      onClick={() => setConfirmFileAction({ path: file.path, name: file.name, kind: "vault" })}
                     >
                       Vault
                     </button>
                     <button
                       className="ns-pressable"
                       style={btnStyle(theme, "danger")}
-                      onClick={() => p.onTrashMovePath(file.path)}
+                      onClick={() => setConfirmFileAction({ path: file.path, name: file.name, kind: "trash" })}
                     >
                       Trash
                     </button>
@@ -1177,9 +1321,18 @@ export function BrowseScreen(p: ScreenSharedProps) {
                 </div>
               ))}
             </div>
-            {filtered.length > 40 && (
-              <div style={{ fontSize: 11.5, color: theme.textMuted, marginTop: 10 }}>
-                Showing first 40 of {filtered.length} files — use the top search bar or category tiles to narrow results.
+            {filtered.length > pageLimit && (
+              <div style={{ marginTop: 10, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+                <span style={{ fontSize: 11.5, color: theme.textMuted }}>
+                  Showing {pageLimit} of {filtered.length} matching files
+                </span>
+                <button
+                  className="ns-pressable"
+                  style={btnStyle(theme, "soft")}
+                  onClick={() => setPageLimit((prev) => prev + 40)}
+                >
+                  Show 40 More
+                </button>
               </div>
             )}
           </>
@@ -1192,13 +1345,38 @@ export function BrowseScreen(p: ScreenSharedProps) {
 export function TransferScreen(p: ScreenSharedProps) {
   const { theme, snapshot } = p;
   const [multiPeerIds, setMultiPeerIds] = useState<string[]>([]);
-  const active = snapshot.active_transfers;
+  const [autoClearedIds, setAutoClearedIds] = useState<string[]>([]);
+
+  // Prune stale multi-select IDs whenever nearby peers change
+  useEffect(() => {
+    const liveIds = new Set(snapshot.nearby_devices.map((d) => d.profile.device_id));
+    setMultiPeerIds((prev) => prev.filter((id) => liveIds.has(id)));
+  }, [snapshot.nearby_devices]);
+
+  // Honor auto_close_when_done by clearing finished transfer cards after a brief completion beat
+  useEffect(() => {
+    if (!snapshot.settings.auto_close_when_done) {
+      setAutoClearedIds([]);
+      return;
+    }
+    const doneIds = snapshot.active_transfers
+      .filter((t) => t.status === "Completed" && !autoClearedIds.includes(t.transfer_id))
+      .map((t) => t.transfer_id);
+    if (doneIds.length === 0) return;
+    const timer = window.setTimeout(() => {
+      setAutoClearedIds((prev) => [...new Set([...prev, ...doneIds])]);
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [snapshot.active_transfers, snapshot.settings.auto_close_when_done, autoClearedIds]);
+
+  const active = snapshot.active_transfers.filter((t) => !autoClearedIds.includes(t.transfer_id));
   const primaryTransfer = active[0] ?? null;
   const targetPeer =
     snapshot.nearby_devices.find((d) => d.profile.device_id === p.selectedPeerId) ??
     snapshot.nearby_devices[0] ??
     null;
   const isMulti = snapshot.settings.send_mode === "MultipleRecipients";
+  const isWebLinkMode = snapshot.settings.send_mode === "ShareViaLink";
 
   const toggleMultiPeer = (id: string) => {
     setMultiPeerIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -1207,9 +1385,9 @@ export function TransferScreen(p: ScreenSharedProps) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
-        <div style={{ fontSize: 22, fontWeight: 800, letterSpacing: -0.4 }}>
+        <h1 style={{ margin: 0, fontSize: 22, fontWeight: 800, letterSpacing: -0.4 }}>
           Transfers ({active.length} active)
-        </div>
+        </h1>
         <div style={{ display: "flex", gap: 8 }}>
           <button
             className="ns-pressable"
@@ -1287,16 +1465,49 @@ export function TransferScreen(p: ScreenSharedProps) {
                     primaryTransfer.status.toLowerCase().includes("paused"),
                 )}
               </div>
-              <div style={{ fontSize: 12, color: theme.brandBlue, fontWeight: 700 }}>
+              <div style={{ fontSize: 12, color: theme.accentText, fontWeight: 700 }}>
                 {primaryTransfer.transport_status_text}
               </div>
               <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
                 {(() => {
+                  const isFailed = typeof primaryTransfer.status !== "string";
                   const statusLabel =
                     typeof primaryTransfer.status === "string"
                       ? primaryTransfer.status
                       : `Failed: ${primaryTransfer.status.Failed.user_reason}`;
                   const isPaused = statusLabel.toLowerCase().includes("paused");
+                  const canRetry =
+                    isFailed &&
+                    primaryTransfer.direction === "Sending" &&
+                    snapshot.staged_send_items.length > 0;
+                  if (isFailed) {
+                    return (
+                      <>
+                        {canRetry && (
+                          <button
+                            className="ns-pressable"
+                            style={btnStyle(theme, "primary")}
+                            onClick={() => void p.onSendStagedToPeer(primaryTransfer.peer_device_id)}
+                          >
+                            Retry
+                          </button>
+                        )}
+                        <button
+                          className="ns-pressable"
+                          style={btnStyle(theme, "neutral")}
+                          onClick={() =>
+                            p.onDispatch({
+                              command: "control_transfer",
+                              transfer_id: primaryTransfer.transfer_id,
+                              action: { Cancel: { reason: "Dismissed by user" } },
+                            })
+                          }
+                        >
+                          Dismiss
+                        </button>
+                      </>
+                    );
+                  }
                   return (
                     <>
                       <button
@@ -1366,32 +1577,61 @@ export function TransferScreen(p: ScreenSharedProps) {
                       </div>
                     </div>
                     <div style={{ display: "flex", gap: 6 }}>
-                      <button
-                        className="ns-pressable"
-                        style={btnStyle(theme, "neutral")}
-                        onClick={() =>
-                          p.onDispatch({
-                            command: "control_transfer",
-                            transfer_id: t.transfer_id,
-                            action: isPaused ? { Resume: { file_id: null } } : { Pause: { file_id: null } },
-                          })
-                        }
-                      >
-                        {isPaused ? "Resume" : "Pause"}
-                      </button>
-                      <button
-                        className="ns-pressable"
-                        style={btnStyle(theme, "danger")}
-                        onClick={() =>
-                          p.onDispatch({
-                            command: "control_transfer",
-                            transfer_id: t.transfer_id,
-                            action: { Cancel: { reason: "Cancelled by user" } },
-                          })
-                        }
-                      >
-                        Cancel
-                      </button>
+                      {typeof t.status !== "string" ? (
+                        <>
+                          {t.direction === "Sending" && snapshot.staged_send_items.length > 0 && (
+                            <button
+                              className="ns-pressable"
+                              style={btnStyle(theme, "primary")}
+                              onClick={() => void p.onSendStagedToPeer(t.peer_device_id)}
+                            >
+                              Retry
+                            </button>
+                          )}
+                          <button
+                            className="ns-pressable"
+                            style={btnStyle(theme, "neutral")}
+                            onClick={() =>
+                              p.onDispatch({
+                                command: "control_transfer",
+                                transfer_id: t.transfer_id,
+                                action: { Cancel: { reason: "Dismissed by user" } },
+                              })
+                            }
+                          >
+                            Dismiss
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            className="ns-pressable"
+                            style={btnStyle(theme, "neutral")}
+                            onClick={() =>
+                              p.onDispatch({
+                                command: "control_transfer",
+                                transfer_id: t.transfer_id,
+                                action: isPaused ? { Resume: { file_id: null } } : { Pause: { file_id: null } },
+                              })
+                            }
+                          >
+                            {isPaused ? "Resume" : "Pause"}
+                          </button>
+                          <button
+                            className="ns-pressable"
+                            style={btnStyle(theme, "danger")}
+                            onClick={() =>
+                              p.onDispatch({
+                                command: "control_transfer",
+                                transfer_id: t.transfer_id,
+                                action: { Cancel: { reason: "Cancelled by user" } },
+                              })
+                            }
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 );
@@ -1458,17 +1698,26 @@ export function TransferScreen(p: ScreenSharedProps) {
                   </button>
                   <button
                     className="ns-pressable"
-                    style={btnStyle(theme, "primary", isMulti ? multiPeerIds.length === 0 : !targetPeer)}
-                    disabled={isMulti ? multiPeerIds.length === 0 : !targetPeer}
+                    style={btnStyle(
+                      theme,
+                      "primary",
+                      isWebLinkMode ? false : isMulti ? multiPeerIds.length === 0 : !targetPeer,
+                    )}
+                    disabled={!isWebLinkMode && (isMulti ? multiPeerIds.length === 0 : !targetPeer)}
                     onClick={async () => {
-                      if (isMulti) {
+                      if (isWebLinkMode) {
+                        await p.onShareStagedToWeb();
+                        p.onNavigateTab("connect");
+                      } else if (isMulti) {
                         await Promise.all(multiPeerIds.map((id) => p.onSendStagedToPeer(id)));
                       } else if (targetPeer) {
                         await p.onSendStagedToPeer(targetPeer.profile.device_id);
                       }
                     }}
                   >
-                    {isMulti
+                    {isWebLinkMode
+                      ? "Publish to Web Link"
+                      : isMulti
                       ? `Send to ${multiPeerIds.length} Peer(s)`
                       : targetPeer
                       ? `Send to ${targetPeer.profile.display_name}`
@@ -1515,6 +1764,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                     <span style={{ color: theme.textMuted }}>{formatBytes(item.size_bytes)}</span>
                     <button
                       className="ns-pressable"
+                      aria-label={`Remove ${item.relative_path} from queue`}
                       style={btnStyle(theme, "neutral")}
                       onClick={() => p.onDispatch({ command: "remove_staged_item", file_id: item.file_id })}
                     >
@@ -1564,7 +1814,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                       style={{
                         border: chosen ? `2px solid ${theme.brandBlue}` : `1px solid ${theme.borderSubtle}`,
                         background: chosen ? theme.brandBlueSoft : theme.bgCardAlt,
-                        color: chosen ? theme.brandBlue : theme.textPrimary,
+                        color: chosen ? theme.accentText : theme.textPrimary,
                         borderRadius: 999,
                         padding: "7px 14px",
                         fontSize: 12.5,
@@ -1596,7 +1846,8 @@ export function TransferScreen(p: ScreenSharedProps) {
             />
             <SwitchToggle
               theme={theme}
-              label="Auto-close when done"
+              label="Auto-clear completed transfers"
+              hint="Clears finished transfers from active view automatically"
               checked={snapshot.settings.auto_close_when_done}
               onChange={(checked) =>
                 p.onDispatch({
@@ -1613,11 +1864,35 @@ export function TransferScreen(p: ScreenSharedProps) {
   );
 }
 
+function generatePrivatePin(): string {
+  const arr = new Uint32Array(1);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(arr);
+  } else {
+    arr[0] = Math.floor(Math.random() * 1_000_000);
+  }
+  return String(100000 + (arr[0] % 900000));
+}
+
+function generateRoomCode(): string {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const arr = new Uint32Array(6);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(arr);
+  } else {
+    for (let i = 0; i < arr.length; i += 1) {
+      arr[i] = Math.floor(Math.random() * alphabet.length);
+    }
+  }
+  return Array.from(arr, (v) => alphabet[v % alphabet.length]).join("");
+}
+
 export function CrossPlatformScreen(p: ScreenSharedProps) {
   const { theme, snapshot } = p;
   const [roomInput, setRoomInput] = useState(snapshot.active_room?.room_code ?? "");
   const [dropTitle, setDropTitle] = useState("");
   const [pinInput, setPinInput] = useState(snapshot.settings.large_file_link_password);
+  const pinInputRef = React.useRef<HTMLInputElement | null>(null);
   const b = snapshot.browser_share;
 
   useEffect(() => {
@@ -1627,7 +1902,9 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
   }, [snapshot.active_room?.room_code]);
 
   useEffect(() => {
-    setPinInput(snapshot.settings.large_file_link_password || b.pin_code || "");
+    if (document.activeElement !== pinInputRef.current) {
+      setPinInput(snapshot.settings.large_file_link_password || b.pin_code || "");
+    }
   }, [snapshot.settings.large_file_link_password, b.pin_code]);
 
   const normalizedExpiry =
@@ -1640,22 +1917,22 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
-        <div style={{ fontSize: 22, fontWeight: 800, letterSpacing: -0.4 }}>Web Share & Cross-OS</div>
+        <h1 style={{ fontSize: 22, fontWeight: 800, letterSpacing: -0.4, margin: 0 }}>Web Share & Cross-OS</h1>
         <button
           className="ns-pressable"
-          style={btnStyle(theme, b.status === "Running" ? "soft" : "danger")}
+          style={btnStyle(theme, b.status === "Running" ? "danger" : "primary")}
           onClick={() =>
             p.onDispatch({
               command: "set_browser_share_status",
-              status: b.status === "Running" ? "Paused" : "Running",
+              status: b.status === "Running" ? "Stopped" : "Running",
             })
           }
         >
-          Web Server: {b.status}
+          {b.status === "Running" ? "Stop Web Server" : "Start Web Server"}
         </button>
       </div>
 
-      {/* Share to Browser Dark-Framed QR Card */}
+      {/* Share to Browser QR Card */}
       <div
         className="ns-glass-card"
         style={{
@@ -1671,10 +1948,11 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
             position: "relative",
             padding: 16,
             borderRadius: 22,
-            background: "#0B1224",
+            background: theme.isDark ? "#0B1224" : "#FFFFFF",
+            border: `1px solid ${theme.borderSubtle}`,
             display: "grid",
             placeItems: "center",
-            boxShadow: "0 14px 30px rgba(8, 14, 30, 0.30)",
+            boxShadow: theme.isDark ? "0 14px 30px rgba(0, 0, 0, 0.36)" : "0 10px 24px rgba(15, 23, 42, 0.08)",
           }}
         >
           <QrSvgPreview svg={p.qrSvg} size={146} />
@@ -1682,12 +1960,33 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
 
         <div style={{ display: "flex", flexDirection: "column", gap: 10, minWidth: 0 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-            <div style={{ fontSize: 18, fontWeight: 800 }}>Share to Browser / Any OS</div>
-            <SegmentedCodeStrip code={b.short_access_code} dark={theme.isDark} />
+            <div style={{ fontSize: 18, fontWeight: 800 }}>Web Share Link</div>
+            <span
+              style={{
+                padding: "4px 10px",
+                borderRadius: 999,
+                fontSize: 12,
+                fontWeight: 700,
+                background:
+                  b.status === "Running"
+                    ? b.has_approved_visitor
+                      ? theme.brandBlueSoft
+                      : theme.bgCardAlt
+                    : theme.dangerBg,
+                color: b.status === "Running" ? theme.textPrimary : theme.dangerText,
+              }}
+            >
+              {b.status === "Running"
+                ? b.has_approved_visitor
+                  ? "Active • Approved Visitor"
+                  : "Live • Direct URL QR"
+                : "Stopped"}
+            </span>
           </div>
           <div style={{ fontSize: 13, color: theme.textMuted, wordBreak: "break-all" }}>{b.url}</div>
           <div style={{ fontSize: 12.5 }}>
-            Exposed HTTP items: <b>{b.shared_items.length}</b> • Short code: <b>{b.short_access_code}</b>
+            Scan this QR to open the portal directly. First webpage visit requests host approval. Exposed items:{" "}
+            <b>{b.shared_items.length}</b>
           </div>
           {b.link_expired && (
             <div style={{ fontSize: 12, color: theme.dangerText, fontWeight: 700 }}>
@@ -1718,6 +2017,9 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                 Share Queued ({snapshot.staged_send_items.length})
               </button>
             )}
+            <button className="ns-pressable" style={btnStyle(theme, "neutral")} onClick={p.onOpenDownloads}>
+              Open Downloads Folder
+            </button>
           </div>
           {b.shared_items.length > 0 && (
             <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 120, overflowY: "auto", marginTop: 4 }}>
@@ -1742,7 +2044,12 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                   <button
                     className="ns-pressable"
                     style={{ ...btnStyle(theme, "neutral"), padding: "4px 10px", fontSize: 11.5 }}
-                    onClick={() => p.onDispatch({ command: "remove_browser_shared_item", item_id: item.item_id })}
+                    onClick={async () => {
+                      const ok = await p.onDispatch({ command: "remove_browser_shared_item", item_id: item.item_id });
+                      if (ok) {
+                        p.onNotify(`Removed "${item.display_name}" from Web Share.`);
+                      }
+                    }}
                   >
                     Remove
                   </button>
@@ -1753,10 +2060,13 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
         </div>
       </div>
 
-      {/* Group Share Room + Link Security */}
+      {/* Local LAN Room Board + Link Security */}
       <div className="ns-grid-2col">
         <div className="ns-glass-card" style={cardStyle(theme)}>
-          <div style={{ fontSize: 15.5, fontWeight: 800, marginBottom: 10 }}>Group Share Room</div>
+          <div style={{ fontSize: 15.5, fontWeight: 800, marginBottom: 4 }}>Local LAN Room Board</div>
+          <div style={{ fontSize: 12, color: theme.textMuted, marginBottom: 10 }}>
+            Lightweight shared note & manifest board for peers on your local network.
+          </div>
           {snapshot.active_room ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               <div style={{ fontSize: 13 }}>
@@ -1769,7 +2079,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                     key={m.device_id}
                     style={{
                       background: theme.brandBlueSoft,
-                      color: theme.brandBlue,
+                      color: theme.accentText,
                       borderRadius: 999,
                       padding: "4px 10px",
                       fontSize: 11.5,
@@ -1792,6 +2102,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                         fontSize: 11.5,
                         display: "flex",
                         justifyContent: "space-between",
+                        gap: 8,
                       }}
                     >
                       <span>{item.sender_name}: {item.title}</span>
@@ -1800,9 +2111,18 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                   ))}
                 </div>
               )}
-              <div style={{ display: "flex", gap: 8 }}>
+              <form
+                style={{ display: "flex", gap: 8 }}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!dropTitle.trim()) return;
+                  void p.onDispatch({ command: "drop_room_item", title: dropTitle.trim(), size_bytes: dropTitle.trim().length });
+                  setDropTitle("");
+                }}
+              >
                 <input
                   className="ns-input"
+                  aria-label="Broadcast note title"
                   style={{
                     flex: 1,
                     borderRadius: 12,
@@ -1812,22 +2132,14 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                     padding: "8px 12px",
                     fontSize: 12.5,
                   }}
-                  placeholder="Broadcast note/item title"
+                  placeholder="Broadcast note title"
                   value={dropTitle}
                   onChange={(e) => setDropTitle(e.target.value)}
                 />
-                <button
-                  className="ns-pressable"
-                  style={btnStyle(theme, "primary")}
-                  onClick={() => {
-                    if (!dropTitle.trim()) return;
-                    p.onDispatch({ command: "drop_room_item", title: dropTitle.trim(), size_bytes: dropTitle.length });
-                    setDropTitle("");
-                  }}
-                >
-                  Drop
+                <button type="submit" className="ns-pressable" style={btnStyle(theme, "primary")}>
+                  Post Note
                 </button>
-              </div>
+              </form>
               <button
                 className="ns-pressable"
                 style={btnStyle(theme, "danger")}
@@ -1837,9 +2149,23 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
               </button>
             </div>
           ) : (
-            <div style={{ display: "flex", gap: 8 }}>
+            <form
+              style={{ display: "flex", gap: 8 }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                const trimmed = roomInput.trim();
+                if (trimmed.length > 0 && trimmed.length < 4) {
+                  p.onNotify("Room code must be at least 4 characters (or leave blank to generate one).");
+                  return;
+                }
+                const code = trimmed || generateRoomCode();
+                setRoomInput(code);
+                void p.onDispatch({ command: "create_or_join_room", room_code: code });
+              }}
+            >
               <input
                 className="ns-input"
+                aria-label="Room code"
                 style={{
                   flex: 1,
                   borderRadius: 12,
@@ -1849,22 +2175,14 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                   padding: "9px 12px",
                   fontSize: 12.5,
                 }}
-                placeholder="Room code (e.g. TEAM42)"
+                placeholder="Room code (4+ chars, or blank)"
                 value={roomInput}
                 onChange={(e) => setRoomInput(e.target.value.toUpperCase())}
               />
-              <button
-                className="ns-pressable"
-                style={btnStyle(theme, "primary")}
-                onClick={() => {
-                  const code = roomInput.trim() || Math.random().toString(36).slice(2, 8).toUpperCase();
-                  setRoomInput(code);
-                  p.onDispatch({ command: "create_or_join_room", room_code: code });
-                }}
-              >
+              <button type="submit" className="ns-pressable" style={btnStyle(theme, "primary")}>
                 Join / Create
               </button>
-            </div>
+            </form>
           )}
         </div>
 
@@ -1872,14 +2190,16 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
           <div style={{ fontSize: 15.5, fontWeight: 800, marginBottom: 10 }}>Web Access & Link Security</div>
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 13 }}>
-              <span style={{ fontWeight: 600 }}>Expiry</span>
+              <label htmlFor="ns-web-expiry" style={{ fontWeight: 600 }}>Expiry</label>
               <select
+                id="ns-web-expiry"
                 value={normalizedExpiry}
                 onChange={(e) => {
-                  const effectivePin =
-                    snapshot.settings.large_file_link_password_enabled
-                      ? pinInput.trim() || b.short_access_code.replace("-", "")
-                      : pinInput;
+                  const effectivePin = snapshot.settings.large_file_link_password_enabled
+                    ? pinInput.trim().length >= 4
+                      ? pinInput.trim()
+                      : generatePrivatePin()
+                    : pinInput;
                   void p.onDispatch({
                     command: "set_large_file_link_options",
                     expiry: e.target.value,
@@ -1905,6 +2225,17 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
             </div>
             <SwitchToggle
               theme={theme}
+              label="Require host approval on first webpage open"
+              checked={b.require_visitor_approval ?? true}
+              onChange={(checked) =>
+                p.onDispatch({
+                  command: "set_browser_share_require_visitor_approval",
+                  require_approval: checked,
+                })
+              }
+            />
+            <SwitchToggle
+              theme={theme}
               label="Require host approval for browser uploads"
               checked={b.require_upload_approval}
               onChange={(checked) =>
@@ -1920,20 +2251,41 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
               checked={Boolean(b.pin_code) || snapshot.settings.large_file_link_password_enabled}
               onChange={(checked) => {
                 const defaultPin =
-                  pinInput.trim().length >= 4 ? pinInput.trim() : b.short_access_code.replace("-", "");
+                  pinInput.trim().length >= 4
+                    ? pinInput.trim()
+                    : snapshot.settings.large_file_link_password?.trim().length >= 4
+                    ? snapshot.settings.large_file_link_password.trim()
+                    : generatePrivatePin();
                 if (checked) setPinInput(defaultPin);
                 void p.onDispatch({
                   command: "set_large_file_link_options",
                   expiry: normalizedExpiry,
                   password_enabled: checked,
-                  password: defaultPin,
+                  password: checked ? defaultPin : "",
                 });
               }}
             />
             {(Boolean(b.pin_code) || snapshot.settings.large_file_link_password_enabled) && (
-              <div style={{ display: "flex", gap: 8 }}>
+              <form
+                style={{ display: "flex", gap: 8 }}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (pinInput.trim().length < 4) {
+                    p.onNotify("Browser Share PIN must be at least 4 characters.");
+                    return;
+                  }
+                  void p.onDispatch({
+                    command: "set_large_file_link_options",
+                    expiry: normalizedExpiry,
+                    password_enabled: true,
+                    password: pinInput.trim(),
+                  });
+                }}
+              >
                 <input
+                  ref={pinInputRef}
                   className="ns-input"
+                  aria-label="Web share PIN"
                   value={pinInput}
                   onChange={(e) => setPinInput(e.target.value)}
                   placeholder="Web share PIN (4+ chars)"
@@ -1947,47 +2299,12 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                     fontSize: 12.5,
                   }}
                 />
-                <button
-                  className="ns-pressable"
-                  style={btnStyle(theme, "primary")}
-                  onClick={() => {
-                    if (pinInput.trim().length < 4) {
-                      p.onNotify("Browser Share PIN must be at least 4 characters.");
-                      return;
-                    }
-                    void p.onDispatch({
-                      command: "set_large_file_link_options",
-                      expiry: normalizedExpiry,
-                      password_enabled: true,
-                      password: pinInput.trim(),
-                    });
-                  }}
-                >
+                <button type="submit" className="ns-pressable" style={btnStyle(theme, "primary")}>
                   Apply PIN
                 </button>
-              </div>
+              </form>
             )}
           </div>
-        </div>
-      </div>
-
-      {/* Cross-OS Web Bridge */}
-      <div className="ns-glass-card" style={cardStyle(theme)}>
-        <div style={{ fontSize: 15.5, fontWeight: 800, marginBottom: 6 }}>Cross-OS Web Bridge</div>
-        <div style={{ fontSize: 12.5, color: theme.textMuted, marginBottom: 12 }}>
-          Share the browser portal URL for iOS, macOS, ChromeOS, and Linux devices without installing an app.
-        </div>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-          <button
-            className="ns-pressable"
-            style={btnStyle(theme, "primary")}
-            onClick={() => p.onCopy(b.url, "Web Portal URL")}
-          >
-            Copy Web Portal Link
-          </button>
-          <button className="ns-pressable" style={btnStyle(theme, "neutral")} onClick={p.onOpenDownloads}>
-            Open Synced Downloads Folder
-          </button>
         </div>
       </div>
     </div>
@@ -1999,122 +2316,267 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
   const themes: ThemePreference[] = ["System", "Light", "Dark", "Amoled"];
   const [confirmRegenId, setConfirmRegenId] = useState(false);
   const [confirmClearHist, setConfirmClearHist] = useState(false);
+  const [confirmClone, setConfirmClone] = useState(false);
+  const [confirmBlockPeerId, setConfirmBlockPeerId] = useState<string | null>(null);
+
+  const isAmoled = theme.isAmoled;
+  const saveRules = snapshot.settings.save_rules;
+  const totalDownloadsBytes =
+    p.storageReport?.downloads_bytes ?? p.downloads.reduce((acc, d) => acc + d.size_bytes, 0);
+  const q = p.searchQuery.trim().toLowerCase();
+
+  const tileStyle = (lightBg: string, darkBg: string): React.CSSProperties => ({
+    background: isAmoled ? "linear-gradient(180deg, #15151A, #0E0E12)" : theme.isDark ? darkBg : lightBg,
+    border: `1px solid ${theme.isDark ? "rgba(255,255,255,0.14)" : "rgba(255,255,255,0.82)"}`,
+    boxShadow: theme.isDark
+      ? "0 10px 26px rgba(0,0,0,0.32), inset 0 1px 0 rgba(255,255,255,0.10)"
+      : "0 10px 26px rgba(18,62,160,0.08), inset 0 1px 0 rgba(255,255,255,0.9)",
+    color: theme.textPrimary,
+    padding: 18,
+    textAlign: "start",
+    cursor: "pointer",
+  });
+
+  const filteredPeers = (snapshot.trusted_devices ?? []).filter((rec) => {
+    if (!q) return true;
+    return (
+      rec.profile.display_name.toLowerCase().includes(q) ||
+      rec.profile.platform.toLowerCase().includes(q) ||
+      rec.trust_level.toLowerCase().includes(q) ||
+      rec.profile.device_id.toLowerCase().includes(q)
+    );
+  });
+
+  const filteredHistory = snapshot.history.filter((h) => {
+    if (!q) return true;
+    return (
+      h.peer_display_name.toLowerCase().includes(q) ||
+      h.direction.toLowerCase().includes(q) ||
+      h.file_names.some((name) => name.toLowerCase().includes(q))
+    );
+  });
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-      <div style={{ fontSize: 22, fontWeight: 800, letterSpacing: -0.4 }}>Toolbox & Settings</div>
+      <h1 style={{ fontSize: 22, fontWeight: 800, letterSpacing: -0.4, margin: 0 }}>Toolbox & Settings</h1>
 
-      {/* 2-Card Utility Bento Grid */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 12 }}>
+      {/* 3-Card Utility Bento Grid */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
         <button
           className="ns-bento-tile ns-pressable"
-          onClick={p.onCloneDownloads}
-          style={{
-            background: theme.isDark
-              ? "linear-gradient(180deg, rgba(25,43,82,0.92), rgba(18,31,60,0.88))"
-              : "linear-gradient(180deg, #E8F1FF, #D6E7FF)",
-            border: `1px solid ${
-              theme.isDark ? "rgba(255,255,255,0.16)" : "rgba(255,255,255,0.82)"
-            }`,
-            boxShadow: theme.isDark
-              ? "0 10px 26px rgba(0,0,0,0.32), inset 0 1px 0 rgba(255,255,255,0.14)"
-              : "0 10px 26px rgba(18,62,160,0.08), inset 0 1px 0 rgba(255,255,255,0.9)",
-            color: theme.textPrimary,
-            padding: 18,
-            textAlign: "start",
-            cursor: "pointer",
+          onClick={() => {
+            if (totalDownloadsBytes > 50 * 1024 * 1024) {
+              setConfirmClone(true);
+            } else {
+              void p.onCloneDownloads();
+            }
           }}
+          style={tileStyle(
+            "linear-gradient(180deg, #E8F1FF, #D6E7FF)",
+            "linear-gradient(180deg, rgba(25,43,82,0.92), rgba(18,31,60,0.88))",
+          )}
         >
           <div style={{ fontSize: 15.5, fontWeight: 800 }}>Phone Clone</div>
           <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
-            Stage all downloads & folders for migration
+            Stage all downloads & folders for migration ({formatBytes(totalDownloadsBytes)})
           </div>
         </button>
 
         <button
           className="ns-bento-tile ns-pressable"
           onClick={() => p.onOpenModal({ type: "lan_config" })}
-          style={{
-            background: theme.isDark
-              ? "linear-gradient(180deg, rgba(19,51,58,0.92), rgba(14,38,43,0.88))"
-              : "linear-gradient(180deg, #E2F8F5, #CDF0EC)",
-            border: `1px solid ${
-              theme.isDark ? "rgba(255,255,255,0.16)" : "rgba(255,255,255,0.82)"
-            }`,
-            boxShadow: theme.isDark
-              ? "0 10px 26px rgba(0,0,0,0.32), inset 0 1px 0 rgba(255,255,255,0.14)"
-              : "0 10px 26px rgba(18,62,160,0.08), inset 0 1px 0 rgba(255,255,255,0.9)",
-            color: theme.textPrimary,
-            padding: 18,
-            textAlign: "start",
-            cursor: "pointer",
-          }}
+          style={tileStyle(
+            "linear-gradient(180deg, #E2F8F5, #CDF0EC)",
+            "linear-gradient(180deg, rgba(19,51,58,0.92), rgba(14,38,43,0.88))",
+          )}
         >
           <div style={{ fontSize: 15.5, fontWeight: 800 }}>LAN Share</div>
           <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
             Ports {snapshot.settings.discovery_port}/{snapshot.settings.transfer_port} • Firewall helper
           </div>
         </button>
+
+        <button
+          className="ns-bento-tile ns-pressable"
+          onClick={p.onRunDiagnostics}
+          style={tileStyle(
+            "linear-gradient(180deg, #F3EDFF, #E6DCFF)",
+            "linear-gradient(180deg, rgba(39,30,68,0.92), rgba(27,21,49,0.88))",
+          )}
+        >
+          <div style={{ fontSize: 15.5, fontWeight: 800 }}>Network Diagnostics</div>
+          <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
+            Check TCP/UDP sockets, firewall rule & LAN health
+          </div>
+        </button>
       </div>
+
+      {confirmClone && (
+        <div
+          className="ns-glass-card"
+          style={{
+            ...cardStyle(theme, theme.bgCardAlt),
+            padding: "12px 16px",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 12,
+            flexWrap: "wrap",
+          }}
+        >
+          <div style={{ fontSize: 12.5 }}>
+            <b>Stage {formatBytes(totalDownloadsBytes)}</b> from your Downloads folder into the send queue?
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button
+              className="ns-pressable"
+              style={btnStyle(theme, "primary")}
+              onClick={() => {
+                setConfirmClone(false);
+                void p.onCloneDownloads();
+              }}
+            >
+              Confirm Stage All
+            </button>
+            <button className="ns-pressable" style={btnStyle(theme, "neutral")} onClick={() => setConfirmClone(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Grouped Frosted Settings Cards */}
       <div className="ns-grid-2col">
-        <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 10 }}>
-          <div style={{ fontSize: 15.5, fontWeight: 800 }}>Security & Transport</div>
-          <SwitchToggle
-            theme={theme}
-            label="Encrypt files before send"
-            hint="Zero-plaintext wire encryption for queued items"
-            checked={snapshot.settings.encrypt_files_before_send}
-            onChange={(checked) =>
-              p.onDispatch({
-                command: "set_security_options",
-                encrypt_files_before_send: checked,
-                secure_share_aes256: snapshot.settings.secure_share_aes256,
-              })
-            }
-          />
-          <SwitchToggle
-            theme={theme}
-            label="Secure Share (ChaCha20-Poly1305)"
-            hint="Authenticated AEAD transport cipher"
-            checked={snapshot.settings.secure_share_aes256}
-            onChange={(checked) =>
-              p.onDispatch({
-                command: "set_security_options",
-                encrypt_files_before_send: snapshot.settings.encrypt_files_before_send,
-                secure_share_aes256: checked,
-              })
-            }
-          />
-          <SwitchToggle
-            theme={theme}
-            label="Speed Boost (adaptive chunk buffers)"
-            checked={snapshot.settings.speed_boost_enabled}
-            onChange={(checked) =>
-              void p.onDispatch({
-                command: "set_transfer_options",
-                speed_boost_enabled: checked,
-                auto_close_when_done: snapshot.settings.auto_close_when_done,
-              })
-            }
-          />
-          <SwitchToggle
-            theme={theme}
-            label="Auto-finish completed transfers"
-            checked={snapshot.settings.auto_close_when_done}
-            onChange={(checked) =>
-              void p.onDispatch({
-                command: "set_transfer_options",
-                speed_boost_enabled: snapshot.settings.speed_boost_enabled,
-                auto_close_when_done: checked,
-              })
-            }
-          />
+        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 12 }}>
+            <div style={{ fontSize: 15.5, fontWeight: 800 }}>Security & Transport</div>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: 10,
+                padding: "10px 12px",
+                borderRadius: 16,
+                background: theme.bgCardAlt,
+                border: `1px solid ${theme.borderSubtle}`,
+              }}
+            >
+              <div>
+                <div style={{ fontSize: 13, fontWeight: 700 }}>End-to-End Encryption (ChaCha20-Poly1305)</div>
+                <div style={{ fontSize: 11.5, color: theme.textMuted }}>
+                  All LAN transfers and shared rooms are authenticated and encrypted automatically
+                </div>
+              </div>
+              <span
+                style={{
+                  background: theme.okBg,
+                  color: theme.okText,
+                  borderRadius: 999,
+                  padding: "4px 10px",
+                  fontSize: 11,
+                  fontWeight: 800,
+                  flexShrink: 0,
+                }}
+              >
+                Always Active
+              </span>
+            </div>
+            <SwitchToggle
+              theme={theme}
+              label="Speed Boost (adaptive chunk buffers)"
+              hint="Uses larger network buffers for fast gigabit transfers"
+              checked={snapshot.settings.speed_boost_enabled}
+              onChange={(checked) =>
+                void p.onDispatch({
+                  command: "set_transfer_options",
+                  speed_boost_enabled: checked,
+                  auto_close_when_done: snapshot.settings.auto_close_when_done,
+                })
+              }
+            />
+          </div>
+
+          <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 10 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+              <div style={{ fontSize: 15.5, fontWeight: 800 }}>Save Folder & Auto-Sorting</div>
+              <button className="ns-pressable" style={btnStyle(theme, "soft")} onClick={p.onPickDownloadFolder}>
+                Change Folder
+              </button>
+            </div>
+            <div
+              style={{
+                fontSize: 12,
+                color: theme.textMuted,
+                background: theme.bgCardAlt,
+                border: `1px solid ${theme.borderSubtle}`,
+                borderRadius: 12,
+                padding: "8px 10px",
+                wordBreak: "break-all",
+              }}
+            >
+              {saveRules.default_download_dir}
+            </div>
+            <SwitchToggle
+              theme={theme}
+              label="Route images into Pictures subfolder"
+              checked={saveRules.route_images_to_pictures}
+              onChange={(checked) => void p.onUpdateSaveRules({ ...saveRules, route_images_to_pictures: checked })}
+            />
+            <SwitchToggle
+              theme={theme}
+              label="Route videos into Videos subfolder"
+              checked={saveRules.route_videos_to_videos}
+              onChange={(checked) => void p.onUpdateSaveRules({ ...saveRules, route_videos_to_videos: checked })}
+            />
+            <SwitchToggle
+              theme={theme}
+              label="Route documents into Documents subfolder"
+              checked={saveRules.route_documents_to_documents}
+              onChange={(checked) => void p.onUpdateSaveRules({ ...saveRules, route_documents_to_documents: checked })}
+            />
+            <SwitchToggle
+              theme={theme}
+              label="Route audio into Music subfolder"
+              checked={saveRules.route_audio_to_music}
+              onChange={(checked) => void p.onUpdateSaveRules({ ...saveRules, route_audio_to_music: checked })}
+            />
+            <SwitchToggle
+              theme={theme}
+              label="Create subfolder per sender"
+              checked={saveRules.create_per_sender_subfolder}
+              onChange={(checked) => void p.onUpdateSaveRules({ ...saveRules, create_per_sender_subfolder: checked })}
+            />
+            <div>
+              <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 7 }}>Duplicate-file conflict policy</div>
+              <div style={{ display: "flex", gap: 7, flexWrap: "wrap" }}>
+                {(
+                  [
+                    ["Rename", "Rename (copy)"],
+                    ["Overwrite", "Overwrite"],
+                    ["SkipIdentical", "Skip identical"]
+                  ] as const
+                ).map(([policy, label]) => {
+                  const active = (snapshot.settings.conflict_resolution_policy ?? "Rename") === policy;
+                  return (
+                    <button
+                      key={policy}
+                      aria-pressed={active}
+                      className="ns-pressable"
+                      style={btnStyle(theme, active ? "primary" : "neutral")}
+                      onClick={() => p.onDispatch({ command: "set_conflict_resolution_policy", policy })}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
         </div>
 
         <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 14, alignContent: "start" }}>
-          <div style={{ fontSize: 15.5, fontWeight: 800 }}>Appearance, Language & Identity</div>
+          <div style={{ fontSize: 15.5, fontWeight: 800 }}>Appearance & Identity</div>
 
           <div>
             <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 7 }}>Theme</div>
@@ -2122,38 +2584,12 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
               {themes.map((t) => (
                 <button
                   key={t}
+                  aria-pressed={snapshot.settings.theme === t}
                   className="ns-pressable"
                   style={btnStyle(theme, snapshot.settings.theme === t ? "primary" : "neutral")}
                   onClick={() => p.onDispatch({ command: "set_theme_preference", theme: t })}
                 >
                   {t}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div>
-            <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 7 }}>
-              Language ({snapshot.localized_bundle?.is_rtl ? "RTL" : "LTR"})
-            </div>
-            <div style={{ display: "flex", gap: 7, flexWrap: "wrap" }}>
-              {[
-                { code: "en", label: "English" },
-                { code: "es", label: "Español" },
-                { code: "fr", label: "Français" },
-                { code: "de", label: "Deutsch" },
-                { code: "ar", label: "العربية" },
-              ].map((loc) => (
-                <button
-                  key={loc.code}
-                  className="ns-pressable"
-                  style={btnStyle(
-                    theme,
-                    (snapshot.settings.locale_code ?? "en") === loc.code ? "primary" : "neutral",
-                  )}
-                  onClick={() => p.onDispatch({ command: "set_locale", locale_code: loc.code })}
-                >
-                  {loc.label}
                 </button>
               ))}
             </div>
@@ -2215,105 +2651,120 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
 
       {/* Trusted & Blocked Peers + Transfer History */}
       <div className="ns-grid-2col">
-        {(() => {
-          const trustedList = snapshot.trusted_devices ?? [];
-          return (
-            <div className="ns-glass-card" style={cardStyle(theme)}>
-              <div style={{ fontSize: 15.5, fontWeight: 800, marginBottom: 10 }}>
-                Trusted & Blocked Peers ({trustedList.length})
-              </div>
-              {trustedList.length === 0 ? (
-                <div style={{ fontSize: 12.5, color: theme.textMuted }}>
-                  No saved peer trust records yet. Pair or block a peer to manage trust here.
-                </div>
-              ) : (
-                <div style={{ display: "flex", flexDirection: "column", gap: 7, maxHeight: 240, overflowY: "auto" }}>
-                  {trustedList.map((rec) => {
-                    const id = rec.profile.device_id;
-                    const isBlocked = rec.trust_level === "Blocked";
-                    const isTrusted = rec.trust_level === "Trusted";
-                    return (
+        <div className="ns-glass-card" style={cardStyle(theme)}>
+          <div style={{ fontSize: 15.5, fontWeight: 800, marginBottom: 10 }}>
+            Trusted & Blocked Peers ({filteredPeers.length})
+          </div>
+          {filteredPeers.length === 0 ? (
+            <div style={{ fontSize: 12.5, color: theme.textMuted }}>
+              {q
+                ? `No saved peer trust records matching "${p.searchQuery}".`
+                : "No saved peer trust records yet. Pair or block a peer to manage trust here."}
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 7, maxHeight: 240, overflowY: "auto" }}>
+              {filteredPeers.map((rec) => {
+                const id = rec.profile.device_id;
+                const isBlocked = rec.trust_level === "Blocked";
+                const isTrusted = rec.trust_level === "Trusted";
+                return (
+                  <div
+                    key={id}
+                    style={{
+                      background: theme.bgCardAlt,
+                      border: `1px solid ${theme.borderSubtle}`,
+                      borderRadius: 14,
+                      padding: "10px 12px",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      fontSize: 12,
+                      gap: 10,
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
                       <div
-                        key={id}
                         style={{
-                          background: theme.bgCardAlt,
-                          border: `1px solid ${theme.borderSubtle}`,
-                          borderRadius: 14,
-                          padding: "10px 12px",
-                          display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "center",
-                          fontSize: 12,
-                          gap: 10,
+                          fontWeight: 700,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
                         }}
                       >
-                        <div style={{ minWidth: 0 }}>
-                          <div
-                            style={{
-                              fontWeight: 700,
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
+                        {rec.profile.display_name} ({rec.trust_level})
+                      </div>
+                      <div style={{ color: theme.textMuted }}>
+                        {rec.profile.platform} • {id.slice(0, 12)}…
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", gap: 6, flexShrink: 0, flexWrap: "wrap", justifyContent: "flex-end" }}>
+                      {isBlocked ? (
+                        <button
+                          className="ns-pressable"
+                          style={btnStyle(theme, "primary")}
+                          onClick={() =>
+                            void p.onDispatch({ command: "set_peer_trust", device_id: id, trust_level: "Unknown" })
+                          }
+                        >
+                          Unblock
+                        </button>
+                      ) : confirmBlockPeerId === id ? (
+                        <>
+                          <button
+                            className="ns-pressable"
+                            style={btnStyle(theme, "danger")}
+                            onClick={() => {
+                              setConfirmBlockPeerId(null);
+                              void p.onDispatch({ command: "set_peer_trust", device_id: id, trust_level: "Blocked" });
                             }}
                           >
-                            {rec.profile.display_name} ({rec.trust_level})
-                          </div>
-                          <div style={{ color: theme.textMuted }}>
-                            {rec.profile.platform} • {id.slice(0, 12)}…
-                          </div>
-                        </div>
-                        <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
-                          {isBlocked ? (
-                            <button
-                              className="ns-pressable"
-                              style={btnStyle(theme, "primary")}
-                              onClick={() =>
-                                void p.onDispatch({ command: "set_peer_trust", device_id: id, trust_level: "Unknown" })
-                              }
-                            >
-                              Unblock
-                            </button>
-                          ) : (
-                            <>
-                              <button
-                                className="ns-pressable"
-                                style={btnStyle(theme, isTrusted ? "neutral" : "primary")}
-                                onClick={() =>
-                                  void p.onDispatch({
-                                    command: "set_peer_trust",
-                                    device_id: id,
-                                    trust_level: isTrusted ? "Unknown" : "Trusted",
-                                  })
-                                }
-                              >
-                                {isTrusted ? "Untrust" : "Trust"}
-                              </button>
-                              <button
-                                className="ns-pressable"
-                                style={btnStyle(theme, "danger")}
-                                onClick={() =>
-                                  void p.onDispatch({ command: "set_peer_trust", device_id: id, trust_level: "Blocked" })
-                                }
-                              >
-                                Block
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+                            Confirm Block
+                          </button>
+                          <button
+                            className="ns-pressable"
+                            style={btnStyle(theme, "neutral")}
+                            onClick={() => setConfirmBlockPeerId(null)}
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            className="ns-pressable"
+                            style={btnStyle(theme, isTrusted ? "neutral" : "primary")}
+                            onClick={() =>
+                              void p.onDispatch({
+                                command: "set_peer_trust",
+                                device_id: id,
+                                trust_level: isTrusted ? "Unknown" : "Trusted",
+                              })
+                            }
+                          >
+                            {isTrusted ? "Untrust" : "Trust"}
+                          </button>
+                          <button
+                            className="ns-pressable"
+                            style={btnStyle(theme, "danger")}
+                            onClick={() => setConfirmBlockPeerId(id)}
+                          >
+                            Block
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
-          );
-        })()}
+          )}
+        </div>
 
         {/* History & Logging */}
         <div className="ns-glass-card" style={cardStyle(theme)}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10, gap: 8 }}>
             <div style={{ fontSize: 15.5, fontWeight: 800 }}>
-              Transfer History ({snapshot.history.length})
+              Transfer History ({filteredHistory.length})
             </div>
             <div style={{ display: "flex", gap: 6 }}>
               <button className="ns-pressable" style={btnStyle(theme, "neutral")} onClick={p.onOpenDownloads}>
@@ -2351,13 +2802,13 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                 ))}
             </div>
           </div>
-          {snapshot.history.length === 0 ? (
+          {filteredHistory.length === 0 ? (
             <div style={{ fontSize: 12.5, color: theme.textMuted }}>
-              No completed transfers logged yet.
+              {q ? `No history entries matching "${p.searchQuery}".` : "No completed transfers logged yet."}
             </div>
           ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: 7, maxHeight: 240, overflowY: "auto" }}>
-              {snapshot.history.map((h) => (
+              {filteredHistory.map((h) => (
                 <div
                   key={h.transfer_id}
                   style={{
@@ -2388,18 +2839,39 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                     </div>
                   </div>
                   <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
-                    {h.saved_paths[0] && (
+                    {h.saved_paths[0] ? (
+                      <>
+                        <button
+                          className="ns-pressable"
+                          style={btnStyle(theme, "neutral")}
+                          onClick={() => p.onCopy(h.saved_paths[0], "Saved file path")}
+                        >
+                          Copy Path
+                        </button>
+                        <button
+                          className="ns-pressable"
+                          style={btnStyle(theme, "neutral")}
+                          onClick={() => void p.onRevealInFolder(h.saved_paths[0])}
+                        >
+                          Show in Folder
+                        </button>
+                        <button
+                          className="ns-pressable"
+                          style={btnStyle(theme, "neutral")}
+                          onClick={() => void p.onOpenFile(h.saved_paths[0])}
+                        >
+                          Open
+                        </button>
+                      </>
+                    ) : (
                       <button
                         className="ns-pressable"
                         style={btnStyle(theme, "neutral")}
-                        onClick={() => p.onCopy(h.saved_paths[0], "Saved file path")}
+                        onClick={() => void p.onOpenDownloads()}
                       >
-                        Copy Path
+                        Open Downloads
                       </button>
                     )}
-                    <button className="ns-pressable" style={btnStyle(theme, "neutral")} onClick={p.onOpenDownloads}>
-                      Open
-                    </button>
                   </div>
                 </div>
               ))}

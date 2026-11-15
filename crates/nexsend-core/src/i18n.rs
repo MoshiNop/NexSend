@@ -1,9 +1,9 @@
-//! Shared UI localization catalog owned by `nexsend-core`.
+//! Shared English UI text catalog owned by `nexsend-core`.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Key-value translation bundle for a target locale.
+/// Key-value UI text bundle (English-only).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalizedBundle {
     pub locale_code: String,
@@ -11,142 +11,127 @@ pub struct LocalizedBundle {
     pub strings: BTreeMap<String, String>,
 }
 
-pub fn normalize_locale(locale_code: &str) -> &'static str {
-    let base = locale_code
-        .trim()
-        .split(['-', '_'])
-        .next()
-        .unwrap_or("en")
-        .to_ascii_lowercase();
-    match base.as_str() {
-        "es" => "es",
-        "fr" => "fr",
-        "de" => "de",
-        "ar" => "ar",
-        _ => "en",
-    }
+/// Supported UI locales as `(code, native_label)`.
+pub fn supported_locales() -> &'static [(&'static str, &'static str)] {
+    &[("en", "English")]
 }
 
-pub fn get_localized_bundle(locale_code: &str) -> LocalizedBundle {
-    let code = normalize_locale(locale_code);
-    let mut strings = BTreeMap::new();
+pub fn normalize_locale(_locale_code: &str) -> &'static str {
+    "en"
+}
 
-    match code {
-        "es" => {
-            strings.insert(
-                "app.tagline".into(),
-                "Compartición de archivos rápida, privada y cifrada".into(),
-            );
-            strings.insert("nav.nearby".into(), "Dispositivos cercanos".into());
-            strings.insert("nav.browser_share".into(), "Compartir por navegador".into());
-            strings.insert("nav.transfers".into(), "Transferencias e historial".into());
-            strings.insert("nav.settings".into(), "Ajustes".into());
-            strings.insert("nav.diagnostics".into(), "Diagnósticos".into());
-            strings.insert("action.send".into(), "Enviar".into());
-            strings.insert("action.accept".into(), "Aceptar".into());
-            strings.insert("action.decline".into(), "Rechazar".into());
-            strings.insert(
-                "visibility.everyone_10m".into(),
-                "Visible para todos (10m)".into(),
-            );
-            strings.insert(
-                "status.wifi_fast".into(),
-                "Conectado por Wi-Fi / LAN local — muy rápido".into(),
-            );
-        }
-        "fr" => {
-            strings.insert(
-                "app.tagline".into(),
-                "Partage de fichiers rapide, privé et chiffré".into(),
-            );
-            strings.insert("nav.nearby".into(), "Appareils à proximité".into());
-            strings.insert("nav.browser_share".into(), "Partage navigateur".into());
-            strings.insert("nav.transfers".into(), "Transferts et historique".into());
-            strings.insert("nav.settings".into(), "Paramètres".into());
-            strings.insert("nav.diagnostics".into(), "Diagnostics".into());
-            strings.insert("action.send".into(), "Envoyer".into());
-            strings.insert("action.accept".into(), "Accepter".into());
-            strings.insert("action.decline".into(), "Refuser".into());
-            strings.insert(
-                "visibility.everyone_10m".into(),
-                "Visible par tous (10m)".into(),
-            );
-            strings.insert(
-                "status.wifi_fast".into(),
-                "Connecté en Wi-Fi / LAN local — très rapide".into(),
-            );
-        }
-        "de" => {
-            strings.insert(
-                "app.tagline".into(),
-                "Schnelles, privates und verschlüsseltes Teilen von Dateien".into(),
-            );
-            strings.insert("nav.nearby".into(), "Geräte in der Nähe".into());
-            strings.insert("nav.browser_share".into(), "Browser-Freigabe".into());
-            strings.insert("nav.transfers".into(), "Übertragungen & Verlauf".into());
-            strings.insert("nav.settings".into(), "Einstellungen".into());
-            strings.insert("nav.diagnostics".into(), "Diagnose".into());
-            strings.insert("action.send".into(), "Senden".into());
-            strings.insert("action.accept".into(), "Annehmen".into());
-            strings.insert("action.decline".into(), "Ablehnen".into());
-            strings.insert(
-                "visibility.everyone_10m".into(),
-                "Für alle sichtbar (10m)".into(),
-            );
-            strings.insert(
-                "status.wifi_fast".into(),
-                "Über lokales WLAN / LAN verbunden — sehr schnell".into(),
-            );
-        }
-        "ar" => {
-            strings.insert(
-                "app.tagline".into(),
-                "مشاركة ملفات سريعة وخاصة ومشفرة".into(),
-            );
-            strings.insert("nav.nearby".into(), "الأجهزة القريبة".into());
-            strings.insert("nav.browser_share".into(), "المشاركة عبر المتصفح".into());
-            strings.insert("nav.transfers".into(), "التحويلات والسجل".into());
-            strings.insert("nav.settings".into(), "الإعدادات".into());
-            strings.insert("nav.diagnostics".into(), "التشخيص".into());
-            strings.insert("action.send".into(), "إرسال".into());
-            strings.insert("action.accept".into(), "قبول".into());
-            strings.insert("action.decline".into(), "رفض".into());
-            strings.insert(
-                "visibility.everyone_10m".into(),
-                "مرئي للجميع (10 دقائق)".into(),
-            );
-            strings.insert(
-                "status.wifi_fast".into(),
-                "متصل عبر Wi-Fi / شبكة محلية — سريع جدًا".into(),
-            );
-        }
-        _ => {
-            strings.insert(
-                "app.tagline".into(),
-                "Fast, private, encrypted file sharing".into(),
-            );
-            strings.insert("nav.nearby".into(), "Nearby Devices".into());
-            strings.insert("nav.browser_share".into(), "Browser Share".into());
-            strings.insert("nav.transfers".into(), "Transfers & History".into());
-            strings.insert("nav.settings".into(), "Settings".into());
-            strings.insert("nav.diagnostics".into(), "Diagnostics".into());
-            strings.insert("action.send".into(), "Send".into());
-            strings.insert("action.accept".into(), "Accept".into());
-            strings.insert("action.decline".into(), "Decline".into());
-            strings.insert(
-                "visibility.everyone_10m".into(),
-                "Visible to Everyone (10m)".into(),
-            );
-            strings.insert(
-                "status.wifi_fast".into(),
-                "Connected over local Wi-Fi / LAN — very fast".into(),
-            );
-        }
+/// `(key, en)`
+const TRANSLATIONS: &[(&str, &str)] = &[
+    // App & Trust
+    ("app.tagline", "Fast, private, encrypted file sharing"),
+    ("app.always_encrypted", "Always encrypted on your local network"),
+    (
+        "app.always_encrypted_detail",
+        "All peer transfers are automatically verified and encrypted end-to-end (ChaCha20-Poly1305 + BLAKE3).",
+    ),
+    // Navigation
+    ("nav.nearby", "Nearby Devices"),
+    ("nav.receive", "Receive"),
+    ("nav.files", "Files"),
+    ("nav.browser_share", "Browser Share"),
+    ("nav.transfers", "Transfers & History"),
+    ("nav.settings", "Settings"),
+    ("nav.diagnostics", "Diagnostics"),
+    // Actions
+    ("action.send", "Send"),
+    ("action.accept", "Accept"),
+    ("action.decline", "Decline"),
+    ("action.cancel", "Cancel"),
+    ("action.retry", "Retry"),
+    ("action.close", "Close"),
+    ("action.save", "Save"),
+    ("action.done", "Done"),
+    ("action.copy", "Copy"),
+    ("action.unlock", "Unlock"),
+    ("action.lock", "Lock"),
+    ("action.delete", "Delete"),
+    ("action.browse", "Choose Folder"),
+    // Visibility & Status
+    ("visibility.everyone", "Visible to Everyone"),
+    ("visibility.everyone_10m", "Visible to Everyone (10m)"),
+    ("visibility.trusted_only", "Trusted Devices Only"),
+    ("visibility.hidden", "Hidden"),
+    ("status.wifi_fast", "Connected over local Wi-Fi / LAN — very fast"),
+    ("status.scanning", "Scanning local network for devices…"),
+    ("status.ready", "Ready to receive"),
+    // Transfers
+    ("transfer.staged_files", "Selected files"),
+    ("transfer.sending", "Sending…"),
+    ("transfer.receiving", "Receiving…"),
+    ("transfer.completed", "Completed"),
+    ("transfer.failed", "Failed"),
+    ("transfer.cancelled", "Cancelled"),
+    ("transfer.verify_code", "Confirm 6-digit security code"),
+    (
+        "transfer.verify_code_hint",
+        "Check that this 6-digit code matches on the other device before saving files.",
+    ),
+    ("transfer.ask_to_save", "Always ask before saving"),
+    // Connect & Browser Share
+    ("connect.title", "Connect & Share"),
+    ("connect.browser_share_title", "Share via Browser"),
+    (
+        "connect.browser_share_subtitle",
+        "Anyone on this Wi-Fi can open the link in a browser — no app needed.",
+    ),
+    ("connect.access_code", "Web Access Code"),
+    ("connect.pin_required", "Require PIN to open link"),
+    ("connect.trust_visitor_30m", "Allow & Trust Visitor (30 min)"),
+    ("connect.upload_approval", "Approve browser uploads"),
+    ("connect.qr_scan", "Scan Pairing QR"),
+    // Settings & Privacy
+    ("settings.device_name", "Device Name"),
+    ("settings.language", "Language"),
+    ("settings.theme", "Appearance"),
+    ("settings.theme_system", "Follow System"),
+    ("settings.theme_light", "Light"),
+    ("settings.theme_dark", "Dark"),
+    ("settings.theme_dynamic", "Dynamic Color"),
+    ("settings.download_folder", "Download Folder"),
+    ("settings.quick_save", "Auto-Accept Mode"),
+    ("settings.privacy_no_history", "Private mode (do not save transfer history)"),
+    ("settings.auto_clear_history", "Auto-clear history (days)"),
+    (
+        "settings.first_contact_verify",
+        "Verify 6-digit security code for new devices",
+    ),
+    ("settings.trusted_devices", "Trusted & Blocked Devices"),
+    ("settings.network_ports", "Advanced Network & Ports"),
+    // Web Share Portal
+    ("web.title", "NexSend Browser Share"),
+    ("web.drop_hint", "Drag & drop files here or click to upload"),
+    ("web.upload_button", "Send to Device"),
+    ("web.download_button", "Download"),
+    ("web.waiting_approval", "Waiting for approval on the receiving device…"),
+    ("web.pin_prompt", "Enter PIN to unlock shared files"),
+    ("web.expired", "This share link has expired."),
+    // Safe Vault
+    ("vault.title", "Safe Vault"),
+    ("vault.pin_prompt", "Enter your Safe Vault PIN"),
+    (
+        "vault.confirm_delete",
+        "Permanently delete this locked file? This cannot be undone.",
+    ),
+    (
+        "vault.confirm_lock",
+        "Encrypt and move this file into Safe Vault?",
+    ),
+];
+
+pub fn get_localized_bundle(_locale_code: &str) -> LocalizedBundle {
+    let mut strings = BTreeMap::new();
+    for &(key, en) in TRANSLATIONS {
+        strings.insert(key.to_string(), en.to_string());
     }
 
     LocalizedBundle {
-        locale_code: code.to_string(),
-        is_rtl: code == "ar",
+        locale_code: "en".to_string(),
+        is_rtl: false,
         strings,
     }
 }

@@ -12,10 +12,13 @@ use crate::identity::{DeviceId, DeviceProfile, SasVerification};
 use crate::i18n::LocalizedBundle;
 use crate::protocol::{ReceiverDecisionChoice, TransferControlAction};
 use crate::rooms_and_relay::GroupRoomSession;
-use crate::settings::{AppSettings, QuickSaveMode, SendMode, ThemePreference};
+use crate::settings::{
+    AppSettings, ConflictResolutionPolicy, QuickSaveMode, SendMode, ThemePreference,
+};
 use crate::transfer::{TransferItemManifest, TransferProgressSnapshot};
 use crate::web_share::{
     BrowserShareSnapshot, BrowserShareStatus, BrowserSharedItem, BrowserUploadRequest,
+    BrowserVisitorRequest,
 };
 use serde::{Deserialize, Serialize};
 
@@ -79,6 +82,9 @@ pub enum CoreCommand {
     /// Enables or disables interactive approval for incoming Browser Sharing uploads.
     SetBrowserShareRequireApproval { require_approval: bool },
 
+    /// Enables or disables first-time host approval when a visitor opens the Browser Sharing page.
+    SetBrowserShareRequireVisitorApproval { require_approval: bool },
+
     /// Adds an item to the Browser Sharing download list.
     AddBrowserSharedItem { item: BrowserSharedItem },
 
@@ -87,6 +93,13 @@ pub enum CoreCommand {
 
     /// Approves or declines an incoming browser upload request.
     RespondToBrowserUpload {
+        request_id: String,
+        approve: bool,
+        trust_session: bool,
+    },
+
+    /// Approves or declines a first-time browser visitor request to open the Web Share portal.
+    RespondToBrowserVisitorAccess {
         request_id: String,
         approve: bool,
         trust_session: bool,
@@ -136,11 +149,14 @@ pub enum CoreCommand {
     /// Updates the device display alias advertised on the network.
     SetDeviceAlias { alias: String },
 
-    /// Generates a random LocalSend-style `"Adjective Noun"` alias for this device.
+    /// Generates a random `"Adjective Noun"` device alias for this device.
     GenerateRandomAlias,
 
     /// Sets the Quick Save behavior (`Off`, `Favorites`, `On`) for incoming transfers.
     SetQuickSaveMode { mode: QuickSaveMode },
+
+    /// Sets how incoming file collisions are handled (`Rename`, `Overwrite`, `SkipIdentical`).
+    SetConflictResolutionPolicy { policy: ConflictResolutionPolicy },
 
     /// Sets the Send Mode (`SingleRecipient`, `MultipleRecipients`, `ShareViaLink`).
     SetSendMode { mode: SendMode },
@@ -260,6 +276,9 @@ pub enum CoreEvent {
     /// A browser visitor requested to upload files to this device.
     BrowserUploadApprovalRequested { request: BrowserUploadRequest },
 
+    /// A browser visitor opened the Web Share portal for the first time and needs host approval.
+    BrowserVisitorApprovalRequested { request: BrowserVisitorRequest },
+
     /// An instant text/link snippet was received from a browser visitor or nearby peer.
     IncomingTextReceived {
         sender_name: String,
@@ -294,6 +313,8 @@ pub struct CoreStateSnapshot {
     pub active_room: Option<GroupRoomSession>,
     pub server_running: bool,
     pub local_ips: Vec<String>,
+    #[serde(default)]
+    pub local_pairing_uri: String,
     pub staged_send_items: Vec<TransferItemManifest>,
     pub localized_bundle: LocalizedBundle,
 }

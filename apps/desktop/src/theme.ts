@@ -16,6 +16,7 @@ export interface DesktopTheme {
   brandBlue: string;
   brandBlueEnd: string;
   brandBlueSoft: string;
+  accentText: string;
   sandBeige: string;
   tilePhotos: string;
   tilePhotosFg: string;
@@ -53,6 +54,7 @@ const LIGHT_THEME: DesktopTheme = {
   brandBlue: "#1663FF",
   brandBlueEnd: "#4A8CFF",
   brandBlueSoft: "rgba(22, 99, 255, 0.12)",
+  accentText: "#1554D9",
   sandBeige: "rgba(232, 241, 255, 0.88)",
   tilePhotos: "#DDEAFF",
   tilePhotosFg: "#1448B8",
@@ -86,10 +88,11 @@ const DARK_THEME: DesktopTheme = {
   glassRim: "rgba(147, 197, 253, 0.22)",
   borderSubtle: "rgba(116, 162, 255, 0.16)",
   textPrimary: "#EFF4FF",
-  textMuted: "#9AB0D4",
-  brandBlue: "#3B82F6",
-  brandBlueEnd: "#60A5FA",
-  brandBlueSoft: "rgba(59, 130, 246, 0.20)",
+  textMuted: "#A5B9DC",
+  brandBlue: "#2563EB",
+  brandBlueEnd: "#3B82F6",
+  brandBlueSoft: "rgba(59, 130, 246, 0.22)",
+  accentText: "#60A5FA",
   sandBeige: "rgba(30, 48, 86, 0.85)",
   tilePhotos: "rgba(37, 99, 235, 0.24)",
   tilePhotosFg: "#93C5FD",
@@ -115,10 +118,14 @@ const AMOLED_THEME: DesktopTheme = {
   ...DARK_THEME,
   isAmoled: true,
   bgPage: "#000000",
-  bgCard: "rgba(12, 18, 32, 0.82)",
-  bgCardAlt: "rgba(18, 27, 48, 0.80)",
-  bgPill: "rgba(24, 36, 62, 0.88)",
-  glassFrost: "rgba(6, 10, 20, 0.94)",
+  bgCard: "rgba(8, 8, 10, 0.94)",
+  bgCardAlt: "rgba(16, 16, 20, 0.92)",
+  bgPill: "#141418",
+  glassBg: "rgba(6, 6, 8, 0.92)",
+  glassFrost: "rgba(10, 10, 13, 0.96)",
+  glassRim: "rgba(255, 255, 255, 0.12)",
+  borderSubtle: "rgba(255, 255, 255, 0.14)",
+  sandBeige: "#101014",
 };
 
 export function resolveDesktopTheme(pref: ThemePreference): DesktopTheme {

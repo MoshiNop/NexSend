@@ -12,7 +12,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -42,6 +45,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,71 +68,111 @@ fun HeaderAvatarBar(
     onOpenSearch: (() -> Unit)? = null,
     onOpenProfile: () -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        NexSendBrandMark(size = 36.dp)
-        Text(
-            text = title,
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.ExtraBold,
-            color = MaterialTheme.colorScheme.onBackground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        if (onOpenSearch != null) {
-            GlassPill(
-                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val compact = maxWidth < 370.dp
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = 44.dp)
-                    .nexSendPressable(onClick = onOpenSearch)
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                NexSendBrandMark(size = 36.dp)
+                Text(
+                    text = title,
+                    style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() }
+                )
+                if (onOpenSearch != null && !compact) {
+                    GlassPill(
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .nexSendPressable(onClick = onOpenSearch)
+                            .semantics { role = Role.Button }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Search files & peers",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                } else {
+                    Box(modifier = Modifier.weight(1f))
+                }
+                GlassCircle(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    borderColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.35f),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .nexSendPressable(onClick = onOpenProfile)
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "Open device profile for $alias"
+                        }
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = "Search files & peers",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Box(
+                        modifier = Modifier.size(48.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = alias.take(1).uppercase().ifBlank { "N" },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    }
                 }
             }
-        } else {
-            Box(modifier = Modifier.weight(1f))
-        }
-        GlassCircle(
-            containerColor = MaterialTheme.colorScheme.primary,
-            borderColor = Color.White.copy(alpha = 0.4f),
-            modifier = Modifier
-                .size(44.dp)
-                .nexSendPressable(onClick = onOpenProfile)
-                .semantics { contentDescription = "Open device profile for $alias" }
-        ) {
-            Box(
-                modifier = Modifier.size(44.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = alias.take(1).uppercase().ifBlank { "N" },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color.White
-                )
+            if (onOpenSearch != null && compact) {
+                GlassPill(
+                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .nexSendPressable(onClick = onOpenSearch)
+                        .semantics { role = Role.Button }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Search files & peers",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
     }
@@ -139,17 +184,23 @@ fun StorageBreakdownBar(
     secondaryFraction: Float,
     modifier: Modifier = Modifier
 ) {
+    val showSecondary = secondaryFraction > 0.001f
     val animP by animateFloatAsState(
-        targetValue = primaryFraction.coerceIn(0.02f, 0.90f),
+        targetValue = primaryFraction.coerceIn(0.02f, if (showSecondary) 0.90f else 0.98f),
         animationSpec = NexSendMotion.fineFloatSpring(),
         label = "storagePrimary"
     )
     val animS by animateFloatAsState(
-        targetValue = secondaryFraction.coerceIn(0.02f, (0.95f - animP).coerceAtLeast(0.02f)),
+        targetValue = if (showSecondary) {
+            secondaryFraction.coerceIn(0.02f, (0.95f - animP).coerceAtLeast(0.02f))
+        } else {
+            0.0f
+        },
         animationSpec = NexSendMotion.fineFloatSpring(),
         label = "storageSecondary"
     )
-    val rem = (1f - animP - animS).coerceAtLeast(0.05f)
+    val usedDesc = "${(animP * 100).toInt()} percent used"
+    val rem = (1f - animP - if (showSecondary) animS else 0f).coerceAtLeast(0.02f)
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -157,7 +208,11 @@ fun StorageBreakdownBar(
             .clip(RoundedCornerShape(999.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerHighest)
             .semantics {
-                contentDescription = "Storage breakdown: ${(animP * 100).toInt()} percent primary, ${(animS * 100).toInt()} percent media"
+                contentDescription = if (showSecondary) {
+                    "Storage breakdown: ${(animP * 100).toInt()} percent primary, ${(animS * 100).toInt()} percent secondary"
+                } else {
+                    "Device storage: $usedDesc"
+                }
             }
     ) {
         Box(
@@ -170,12 +225,14 @@ fun StorageBreakdownBar(
                     )
                 )
         )
-        Box(
-            modifier = Modifier
-                .weight(animS)
-                .fillMaxHeight()
-                .background(MaterialTheme.colorScheme.tertiary)
-        )
+        if (showSecondary && animS > 0.001f) {
+            Box(
+                modifier = Modifier
+                    .weight(animS)
+                    .fillMaxHeight()
+                    .background(MaterialTheme.colorScheme.tertiary)
+            )
+        }
         Box(
             modifier = Modifier
                 .weight(rem)
@@ -264,53 +321,63 @@ fun QuickConnectRadar(
                     )
                 }
             } else {
-                val orbitPeers = peers.take(4)
-                val alignments = listOf(
-                    Alignment.TopStart,
-                    Alignment.TopEnd,
-                    Alignment.BottomStart,
-                    Alignment.BottomEnd
-                )
-                orbitPeers.forEachIndexed { idx, peer ->
-                    val align = alignments[idx % alignments.size]
-                    Surface(
-                        modifier = Modifier
-                            .align(align)
-                            .widthIn(max = 156.dp)
-                            .defaultMinSize(minHeight = 42.dp)
-                            .nexSendPressable(onClick = { onPeerClick(peer) }),
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        tonalElevation = 2.dp
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(top = 84.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    peers.forEach { peer ->
+                        val trustBadge = when {
+                            peer.trustLevel.equals("Trusted", ignoreCase = true) ||
+                                peer.trustLevel.equals("MyDevice", ignoreCase = true) -> "Trusted"
+                            else -> "Online"
+                        }
+                        Surface(
+                            modifier = Modifier
+                                .widthIn(min = 128.dp, max = 210.dp)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .nexSendPressable(onClick = { onPeerClick(peer) })
+                                .semantics {
+                                    role = Role.Button
+                                    contentDescription = "Send to ${peer.displayName}, ${peer.platform}, $trustBadge"
+                                },
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            tonalElevation = 2.dp
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(9.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF22C55E))
-                            )
-                            Column {
-                                Text(
-                                    text = peer.displayName,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(ext.successFg)
                                 )
-                                Text(
-                                    text = peer.platform,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Column(modifier = Modifier.weight(1f, fill = false)) {
+                                    Text(
+                                        text = peer.displayName,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${peer.platform} • $trustBadge",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }

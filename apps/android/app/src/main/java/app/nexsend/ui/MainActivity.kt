@@ -4,10 +4,12 @@ import android.Manifest
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -73,11 +75,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            val permissionLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.RequestMultiplePermissions()
-            ) { _ ->
-                bridge.refreshAllMediaAndStorage()
-                bridge.scanNetwork()
+            val notifPermissionLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { _ -> }
+
+            LaunchedEffect(uiState.isTransferringNow) {
+                if (uiState.isTransferringNow &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
             }
 
             val filePickerLauncher = rememberLauncherForActivityResult(
@@ -150,32 +158,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val outgoingFolderLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocumentTree()
+            ) { treeUri: Uri? ->
+                if (treeUri != null) {
+                    bridge.stageFolderTreeUri(treeUri)
+                }
+            }
+
             LaunchedEffect(Unit) {
-                val perms = mutableListOf<String>()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    perms.add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    perms.add(Manifest.permission.NEARBY_WIFI_DEVICES)
-                    perms.add(Manifest.permission.POST_NOTIFICATIONS)
-                    perms.add(Manifest.permission.READ_MEDIA_IMAGES)
-                    perms.add(Manifest.permission.READ_MEDIA_VIDEO)
-                    perms.add(Manifest.permission.READ_MEDIA_AUDIO)
-                } else {
-                    perms.add(Manifest.permission.ACCESS_FINE_LOCATION)
-                    perms.add(Manifest.permission.READ_EXTERNAL_STORAGE)
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    perms.add(Manifest.permission.BLUETOOTH_SCAN)
-                    perms.add(Manifest.permission.BLUETOOTH_ADVERTISE)
-                    perms.add(Manifest.permission.BLUETOOTH_CONNECT)
-                }
-                if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
-                    perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                }
-                if (perms.isNotEmpty()) {
-                    permissionLauncher.launch(perms.toTypedArray())
-                }
+                bridge.refreshAllMediaAndStorage()
             }
 
             NexSendComposeRoot(
@@ -186,6 +178,7 @@ class MainActivity : ComponentActivity() {
                 onSelectTab = viewModel::selectTab,
                 onSearchQueryChange = viewModel::setSearchQuery,
                 onPickFiles = { filePickerLauncher.launch(arrayOf("*/*")) },
+                onPickFolder = { outgoingFolderLauncher.launch(null) },
                 onPickPhotos = { photoPickerLauncher.launch(arrayOf("image/*")) },
                 onPickVideos = { videoPickerLauncher.launch(arrayOf("video/*")) },
                 onPickAudio = { audioPickerLauncher.launch(arrayOf("audio/*")) },

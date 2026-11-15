@@ -208,6 +208,10 @@ export function OceanWaveFooter({ dark }: { dark: boolean }) {
       preserveAspectRatio="none"
       aria-hidden="true"
       style={{
+        position: "absolute",
+        bottom: 0,
+        left: 0,
+        right: 0,
         width: "100%",
         height: 52,
         display: "block",

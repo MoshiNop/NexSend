@@ -3,8 +3,8 @@
   --ns-ease-spring: cubic-bezier(0.34, 1.38, 0.64, 1);
   --ns-ease-leave: cubic-bezier(0.3, 0, 0.8, 0.5);
   --ns-ease-soft: cubic-bezier(0.25, 0.1, 0.25, 1);
-  --ns-font: "Plus Jakarta Sans", "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --ns-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, monospace;
+  --ns-font: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --ns-mono: "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 .ns-app-root {
@@ -12,6 +12,8 @@
   min-height: 100vh;
   position: relative;
   overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(22, 99, 255, 0.28) transparent;
   transition: background-color 280ms var(--ns-ease-soft), color 220ms var(--ns-ease-soft);
 }
 
@@ -119,8 +121,23 @@
 }
 
 .ns-pressable:focus-visible,
-.ns-input:focus-visible {
+.ns-input:focus-visible,
+.ns-nav-btn:focus-visible,
+.ns-modal-btn:focus-visible,
+.ns-select:focus-visible,
+select:focus-visible,
+button:focus-visible {
   outline: 2.5px solid #2979FF;
+  outline-offset: 2px;
+}
+
+.ns-switch-input:focus-visible+.ns-switch-track {
+  outline: 2.5px solid #2979FF;
+  outline-offset: 2px;
+}
+
+.ns-peer-row:has(:focus-visible) {
+  outline: 2px solid #2979FF;
   outline-offset: 2px;
 }
 
@@ -141,7 +158,7 @@
 }
 
 .ns-nav-btn:hover {
-  transform: translateX(2px);
+  background-color: rgba(59, 130, 246, 0.08);
 }
 
 .ns-nav-btn:active {
@@ -164,9 +181,16 @@
   align-items: start;
 }
 
+.ns-grid-home-radar {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(240px, 0.9fr);
+  gap: 20px;
+  align-items: center;
+}
+
 .ns-grid-2col {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
   gap: 18px;
   align-items: start;
 }
@@ -195,11 +219,11 @@
   font-size: 20px;
   font-weight: 800;
   letter-spacing: 0;
-  border: 1px solid rgba(22, 99, 255, 0.20);
-  box-shadow: 0 4px 12px rgba(22, 99, 255, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  border: 1px solid rgba(59, 130, 246, 0.24);
+  box-shadow: 0 4px 12px rgba(22, 99, 255, 0.08), inset 0 1px 0 var(--ns-rim, rgba(255, 255, 255, 0.14));
 }
 
-/* Mobile-Compact Fallback Dock (Only Shown < 860px) */
+/* Mobile-Compact Fallback Dock (Only Shown <= 820px) */
 .ns-compact-dock {
   display: none;
 }
@@ -208,8 +232,10 @@
   display: none;
 }
 
-@media (max-width: 900px) {
-  .ns-grid-home {
+@media (max-width: 1020px) {
+
+  .ns-grid-home,
+  .ns-grid-home-radar {
     grid-template-columns: 1fr;
   }
 }
@@ -218,28 +244,38 @@
   .ns-shell {
     grid-template-columns: 1fr;
   }
+
   .ns-sidebar {
     display: none;
   }
+
   .ns-compact-brand {
     display: inline-flex;
     align-items: center;
     flex-shrink: 0;
   }
+
   .ns-main {
     padding: 16px 14px 96px;
   }
+
   .ns-topbar {
     padding: 12px 14px;
+    flex-wrap: wrap;
+    gap: 10px;
   }
+
   .ns-method-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+
   .ns-compact-dock {
     position: fixed;
     bottom: 12px;
     left: 50%;
     transform: translateX(-50%);
+    max-width: calc(100vw - 24px);
+    overflow-x: auto;
     z-index: 40;
     display: flex;
     align-items: center;
@@ -253,12 +289,18 @@
   }
 }
 
+select option {
+  background-color: var(--ns-select-bg, #ffffff);
+  color: var(--ns-select-fg, #0f1b33);
+}
+
 /* Keyframes */
 @keyframes nsViewEnter {
   from {
     opacity: 0;
     transform: translate3d(0, 10px, 0) scale(0.992);
   }
+
   to {
     opacity: 1;
     transform: translate3d(0, 0, 0) scale(1);
@@ -270,6 +312,7 @@
     opacity: 0;
     transform: translate3d(0, 14px, 0) scale(0.93);
   }
+
   to {
     opacity: 1;
     transform: translate3d(0, 0, 0) scale(1);
@@ -281,6 +324,7 @@
     transform: scale(0.28);
     opacity: 0.72;
   }
+
   100% {
     transform: scale(1);
     opacity: 0;
@@ -288,10 +332,13 @@
 }
 
 @keyframes nsLaserSweep {
-  0%, 100% {
+
+  0%,
+  100% {
     transform: translateY(10px);
     opacity: 0.85;
   }
+
   50% {
     transform: translateY(148px);
     opacity: 1;
@@ -299,9 +346,12 @@
 }
 
 @keyframes nsFloatSlow {
-  0%, 100% {
+
+  0%,
+  100% {
     transform: translateY(0px);
   }
+
   50% {
     transform: translateY(-4px);
   }
@@ -346,19 +396,23 @@
   width: 8px;
   height: 8px;
 }
+
 ::-webkit-scrollbar-track {
   background: transparent;
 }
+
 ::-webkit-scrollbar-thumb {
   background: rgba(22, 99, 255, 0.22);
   border-radius: 999px;
 }
+
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(22, 99, 255, 0.40);
 }
 
 /* Honor System & User Reduce-Motion */
 @media (prefers-reduced-motion: reduce) {
+
   .ns-view-enter,
   .ns-modal-pop,
   .ns-float-mascot,

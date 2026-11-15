@@ -1,31 +1,18 @@
 //! Desktop OS utilities for NexSend: encrypted Safe Vault, Trash & Restore,
-//! Zip/Unzip archive handling (Zip-Slip & Zip-Bomb protected), Storage Analyzer,
-//! and native file/folder dialogs.
+//! Storage Analyzer, and native file/folder dialogs.
 
-use chacha20poly1305::{
-    aead::{Aead, KeyInit, Payload},
-    ChaCha20Poly1305, Key, Nonce,
+use nexsend_core::transfer::{resolve_name_conflict, sanitize_relative_path};
+use nexsend_core::vault::{
+    compute_verifier, constant_time_eq_hex, derive_vault_key_legacy, derive_vault_key_pbkdf2,
+    stream_decrypt_file, stream_encrypt_file_v2, VAULT_PBKDF2_ROUNDS,
 };
-use nexsend_core::transfer::{resolve_name_conflict, sanitize_relative_path, verify_sufficient_storage};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use zeroize::Zeroize;
-use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipArchive, ZipWriter};
-
-const VAULT_MAGIC_V1: &[u8; 6] = b"NXVLT1";
-const VAULT_MAGIC_V2: &[u8; 6] = b"NXVLT2";
-const VAULT_CHUNK_SIZE: usize = 64 * 1024;
-const VAULT_PBKDF2_ROUNDS: u32 = 100_000;
-
-const MAX_ZIP_ENTRIES: usize = 10_000;
-const MAX_ZIP_ENTRY_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB
-const MAX_ZIP_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024; // 4 GiB
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VaultItem {
@@ -79,7 +66,6 @@ pub struct DesktopStorageReport {
     pub free_bytes: u64,
     pub used_bytes: u64,
     pub downloads_bytes: u64,
-    pub junk_bytes: u64,
     pub category_bytes: BTreeMap<String, u64>,
 }
 
@@ -128,7 +114,7 @@ impl DesktopVault {
     pub fn setup_or_unlock(&mut self, pin: &str) -> Result<Vec<VaultItem>, String> {
         let now = now_ms();
         if self.locked_until_ms > now {
-            let wait_secs = ((self.locked_until_ms - now) + 999) / 1000;
+            let wait_secs = (self.locked_until_ms - now).div_ceil(1000);
             return Err(format!(
                 "Too many incorrect PIN attempts. Try again in {wait_secs}s."
             ));
@@ -408,197 +394,10 @@ impl DesktopTrash {
     }
 }
 
-fn collect_dir_zip_bytes(dir: &Path, total: &mut u64, count: &mut usize) {
-    let Ok(rd) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in rd.flatten() {
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        if ft.is_symlink() {
-            continue;
-        }
-        let p = entry.path();
-        if ft.is_dir() {
-            collect_dir_zip_bytes(&p, total, count);
-        } else if ft.is_file() {
-            if let Ok(meta) = entry.metadata() {
-                *total = total.saturating_add(meta.len());
-                *count += 1;
-            }
-        }
-    }
-}
-
-fn compute_zip_input_stats(sources: &[PathBuf]) -> Result<(u64, usize), String> {
-    let mut total = 0u64;
-    let mut count = 0usize;
-    for src in sources {
-        reject_if_symlink(src)?;
-        if src.is_file() {
-            let meta = fs::metadata(src).map_err(|e| e.to_string())?;
-            total = total.saturating_add(meta.len());
-            count += 1;
-        } else if src.is_dir() {
-            collect_dir_zip_bytes(src, &mut total, &mut count);
-        }
-    }
-    if count == 0 {
-        return Err("No regular files found to compress.".to_string());
-    }
-    Ok((total, count))
-}
-
-/// Compresses selected files/directories into a `.zip` archive in `dest_dir` (skipping symlinks).
-pub fn create_zip_archive(
-    sources: &[PathBuf],
-    dest_dir: &Path,
-    archive_name: &str,
-) -> Result<PathBuf, String> {
-    if sources.is_empty() {
-        return Err("Select at least one file or folder to compress.".to_string());
-    }
-    let (input_bytes, _) = compute_zip_input_stats(sources)?;
-    fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
-    let (_, avail_bytes) = query_disk_space(dest_dir);
-    verify_sufficient_storage(input_bytes, avail_bytes).map_err(|e| e.to_string())?;
-
-    let trimmed_name = archive_name.trim();
-    let raw_name = if trimmed_name.is_empty() {
-        "NexSend_Archive.zip".to_string()
-    } else if trimmed_name.to_ascii_lowercase().ends_with(".zip") {
-        trimmed_name.to_string()
-    } else {
-        format!("{trimmed_name}.zip")
-    };
-    let clean_name = sanitize_single_filename(&raw_name)?;
-    let existing = list_dir_names(dest_dir);
-    let final_name = resolve_name_conflict(&clean_name, &existing);
-    let out_path = dest_dir.join(&final_name);
-    let temp_path = dest_dir.join(format!(".{final_name}.{}.nexsend.tmp", std::process::id()));
-
-    let res = (|| -> Result<(), String> {
-        let out_file = File::create(&temp_path).map_err(|e| e.to_string())?;
-        let mut writer = ZipWriter::new(out_file);
-        let options = SimpleFileOptions::default()
-            .compression_method(CompressionMethod::Deflated)
-            .large_file(true);
-        let mut buf = vec![0u8; 64 * 1024];
-
-        let mut added = 0usize;
-        for src in sources {
-            reject_if_symlink(src)?;
-            if src.is_file() {
-                let entry_name = src
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .ok_or_else(|| "Invalid source file name".to_string())?;
-                write_file_to_zip(&mut writer, src, entry_name, options, &mut buf)?;
-                added += 1;
-            } else if src.is_dir() {
-                let root_name = src
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("Folder");
-                added += add_dir_to_zip(&mut writer, src, Path::new(root_name), options, &mut buf)?;
-            }
-        }
-        if added == 0 {
-            return Err("No regular files found to compress.".to_string());
-        }
-        writer.finish().map_err(|e| e.to_string())?;
-        fs::rename(&temp_path, &out_path).map_err(|e| e.to_string())?;
-        Ok(())
-    })();
-
-    if let Err(err) = res {
-        let _ = fs::remove_file(&temp_path);
-        return Err(err);
-    }
-    Ok(out_path)
-}
-
-/// Extracts a `.zip` archive into a conflict-safe subfolder of `dest_dir` with Zip-Slip,
-/// symlink, duplicate-entry, and Zip-Bomb size protections.
-pub fn extract_zip_archive(archive_path: &Path, dest_dir: &Path) -> Result<Vec<String>, String> {
-    reject_if_symlink(archive_path)?;
-    let file = File::open(archive_path).map_err(|e| e.to_string())?;
-    let mut archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
-    if archive.len() > MAX_ZIP_ENTRIES {
-        return Err(format!(
-            "Archive contains too many entries ({} > {MAX_ZIP_ENTRIES}).",
-            archive.len()
-        ));
-    }
-
-    fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
-    let stem = archive_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("Extracted");
-    let clean_stem = sanitize_single_filename(stem).unwrap_or_else(|_| "Extracted".into());
-    let existing = list_dir_names(dest_dir);
-    let folder_name = resolve_name_conflict(&clean_stem, &existing);
-    let extract_root = dest_dir.join(folder_name);
-    fs::create_dir_all(&extract_root).map_err(|e| e.to_string())?;
-
-    let mut seen_rel = BTreeSet::new();
-    let mut total_extracted: u64 = 0;
-    let mut extracted = Vec::new();
-
-    let run = (|| -> Result<(), String> {
-        for i in 0..archive.len() {
-            let entry = archive.by_index(i).map_err(|e| e.to_string())?;
-            if entry.is_dir() || entry.is_symlink() {
-                continue;
-            }
-            if entry.size() > MAX_ZIP_ENTRY_BYTES {
-                return Err("Archive entry exceeds maximum 2 GiB safety limit.".to_string());
-            }
-            let Ok(clean_rel) = sanitize_relative_path(entry.name()) else {
-                continue;
-            };
-            #[cfg(any(target_os = "windows", target_os = "macos"))]
-            let norm_key = clean_rel.replace('\\', "/").to_ascii_lowercase();
-            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-            let norm_key = clean_rel.replace('\\', "/");
-            if !seen_rel.insert(norm_key) {
-                return Err(format!("Archive contains duplicate path entry: {clean_rel}"));
-            }
-            let target_path = extract_root.join(&clean_rel);
-            if let Some(parent) = target_path.parent() {
-                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-
-            let mut out = File::create(&target_path).map_err(|e| e.to_string())?;
-            let remaining = MAX_ZIP_TOTAL_BYTES.saturating_sub(total_extracted);
-            let entry_cap = MAX_ZIP_ENTRY_BYTES.min(remaining);
-            let mut limited = entry.take(entry_cap.saturating_add(1));
-            let written = std::io::copy(&mut limited, &mut out).map_err(|e| e.to_string())?;
-            if written > entry_cap {
-                return Err(
-                    "Archive extraction aborted: uncompressed data exceeds safety limit (possible zip bomb)."
-                        .to_string(),
-                );
-            }
-            total_extracted = total_extracted.saturating_add(written);
-            extracted.push(target_path.to_string_lossy().to_string());
-        }
-        Ok(())
-    })();
-
-    if let Err(err) = run {
-        let _ = fs::remove_dir_all(&extract_root);
-        return Err(err);
-    }
-    Ok(extracted)
-}
-
 pub fn list_download_entries(download_dir: &Path) -> Vec<DesktopFileEntry> {
     let mut entries = Vec::new();
     collect_files_recursive(download_dir, &mut entries);
-    entries.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
+    entries.sort_by_key(|b| std::cmp::Reverse(b.modified_ms));
     entries
 }
 
@@ -609,28 +408,15 @@ pub fn analyze_desktop_storage(download_dir: &Path) -> DesktopStorageReport {
 
     let mut category_bytes: BTreeMap<String, u64> = BTreeMap::new();
     let mut downloads_bytes = 0u64;
-    let mut junk_bytes = 0u64;
-    walk_storage_stats(
-        download_dir,
-        &mut downloads_bytes,
-        &mut junk_bytes,
-        &mut category_bytes,
-    );
+    walk_storage_stats(download_dir, &mut downloads_bytes, &mut category_bytes);
 
     DesktopStorageReport {
         total_bytes,
         free_bytes,
         used_bytes,
         downloads_bytes,
-        junk_bytes,
         category_bytes,
     }
-}
-
-pub fn clean_desktop_junk(download_dir: &Path) -> u64 {
-    let mut reclaimed = 0u64;
-    clean_junk_recursive(download_dir, &mut reclaimed);
-    reclaimed
 }
 
 pub fn pick_paths_native(pick_folder: bool) -> Vec<String> {
@@ -757,57 +543,6 @@ fn move_entry_cross_volume(src: &Path, dst: &Path) -> Result<(), String> {
     }
 }
 
-fn write_file_to_zip<W: Write + std::io::Seek>(
-    writer: &mut ZipWriter<W>,
-    src: &Path,
-    entry_name: &str,
-    options: SimpleFileOptions,
-    buf: &mut [u8],
-) -> Result<(), String> {
-    writer
-        .start_file(entry_name.replace('\\', "/"), options)
-        .map_err(|e| e.to_string())?;
-    let mut f = File::open(src).map_err(|e| e.to_string())?;
-    loop {
-        let n = f.read(buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        writer.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
-fn add_dir_to_zip<W: Write + std::io::Seek>(
-    writer: &mut ZipWriter<W>,
-    dir: &Path,
-    rel_prefix: &Path,
-    options: SimpleFileOptions,
-    buf: &mut [u8],
-) -> Result<usize, String> {
-    let Ok(rd) = fs::read_dir(dir) else {
-        return Ok(0);
-    };
-    let mut count = 0usize;
-    for entry in rd.flatten() {
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        if ft.is_symlink() {
-            continue;
-        }
-        let p = entry.path();
-        let rel = rel_prefix.join(entry.file_name());
-        if ft.is_dir() {
-            count += add_dir_to_zip(writer, &p, &rel, options, buf)?;
-        } else if ft.is_file() {
-            write_file_to_zip(writer, &p, &rel.to_string_lossy(), options, buf)?;
-            count += 1;
-        }
-    }
-    Ok(count)
-}
-
 fn collect_files_recursive(dir: &Path, out: &mut Vec<DesktopFileEntry>) {
     let Ok(rd) = fs::read_dir(dir) else {
         return;
@@ -853,12 +588,7 @@ fn is_nexsend_temp_artifact(lower: &str) -> bool {
         || lower.ends_with(".nexsend.resume.tmp")
 }
 
-fn walk_storage_stats(
-    dir: &Path,
-    total: &mut u64,
-    junk: &mut u64,
-    cats: &mut BTreeMap<String, u64>,
-) {
+fn walk_storage_stats(dir: &Path, total: &mut u64, cats: &mut BTreeMap<String, u64>) {
     let Ok(rd) = fs::read_dir(dir) else {
         return;
     };
@@ -871,44 +601,15 @@ fn walk_storage_stats(
         }
         let p = entry.path();
         if ft.is_dir() {
-            walk_storage_stats(&p, total, junk, cats);
+            walk_storage_stats(&p, total, cats);
         } else if ft.is_file() {
             let name = entry.file_name().to_string_lossy().to_string();
             let lower = name.to_ascii_lowercase();
             let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
             *total = total.saturating_add(len);
-            if is_nexsend_temp_artifact(&lower) || lower.ends_with(".tmp") || lower.ends_with(".log")
-            {
-                *junk = junk.saturating_add(len);
-            } else {
+            if !is_nexsend_temp_artifact(&lower) {
                 let cat = classify_file(&name).to_string();
                 *cats.entry(cat).or_insert(0) += len;
-            }
-        }
-    }
-}
-
-fn clean_junk_recursive(dir: &Path, reclaimed: &mut u64) {
-    let Ok(rd) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in rd.flatten() {
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        if ft.is_symlink() {
-            continue;
-        }
-        let p = entry.path();
-        if ft.is_dir() {
-            clean_junk_recursive(&p, reclaimed);
-        } else if ft.is_file() {
-            let lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if is_nexsend_temp_artifact(&lower) || lower.ends_with(".tmp") {
-                let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                if fs::remove_file(&p).is_ok() {
-                    *reclaimed = reclaimed.saturating_add(len);
-                }
             }
         }
     }
@@ -960,324 +661,8 @@ fn classify_file(name: &str) -> &'static str {
     }
 }
 
-fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    let mut padded_key = [0u8; 64];
-    if key.len() > 64 {
-        let hashed = Sha256::digest(key);
-        padded_key[..32].copy_from_slice(&hashed);
-    } else {
-        padded_key[..key.len()].copy_from_slice(key);
-    }
-
-    let mut ipad = [0x36u8; 64];
-    let mut opad = [0x5cu8; 64];
-    for i in 0..64 {
-        ipad[i] ^= padded_key[i];
-        opad[i] ^= padded_key[i];
-    }
-
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(data);
-    let inner_hash = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_hash);
-    let out: [u8; 32] = outer.finalize().into();
-
-    padded_key.zeroize();
-    ipad.zeroize();
-    opad.zeroize();
-    out
-}
-
-/// RFC 8018 PBKDF2-HMAC-SHA256 deriving a 256-bit Safe Vault key.
-fn derive_vault_key_pbkdf2(pin: &str, salt: &[u8], iterations: u32) -> [u8; 32] {
-    let mut msg = Vec::with_capacity(salt.len() + 4);
-    msg.extend_from_slice(salt);
-    msg.extend_from_slice(&1u32.to_be_bytes());
-
-    let mut u = hmac_sha256(pin.as_bytes(), &msg);
-    let mut dk = u;
-    for _ in 1..iterations {
-        u = hmac_sha256(pin.as_bytes(), &u);
-        for (acc, byte) in dk.iter_mut().zip(u.iter()) {
-            *acc ^= *byte;
-        }
-    }
-    u.zeroize();
-    msg.zeroize();
-    dk
-}
-
-fn derive_vault_key_legacy(pin: &str, salt: &[u8]) -> [u8; 32] {
-    let mut initial = blake3::Hasher::new();
-    initial.update(b"NEXSEND-VAULT-KDF-V1");
-    initial.update(salt);
-    initial.update(pin.as_bytes());
-    let mut state: [u8; 32] = initial.finalize().into();
-    for _ in 0..50_000 {
-        let mut round = blake3::Hasher::new_keyed(&state);
-        round.update(salt);
-        state = round.finalize().into();
-    }
-    state
-}
-
-fn derive_file_subkey(master_key: &[u8; 32], file_salt: &[u8; 16]) -> [u8; 32] {
-    let mut h = blake3::Hasher::new_keyed(master_key);
-    h.update(b"NEXSEND-VAULT-FILE-V2");
-    h.update(file_salt);
-    h.finalize().into()
-}
-
-fn compute_verifier(key: &[u8; 32]) -> String {
-    let mut h = blake3::Hasher::new_keyed(key);
-    h.update(b"NEXSEND-VAULT-VERIFY");
-    h.finalize().to_hex().to_string()
-}
-
-fn constant_time_eq_hex(a: &str, b: &str) -> bool {
-    let ab = a.as_bytes();
-    let bb = b.as_bytes();
-    if ab.len() != bb.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in ab.iter().zip(bb.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-fn make_chunk_aad(chunk_idx: u64, is_final: bool) -> [u8; 9] {
-    let mut aad = [0u8; 9];
-    aad[..8].copy_from_slice(&chunk_idx.to_le_bytes());
-    aad[8] = if is_final { 1 } else { 0 };
-    aad
-}
-
-fn stream_encrypt_file_v2(master_key: &[u8; 32], src: &Path, dst: &Path) -> Result<(), String> {
-    let file_salt: [u8; 16] = rand::random();
-    let mut subkey = derive_file_subkey(master_key, &file_salt);
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(&subkey));
-    let nonce_prefix: [u8; 4] = rand::random();
-    let tmp_dst = dst.with_extension(format!("nexvault.tmp.{}", rand::random::<u32>()));
-
-    let res = (|| -> Result<(), String> {
-        let mut in_f = File::open(src).map_err(|e| e.to_string())?;
-        let mut out_f = File::create(&tmp_dst).map_err(|e| e.to_string())?;
-        out_f.write_all(VAULT_MAGIC_V2).map_err(|e| e.to_string())?;
-        out_f.write_all(&file_salt).map_err(|e| e.to_string())?;
-        out_f.write_all(&nonce_prefix).map_err(|e| e.to_string())?;
-
-        let mut buf = vec![0u8; VAULT_CHUNK_SIZE + 1];
-        let mut chunk_idx = 0u64;
-
-        // Read first slice; we keep a 1-byte lookahead or emit an explicit final chunk if EOF.
-        let mut carry = read_full_or_eof(&mut in_f, &mut buf[..VAULT_CHUNK_SIZE])?;
-        loop {
-            let mut next_buf = vec![0u8; VAULT_CHUNK_SIZE];
-            let next_n = read_full_or_eof(&mut in_f, &mut next_buf)?;
-            let is_final = next_n == 0;
-            let mut nonce_bytes = [0u8; 12];
-            nonce_bytes[..4].copy_from_slice(&nonce_prefix);
-            nonce_bytes[4..12].copy_from_slice(&chunk_idx.to_le_bytes());
-            let aad = make_chunk_aad(chunk_idx, is_final);
-            let ct = cipher
-                .encrypt(
-                    Nonce::from_slice(&nonce_bytes),
-                    Payload {
-                        msg: &buf[..carry],
-                        aad: &aad,
-                    },
-                )
-                .map_err(|_| "Vault encryption failed".to_string())?;
-            out_f
-                .write_all(&(ct.len() as u32).to_le_bytes())
-                .map_err(|e| e.to_string())?;
-            out_f.write_all(&ct).map_err(|e| e.to_string())?;
-            chunk_idx += 1;
-
-            if is_final {
-                next_buf.zeroize();
-                break;
-            }
-            buf[..next_n].copy_from_slice(&next_buf[..next_n]);
-            next_buf.zeroize();
-            carry = next_n;
-        }
-        buf.zeroize();
-        out_f.sync_all().map_err(|e| e.to_string())?;
-        Ok(())
-    })();
-
-    subkey.zeroize();
-
-    if let Err(err) = res {
-        let _ = fs::remove_file(&tmp_dst);
-        return Err(err);
-    }
-    if let Err(err) = fs::rename(&tmp_dst, dst) {
-        let _ = fs::remove_file(&tmp_dst);
-        return Err(err.to_string());
-    }
-    Ok(())
-}
-
-fn read_full_or_eof(reader: &mut File, buf: &mut [u8]) -> Result<usize, String> {
-    let mut offset = 0usize;
-    while offset < buf.len() {
-        let n = reader.read(&mut buf[offset..]).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        offset += n;
-    }
-    Ok(offset)
-}
-
-fn stream_decrypt_file(master_key: &[u8; 32], src: &Path, dst: &Path) -> Result<(), String> {
-    let mut in_f = File::open(src).map_err(|e| e.to_string())?;
-    let mut magic = [0u8; 6];
-    in_f.read_exact(&mut magic).map_err(|e| e.to_string())?;
-
-    let tmp_dst = dst.with_extension(format!("restore.tmp.{}", rand::random::<u32>()));
-    let res = if &magic == VAULT_MAGIC_V2 {
-        let mut rest_hdr = [0u8; 20];
-        in_f.read_exact(&mut rest_hdr).map_err(|e| e.to_string())?;
-        let mut file_salt = [0u8; 16];
-        file_salt.copy_from_slice(&rest_hdr[..16]);
-        let mut nonce_prefix = [0u8; 4];
-        nonce_prefix.copy_from_slice(&rest_hdr[16..20]);
-
-        let mut subkey = derive_file_subkey(master_key, &file_salt);
-        let r = decrypt_chunks_v2(&subkey, &nonce_prefix, &mut in_f, &tmp_dst);
-        subkey.zeroize();
-        r
-    } else if &magic == VAULT_MAGIC_V1 {
-        let mut nonce_prefix = [0u8; 4];
-        in_f.read_exact(&mut nonce_prefix)
-            .map_err(|e| e.to_string())?;
-        decrypt_chunks_v1(master_key, &nonce_prefix, &mut in_f, &tmp_dst)
-    } else {
-        Err("Corrupted Safe Vault file header.".to_string())
-    };
-
-    if let Err(err) = res {
-        let _ = fs::remove_file(&tmp_dst);
-        return Err(err);
-    }
-    if let Err(err) = fs::rename(&tmp_dst, dst) {
-        let _ = fs::remove_file(&tmp_dst);
-        return Err(err.to_string());
-    }
-    Ok(())
-}
-
-fn decrypt_chunks_v2(
-    file_key: &[u8; 32],
-    nonce_prefix: &[u8; 4],
-    in_f: &mut File,
-    tmp_dst: &Path,
-) -> Result<(), String> {
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(file_key));
-    let mut out_f = File::create(tmp_dst).map_err(|e| e.to_string())?;
-    let mut chunk_idx = 0u64;
-    let mut len_buf = [0u8; 4];
-    let mut saw_final = false;
-
-    loop {
-        match in_f.read_exact(&mut len_buf) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-                if saw_final {
-                    break;
-                }
-                return Err("Vault file is truncated or incomplete.".to_string());
-            }
-            Err(e) => return Err(e.to_string()),
-        }
-        if saw_final {
-            return Err("Unexpected trailing data after final Safe Vault chunk.".to_string());
-        }
-        let ct_len = u32::from_le_bytes(len_buf) as usize;
-        if ct_len > VAULT_CHUNK_SIZE + 1024 {
-            return Err("Invalid Safe Vault chunk length.".to_string());
-        }
-        let mut ct = vec![0u8; ct_len];
-        in_f.read_exact(&mut ct).map_err(|e| e.to_string())?;
-
-        let mut nonce_bytes = [0u8; 12];
-        nonce_bytes[..4].copy_from_slice(nonce_prefix);
-        nonce_bytes[4..12].copy_from_slice(&chunk_idx.to_le_bytes());
-
-        let aad_non_final = make_chunk_aad(chunk_idx, false);
-        let aad_final = make_chunk_aad(chunk_idx, true);
-
-        let pt = if let Ok(p) = cipher.decrypt(
-            Nonce::from_slice(&nonce_bytes),
-            Payload {
-                msg: ct.as_slice(),
-                aad: &aad_non_final,
-            },
-        ) {
-            p
-        } else if let Ok(p) = cipher.decrypt(
-            Nonce::from_slice(&nonce_bytes),
-            Payload {
-                msg: ct.as_slice(),
-                aad: &aad_final,
-            },
-        ) {
-            saw_final = true;
-            p
-        } else {
-            return Err("Vault decryption failed — wrong PIN or tampered file.".to_string());
-        };
-        out_f.write_all(&pt).map_err(|e| e.to_string())?;
-        chunk_idx += 1;
-    }
-    out_f.sync_all().map_err(|e| e.to_string())
-}
-
-fn decrypt_chunks_v1(
-    master_key: &[u8; 32],
-    nonce_prefix: &[u8; 4],
-    in_f: &mut File,
-    tmp_dst: &Path,
-) -> Result<(), String> {
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(master_key));
-    let mut out_f = File::create(tmp_dst).map_err(|e| e.to_string())?;
-    let mut chunk_idx = 0u64;
-    let mut len_buf = [0u8; 4];
-    loop {
-        match in_f.read_exact(&mut len_buf) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(e) => return Err(e.to_string()),
-        }
-        let ct_len = u32::from_le_bytes(len_buf) as usize;
-        if ct_len > VAULT_CHUNK_SIZE + 1024 {
-            return Err("Invalid Safe Vault chunk length.".to_string());
-        }
-        let mut ct = vec![0u8; ct_len];
-        in_f.read_exact(&mut ct).map_err(|e| e.to_string())?;
-        let mut nonce_bytes = [0u8; 12];
-        nonce_bytes[..4].copy_from_slice(nonce_prefix);
-        nonce_bytes[4..12].copy_from_slice(&chunk_idx.to_le_bytes());
-        let pt = cipher
-            .decrypt(Nonce::from_slice(&nonce_bytes), ct.as_slice())
-            .map_err(|_| "Vault decryption failed — wrong PIN or tampered file.".to_string())?;
-        out_f.write_all(&pt).map_err(|e| e.to_string())?;
-        chunk_idx += 1;
-    }
-    out_f.sync_all().map_err(|e| e.to_string())
-}
-
-fn list_dir_names(dir: &Path) -> BTreeSet<String> {
-    let mut set = BTreeSet::new();
+fn list_dir_names(dir: &Path) -> std::collections::BTreeSet<String> {
+    let mut set = std::collections::BTreeSet::new();
     if let Ok(rd) = fs::read_dir(dir) {
         for e in rd.flatten() {
             set.insert(e.file_name().to_string_lossy().to_string());
@@ -1387,8 +772,8 @@ mod tests {
     }
 
     #[test]
-    fn test_trash_directory_and_zip_duplicate_rejection() {
-        let dir = std::env::temp_dir().join(format!("nx_trash_zip_{}", rand::random::<u32>()));
+    fn test_trash_directory_restore_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("nx_trash_dir_{}", rand::random::<u32>()));
         let dl = dir.join("dl");
         let sub = dl.join("MyFolder");
         fs::create_dir_all(&sub).unwrap();
@@ -1399,56 +784,6 @@ mod tests {
         assert!(!sub.exists());
         trash.restore(&trashed[0].id, &dl).unwrap();
         assert!(sub.join("a.txt").exists());
-
-        // Build a zip with two entries whose normalized relative paths collide.
-        let dup_zip = dl.join("dup.zip");
-        {
-            let f = File::create(&dup_zip).unwrap();
-            let mut zw = ZipWriter::new(f);
-            let opts = SimpleFileOptions::default();
-            zw.start_file("sub/same.txt", opts).unwrap();
-            zw.write_all(b"first").unwrap();
-            zw.start_file("sub\\same.txt", opts).unwrap();
-            zw.write_all(b"second").unwrap();
-            zw.finish().unwrap();
-        }
-        assert!(extract_zip_archive(&dup_zip, &dl).is_err());
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_create_zip_archive_atomic_and_storage_preflight() {
-        let dir = std::env::temp_dir().join(format!("nx_zip_preflight_{}", rand::random::<u32>()));
-        let src_dir = dir.join("src");
-        let dst_dir = dir.join("out");
-        fs::create_dir_all(&src_dir).unwrap();
-        fs::create_dir_all(&dst_dir).unwrap();
-
-        let file_a = src_dir.join("alpha.txt");
-        fs::write(&file_a, b"Alpha archive payload").unwrap();
-
-        let (input_bytes, count) = compute_zip_input_stats(std::slice::from_ref(&src_dir)).unwrap();
-        assert_eq!(count, 1);
-        assert_eq!(input_bytes, 21);
-
-        // Storage preflight rejects huge archive requests exceeding available bytes + 32 MiB margin
-        assert!(verify_sufficient_storage(u64::MAX / 2, 64 * 1024).is_err());
-
-        let archive_path = create_zip_archive(&[src_dir], &dst_dir, "bundle").unwrap();
-        assert!(archive_path.exists());
-        assert!(archive_path.to_string_lossy().ends_with(".zip"));
-
-        // Verify no leftover atomic temp files remain in destination directory
-        for entry in fs::read_dir(&dst_dir).unwrap().flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            assert!(!name.contains(".nexsend.tmp"), "stale temp file found: {name}");
-        }
-
-        // Verify archive can be opened and extracted back cleanly
-        let extracted = extract_zip_archive(&archive_path, &dst_dir).unwrap();
-        assert_eq!(extracted.len(), 1);
-        assert_eq!(fs::read(&extracted[0]).unwrap(), b"Alpha archive payload");
 
         let _ = fs::remove_dir_all(&dir);
     }

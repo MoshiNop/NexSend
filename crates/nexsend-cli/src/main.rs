@@ -11,12 +11,14 @@ use nexsend_core::net_transport::{
     receive_once_over_lan, send_files_over_lan, send_text_over_lan, OutgoingFileSpec,
 };
 use nexsend_core::protocol::ReceiverDecisionChoice;
+use nexsend_core::qr::QrMatrix;
 use nexsend_core::settings::{supported_locales, AppSettings, QuickSaveMode};
 use nexsend_core::transfer::TransferContentKind;
+use nexsend_core::web_share::BrowserShareStatus;
 use nexsend_core::{CoreCommand, CoreEvent, NexSendCore};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, BufRead, Write};
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener as StdTcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -84,6 +86,306 @@ fn detect_primary_lan_ip() -> String {
     "127.0.0.1".to_string()
 }
 
+fn format_human_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if b < MB {
+        format!("{:.1} KB", b / KB)
+    } else if b < GB {
+        format!("{:.1} MB", b / MB)
+    } else {
+        format!("{:.2} GB", b / GB)
+    }
+}
+
+fn render_terminal_qr(payload: &str) -> Option<String> {
+    let qr = QrMatrix::encode_text(payload).ok()?;
+    let size = qr.size;
+    // Include a 1-module quiet zone around the QR matrix using half-block glyphs.
+    let quiet = 1usize;
+    let total = size + quiet * 2;
+    let is_dark = |r: usize, c: usize| -> bool {
+        if r < quiet || c < quiet || r >= size + quiet || c >= size + quiet {
+            false
+        } else {
+            qr.get(r - quiet, c - quiet)
+        }
+    };
+
+    let mut out = String::new();
+    let mut r = 0usize;
+    while r < total {
+        out.push_str("  ");
+        for c in 0..total {
+            // Invert dark/light modules onto light quiet border for dark & light terminals:
+            // Light module = full block; Dark module = space (dark background shows through)
+            // Wait: light terminals need dark modules, dark terminals need white quiet border.
+            // Rendering dark module = █ and light quiet zone with standard contrast works if inverted
+            // consistently inside white quiet block, OR let's render black module = '  ' / '█' clearly:
+            // On most terminals (dark bg), using light=█ / dark=' ' keeps an authentic white quiet border!
+            // Actually, pairing █ for quiet-zone/light modules and ' ' for dark modules preserves the white
+            // quiet border universally across dark terminals; on light terminals standard QR scanners also
+            // accept normal polarity, whereas inverted QR only fails when quiet zone is dark. Wait: on dark
+            // terminals, '█' IS light-colored (foreground), so light-module='█', dark-module=' ' gives
+            // a crisp white quiet border around dark squares!
+            let top_light = !is_dark(r, c);
+            let bot_light = if r + 1 < total {
+                !is_dark(r + 1, c)
+            } else {
+                true
+            };
+            let ch = match (top_light, bot_light) {
+                (true, true) => '█',
+                (true, false) => '▀',
+                (false, true) => '▄',
+                (false, false) => ' ',
+            };
+            out.push(ch);
+        }
+        out.push('\n');
+        r += 2;
+    }
+    Some(out)
+}
+
+fn check_os_firewall_rule_installed(platform: DevicePlatform) -> (bool, &'static str) {
+    match platform {
+        DevicePlatform::Windows => {
+            let output = std::process::Command::new("netsh")
+                .args(["advfirewall", "firewall", "show", "rule", "name=NexSend"])
+                .output();
+            match output {
+                Ok(out) if out.status.success() => {
+                    let stdout = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+                    let active = stdout.contains("enabled:")
+                        && stdout.contains("yes")
+                        && stdout.contains("allow");
+                    if active {
+                        (true, "Windows Firewall rule 'NexSend' is enabled and allowing traffic")
+                    } else {
+                        (false, "Windows Firewall rule 'NexSend' is disabled or not set to Allow")
+                    }
+                }
+                Ok(_) => (false, "No Windows Firewall allow rule named 'NexSend' found"),
+                Err(_) => (false, "Unable to query netsh Windows Firewall status"),
+            }
+        }
+        DevicePlatform::Linux => {
+            if let Ok(out) = std::process::Command::new("ufw").arg("status").output() {
+                if out.status.success() {
+                    let s = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+                    if s.contains("status: inactive") {
+                        return (true, "ufw firewall is inactive");
+                    }
+                    if s.contains("53319") || s.contains("53318") {
+                        return (true, "ufw mentions NexSend ports");
+                    }
+                    return (false, "ufw is active and no NexSend rule (53318/53319) was detected");
+                }
+            }
+            if let Ok(out) = std::process::Command::new("firewall-cmd")
+                .args(["--list-ports"])
+                .output()
+            {
+                if out.status.success() {
+                    let s = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+                    if s.contains("53319") {
+                        return (true, "firewalld allows port 53319");
+                    }
+                    return (false, "firewalld active without detected NexSend port rule");
+                }
+            }
+            (false, "OS firewall state could not be confirmed (requires elevated query or ufw/firewalld)")
+        }
+        DevicePlatform::MacOs => {
+            let output = std::process::Command::new("/usr/libexec/ApplicationFirewall/socketfilterfw")
+                .arg("--getglobalstate")
+                .output();
+            match output {
+                Ok(out) if out.status.success() => {
+                    let s = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+                    if s.contains("disabled") {
+                        (true, "macOS Application Firewall is disabled")
+                    } else {
+                        (false, "macOS Application Firewall is enabled; confirm NexSend is allowed in System Settings")
+                    }
+                }
+                _ => (false, "Unable to query macOS socketfilterfw status"),
+            }
+        }
+        _ => (false, "Firewall check is not applicable on this platform"),
+    }
+}
+
+fn probe_local_diagnostics(lan_ip: &str, platform: DevicePlatform) -> (DiagnosticProbeInput, Vec<String>) {
+    let mut notes = Vec::new();
+    let mut ifaces = Vec::new();
+    if lan_ip != "127.0.0.1" {
+        ifaces.push(NetworkInterfaceInfo {
+            name: "primary-lan".to_string(),
+            ip_address: lan_ip.to_string(),
+            is_up: true,
+            is_loopback: false,
+            is_vpn_or_tunnel: false,
+        });
+    }
+
+    // Real TCP listener + loopback roundtrip probe
+    let tcp_listener_reachable = match StdTcpListener::bind("127.0.0.1:0") {
+        Ok(listener) => match listener.local_addr() {
+            Ok(addr) => {
+                let conn = TcpStream::connect_timeout(&addr, Duration::from_millis(400)).is_ok();
+                let acc = conn && listener.accept().is_ok();
+                if acc {
+                    notes.push(format!("TCP socket bind & accept verified on {addr} (local loopback)"));
+                } else {
+                    notes.push(format!("TCP socket bound on {addr} but loopback connect/accept failed"));
+                }
+                acc
+            }
+            Err(_) => {
+                notes.push("TCP listener bound but local address inspection failed".to_string());
+                false
+            }
+        },
+        Err(e) => {
+            notes.push(format!("TCP listener bind failed: {e}"));
+            false
+        }
+    };
+
+    // Real UDP multicast join probe
+    let multicast_receiving = match UdpSocket::bind("0.0.0.0:0") {
+        Ok(sock) => {
+            let group = Ipv4Addr::new(224, 0, 0, 167);
+            match sock.join_multicast_v4(&group, &Ipv4Addr::UNSPECIFIED) {
+                Ok(()) => {
+                    let _ = sock.leave_multicast_v4(&group, &Ipv4Addr::UNSPECIFIED);
+                    notes.push("UDP multicast group 224.0.0.167 join/leave supported by OS stack".to_string());
+                    true
+                }
+                Err(e) => {
+                    notes.push(format!("UDP multicast join failed: {e}"));
+                    false
+                }
+            }
+        }
+        Err(e) => {
+            notes.push(format!("UDP multicast socket bind failed: {e}"));
+            false
+        }
+    };
+
+    // Real UDP broadcast permission + loopback datagram probe
+    let udp_broadcast_receiving = match UdpSocket::bind("127.0.0.1:0") {
+        Ok(sock) => {
+            let ok = sock.set_broadcast(true).is_ok()
+                && sock
+                    .local_addr()
+                    .ok()
+                    .and_then(|addr| sock.send_to(b"nx-probe", addr).ok())
+                    .is_some();
+            if ok {
+                notes.push("UDP broadcast flag & loopback datagram send verified".to_string());
+            } else {
+                notes.push("UDP broadcast setup or loopback send failed".to_string());
+            }
+            ok
+        }
+        Err(e) => {
+            notes.push(format!("UDP broadcast socket bind failed: {e}"));
+            false
+        }
+    };
+
+    let (firewall_rule_installed, fw_note) = check_os_firewall_rule_installed(platform);
+    notes.push(fw_note.to_string());
+    notes.push("Note: Cross-device LAN reachability & router AP-isolation require testing against another device on the same Wi-Fi.".to_string());
+
+    let input = DiagnosticProbeInput {
+        platform,
+        interfaces: ifaces,
+        multicast_receiving,
+        udp_broadcast_receiving,
+        tcp_listener_reachable,
+        android_multicast_lock_held: true,
+        firewall_rule_installed,
+    };
+    (input, notes)
+}
+
+fn resolve_port_and_save_dir(
+    parsed: &CliParsed,
+    default_port: u16,
+    default_dir: PathBuf,
+) -> Result<(u16, PathBuf), String> {
+    if let Some(port) = parsed.port {
+        if parsed.dir.is_some() && !parsed.positionals.is_empty() {
+            return Err("Specify either --dir <path> or positional [save_dir], not both.".to_string());
+        }
+        if parsed.positionals.len() > 1 {
+            return Err(format!(
+                "Unexpected extra argument '{}'.",
+                parsed.positionals[1]
+            ));
+        }
+        let save_dir = parsed
+            .dir
+            .clone()
+            .or_else(|| parsed.positionals.first().map(PathBuf::from))
+            .unwrap_or(default_dir);
+        return Ok((port, save_dir));
+    }
+
+    match parsed.positionals.len() {
+        0 => Ok((default_port, parsed.dir.clone().unwrap_or(default_dir))),
+        1 => {
+            let arg = &parsed.positionals[0];
+            if parsed.dir.is_some() {
+                let p = arg
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| format!("Invalid port '{arg}' (expected 1..=65535)"))?;
+                Ok((p, parsed.dir.clone().unwrap_or(default_dir)))
+            } else if let Ok(p) = arg.parse::<u16>() {
+                if p == 0 {
+                    return Err("Invalid port '0' (expected 1..=65535)".to_string());
+                }
+                Ok((p, default_dir))
+            } else {
+                Ok((default_port, PathBuf::from(arg)))
+            }
+        }
+        2 => {
+            if parsed.dir.is_some() {
+                return Err(
+                    "Specify either --dir <path> or positional [save_dir], not both.".to_string(),
+                );
+            }
+            let p = parsed.positionals[0]
+                .parse::<u16>()
+                .ok()
+                .filter(|&n| n > 0)
+                .ok_or_else(|| {
+                    format!(
+                        "Invalid port '{}' (expected 1..=65535)",
+                        parsed.positionals[0]
+                    )
+                })?;
+            Ok((p, PathBuf::from(&parsed.positionals[1])))
+        }
+        _ => Err(format!(
+            "Too many positional arguments starting at '{}'.",
+            parsed.positionals[2]
+        )),
+    }
+}
+
 fn parse_cli_args(raw: &[String]) -> Result<CliParsed, String> {
     let mut positionals = Vec::new();
     let mut port = None;
@@ -116,10 +418,12 @@ fn parse_cli_args(raw: &[String]) -> Result<CliParsed, String> {
             "--port" | "-p" => {
                 i += 1;
                 let val = raw.get(i).ok_or_else(|| "Missing value for --port".to_string())?;
-                port = Some(
-                    val.parse::<u16>()
-                        .map_err(|_| format!("Invalid port '{val}' (expected 1..=65535)"))?,
-                );
+                let p = val
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| format!("Invalid port '{val}' (expected 1..=65535)"))?;
+                port = Some(p);
             }
             "--dir" | "-d" => {
                 i += 1;
@@ -143,12 +447,18 @@ fn parse_cli_args(raw: &[String]) -> Result<CliParsed, String> {
                 let val = raw
                     .get(i)
                     .ok_or_else(|| "Missing value for --timeout".to_string())?;
-                timeout_secs = val
+                let parsed_timeout = val
                     .parse::<u64>()
-                    .map_err(|_| format!("Invalid timeout seconds '{val}'"))?
-                    .clamp(1, 30);
+                    .map_err(|_| format!("Invalid timeout seconds '{val}'"))?;
+                if parsed_timeout == 0 {
+                    return Err("Invalid timeout '0' (expected 1..=30 seconds)".to_string());
+                }
+                if parsed_timeout > 30 {
+                    eprintln!("Note: --timeout {parsed_timeout}s clamped to maximum 30s.");
+                }
+                timeout_secs = parsed_timeout.min(30);
             }
-            _ if arg.starts_with("--") => {
+            _ if arg.starts_with('-') && arg.len() > 1 => {
                 return Err(format!("Unknown flag '{arg}'. Run `nexsend-cli --help`."));
             }
             _ => positionals.push(arg.clone()),
@@ -157,7 +467,7 @@ fn parse_cli_args(raw: &[String]) -> Result<CliParsed, String> {
     }
 
     let command = if positionals.is_empty() {
-        "demo".to_string()
+        "help".to_string()
     } else {
         positionals.remove(0)
     };
@@ -182,7 +492,7 @@ fn spawn_cli_event_assistant(
 ) -> tokio::task::JoinHandle<()> {
     let mut rx = core.subscribe_events();
     tokio::spawn(async move {
-        let mut last_pct_printed: u64 = 101;
+        let mut last_pct_by_transfer: HashMap<String, u64> = HashMap::new();
         while let Ok(ev) = rx.recv().await {
             match ev {
                 CoreEvent::SasPairingVerificationRequired { peer_profile, sas } => {
@@ -218,7 +528,10 @@ fn spawn_cli_event_assistant(
                             let mut line = String::new();
                             if io::stdin().lock().read_line(&mut line).is_ok() {
                                 let ans = line.trim().to_ascii_lowercase();
-                                (ans == "y" || ans == "yes" || ans == "t" || ans == "trust", ans == "t" || ans == "trust")
+                                (
+                                    ans == "y" || ans == "yes" || ans == "t" || ans == "trust",
+                                    ans == "t" || ans == "trust",
+                                )
                             } else {
                                 (false, false)
                             }
@@ -258,11 +571,12 @@ fn spawn_cli_event_assistant(
                         let sas_label = sas
                             .map(|s| format!("{} {}", s.digits, s.emojis.join(" ")))
                             .unwrap_or_else(|| "Verified peer".to_string());
+                        let size_label = format_human_bytes(total_bytes);
                         let accepted = tokio::task::spawn_blocking(move || {
                             eprintln!();
                             eprintln!(
-                                "Incoming transfer from '{}' ({} item(s), {} bytes, SAS: {})",
-                                sender_name, count, total_bytes, sas_label
+                                "Incoming transfer from '{}' ({} item(s), {}, SAS: {})",
+                                sender_name, count, size_label, sas_label
                             );
                             if let Some(preview) = text_preview {
                                 eprintln!("Preview: {preview}");
@@ -293,25 +607,117 @@ fn spawn_cli_event_assistant(
                         );
                     }
                 }
-                CoreEvent::TransferProgressUpdated { progress } if print_progress => {
-                    let pct = if progress.total_bytes > 0 {
-                        ((progress.bytes_transferred.saturating_mul(100)) / progress.total_bytes)
-                            .min(100)
+                CoreEvent::BrowserUploadApprovalRequested { request } => {
+                    if auto_accept {
+                        eprintln!(
+                            "[Web Share] Auto-approved upload from '{}' ({} file(s), {})",
+                            request.visitor_label,
+                            request.file_names.len(),
+                            format_human_bytes(request.total_bytes)
+                        );
+                        let _ = core.dispatch(
+                            CoreCommand::RespondToBrowserUpload {
+                                request_id: request.request_id,
+                                approve: true,
+                                trust_session: false,
+                            },
+                            now_ms(),
+                        );
                     } else {
-                        100
-                    };
-                    if pct != last_pct_printed && (pct % 10 == 0 || pct == 100) {
-                        last_pct_printed = pct;
+                        let visitor = request.visitor_label.clone();
+                        let file_count = request.file_names.len();
+                        let preview_names = request
+                            .file_names
+                            .iter()
+                            .take(3)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let size_label = format_human_bytes(request.total_bytes);
+                        let (approve, trust_session) = tokio::task::spawn_blocking(move || {
+                            eprintln!();
+                            eprintln!(
+                                "[Web Share] Incoming upload from '{}' ({} file(s): {}, {})",
+                                visitor, file_count, preview_names, size_label
+                            );
+                            eprint!("Allow upload? [a]llow / [t]rust visitor 30m / [d]ecline: ");
+                            let _ = io::stderr().flush();
+                            let mut line = String::new();
+                            if io::stdin().lock().read_line(&mut line).is_ok() {
+                                let ans = line.trim().to_ascii_lowercase();
+                                (
+                                    ans == "a" || ans == "allow" || ans == "y" || ans == "yes" || ans == "t" || ans == "trust",
+                                    ans == "t" || ans == "trust",
+                                )
+                            } else {
+                                (false, false)
+                            }
+                        })
+                        .await
+                        .unwrap_or((false, false));
+
+                        let _ = core.dispatch(
+                            CoreCommand::RespondToBrowserUpload {
+                                request_id: request.request_id,
+                                approve,
+                                trust_session,
+                            },
+                            now_ms(),
+                        );
+                    }
+                }
+                CoreEvent::IncomingTextReceived {
+                    sender_name,
+                    text_content,
+                    saved_path,
+                    ..
+                } => {
+                    eprintln!();
+                    eprintln!("[Text Received] From '{sender_name}':");
+                    eprintln!("  {text_content}");
+                    if let Some(path) = saved_path {
+                        eprintln!("  Saved snippet to: {path}");
+                    }
+                }
+                CoreEvent::TransferProgressUpdated { progress } if print_progress => {
+                    let pct = progress
+                        .bytes_transferred
+                        .saturating_mul(100)
+                        .checked_div(progress.total_bytes)
+                        .unwrap_or(100)
+                        .min(100);
+                    let prev_pct = last_pct_by_transfer
+                        .get(&progress.transfer_id)
+                        .copied()
+                        .unwrap_or(101);
+                    if pct != prev_pct && (pct % 10 == 0 || pct == 100) {
+                        last_pct_by_transfer.insert(progress.transfer_id.clone(), pct);
                         let mb_s = progress.smoothed_bytes_per_sec / (1024.0 * 1024.0);
                         let eta = progress
                             .estimated_remaining_secs
                             .map(|s| format!("{s}s"))
                             .unwrap_or_else(|| "-".to_string());
                         eprintln!(
-                            "  [{pct:>3}%] {}/{} bytes ({mb_s:.1} MB/s, ETA {eta})",
-                            progress.bytes_transferred, progress.total_bytes
+                            "  [{} {:>3}%] {} / {} ({mb_s:.1} MB/s, ETA {eta})",
+                            progress.transfer_id,
+                            pct,
+                            format_human_bytes(progress.bytes_transferred),
+                            format_human_bytes(progress.total_bytes),
                         );
                     }
+                }
+                CoreEvent::TransferCompleted { transfer_id, .. } => {
+                    last_pct_by_transfer.remove(&transfer_id);
+                }
+                CoreEvent::TransferFailed {
+                    transfer_id,
+                    user_message,
+                } => {
+                    last_pct_by_transfer.remove(&transfer_id);
+                    eprintln!("[Transfer Failed] ({transfer_id}): {user_message}");
+                }
+                CoreEvent::ErrorBanner { user_message } => {
+                    eprintln!("[Notice] {user_message}");
                 }
                 _ => {}
             }
@@ -324,25 +730,27 @@ fn print_help() {
     println!("Usage: nexsend-cli <command> [args] [flags]");
     println!();
     println!("Commands:");
-    println!("  demo                             Run local loopback discovery & E2E verification (default)");
     println!("  discover                         Probe local LAN/subnet for nearby NexSend peers");
     println!("  snapshot                         Print JSON CoreStateSnapshot");
     println!("  daemon [save_dir]                Start full UDP discovery + TCP transfer + Browser Share daemon");
-    println!("  serve-web [port] [save_dir]      Start concurrent Browser Share HTTP server");
+    println!("  serve-web [port] [save_dir]      Start Browser Share HTTP server (with terminal QR & PIN)");
     println!("  receive [port] [save_dir]        Listen for one encrypted LAN transfer");
     println!("  send <ip:port> <paths...>        Send files or directories over encrypted LAN");
     println!("  send-text <ip:port> <message>    Send a quick text/link snippet over encrypted LAN");
-    println!("  diagnostics                      Run privacy-scrubbed network diagnostic check");
+    println!("  diagnostics                      Run socket/firewall probes & privacy-scrubbed diagnostic check");
     println!("  locales [code]                   List supported locales and inspect localized strings");
+    println!("  demo                             Run local loopback discovery & E2E verification");
+    println!("  help                             Show this usage guide (also shown when no command is passed)");
     println!();
     println!("Flags:");
-    println!("  -p, --port <port>                Override listening port");
+    println!("  -h, --help                       Show this usage guide");
+    println!("  -p, --port <port>                Override listening port (1-65535)");
     println!("  -d, --dir <path>                 Override downloads / save directory");
     println!("      --data-dir <path>            Override persistent state/identity directory");
     println!("      --pin <code>                 Set Browser Share PIN (4-12 chars)");
-    println!("  -y, --yes                        Auto-accept SAS pairing & incoming transfers");
+    println!("  -y, --yes                        Auto-accept SAS pairing, LAN transfers & browser uploads");
     println!("      --timeout <secs>             Discovery scan timeout in seconds (1-30, default 3)");
-    println!("      --json                       Emit machine-readable JSON where supported");
+    println!("      --json                       Emit machine-readable JSON output where supported");
 }
 
 #[tokio::main]
@@ -362,14 +770,16 @@ async fn main() {
     }
 
     let data_dir = parsed.data_dir.clone().unwrap_or_else(default_cli_data_dir);
-    let mut default_settings = AppSettings::default();
-    default_settings.device_name = std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_else(|_| "NexSend CLI".to_string());
-    default_settings.quick_save_mode = if parsed.auto_accept {
-        QuickSaveMode::On
-    } else {
-        QuickSaveMode::Off
+    let default_settings = AppSettings {
+        device_name: std::env::var("COMPUTERNAME")
+            .or_else(|_| std::env::var("HOSTNAME"))
+            .unwrap_or_else(|_| "NexSend CLI".to_string()),
+        quick_save_mode: if parsed.auto_accept {
+            QuickSaveMode::On
+        } else {
+            QuickSaveMode::Off
+        },
+        ..AppSettings::default()
     };
 
     let lan_ip = detect_primary_lan_ip();
@@ -383,22 +793,24 @@ async fn main() {
     ) {
         Ok(c) => c,
         Err(err) => {
-            eprintln!("Failed to initialize NexSend core state in '{}': {}", data_dir.display(), err.user_message());
+            eprintln!(
+                "Failed to initialize NexSend core state in '{}': {}",
+                data_dir.display(),
+                err.user_message()
+            );
             std::process::exit(1);
         }
     };
 
-    let desired_quick_save = if parsed.auto_accept {
-        QuickSaveMode::On
-    } else {
-        QuickSaveMode::Off
-    };
-    let _ = core.dispatch(
-        CoreCommand::SetQuickSaveMode {
-            mode: desired_quick_save,
-        },
-        now_ms(),
-    );
+    // Preserve saved QuickSaveMode unless --yes was explicitly passed on the CLI.
+    if parsed.auto_accept {
+        let _ = core.dispatch(
+            CoreCommand::SetQuickSaveMode {
+                mode: QuickSaveMode::On,
+            },
+            now_ms(),
+        );
+    }
     if let Some(pin) = parsed.pin.clone() {
         if let Err(e) = core.dispatch(CoreCommand::SetBrowserSharePin { pin: Some(pin) }, now_ms()) {
             eprintln!("Invalid PIN: {}", e.user_message());
@@ -406,48 +818,72 @@ async fn main() {
         }
     }
 
+    let initial_snap = core.state_snapshot(now_ms());
+    let effective_auto_accept =
+        parsed.auto_accept || initial_snap.settings.quick_save_mode == QuickSaveMode::On;
+    let fallback_save_dir = if !initial_snap
+        .settings
+        .save_rules
+        .default_download_dir
+        .trim()
+        .is_empty()
+    {
+        PathBuf::from(&initial_snap.settings.save_rules.default_download_dir)
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| std::env::temp_dir())
+            .join("Downloads")
+    };
+
     match parsed.command.as_str() {
         "diagnostics" => {
-            let mut ifaces = Vec::new();
-            if lan_ip != "127.0.0.1" {
-                ifaces.push(NetworkInterfaceInfo {
-                    name: "primary-lan".to_string(),
-                    ip_address: lan_ip.clone(),
-                    is_up: true,
-                    is_loopback: false,
-                    is_vpn_or_tunnel: false,
-                });
-            }
-            let report = analyze_diagnostics(&DiagnosticProbeInput {
-                platform: detect_host_platform(),
-                interfaces: ifaces,
-                multicast_receiving: true,
-                udp_broadcast_receiving: true,
-                tcp_listener_reachable: true,
-                android_multicast_lock_held: true,
-                firewall_rule_installed: true,
-            });
+            let (probe_input, probe_details) =
+                probe_local_diagnostics(&lan_ip, detect_host_platform());
+            let report = analyze_diagnostics(&probe_input);
             if parsed.json_output {
+                let out = serde_json::json!({
+                    "report": report,
+                    "probe_details": probe_details,
+                });
                 println!(
                     "{}",
-                    serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_string())
+                    serde_json::to_string_pretty(&out).unwrap_or_else(|_| "{}".to_string())
                 );
             } else {
                 println!("{}", report.privacy_scrubbed_log);
+                println!();
+                println!("Live probe details:");
+                for note in probe_details {
+                    println!("  - {note}");
+                }
             }
         }
 
         "locales" => {
             let requested = parsed.positionals.first().map(String::as_str);
             let bundle = core.localized_bundle(requested);
-            let out = serde_json::json!({
-                "supported_locales": supported_locales(),
-                "active_bundle": bundle,
-            });
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&out).unwrap_or_else(|_| "{}".to_string())
-            );
+            let locales = supported_locales();
+            if parsed.json_output {
+                let out = serde_json::json!({
+                    "supported_locales": locales,
+                    "active_bundle": bundle,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&out).unwrap_or_else(|_| "{}".to_string())
+                );
+            } else {
+                println!("Supported locales:");
+                for l in &locales {
+                    let rtl = if l.is_rtl { "RTL" } else { "LTR" };
+                    println!("  {:>5}  {} ({rtl})", l.code, l.native_name);
+                }
+                println!();
+                println!("Active bundle ({}, rtl={}):", bundle.locale_code, bundle.is_rtl);
+                for (k, v) in &bundle.strings {
+                    println!("  {k} = {v}");
+                }
+            }
         }
 
         "snapshot" => {
@@ -495,8 +931,8 @@ async fn main() {
             while tokio::time::Instant::now() < deadline {
                 let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
                 match tokio::time::timeout(rem, udp.recv_and_process_once(&core)).await {
-                    Ok(Ok(_)) => continue,
-                    _ => break,
+                    Ok(Ok(_)) | Ok(Err(_)) => continue,
+                    Err(_) => break,
                 }
             }
 
@@ -524,16 +960,29 @@ async fn main() {
         }
 
         "daemon" => {
-            let save_dir = parsed
-                .dir
-                .or_else(|| parsed.positionals.first().map(PathBuf::from))
-                .unwrap_or_else(|| {
-                    std::env::current_dir()
-                        .unwrap_or_else(|_| std::env::temp_dir())
-                        .join("Downloads")
-                });
+            let save_dir = match resolve_port_and_save_dir(
+                &parsed,
+                initial_snap.settings.transfer_port,
+                fallback_save_dir,
+            ) {
+                Ok((_, dir)) => dir,
+                Err(e) => {
+                    eprintln!("Argument error: {e}");
+                    std::process::exit(1);
+                }
+            };
+            let _ = core.dispatch(
+                CoreCommand::SetBrowserShareStatus {
+                    status: BrowserShareStatus::Running,
+                },
+                now_ms(),
+            );
             let snap = core.state_snapshot(now_ms());
-            let _assistant = spawn_cli_event_assistant(core.clone(), parsed.auto_accept, true);
+            let assistant = spawn_cli_event_assistant(
+                core.clone(),
+                effective_auto_accept,
+                !parsed.json_output,
+            );
 
             let rt = match nexsend_core::runtime::NexSendRuntime::start(
                 core.clone(),
@@ -558,31 +1007,56 @@ async fn main() {
             };
 
             let _ = core.save_to_dir(&data_dir);
+            let web_port = rt.browser_share_addr.port();
+            let web_url = if snap.browser_share.short_access_code.is_empty() {
+                format!("http://{lan_ip}:{web_port}")
+            } else {
+                format!(
+                    "http://{lan_ip}:{web_port}/?code={}",
+                    snap.browser_share.short_access_code
+                )
+            };
+            let pin_label = if snap.browser_share.pin_code.is_some() {
+                "Protected (custom PIN active)"
+            } else {
+                "Open (no PIN — pass --pin <code> to restrict)"
+            };
+            let quick_save_label = match (parsed.auto_accept, snap.settings.quick_save_mode) {
+                (true, _) => "On (--yes)",
+                (false, QuickSaveMode::On) => "On (saved setting)",
+                (false, QuickSaveMode::Favorites) => "Trusted Devices Only (saved setting)",
+                (false, QuickSaveMode::Off) => "Off (interactive approval)",
+            };
             println!("NexSend Daemon active:");
             println!("  UDP Discovery : {}", rt.discovery_addr);
             println!("  Transfer TCP  : {}", rt.transfer_addr);
-            println!("  Browser Share : http://{}:{}", lan_ip, rt.browser_share_addr.port());
+            println!("  Browser Share : {web_url}");
+            println!("  Access Code   : {}", snap.browser_share.short_access_code);
+            println!("  Web Share PIN : {pin_label}");
             println!("  Download Dir  : {}", save_dir.display());
-            println!("  Quick Save    : {}", if parsed.auto_accept { "On (--yes)" } else { "Off (interactive SAS prompt)" });
+            println!("  Quick Save    : {quick_save_label}");
             let _ = tokio::signal::ctrl_c().await;
+            assistant.abort();
             let _ = core.save_to_dir(&data_dir);
             rt.shutdown().await;
         }
 
         "serve-web" => {
-            let port: u16 = parsed
-                .port
-                .or_else(|| parsed.positionals.first().and_then(|s| s.parse().ok()))
-                .unwrap_or(53320);
-            let save_dir = parsed
-                .dir
-                .or_else(|| parsed.positionals.get(1).map(PathBuf::from))
-                .unwrap_or_else(|| {
-                    std::env::current_dir()
-                        .unwrap_or_else(|_| std::env::temp_dir())
-                        .join("Downloads")
-                });
+            let (port, save_dir) =
+                match resolve_port_and_save_dir(&parsed, 53320, fallback_save_dir) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("Argument error: {e}");
+                        std::process::exit(1);
+                    }
+                };
 
+            let _ = core.dispatch(
+                CoreCommand::SetBrowserShareStatus {
+                    status: BrowserShareStatus::Running,
+                },
+                now_ms(),
+            );
             let bind_addr = SocketAddr::from(([0, 0, 0, 0], port));
             let server = match nexsend_core::net_web_share::BrowserShareHttpServer::bind(
                 bind_addr,
@@ -598,10 +1072,44 @@ async fn main() {
             };
 
             let bound_port = server.local_addr().map(|a| a.port()).unwrap_or(port);
-            println!(
-                "Browser Share listening on http://{lan_ip}:{bound_port} (saving uploads to {})",
-                save_dir.display()
+            let snap = core.state_snapshot(now_ms());
+            let share_url = if snap.browser_share.short_access_code.is_empty() {
+                format!("http://{lan_ip}:{bound_port}")
+            } else {
+                format!(
+                    "http://{lan_ip}:{bound_port}/?code={}",
+                    snap.browser_share.short_access_code
+                )
+            };
+            let pin_label = if snap.browser_share.pin_code.is_some() {
+                "Protected (custom PIN active)"
+            } else {
+                "Open (no PIN — pass --pin <code> to restrict)"
+            };
+            let approval_label = if effective_auto_accept {
+                "Auto-accept (--yes / Quick Save On)"
+            } else {
+                "Interactive terminal approval per upload"
+            };
+
+            let assistant = spawn_cli_event_assistant(
+                core.clone(),
+                effective_auto_accept,
+                !parsed.json_output,
             );
+
+            println!("Browser Share active:");
+            println!("  URL           : {share_url}");
+            println!("  Access Code   : {}", snap.browser_share.short_access_code);
+            println!("  Web Share PIN : {pin_label}");
+            println!("  Save Dir      : {}", save_dir.display());
+            println!("  Upload Mode   : {approval_label}");
+            if let Some(qr_ascii) = render_terminal_qr(&share_url) {
+                println!("  Scan QR Code  :");
+                print!("{qr_ascii}");
+            }
+            println!("Press Ctrl+C to stop.");
+
             loop {
                 tokio::select! {
                     _ = tokio::signal::ctrl_c() => break,
@@ -618,22 +1126,19 @@ async fn main() {
                     }
                 }
             }
+            assistant.abort();
             let _ = core.save_to_dir(&data_dir);
         }
 
         "receive" => {
-            let port: u16 = parsed
-                .port
-                .or_else(|| parsed.positionals.first().and_then(|s| s.parse().ok()))
-                .unwrap_or(53319);
-            let save_dir = parsed
-                .dir
-                .or_else(|| parsed.positionals.get(1).map(PathBuf::from))
-                .unwrap_or_else(|| {
-                    std::env::current_dir()
-                        .unwrap_or_else(|_| std::env::temp_dir())
-                        .join("Downloads")
-                });
+            let (port, save_dir) =
+                match resolve_port_and_save_dir(&parsed, 53319, fallback_save_dir) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("Argument error: {e}");
+                        std::process::exit(1);
+                    }
+                };
 
             let listener = match TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port))).await {
                 Ok(l) => l,
@@ -649,30 +1154,51 @@ async fn main() {
                     std::process::exit(1);
                 }
             };
-            println!(
+            eprintln!(
                 "Listening for encrypted NexSend transfers on {local_addr} -> {}",
                 save_dir.display()
             );
-            if !parsed.auto_accept {
-                println!("Interactive mode: you will verify the SAS code & accept before saving.");
+            if !effective_auto_accept {
+                eprintln!("Interactive mode: you will verify the SAS code & accept before saving.");
             }
 
-            let assistant = spawn_cli_event_assistant(core.clone(), parsed.auto_accept, true);
+            let assistant = spawn_cli_event_assistant(
+                core.clone(),
+                effective_auto_accept,
+                !parsed.json_output,
+            );
             let res = receive_once_over_lan(&core, &listener, &save_dir, BTreeMap::new()).await;
             assistant.abort();
             let _ = core.save_to_dir(&data_dir);
 
             match res {
                 Ok(done) => {
-                    println!(
-                        "Received {} bytes from '{}' (SAS: {} {})",
-                        done.total_bytes,
-                        done.peer_profile.display_name,
-                        done.sas.digits,
-                        done.sas.emojis.join(" ")
-                    );
-                    for path in done.saved_files {
-                        println!("  Saved: {}", path.display());
+                    if parsed.json_output {
+                        let out = serde_json::json!({
+                            "status": "received",
+                            "total_bytes": done.total_bytes,
+                            "total_human": format_human_bytes(done.total_bytes),
+                            "peer_name": done.peer_profile.display_name,
+                            "peer_device_id": done.peer_profile.device_id,
+                            "sas_digits": done.sas.digits,
+                            "saved_files": done.saved_files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+                        });
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&out).unwrap_or_else(|_| "{}".to_string())
+                        );
+                    } else {
+                        println!(
+                            "Received {} ({} bytes) from '{}' (SAS: {} {})",
+                            format_human_bytes(done.total_bytes),
+                            done.total_bytes,
+                            done.peer_profile.display_name,
+                            done.sas.digits,
+                            done.sas.emojis.join(" ")
+                        );
+                        for path in done.saved_files {
+                            println!("  Saved: {}", path.display());
+                        }
                     }
                 }
                 Err(e) => {
@@ -684,7 +1210,7 @@ async fn main() {
 
         "send" => {
             if parsed.positionals.len() < 2 {
-                eprintln!("Usage: nexsend-cli send <ip:port> <file_or_folder_path>... [-y] [--dir <path>]");
+                eprintln!("Usage: nexsend-cli send <ip:port> <file_or_folder_path>... [-y] [--dir <path>] [--json]");
                 std::process::exit(1);
             }
             let target_addr: SocketAddr = match parsed.positionals[0].parse() {
@@ -710,22 +1236,45 @@ async fn main() {
                 }
             };
             let specs: Vec<OutgoingFileSpec> = scanned.into_iter().map(|(s, _)| s).collect();
+            let file_count = specs.len();
             let tid = next_transfer_id("cli-send");
 
-            let assistant = spawn_cli_event_assistant(core.clone(), parsed.auto_accept, true);
+            let assistant = spawn_cli_event_assistant(
+                core.clone(),
+                effective_auto_accept,
+                !parsed.json_output,
+            );
             let res = send_files_over_lan(&core, target_addr, &tid, &specs, 256 * 1024).await;
             assistant.abort();
             let _ = core.save_to_dir(&data_dir);
 
             match res {
                 Ok(done) => {
-                    println!(
-                        "Transferred {} bytes to '{}' (SAS: {} {})",
-                        done.total_bytes,
-                        done.peer_profile.display_name,
-                        done.sas.digits,
-                        done.sas.emojis.join(" ")
-                    );
+                    if parsed.json_output {
+                        let out = serde_json::json!({
+                            "status": "sent",
+                            "transfer_id": tid,
+                            "file_count": file_count,
+                            "total_bytes": done.total_bytes,
+                            "total_human": format_human_bytes(done.total_bytes),
+                            "peer_name": done.peer_profile.display_name,
+                            "peer_device_id": done.peer_profile.device_id,
+                            "sas_digits": done.sas.digits,
+                        });
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&out).unwrap_or_else(|_| "{}".to_string())
+                        );
+                    } else {
+                        println!(
+                            "Transferred {} ({} bytes) across {file_count} item(s) to '{}' (SAS: {} {})",
+                            format_human_bytes(done.total_bytes),
+                            done.total_bytes,
+                            done.peer_profile.display_name,
+                            done.sas.digits,
+                            done.sas.emojis.join(" ")
+                        );
+                    }
                 }
                 Err(e) => {
                     eprintln!("Send error: {}", e.user_message());
@@ -736,7 +1285,7 @@ async fn main() {
 
         "send-text" => {
             if parsed.positionals.len() < 2 {
-                eprintln!("Usage: nexsend-cli send-text <ip:port> <message> [-y]");
+                eprintln!("Usage: nexsend-cli send-text <ip:port> <message> [-y] [--json]");
                 std::process::exit(1);
             }
             let target_addr: SocketAddr = match parsed.positionals[0].parse() {
@@ -749,20 +1298,36 @@ async fn main() {
             let text_msg = parsed.positionals[1..].join(" ");
             let tid = next_transfer_id("cli-text");
 
-            let assistant = spawn_cli_event_assistant(core.clone(), parsed.auto_accept, false);
+            let assistant = spawn_cli_event_assistant(core.clone(), effective_auto_accept, false);
             let res = send_text_over_lan(&core, target_addr, &tid, &text_msg).await;
             assistant.abort();
             let _ = core.save_to_dir(&data_dir);
 
             match res {
                 Ok(done) => {
-                    println!(
-                        "Sent text snippet ({} bytes) to '{}' (SAS: {} {})",
-                        done.total_bytes,
-                        done.peer_profile.display_name,
-                        done.sas.digits,
-                        done.sas.emojis.join(" ")
-                    );
+                    if parsed.json_output {
+                        let out = serde_json::json!({
+                            "status": "sent-text",
+                            "transfer_id": tid,
+                            "total_bytes": done.total_bytes,
+                            "total_human": format_human_bytes(done.total_bytes),
+                            "peer_name": done.peer_profile.display_name,
+                            "peer_device_id": done.peer_profile.device_id,
+                            "sas_digits": done.sas.digits,
+                        });
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&out).unwrap_or_else(|_| "{}".to_string())
+                        );
+                    } else {
+                        println!(
+                            "Sent text snippet ({}) to '{}' (SAS: {} {})",
+                            format_human_bytes(done.total_bytes),
+                            done.peer_profile.display_name,
+                            done.sas.digits,
+                            done.sas.emojis.join(" ")
+                        );
+                    }
                 }
                 Err(e) => {
                     eprintln!("Send text error: {}", e.user_message());
@@ -774,8 +1339,10 @@ async fn main() {
         "demo" => {
             println!("=== NexSend Live Discovery + Encrypted LAN Transfer Verification ===");
 
-            let mut demo_host_settings = AppSettings::default();
-            demo_host_settings.quick_save_mode = QuickSaveMode::On;
+            let demo_host_settings = AppSettings {
+                quick_save_mode: QuickSaveMode::On,
+                ..AppSettings::default()
+            };
             let demo_host = NexSendCore::new(
                 demo_host_settings,
                 DeviceFormFactor::Desktop,
@@ -784,9 +1351,11 @@ async fn main() {
                 None,
             );
 
-            let mut android_settings = AppSettings::default();
-            android_settings.device_name = "Pixel 9 Pro (Android)".to_string();
-            android_settings.quick_save_mode = QuickSaveMode::On;
+            let android_settings = AppSettings {
+                device_name: "Pixel 9 Pro (Android)".to_string(),
+                quick_save_mode: QuickSaveMode::On,
+                ..AppSettings::default()
+            };
             let android_core = NexSendCore::new(
                 android_settings,
                 DeviceFormFactor::Phone,
@@ -888,9 +1457,9 @@ async fn main() {
                 sent.sas.emojis[3]
             );
             println!(
-                "[Transfer ] Verified & Saved : {} ({} bytes, BLAKE3 root verified)",
+                "[Transfer ] Verified & Saved : {} ({}, BLAKE3 root verified)",
                 received.saved_files[0].display(),
-                received.total_bytes
+                format_human_bytes(received.total_bytes)
             );
 
             let _ = tokio::fs::remove_dir_all(&temp_dir).await;
@@ -953,5 +1522,99 @@ mod tests {
         let id2 = next_transfer_id("cli-send");
         assert_ne!(id1, id2);
         assert!(id1.starts_with("cli-send-"));
+    }
+
+    #[test]
+    fn cli_bare_invocation_defaults_to_help_and_rejects_unknown_flags() {
+        let bare = ["nexsend-cli".to_string()];
+        assert_eq!(parse_cli_args(&bare).unwrap().command, "help");
+
+        let help_short = ["nexsend-cli".to_string(), "-h".to_string()];
+        assert_eq!(parse_cli_args(&help_short).unwrap().command, "help");
+
+        let unknown_short = ["nexsend-cli".to_string(), "-z".to_string()];
+        assert!(parse_cli_args(&unknown_short).is_err());
+
+        let zero_port = [
+            "nexsend-cli".to_string(),
+            "receive".to_string(),
+            "--port".to_string(),
+            "0".to_string(),
+        ];
+        assert!(parse_cli_args(&zero_port).is_err());
+
+        let zero_timeout = [
+            "nexsend-cli".to_string(),
+            "discover".to_string(),
+            "--timeout".to_string(),
+            "0".to_string(),
+        ];
+        assert!(parse_cli_args(&zero_timeout).is_err());
+
+        let clamped_timeout = [
+            "nexsend-cli".to_string(),
+            "discover".to_string(),
+            "--timeout".to_string(),
+            "90".to_string(),
+        ];
+        assert_eq!(parse_cli_args(&clamped_timeout).unwrap().timeout_secs, 30);
+    }
+
+    #[test]
+    fn cli_resolve_port_and_save_dir_handles_port_flag_and_positionals() {
+        let fallback = PathBuf::from("./Downloads");
+
+        // receive --port 54000 ./out
+        let p1 = parse_cli_args(&[
+            "nexsend-cli".into(),
+            "receive".into(),
+            "--port".into(),
+            "54000".into(),
+            "./out".into(),
+        ])
+        .unwrap();
+        let (port1, dir1) = resolve_port_and_save_dir(&p1, 53319, fallback.clone()).unwrap();
+        assert_eq!(port1, 54000);
+        assert_eq!(dir1, PathBuf::from("./out"));
+
+        // serve-web ./custom_dir (without port)
+        let p2 = parse_cli_args(&["nexsend-cli".into(), "serve-web".into(), "./custom_dir".into()])
+            .unwrap();
+        let (port2, dir2) = resolve_port_and_save_dir(&p2, 53320, fallback.clone()).unwrap();
+        assert_eq!(port2, 53320);
+        assert_eq!(dir2, PathBuf::from("./custom_dir"));
+
+        // receive 54123 ./inbox
+        let p3 = parse_cli_args(&[
+            "nexsend-cli".into(),
+            "receive".into(),
+            "54123".into(),
+            "./inbox".into(),
+        ])
+        .unwrap();
+        let (port3, dir3) = resolve_port_and_save_dir(&p3, 53319, fallback.clone()).unwrap();
+        assert_eq!(port3, 54123);
+        assert_eq!(dir3, PathBuf::from("./inbox"));
+
+        // receive 54123
+        let p4 = parse_cli_args(&["nexsend-cli".into(), "receive".into(), "54123".into()]).unwrap();
+        let (port4, dir4) = resolve_port_and_save_dir(&p4, 53319, fallback.clone()).unwrap();
+        assert_eq!(port4, 54123);
+        assert_eq!(dir4, fallback);
+    }
+
+    #[test]
+    fn cli_format_human_bytes_qr_and_local_probes() {
+        assert_eq!(format_human_bytes(512), "512 B");
+        assert_eq!(format_human_bytes(2048), "2.0 KB");
+        assert_eq!(format_human_bytes(5 * 1024 * 1024), "5.0 MB");
+
+        let qr = render_terminal_qr("http://192.168.1.25:53320/?code=123456").unwrap();
+        assert!(qr.contains('█'));
+
+        let (probe, details) = probe_local_diagnostics("127.0.0.1", detect_host_platform());
+        assert!(probe.tcp_listener_reachable);
+        assert!(probe.udp_broadcast_receiving);
+        assert!(!details.is_empty());
     }
 }

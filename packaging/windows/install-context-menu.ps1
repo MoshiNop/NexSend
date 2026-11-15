@@ -1,10 +1,25 @@
 # Registers "Send with NexSend" in Windows Explorer for files and folders (current user, no admin required for registry)
 param(
-    [string]$ExecutablePath = "$env:LOCALAPPDATA\NexSend\nexsend-desktop.exe",
+    [string]$ExecutablePath = "",
     [switch]$ConfigureFirewall
 )
 
 $ErrorActionPreference = "Stop"
+
+if ([string]::IsNullOrWhiteSpace($ExecutablePath)) {
+    $candidates = @(
+        "$env:LOCALAPPDATA\NexSend\NexSend.exe",
+        "$env:ProgramFiles\NexSend\NexSend.exe",
+        "$env:LOCALAPPDATA\NexSend\nexsend-desktop.exe",
+        "$env:ProgramFiles\NexSend\nexsend-desktop.exe"
+    )
+    $ExecutablePath = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ([string]::IsNullOrWhiteSpace($ExecutablePath)) {
+        throw "Could not locate NexSend.exe or nexsend-desktop.exe. Pass -ExecutablePath '<full-path-to-exe>'."
+    }
+} elseif (-not (Test-Path $ExecutablePath)) {
+    throw "NexSend executable not found at '$ExecutablePath'."
+}
 
 foreach ($targetClass in @("*", "Directory")) {
     $shellKey = "HKCU:\Software\Classes\$targetClass\shell\NexSend"

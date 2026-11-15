@@ -51,9 +51,7 @@ impl RelayEnvelope {
                     aad: aad.as_bytes(),
                 },
             )
-            .map_err(|_| CoreError::IoError {
-                message: "Relay E2EE seal failed".to_string(),
-            })?;
+            .map_err(|_| CoreError::AuthenticationFailed)?;
 
         Ok(Self {
             room_code: normalized_room,

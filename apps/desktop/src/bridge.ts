@@ -6,6 +6,7 @@
 export type VisibilityMode = "Everyone" | "ContactsOnly" | "Hidden";
 export type ThemePreference = "System" | "Light" | "Dark" | "Amoled";
 export type QuickSaveMode = "Off" | "Favorites" | "On";
+export type ConflictResolutionPolicy = "Rename" | "Overwrite" | "SkipIdentical";
 export type SendMode = "SingleRecipient" | "MultipleRecipients" | "ShareViaLink";
 export type TrustLevel = "Unknown" | "Trusted" | "MyDevice" | "Blocked";
 export type TransportKind = "Lan" | "WifiDirect" | "Hotspot" | "Relay" | "Bluetooth";
@@ -103,6 +104,13 @@ export interface BrowserUploadRequest {
   approved: boolean | null;
 }
 
+export interface BrowserVisitorRequest {
+  request_id: string;
+  visitor_label: string;
+  session_id: string;
+  approved: boolean | null;
+}
+
 export interface BrowserShareSnapshot {
   status: BrowserShareStatus;
   local_ip: string;
@@ -112,11 +120,14 @@ export interface BrowserShareSnapshot {
   short_access_code: string;
   pin_code: string | null;
   require_upload_approval: boolean;
+  require_visitor_approval?: boolean;
+  has_approved_visitor?: boolean;
   expiry_mode?: string;
   expires_at_unix_ms?: number | null;
   link_expired?: boolean;
   shared_items: BrowserSharedItem[];
   pending_uploads?: BrowserUploadRequest[];
+  pending_visitors?: BrowserVisitorRequest[];
 }
 
 export interface TrustRecord {
@@ -155,16 +166,42 @@ export interface GroupRoomSession {
   }[];
 }
 
+export interface SaveLocationRules {
+  default_download_dir: string;
+  route_images_to_pictures: boolean;
+  route_videos_to_videos: boolean;
+  route_documents_to_documents: boolean;
+  route_audio_to_music: boolean;
+  create_per_sender_subfolder: boolean;
+}
+
+export type DiagnosticSeverity = "Healthy" | "Warning" | "ActionRequired";
+
+export interface DiagnosticFinding {
+  check_id: string;
+  title: string;
+  severity: DiagnosticSeverity;
+  plain_explanation: string;
+  suggested_fix: string | null;
+}
+
+export interface DiagnosticReport {
+  overall_healthy: boolean;
+  findings: DiagnosticFinding[];
+  privacy_scrubbed_log: string;
+}
+
 export interface AppSettings {
   device_name: string;
   avatar_icon: string;
   visibility_mode: VisibilityMode;
-  save_rules: { default_download_dir: string };
+  save_rules: SaveLocationRules;
   ignore_virtual_vpn_interfaces: boolean;
   discovery_port: number;
   transfer_port: number;
   multicast_address: string;
   quick_save_mode: QuickSaveMode;
+  conflict_resolution_policy?: ConflictResolutionPolicy;
   send_mode: SendMode;
   encryption_enabled: boolean;
   speed_boost_enabled: boolean;
@@ -238,7 +275,6 @@ export interface DesktopStorageReport {
   free_bytes: number;
   used_bytes: number;
   downloads_bytes: number;
-  junk_bytes: number;
   category_bytes: Record<string, number>;
 }
 
@@ -267,6 +303,7 @@ export type CoreEvent =
   | { event: "transfer_failed"; transfer_id: string; user_message: string }
   | { event: "browser_share_updated"; snapshot: BrowserShareSnapshot }
   | { event: "browser_upload_approval_requested"; request: BrowserUploadRequest }
+  | { event: "browser_visitor_approval_requested"; request: BrowserVisitorRequest }
   | { event: "incoming_text_received"; sender_name: string; text_content: string; saved_path: string | null; received_unix_ms: number }
   | { event: "settings_updated"; settings: AppSettings }
   | { event: "diagnostic_report_ready"; report: unknown }
@@ -282,6 +319,7 @@ export type CoreCommand =
   | { command: "set_device_alias"; alias: string }
   | { command: "generate_random_alias" }
   | { command: "set_quick_save_mode"; mode: QuickSaveMode }
+  | { command: "set_conflict_resolution_policy"; policy: ConflictResolutionPolicy }
   | { command: "set_send_mode"; mode: SendMode }
   | { command: "respond_to_incoming_transfer"; transfer_id: string; decision: ReceiverDecisionChoice }
   | { command: "respond_to_sas_verification"; device_id: string; confirmed: boolean; trust_device: boolean }
@@ -294,7 +332,9 @@ export type CoreCommand =
   | { command: "add_browser_shared_item"; item: BrowserSharedItem }
   | { command: "remove_browser_shared_item"; item_id: string }
   | { command: "respond_to_browser_upload"; request_id: string; approve: boolean; trust_session: boolean }
+  | { command: "respond_to_browser_visitor_access"; request_id: string; approve: boolean; trust_session: boolean }
   | { command: "set_browser_share_require_approval"; require_approval: boolean }
+  | { command: "set_browser_share_require_visitor_approval"; require_approval: boolean }
   | { command: "set_transfer_options"; speed_boost_enabled: boolean; auto_close_when_done: boolean }
   | { command: "set_security_options"; encrypt_files_before_send: boolean; secure_share_aes256: boolean }
   | { command: "set_large_file_link_options"; expiry: string; password_enabled: boolean; password: string }
@@ -334,6 +374,18 @@ export async function subscribeCoreEvents(handler: (ev: CoreEvent) => void): Pro
   return listen<CoreEvent>("nexsend-event", (event) => handler(event.payload));
 }
 
+export async function subscribeLaunchSend(handler: (paths: string[]) => void): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<string[]>("nexsend-launch-send", (event) => handler(event.payload ?? []));
+}
+
+export async function subscribeCloseRequested(handler: () => void): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<void>("nexsend-close-requested", () => handler());
+}
+
 export const desktopApi = {
   getSnapshot: () => tauriInvoke<SnapshotWithQr>("cmd_get_snapshot"),
   dispatch: (cmd: CoreCommand) => tauriInvoke<SnapshotWithQr>("cmd_dispatch", { command: cmd }),
@@ -363,4 +415,13 @@ export const desktopApi = {
   trashEmpty: () => tauriInvoke<TrashItem[]>("cmd_trash_empty"),
   getFirewallCommand: () => tauriInvoke<string>("cmd_firewall_command"),
   openDownloadsFolder: () => tauriInvoke<void>("cmd_open_downloads"),
+  openFile: (path: string) => tauriInvoke<void>("cmd_open_file", { path }),
+  revealInFolder: (path: string) => tauriInvoke<void>("cmd_reveal_in_folder", { path }),
+  pickDownloadFolder: () => tauriInvoke<SnapshotWithQr | null>("cmd_pick_download_folder"),
+  updateSaveRules: (saveRules: SaveLocationRules) =>
+    tauriInvoke<SnapshotWithQr>("cmd_update_save_rules", { saveRules }),
+  runDiagnostics: () => tauriInvoke<DiagnosticReport>("cmd_run_diagnostics"),
+  consumeLaunchRoute: () => tauriInvoke<string | null>("cmd_consume_launch_route"),
+  hideToTray: () => tauriInvoke<void>("cmd_hide_to_tray"),
+  quitApp: () => tauriInvoke<void>("cmd_quit_app"),
 };

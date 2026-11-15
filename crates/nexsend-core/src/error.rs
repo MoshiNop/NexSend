@@ -48,12 +48,30 @@ pub enum CoreError {
     #[error("Invalid configuration: {reason}")]
     InvalidConfiguration { reason: String },
 
+    #[error("Action unavailable: {message}")]
+    ActionUnavailable { message: String },
+
+    #[error("Connection failed: {detail}")]
+    ConnectionFailed { detail: String },
+
+    #[error("Connection timed out")]
+    ConnectionTimedOut,
+
+    #[error("Security authentication failed")]
+    AuthenticationFailed,
+
+    #[error("Network port {port} is already in use")]
+    PortInUse { port: u16 },
+
+    #[error("Saved state file could not be read")]
+    CorruptState,
+
     #[error("I/O or system error: {message}")]
     IoError { message: String },
 }
 
 impl CoreError {
-    /// Maps internal error variants to localized, non-jargon UI messages.
+    /// Maps internal error variants to plain-language UI messages (English-only).
     pub fn user_message(&self) -> String {
         match self {
             Self::DeviceNotFound { .. } => {
@@ -75,8 +93,7 @@ impl CoreError {
                 let needed_mb = (*required_bytes as f64) / (1024.0 * 1024.0);
                 let free_mb = (*available_bytes as f64) / (1024.0 * 1024.0);
                 format!(
-                    "Not enough free space to save these files (need {:.1} MB, only {:.1} MB available).",
-                    needed_mb, free_mb
+                    "Not enough free space to save these files (need {needed_mb:.1} MB, only {free_mb:.1} MB available)."
                 )
             }
             Self::UnsafePathRejected { .. } => {
@@ -100,12 +117,38 @@ impl CoreError {
                 "Couldn't find a direct connection to that device. Try joining the same Wi-Fi, starting a NexSend Hotspot, or scanning its QR code."
                     .to_string()
             }
-            Self::InvalidConfiguration { reason } => {
-                format!("Please check your settings: {reason}")
+            Self::InvalidConfiguration { reason } => reason.clone(),
+            Self::ActionUnavailable { message } => message.clone(),
+            Self::ConnectionFailed { .. } => {
+                "Couldn't reach that device. Make sure both devices are on the same Wi-Fi or Hotspot and NexSend is open."
+                    .to_string()
             }
-            Self::IoError { message } => {
-                format!("Couldn't read or save a file ({message}). Please check folder permissions.")
+            Self::ConnectionTimedOut => {
+                "The connection timed out while waiting for the other device. Check your Wi-Fi connection and try again."
+                    .to_string()
+            }
+            Self::AuthenticationFailed => {
+                "Security verification failed while protecting this connection. Please try pairing again."
+                    .to_string()
+            }
+            Self::PortInUse { port } => {
+                format!(
+                    "Network port {port} is already being used by another app. Try changing it in Network Settings or restarting NexSend."
+                )
+            }
+            Self::CorruptState => {
+                "Saved preferences or history could not be read, so NexSend restored defaults (a backup was kept)."
+                    .to_string()
+            }
+            Self::IoError { .. } => {
+                "Couldn't read or save a file. Make sure the file still exists and the folder is writable."
+                    .to_string()
             }
         }
+    }
+
+    /// Retains signature compatibility while strictly returning English UI messages.
+    pub fn user_message_localized(&self, _locale_code: &str) -> String {
+        self.user_message()
     }
 }

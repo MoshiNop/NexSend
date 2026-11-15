@@ -69,6 +69,19 @@ pub struct BrowserUploadRequest {
     pub approved: Option<bool>,
 }
 
+/// Pending or resolved first-time webpage visitor access request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserVisitorRequest {
+    pub request_id: String,
+    pub visitor_label: String,
+    pub session_id: String,
+    pub approved: Option<bool>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
 /// Snapshot of the Browser Sharing portal rendered in the UI (QR card, URL, PIN, shared files).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrowserShareSnapshot {
@@ -80,6 +93,10 @@ pub struct BrowserShareSnapshot {
     pub short_access_code: String,
     pub pin_code: Option<String>,
     pub require_upload_approval: bool,
+    #[serde(default = "default_true")]
+    pub require_visitor_approval: bool,
+    #[serde(default)]
+    pub has_approved_visitor: bool,
     #[serde(default)]
     pub expiry_mode: String,
     #[serde(default)]
@@ -88,6 +105,8 @@ pub struct BrowserShareSnapshot {
     pub link_expired: bool,
     pub shared_items: Vec<BrowserSharedItem>,
     pub pending_uploads: Vec<BrowserUploadRequest>,
+    #[serde(default)]
+    pub pending_visitors: Vec<BrowserVisitorRequest>,
 }
 
 /// Controller for Browser Sharing owned by `nexsend-core`.
@@ -100,12 +119,18 @@ pub struct BrowserShareController {
     pub short_access_code: String,
     pub pin_code: Option<String>,
     pub require_upload_approval: bool,
+    #[serde(default = "default_true")]
+    pub require_visitor_approval: bool,
     pub expiry_mode: String,
     pub created_unix_ms: u64,
     shared_items: Vec<BrowserSharedItem>,
     download_counts: HashMap<String, u32>,
     trusted_sessions: HashMap<String, u64>,
     pending_uploads: HashMap<String, BrowserUploadRequest>,
+    #[serde(default)]
+    visitor_sessions: HashMap<String, bool>,
+    #[serde(default)]
+    pending_visitors: HashMap<String, BrowserVisitorRequest>,
 }
 
 impl Default for BrowserShareController {
@@ -129,12 +154,15 @@ impl BrowserShareController {
             short_access_code: format!("{:03}-{:03}", code_num / 1_000, code_num % 1_000),
             pin_code: None,
             require_upload_approval: true,
+            require_visitor_approval: true,
             expiry_mode: "24h".to_string(),
             created_unix_ms: wall_clock_unix_ms(),
             shared_items: Vec::new(),
             download_counts: HashMap::new(),
             trusted_sessions: HashMap::new(),
             pending_uploads: HashMap::new(),
+            visitor_sessions: HashMap::new(),
+            pending_visitors: HashMap::new(),
         }
     }
 
@@ -152,6 +180,8 @@ impl BrowserShareController {
         if status == BrowserShareStatus::Stopped {
             self.trusted_sessions.clear();
             self.pending_uploads.clear();
+            self.visitor_sessions.clear();
+            self.pending_visitors.clear();
         } else if status == BrowserShareStatus::Running && (was_stopped || self.created_unix_ms == 0)
         {
             self.created_unix_ms = wall_clock_unix_ms();
@@ -160,9 +190,10 @@ impl BrowserShareController {
 
     pub fn set_pin_code(&mut self, pin: Option<String>) -> CoreResult<()> {
         if let Some(ref p) = pin {
-            if p.trim().len() < 4 {
+            let trimmed_len = p.trim().chars().count();
+            if !(4..=32).contains(&trimmed_len) {
                 return Err(CoreError::InvalidConfiguration {
-                    reason: "Browser Share PIN must be at least 4 characters.".to_string(),
+                    reason: "Browser Share PIN must be 4 to 32 characters.".to_string(),
                 });
             }
         }
@@ -215,10 +246,10 @@ impl BrowserShareController {
         if self.created_unix_ms == 0 {
             return None;
         }
-        let duration_ms = match self.expiry_mode.trim().to_ascii_lowercase().as_str() {
-            "1h" | "1 hour" => Some(3_600_000),
-            "24h" | "24 hours" => Some(24 * 3_600_000),
-            "7d" | "7 days" => Some(7 * 24 * 3_600_000),
+        let duration_ms = match crate::settings::normalize_link_expiry_code(&self.expiry_mode) {
+            "1h" => Some(3_600_000),
+            "24h" => Some(24 * 3_600_000),
+            "7d" => Some(7 * 24 * 3_600_000),
             _ => None,
         }?;
         Some(self.created_unix_ms.saturating_add(duration_ms))
@@ -231,12 +262,7 @@ impl BrowserShareController {
                 return true;
             }
         }
-        let norm = self.expiry_mode.trim().to_ascii_lowercase();
-        let is_one_time = norm == "one-time"
-            || norm == "one_time"
-            || norm == "onetime"
-            || norm == "1-time"
-            || norm == "1 download";
+        let is_one_time = crate::settings::normalize_link_expiry_code(&self.expiry_mode) == "one-time";
         if is_one_time {
             if let Some(id) = item_id {
                 return self.download_counts.get(id).copied().unwrap_or(0) >= 1;
@@ -341,8 +367,8 @@ impl BrowserShareController {
         now_unix_ms: u64,
     ) -> CoreResult<BrowserUploadRequest> {
         if self.status != BrowserShareStatus::Running {
-            return Err(CoreError::InvalidConfiguration {
-                reason: "Browser sharing is currently paused or stopped.".to_string(),
+            return Err(CoreError::ActionUnavailable {
+                message: "Browser sharing is currently paused or stopped.".to_string(),
             });
         }
 
@@ -355,7 +381,7 @@ impl BrowserShareController {
         let is_session_trusted = self
             .trusted_sessions
             .get(&session_str)
-            .map_or(false, |&expiry| now_unix_ms < expiry);
+            .is_some_and(|&expiry| now_unix_ms < expiry);
 
         let auto_approved = !self.require_upload_approval || is_session_trusted;
         let req = BrowserUploadRequest {
@@ -395,9 +421,113 @@ impl BrowserShareController {
         Ok(req.clone())
     }
 
-    /// Builds the current `BrowserShareSnapshot` for UI rendering.
+    /// Returns whether `session_id` has been approved (`Some(true)`), declined (`Some(false)`), or awaits host consent (`None`).
+    pub fn visitor_access_decision(&self, session_id: &str) -> Option<bool> {
+        if !self.require_visitor_approval {
+            return Some(true);
+        }
+        self.visitor_sessions.get(session_id).copied()
+    }
+
+    /// Registers or fetches the first-time webpage visitor access request for `(session_id, visitor_label)`.
+    /// Returns `(request, should_emit_prompt_event)`.
+    pub fn check_or_request_visitor_access(
+        &mut self,
+        request_id: impl Into<String>,
+        visitor_label: impl Into<String>,
+        session_id: impl Into<String>,
+    ) -> CoreResult<(BrowserVisitorRequest, bool)> {
+        if self.status != BrowserShareStatus::Running {
+            return Err(CoreError::ActionUnavailable {
+                message: "Browser sharing is currently paused or stopped.".to_string(),
+            });
+        }
+        let session_str = session_id.into();
+        let label_str = visitor_label.into();
+        if !self.require_visitor_approval {
+            self.visitor_sessions.insert(session_str.clone(), true);
+            return Ok((
+                BrowserVisitorRequest {
+                    request_id: request_id.into(),
+                    visitor_label: label_str,
+                    session_id: session_str,
+                    approved: Some(true),
+                },
+                false,
+            ));
+        }
+        if let Some(&decision) = self.visitor_sessions.get(&session_str) {
+            return Ok((
+                BrowserVisitorRequest {
+                    request_id: format!("vis-session-{session_str}"),
+                    visitor_label: label_str,
+                    session_id: session_str,
+                    approved: Some(decision),
+                },
+                false,
+            ));
+        }
+        if let Some(existing) = self
+            .pending_visitors
+            .values()
+            .find(|r| r.session_id == session_str || (r.visitor_label == label_str && r.approved.is_none()))
+            .cloned()
+        {
+            return Ok((existing, false));
+        }
+
+        let req = BrowserVisitorRequest {
+            request_id: request_id.into(),
+            visitor_label: label_str,
+            session_id: session_str,
+            approved: None,
+        };
+        self.pending_visitors
+            .insert(req.request_id.clone(), req.clone());
+        Ok((req, true))
+    }
+
+    /// Approves or declines a first-time browser visitor opening the Web Share webpage.
+    pub fn respond_to_visitor_access(
+        &mut self,
+        request_id: &str,
+        approve: bool,
+        trust_session: bool,
+        now_unix_ms: u64,
+    ) -> CoreResult<BrowserVisitorRequest> {
+        let req = self
+            .pending_visitors
+            .get_mut(request_id)
+            .ok_or_else(|| CoreError::TransferNotFound {
+                transfer_id: request_id.to_string(),
+            })?;
+        req.approved = Some(approve);
+        self.visitor_sessions
+            .insert(req.session_id.clone(), approve);
+        // Also approve any pending requests from the same visitor IP/label so parallel tabs unlock together.
+        let target_label = req.visitor_label.clone();
+        let mut synced_sessions = vec![req.session_id.clone()];
+        let cloned = req.clone();
+        for other in self.pending_visitors.values_mut() {
+            if other.visitor_label == target_label && other.approved.is_none() {
+                other.approved = Some(approve);
+                self.visitor_sessions
+                    .insert(other.session_id.clone(), approve);
+                synced_sessions.push(other.session_id.clone());
+            }
+        }
+        if approve && trust_session {
+            for sid in synced_sessions {
+                self.trusted_sessions
+                    .insert(sid, now_unix_ms + 30 * 60 * 1_000);
+            }
+        }
+        Ok(cloned)
+    }
+
+    /// Builds the current `BrowserShareSnapshot` evaluated against the system clock.
     pub fn snapshot(&self) -> BrowserShareSnapshot {
-        self.snapshot_at(0)
+        self.snapshot_at(wall_clock_unix_ms())
     }
 
     /// Builds the `BrowserShareSnapshot` evaluated at `now_unix_ms`.
@@ -408,12 +538,15 @@ impl BrowserShareController {
             self.local_ip.clone()
         };
         let url = format!("http://{}:{}", host, self.port);
-        let qr_payload = format!("{url}/?code={}", self.short_access_code);
+        // Web Link QR directly encodes the server URL so any camera opens the webpage in one scan.
+        let qr_payload = url.clone();
         let expired = if now_unix_ms > 0 {
             self.is_expired(None, now_unix_ms)
         } else {
             false
         };
+        let has_approved_visitor = self.status == BrowserShareStatus::Running
+            && self.visitor_sessions.values().any(|&approved| approved);
         BrowserShareSnapshot {
             status: self.status,
             local_ip: self.local_ip.clone(),
@@ -423,11 +556,14 @@ impl BrowserShareController {
             short_access_code: self.short_access_code.clone(),
             pin_code: self.pin_code.clone(),
             require_upload_approval: self.require_upload_approval,
+            require_visitor_approval: self.require_visitor_approval,
+            has_approved_visitor,
             expiry_mode: self.expiry_mode.clone(),
             expires_at_unix_ms: self.expires_at_unix_ms(),
             link_expired: expired,
             shared_items: self.shared_items.clone(),
             pending_uploads: self.pending_uploads.values().cloned().collect(),
+            pending_visitors: self.pending_visitors.values().cloned().collect(),
         }
     }
 }

@@ -1,5 +1,13 @@
 package app.nexsend.ui.screens
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.util.Size
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,12 +19,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -24,12 +38,20 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -44,6 +66,12 @@ import app.nexsend.ui.design.WashCard
 import app.nexsend.ui.design.nexSendPressable
 import app.nexsend.ui.design.rememberConnectedTileShape
 import app.nexsend.ui.theme.LocalNexSendColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+
+private val FILE_FILTER_CATEGORIES = listOf("All", "Photos", "Videos", "Audio", "Documents", "Archives", "Apps")
 
 @Composable
 fun FilesScreen(
@@ -60,15 +88,26 @@ fun FilesScreen(
     onOpenSafeVault: () -> Unit,
     onOpenTrash: () -> Unit,
     onStageRecentFile: (RecentFileUiModel) -> Unit,
-    onOpenReceivedFile: (RecentFileUiModel) -> Unit
+    onOpenReceivedFile: (RecentFileUiModel) -> Unit,
+    onMoveReceivedToVault: (RecentFileUiModel) -> Unit,
+    onMoveReceivedToTrash: (RecentFileUiModel) -> Unit
 ) {
     val ext = LocalNexSendColors.current
+    var selectedCategoryFilter by remember { mutableStateOf("All") }
 
-    val filteredReceived = state.receivedFiles.filter {
-        searchQuery.isBlank() || it.name.contains(searchQuery, ignoreCase = true)
+    val filteredReceived = remember(state.receivedFiles, searchQuery, selectedCategoryFilter) {
+        state.receivedFiles.filter { entry ->
+            val matchesQuery = searchQuery.isBlank() || entry.name.contains(searchQuery, ignoreCase = true)
+            val matchesCat = selectedCategoryFilter == "All" || classifyFileCategory(entry) == selectedCategoryFilter
+            matchesQuery && matchesCat
+        }
     }
-    val filteredRecent = state.recentFiles.filter {
-        searchQuery.isBlank() || it.name.contains(searchQuery, ignoreCase = true)
+    val filteredRecent = remember(state.recentFiles, searchQuery, selectedCategoryFilter) {
+        state.recentFiles.filter { entry ->
+            val matchesQuery = searchQuery.isBlank() || entry.name.contains(searchQuery, ignoreCase = true)
+            val matchesCat = selectedCategoryFilter == "All" || classifyFileCategory(entry) == selectedCategoryFilter
+            matchesQuery && matchesCat
+        }
     }
 
     LazyColumn(
@@ -315,6 +354,21 @@ fun FilesScreen(
             }
         }
 
+        item(key = "categoryFilters") {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(vertical = 2.dp)
+            ) {
+                items(FILE_FILTER_CATEGORIES, key = { it }) { cat ->
+                    FilterChip(
+                        selected = selectedCategoryFilter == cat,
+                        onClick = { selectedCategoryFilter = cat },
+                        label = { Text(cat) }
+                    )
+                }
+            }
+        }
+
         if (filteredReceived.isNotEmpty()) {
             item(key = "receivedHeader") {
                 Text(
@@ -329,7 +383,9 @@ fun FilesScreen(
                     shape = rememberConnectedTileShape(idx, filteredReceived.size),
                     primaryActionLabel = "Open",
                     onPrimaryAction = { onOpenReceivedFile(rec) },
-                    onStageAction = { onStageRecentFile(rec) }
+                    onStageAction = { onStageRecentFile(rec) },
+                    onVaultAction = { onMoveReceivedToVault(rec) },
+                    onTrashAction = { onMoveReceivedToTrash(rec) }
                 )
             }
         }
@@ -349,7 +405,9 @@ fun FilesScreen(
                     shape = rememberConnectedTileShape(idx, listSize),
                     primaryActionLabel = "Stage",
                     onPrimaryAction = { onStageRecentFile(rec) },
-                    onStageAction = null
+                    onStageAction = null,
+                    onVaultAction = null,
+                    onTrashAction = null
                 )
             }
         }
@@ -365,7 +423,11 @@ fun FilesScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = if (searchQuery.isBlank()) "No downloads or recent files yet" else "No matching files",
+                            text = if (searchQuery.isBlank() && selectedCategoryFilter == "All") {
+                                "No downloads or recent files yet"
+                            } else {
+                                "No matching $selectedCategoryFilter files"
+                            },
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
@@ -387,8 +449,12 @@ private fun FileEntryRow(
     shape: androidx.compose.ui.graphics.Shape,
     primaryActionLabel: String,
     onPrimaryAction: () -> Unit,
-    onStageAction: (() -> Unit)?
+    onStageAction: (() -> Unit)?,
+    onVaultAction: (() -> Unit)?,
+    onTrashAction: (() -> Unit)?
 ) {
+    var menuExpanded by remember(entry.id) { mutableStateOf(false) }
+
     WashCard(
         shape = shape,
         modifier = Modifier
@@ -402,6 +468,7 @@ private fun FileEntryRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            FileThumbnailBadge(entry = entry)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = entry.name,
@@ -411,7 +478,7 @@ private fun FileEntryRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${entry.category} • ${NexSendAndroidBridge.formatShortSize(entry.sizeBytes)}",
+                    text = "${classifyFileCategory(entry)} • ${NexSendAndroidBridge.formatShortSize(entry.sizeBytes)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
@@ -431,6 +498,155 @@ private fun FileEntryRow(
             ) {
                 Text(primaryActionLabel, style = MaterialTheme.typography.labelMedium)
             }
+            if (onVaultAction != null || onTrashAction != null) {
+                Box {
+                    IconButton(onClick = { menuExpanded = true }) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "File options for ${entry.name}"
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false }
+                    ) {
+                        onVaultAction?.let { vaultFn ->
+                            DropdownMenuItem(
+                                text = { Text("Move to Safe Vault") },
+                                onClick = {
+                                    menuExpanded = false
+                                    vaultFn()
+                                }
+                            )
+                        }
+                        onTrashAction?.let { trashFn ->
+                            DropdownMenuItem(
+                                text = { Text("Move to Trash", color = MaterialTheme.colorScheme.error) },
+                                onClick = {
+                                    menuExpanded = false
+                                    trashFn()
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun classifyFileCategory(entry: RecentFileUiModel): String {
+    if (entry.category in setOf("Photos", "Videos", "Audio", "Documents", "Archives", "Apps")) {
+        return entry.category
+    }
+    val lower = entry.name.lowercase(Locale.US)
+    val ext = lower.substringAfterLast('.', "")
+    return when (ext) {
+        "jpg", "jpeg", "png", "gif", "webp", "heic", "bmp", "svg" -> "Photos"
+        "mp4", "mkv", "mov", "webm", "avi", "m4v", "3gp" -> "Videos"
+        "mp3", "wav", "flac", "aac", "m4a", "ogg", "opus" -> "Audio"
+        "zip", "rar", "7z", "tar", "gz", "xz", "bz2", "zst" -> "Archives"
+        "apk", "apks", "xapk" -> "Apps"
+        else -> "Documents"
+    }
+}
+
+@Composable
+private fun FileThumbnailBadge(entry: RecentFileUiModel) {
+    val context = LocalContext.current
+    val resolvedCategory = remember(entry.id, entry.name, entry.category) { classifyFileCategory(entry) }
+    var thumb by remember(entry.id) { mutableStateOf<ImageBitmap?>(null) }
+
+    LaunchedEffect(entry.id, entry.contentUriString, entry.localPath) {
+        val bitmap: ImageBitmap? = withContext(Dispatchers.IO) {
+            runCatching {
+                val uriStr = entry.contentUriString
+                if (uriStr.startsWith("content://") && (resolvedCategory == "Photos" || resolvedCategory == "Videos")) {
+                    val uri = Uri.parse(uriStr)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        return@runCatching context.contentResolver.loadThumbnail(uri, Size(128, 128), null).asImageBitmap()
+                    }
+                    if (resolvedCategory == "Photos") {
+                        val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                        return@runCatching context.contentResolver.openInputStream(uri)?.use { inp ->
+                            BitmapFactory.decodeStream(inp, null, opts)?.asImageBitmap()
+                        }
+                    }
+                }
+                val localPath = entry.localPath
+                if (localPath.isNotBlank()) {
+                    val file = File(localPath)
+                    if (file.exists() && file.isFile) {
+                        when (resolvedCategory) {
+                            "Photos" -> {
+                                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                                return@runCatching BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
+                            }
+                            "Videos" -> {
+                                val retriever = MediaMetadataRetriever()
+                                return@runCatching try {
+                                    retriever.setDataSource(file.absolutePath)
+                                    retriever.getFrameAtTime(0)?.asImageBitmap()
+                                } finally {
+                                    runCatching { retriever.release() }
+                                }
+                            }
+                            "Apps" -> {
+                                @Suppress("DEPRECATION")
+                                val pkgInfo = context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+                                val appInfo = pkgInfo?.applicationInfo?.apply {
+                                    sourceDir = file.absolutePath
+                                    publicSourceDir = file.absolutePath
+                                }
+                                val drawable = appInfo?.loadIcon(context.packageManager) ?: return@runCatching null
+                                val w = drawable.intrinsicWidth.coerceIn(48, 128)
+                                val h = drawable.intrinsicHeight.coerceIn(48, 128)
+                                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                val canvas = Canvas(bmp)
+                                drawable.setBounds(0, 0, w, h)
+                                drawable.draw(canvas)
+                                return@runCatching bmp.asImageBitmap()
+                            }
+                        }
+                    }
+                }
+                null
+            }.getOrNull()
+        }
+        thumb = bitmap
+    }
+
+    val fallbackIcon = when (resolvedCategory) {
+        "Photos" -> NexSendIcons.Photo
+        "Videos" -> NexSendIcons.Video
+        "Audio" -> NexSendIcons.Audio
+        "Archives" -> NexSendIcons.Archive
+        "Apps" -> NexSendIcons.Apps
+        else -> NexSendIcons.Document
+    }
+
+    Box(
+        modifier = Modifier
+            .size(42.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        contentAlignment = Alignment.Center
+    ) {
+        val loaded = thumb
+        if (loaded != null) {
+            Image(
+                bitmap = loaded,
+                contentDescription = entry.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(
+                imageVector = fallbackIcon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }

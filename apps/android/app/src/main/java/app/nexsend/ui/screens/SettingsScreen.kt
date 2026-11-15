@@ -1,5 +1,6 @@
 package app.nexsend.ui.screens
 
+import android.os.Build
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,15 +14,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,19 +35,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.nexsend.bridge.AndroidUiState
 import app.nexsend.bridge.NexSendAndroidBridge
+import app.nexsend.bridge.TrustedDeviceUiModel
 import app.nexsend.service.RealAndroidHardwareAdapter
 import app.nexsend.ui.components.HeaderAvatarBar
 import app.nexsend.ui.components.NexSendIcons
 import app.nexsend.ui.design.BentoActionTile
 import app.nexsend.ui.design.NexSendBrandMark
 import app.nexsend.ui.design.WashCard
+import app.nexsend.ui.design.nexSendPressable
 import app.nexsend.ui.design.rememberConnectedTileShape
+import app.nexsend.ui.sheets.PeerTrustDialog
 import app.nexsend.ui.theme.LocalNexSendColors
 import org.json.JSONObject
 
@@ -60,10 +72,32 @@ fun SettingsScreen(
 ) {
     val ext = LocalNexSendColors.current
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val hwAdapter = remember(context) { RealAndroidHardwareAdapter(context.applicationContext) }
     var ignoringBattery by remember { mutableStateOf(hwAdapter.isIgnoringBatteryOptimizations()) }
+    var trustDialogDevice by remember { mutableStateOf<TrustedDeviceUiModel?>(null) }
 
-    val themes = listOf("System", "Light", "Dark", "Amoled")
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                ignoringBattery = hwAdapter.isIgnoringBatteryOptimizations()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val themes = remember {
+        buildList {
+            add("System")
+            add("Light")
+            add("Dark")
+            add("Amoled")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add("Dynamic")
+            }
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -82,8 +116,14 @@ fun SettingsScreen(
         // 1. Utilities Toolbox
         item(key = "toolbox") {
             val isDark = ext.isDark
+            val isAmoled = ext.isAmoled
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Toolbox", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "Toolbox",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.semantics { heading() }
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -92,8 +132,16 @@ fun SettingsScreen(
                         icon = NexSendIcons.PhoneClone,
                         title = "Phone Clone",
                         subtitle = "Migrate backup",
-                        toneTop = if (isDark) Color(0xFF192B52) else Color(0xFFE6F0FF),
-                        toneBottom = if (isDark) Color(0xFF121F3C) else Color(0xFFD5E6FF),
+                        toneTop = when {
+                            isAmoled -> Color(0xFF0E1420)
+                            isDark -> Color(0xFF192B52)
+                            else -> Color(0xFFE6F0FF)
+                        },
+                        toneBottom = when {
+                            isAmoled -> Color(0xFF0A0E17)
+                            isDark -> Color(0xFF121F3C)
+                            else -> Color(0xFFD5E6FF)
+                        },
                         accentColor = ext.tilePhotosFg,
                         onClick = onOpenPhoneClone,
                         modifier = Modifier.weight(1f)
@@ -196,39 +244,6 @@ fun SettingsScreen(
                             )
                         }
                     }
-
-                    Text(
-                        "Language (${if (state.isRtl) "RTL" else "LTR"})",
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                    val locales = listOf(
-                        "en" to "English",
-                        "es" to "Español",
-                        "fr" to "Français",
-                        "de" to "Deutsch",
-                        "ar" to "العربية"
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        locales.forEach { (code, label) ->
-                            val selected = state.localeCode.equals(code, ignoreCase = true)
-                            FilterChip(
-                                selected = selected,
-                                onClick = {
-                                    val cmd = JSONObject().apply {
-                                        put("command", "set_locale")
-                                        put("locale_code", code)
-                                    }
-                                    bridge.dispatchCommand(cmd.toString(), "Language set to $label")
-                                },
-                                label = { Text(label) }
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -249,7 +264,7 @@ fun SettingsScreen(
                     ) {
                         listOf(
                             "Everyone" to "Everyone",
-                            "ContactsOnly" to "Contacts",
+                            "ContactsOnly" to "Trusted Only",
                             "Hidden" to "Hidden"
                         ).forEach { (visValue, visLabel) ->
                             FilterChip(
@@ -288,6 +303,32 @@ fun SettingsScreen(
                                     bridge.dispatchCommand(cmd.toString(), "Quick Save set to $modeLabel")
                                 },
                                 label = { Text(modeLabel) }
+                            )
+                        }
+                    }
+
+                    Text("Duplicate-File Conflict Policy", style = MaterialTheme.typography.labelLarge)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            "Rename" to "Rename (copy)",
+                            "Overwrite" to "Overwrite",
+                            "SkipIdentical" to "Skip Identical"
+                        ).forEach { (policyValue, policyLabel) ->
+                            FilterChip(
+                                selected = state.conflictResolutionPolicy.equals(policyValue, ignoreCase = true),
+                                onClick = {
+                                    val cmd = JSONObject().apply {
+                                        put("command", "set_conflict_resolution_policy")
+                                        put("policy", policyValue)
+                                    }
+                                    bridge.dispatchCommand(cmd.toString(), "Conflict policy set to $policyLabel")
+                                },
+                                label = { Text(policyLabel) }
                             )
                         }
                     }
@@ -339,7 +380,7 @@ fun SettingsScreen(
                     )
 
                     SettingsSwitchRow(
-                        label = "Auto-finish completed transfers",
+                        label = "Auto-close finished transfer sheet",
                         checked = state.autoCloseWhenDone,
                         onCheckedChange = { enabled ->
                             val cmd = JSONObject().apply {
@@ -347,22 +388,43 @@ fun SettingsScreen(
                                 put("speed_boost_enabled", state.speedBoostEnabled)
                                 put("auto_close_when_done", enabled)
                             }
-                            bridge.dispatchCommand(cmd.toString(), "Updated auto-finish setting")
+                            bridge.dispatchCommand(cmd.toString(), "Updated auto-close setting")
                         }
                     )
 
-                    SettingsSwitchRow(
-                        label = "Encrypt files before send",
-                        checked = state.encryptFilesBeforeSend,
-                        onCheckedChange = { enabled ->
-                            val cmd = JSONObject().apply {
-                                put("command", "set_security_options")
-                                put("encrypt_files_before_send", enabled)
-                                put("secure_share_aes256", state.secureShareAes256)
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = ext.successBg.copy(alpha = 0.65f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "End-to-End Wire Encryption",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = ext.successFg
+                                )
+                                Text(
+                                    text = "ChaCha20-Poly1305 + BLAKE3 verification",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
-                            bridge.dispatchCommand(cmd.toString(), if (enabled) "Transfer encryption enabled" else "Transfer encryption disabled")
+                            Text(
+                                text = "Always On",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = ext.successFg
+                            )
                         }
-                    )
+                    }
 
                     SettingsSwitchRow(
                         label = "Ignore VPN & virtual adapters",
@@ -417,6 +479,119 @@ fun SettingsScreen(
             }
         }
 
+        // 5b. Network & Discovery Diagnostics
+        item(key = "diagnostics") {
+            WashCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Network Diagnostics",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Check LAN interfaces, UDP multicast & TCP listener health",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = { bridge.runDiagnostics() },
+                            enabled = !state.isRunningDiagnostics
+                        ) {
+                            if (state.isRunningDiagnostics) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Text("Run Check")
+                            }
+                        }
+                    }
+
+                    state.diagnosticOverallHealthy?.let { healthy ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (healthy) ext.successBg else ext.warningBg,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = if (healthy) "Network health checks passed" else "Attention needed on one or more network checks",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (healthy) ext.successFg else ext.warningFg,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+
+                    state.diagnosticFindings.forEach { finding ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = finding.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = finding.severity,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (finding.severity.equals("Healthy", ignoreCase = true)) ext.successFg else ext.warningFg
+                                    )
+                                }
+                                Text(
+                                    text = finding.plainExplanation,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                finding.suggestedFix?.takeIf { it.isNotBlank() }?.let { fix ->
+                                    Text(
+                                        text = "Tip: $fix",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (state.diagnosticScrubbedLog.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                bridge.copyTextToClipboard("NexSend Diagnostics", state.diagnosticScrubbedLog)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Copy Diagnostic Report")
+                        }
+                    }
+                }
+            }
+        }
+
         // 6. Trusted & Blocked Peers
         item(key = "trustedPeers") {
             WashCard(modifier = Modifier.fillMaxWidth()) {
@@ -437,26 +612,69 @@ fun SettingsScreen(
                         )
                     } else {
                         state.trustedDevices.forEachIndexed { idx, rec ->
+                            val isTrusted = rec.trustLevel.equals("Trusted", ignoreCase = true) ||
+                                rec.trustLevel.equals("Paired", ignoreCase = true)
+                            val isMyDevice = rec.trustLevel.equals("MyDevice", ignoreCase = true)
+                            val isBlocked = rec.trustLevel.equals("Blocked", ignoreCase = true)
+                            val badgeLabel = when {
+                                isMyDevice -> "My Device"
+                                isTrusted -> "Paired"
+                                isBlocked -> "Blocked"
+                                else -> "Unpaired"
+                            }
+                            val badgeBg = when {
+                                isMyDevice || isTrusted -> ext.successBg
+                                isBlocked -> MaterialTheme.colorScheme.errorContainer
+                                else -> MaterialTheme.colorScheme.surfaceContainerHighest
+                            }
+                            val badgeFg = when {
+                                isMyDevice || isTrusted -> ext.successFg
+                                isBlocked -> MaterialTheme.colorScheme.onErrorContainer
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+
                             WashCard(
                                 shape = rememberConnectedTileShape(idx, state.trustedDevices.size),
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .nexSendPressable(onClick = { trustDialogDevice = rec })
                             ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "${rec.displayName} (${rec.trustLevel})",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = rec.displayName,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = badgeBg
+                                            ) {
+                                                Text(
+                                                    text = badgeLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = badgeFg,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
                                         Text(
                                             text = "${rec.platform} • ${rec.deviceId.take(12)}…",
                                             style = MaterialTheme.typography.labelSmall,
@@ -466,29 +684,13 @@ fun SettingsScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    if (rec.trustLevel == "Blocked") {
-                                        FilledTonalButton(
-                                            onClick = { bridge.setPeerTrust(rec.deviceId, "Unknown") }
-                                        ) {
-                                            Text("Unblock")
-                                        }
-                                    } else {
-                                        val isTrusted = rec.trustLevel == "Trusted"
-                                        OutlinedButton(
-                                            onClick = {
-                                                bridge.setPeerTrust(
-                                                    rec.deviceId,
-                                                    if (isTrusted) "Unknown" else "Trusted"
-                                                )
-                                            }
-                                        ) {
-                                            Text(if (isTrusted) "Untrust" else "Trust")
-                                        }
-                                        TextButton(
-                                            onClick = { bridge.setPeerTrust(rec.deviceId, "Blocked") }
-                                        ) {
-                                            Text("Block")
-                                        }
+                                    FilledTonalButton(
+                                        onClick = { trustDialogDevice = rec },
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                        modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+                                    ) {
+                                        Text("Manage", maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -527,6 +729,17 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    trustDialogDevice?.let { rec ->
+        PeerTrustDialog(
+            deviceId = rec.deviceId,
+            displayName = rec.displayName,
+            platform = rec.platform,
+            trustLevel = rec.trustLevel,
+            onSetTrust = { newLevel -> bridge.setPeerTrust(rec.deviceId, newLevel) },
+            onDismiss = { trustDialogDevice = null }
+        )
     }
 }
 

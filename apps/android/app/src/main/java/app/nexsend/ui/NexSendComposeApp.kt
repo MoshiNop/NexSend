@@ -1,7 +1,8 @@
 package app.nexsend.ui
 
 import android.content.Context
-import android.os.Build
+import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -9,19 +10,23 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -35,7 +40,6 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -51,13 +55,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,8 +84,10 @@ import app.nexsend.ui.screens.FilesScreen
 import app.nexsend.ui.screens.HomeScreen
 import app.nexsend.ui.screens.SettingsScreen
 import app.nexsend.ui.screens.TransferScreen
+import app.nexsend.ui.sheets.AddManualPeerSheet
 import app.nexsend.ui.sheets.AppsPickerSheet
 import app.nexsend.ui.sheets.BrowserUploadApprovalDialog
+import app.nexsend.ui.sheets.BrowserVisitorApprovalDialog
 import app.nexsend.ui.sheets.CameraQrScannerSheet
 import app.nexsend.ui.sheets.GlobalSearchSheet
 import app.nexsend.ui.sheets.GroupRoomSheet
@@ -108,6 +115,7 @@ fun NexSendComposeRoot(
     onSelectTab: (FiveScreenTab) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onPickFiles: () -> Unit,
+    onPickFolder: () -> Unit,
     onPickPhotos: () -> Unit,
     onPickVideos: () -> Unit,
     onPickAudio: () -> Unit,
@@ -149,9 +157,18 @@ fun NexSendComposeRoot(
         var showAppsSheet by rememberSaveable { mutableStateOf(false) }
         var showCloneSheet by rememberSaveable { mutableStateOf(false) }
         var showLanSheet by rememberSaveable { mutableStateOf(false) }
+        var showAddPeerSheet by rememberSaveable { mutableStateOf(false) }
         var showGroupSheet by rememberSaveable { mutableStateOf(false) }
         var showProfileSheet by rememberSaveable { mutableStateOf(false) }
         var showSearchSheet by rememberSaveable { mutableStateOf(false) }
+
+        BackHandler(enabled = searchQuery.isNotBlank() || currentTab != FiveScreenTab.HOME) {
+            if (searchQuery.isNotBlank()) {
+                onSearchQueryChange("")
+            } else {
+                onSelectTab(FiveScreenTab.HOME)
+            }
+        }
 
         var previousTabOrdinal by remember { mutableIntStateOf(currentTab.ordinal) }
         val directionSign = if (currentTab.ordinal >= previousTabOrdinal) 1 else -1
@@ -170,15 +187,17 @@ fun NexSendComposeRoot(
             FiveScreenTab.SETTINGS -> AuroraMood.Settings
         }
 
-        val layoutDirection = if (state.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
-        CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            @OptIn(ExperimentalLayoutApi::class)
+            val imeVisible = WindowInsets.isImeVisible
+
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val useNavigationRail = maxWidth >= 600.dp
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     NexSendAuroraBackdrop(
                         mood = currentMood,
-                        isAmoled = state.themeMode.equals("Amoled", ignoreCase = true),
+                        isAmoled = ext.isAmoled,
                         modifier = Modifier.fillMaxSize()
                     )
 
@@ -187,19 +206,18 @@ fun NexSendComposeRoot(
                             NavigationRail(
                                 containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
                                 contentColor = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.fillMaxHeight()
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .windowInsetsPadding(
+                                        WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start)
+                                    )
                             ) {
                                 Spacer(Modifier.height(12.dp))
-                                NexSendBrandMark(
-                                    size = 38.dp,
-                                    modifier = Modifier
-                                        .nexSendPressable(onClick = { showSendSheet = true })
-                                        .semantics { contentDescription = "Quick send files" }
-                                )
+                                NexSendBrandMark(size = 36.dp)
                                 Spacer(Modifier.height(14.dp))
                                 FiveScreenTab.entries.forEach { tab ->
                                     val selected = currentTab == tab
-                                    val tabLabel = localizedTabLabel(tab, state)
+                                    val tabLabel = tab.label
                                     val iconVector = tabIconVector(tab)
                                     NavigationRailItem(
                                         selected = selected,
@@ -231,14 +249,13 @@ fun NexSendComposeRoot(
                             contentWindowInsets = WindowInsets.safeDrawing,
                             snackbarHost = { NexSendSnackbarHost(hostState = snackbarHostState) },
                             bottomBar = {
-                                if (!useNavigationRail) {
+                                if (!useNavigationRail && !imeVisible) {
                                     ShowcaseFloatingBottomDock(
-                                        state = state,
                                         currentTab = currentTab,
                                         transferBadgeCount = transferBadgeCount,
                                         isDark = ext.isDark,
-                                        onSelectTab = onSelectTab,
-                                        onClickSendFab = { showSendSheet = true }
+                                        isAmoled = ext.isAmoled,
+                                        onSelectTab = onSelectTab
                                     )
                                 }
                             }
@@ -278,13 +295,21 @@ fun NexSendComposeRoot(
                                             state = state,
                                             onOpenSearch = { showSearchSheet = true },
                                             onOpenProfile = { showProfileSheet = true },
-                                            onClickSend = { showSendSheet = true },
+                                            onClickSend = {
+                                                bridge.setPendingTargetPeer(null)
+                                                showSendSheet = true
+                                            },
                                             onClickReceive = { showReceiveSheet = true },
                                             onScanNow = { bridge.scanNetwork() },
-                                            onAddManualPeer = { showLanSheet = true },
+                                            onAddManualPeer = { showAddPeerSheet = true },
                                             onSelectRadarPeer = { peer ->
-                                                bridge.sendStagedToPeer(peer)
-                                                onSelectTab(FiveScreenTab.TRANSFER)
+                                                if (state.stagedItems.isEmpty()) {
+                                                    bridge.setPendingTargetPeer(peer)
+                                                    showSendSheet = true
+                                                } else {
+                                                    bridge.sendStagedToPeer(peer)
+                                                    onSelectTab(FiveScreenTab.TRANSFER)
+                                                }
                                             },
                                             onWifiDirect = { showHotspotSheet = true },
                                             onBluetooth = { showHotspotSheet = true },
@@ -313,6 +338,17 @@ fun NexSendComposeRoot(
                                                 bridge.openFileWithSystemViewer(
                                                     rec.contentUriString.ifBlank { rec.localPath }
                                                 )
+                                            },
+                                            onMoveReceivedToVault = { rec ->
+                                                if (!state.vaultUnlocked) {
+                                                    showVaultSheet = true
+                                                    bridge.showToast("Unlock Safe Vault first to encrypt ${rec.name}")
+                                                } else {
+                                                    bridge.moveReceivedFileToVault(rec)
+                                                }
+                                            },
+                                            onMoveReceivedToTrash = { rec ->
+                                                bridge.moveReceivedFileToTrash(rec)
                                             }
                                         )
 
@@ -321,9 +357,10 @@ fun NexSendComposeRoot(
                                             bridge = bridge,
                                             onOpenProfile = { showProfileSheet = true },
                                             onAddFiles = onPickFiles,
+                                            onAddFolder = onPickFolder,
                                             onSendToPeer = { peer -> bridge.sendStagedToPeer(peer) },
                                             onOpenHistoryItem = { item ->
-                                                val firstPath = item.savedPaths.firstOrNull()
+                                                val firstPath = item.savedPaths.firstOrNull { it.isNotBlank() }
                                                 if (!firstPath.isNullOrBlank()) {
                                                     bridge.openFileWithSystemViewer(firstPath)
                                                 } else {
@@ -337,11 +374,16 @@ fun NexSendComposeRoot(
                                             bridge = bridge,
                                             onOpenProfile = { showProfileSheet = true },
                                             onOpenQrSheet = { showQrScannerSheet = true },
-                                            onOpenLanConfig = { showLanSheet = true },
+                                            onOpenLanConfig = { showAddPeerSheet = true },
                                             onOpenGroupSheet = { showGroupSheet = true },
                                             onSendToPeer = { peer ->
-                                                bridge.sendStagedToPeer(peer)
-                                                onSelectTab(FiveScreenTab.TRANSFER)
+                                                if (state.stagedItems.isEmpty()) {
+                                                    bridge.setPendingTargetPeer(peer)
+                                                    showSendSheet = true
+                                                } else {
+                                                    bridge.sendStagedToPeer(peer)
+                                                    onSelectTab(FiveScreenTab.TRANSFER)
+                                                }
                                             }
                                         )
 
@@ -369,15 +411,26 @@ fun NexSendComposeRoot(
             // Modal Bottom Sheets
             if (showSendSheet) {
                 SendPickerSheet(
+                    targetPeerName = state.pendingTargetPeer?.displayName,
                     onPickFiles = onPickFiles,
+                    onPickFolder = onPickFolder,
                     onPickPhotos = onPickPhotos,
                     onPickVideos = onPickVideos,
                     onPasteClipboard = onPasteClipboard,
                     onSendTextNote = { text ->
-                        bridge.stageTextSnippet(text)
+                        val target = state.pendingTargetPeer
+                        if (target != null) {
+                            bridge.sendTextToPeer(target, text)
+                            bridge.setPendingTargetPeer(null)
+                        } else {
+                            bridge.stageTextSnippet(text)
+                        }
                         onSelectTab(FiveScreenTab.TRANSFER)
                     },
-                    onDismiss = { showSendSheet = false }
+                    onDismiss = {
+                        showSendSheet = false
+                        bridge.setPendingTargetPeer(null)
+                    }
                 )
             }
             if (showReceiveSheet) {
@@ -389,16 +442,23 @@ fun NexSendComposeRoot(
             }
             if (showQrScannerSheet) {
                 val primaryIp = state.localIps.firstOrNull() ?: "127.0.0.1"
-                val qrPayload = "nexsend://$primaryIp:${state.transferPort}?id=${state.deviceId}"
+                val pkParam = if (state.publicKeyHex.isNotBlank()) "&pk=${state.publicKeyHex}" else ""
+                val fallbackQr = "nexsend://pair?ip=$primaryIp&port=${state.transferPort}&id=${state.deviceId}$pkParam&name=${Uri.encode(state.alias)}&code=${state.browserShareCode}"
+                val qrPayload = state.localPairingUri.ifBlank { fallbackQr }
                 CameraQrScannerSheet(
                     localQrPayload = qrPayload,
                     localShortCode = state.browserShareCode,
                     onQrDetected = { raw ->
                         bridge.connectScannedQrPayload(raw)
                         showQrScannerSheet = false
+                        if (state.stagedItems.isNotEmpty() &&
+                            raw.trim().startsWith("nexsend://", ignoreCase = true)
+                        ) {
+                            onSelectTab(FiveScreenTab.TRANSFER)
+                        }
                     },
                     onCopyUrl = {
-                        bridge.copyTextToClipboard("NexSend QR Payload", qrPayload)
+                        bridge.copyTextToClipboard("NexSend Pairing Link", qrPayload)
                     },
                     onDismiss = { showQrScannerSheet = false }
                 )
@@ -447,6 +507,13 @@ fun NexSendComposeRoot(
                     onDismiss = { showLanSheet = false }
                 )
             }
+            if (showAddPeerSheet) {
+                AddManualPeerSheet(
+                    state = state,
+                    bridge = bridge,
+                    onDismiss = { showAddPeerSheet = false }
+                )
+            }
             if (showGroupSheet) {
                 GroupRoomSheet(
                     state = state,
@@ -490,6 +557,15 @@ fun NexSendComposeRoot(
                 )
             }
 
+            state.browserVisitorApprovals.firstOrNull()?.let { visitor ->
+                BrowserVisitorApprovalDialog(
+                    approval = visitor,
+                    onDecision = { allow, trustSession ->
+                        bridge.respondToBrowserVisitorAccess(visitor.requestId, allow, trustSession)
+                    }
+                )
+            }
+
             state.browserUploadApprovals.firstOrNull()?.let { approval ->
                 BrowserUploadApprovalDialog(
                     approval = approval,
@@ -508,14 +584,6 @@ fun NexSendComposeRoot(
             }
         }
     }
-}
-
-private fun localizedTabLabel(tab: FiveScreenTab, state: AndroidUiState): String = when (tab) {
-    FiveScreenTab.HOME -> state.localizedStrings["nav.nearby"]?.ifBlank { tab.label } ?: tab.label
-    FiveScreenTab.TRANSFER -> state.localizedStrings["nav.transfers"]?.ifBlank { tab.label } ?: tab.label
-    FiveScreenTab.CONNECT -> state.localizedStrings["nav.browser_share"]?.ifBlank { tab.label } ?: tab.label
-    FiveScreenTab.SETTINGS -> state.localizedStrings["nav.settings"]?.ifBlank { tab.label } ?: tab.label
-    FiveScreenTab.FILES -> tab.label
 }
 
 private fun tabIconVector(tab: FiveScreenTab): ImageVector = when (tab) {
@@ -550,17 +618,22 @@ private fun TabIconWithBadge(
 }
 
 /**
- * Showcase frosted floating dock with raised circular Electric Blue Send FAB cleanly preserving all 5 tabs.
+ * Showcase frosted floating dock with consistent 5 navigation tabs.
  */
 @Composable
 private fun ShowcaseFloatingBottomDock(
-    state: AndroidUiState,
     currentTab: FiveScreenTab,
     transferBadgeCount: Int,
     isDark: Boolean,
-    onSelectTab: (FiveScreenTab) -> Unit,
-    onClickSendFab: () -> Unit
+    isAmoled: Boolean,
+    onSelectTab: (FiveScreenTab) -> Unit
 ) {
+    val dockContainerColor = when {
+        isAmoled -> Color(0xFF0A0B0F).copy(alpha = 0.96f)
+        isDark -> Color(0xFF0F1936).copy(alpha = 0.94f)
+        else -> Color(0xFFFAFDFD).copy(alpha = 0.95f)
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -570,80 +643,23 @@ private fun ShowcaseFloatingBottomDock(
     ) {
         GlassPanel(
             shape = RoundedCornerShape(30.dp),
-            containerColor = if (isDark) Color(0xFF0F1936).copy(alpha = 0.94f) else Color(0xFFFAFDFD).copy(alpha = 0.95f),
+            containerColor = dockContainerColor,
             elevation = 12.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 7.dp),
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
-                val leftTabs = listOf(FiveScreenTab.HOME, FiveScreenTab.FILES)
-                val rightTabs = listOf(FiveScreenTab.CONNECT, FiveScreenTab.SETTINGS)
-
-                leftTabs.forEach { tab ->
+                FiveScreenTab.entries.forEach { tab ->
                     DockNavButton(
                         tab = tab,
                         selected = currentTab == tab,
                         badgeCount = transferBadgeCount,
-                        label = localizedTabLabel(tab, state),
-                        onClick = { onSelectTab(tab) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                // Central Transfer + Raised Send FAB Anchor
-                val transferSelected = currentTab == FiveScreenTab.TRANSFER
-                Column(
-                    modifier = Modifier
-                        .weight(1.05f)
-                        .nexSendPressable(onClick = {
-                            if (transferSelected) onClickSendFab() else onSelectTab(FiveScreenTab.TRANSFER)
-                        })
-                        .semantics { contentDescription = "Send or view active transfers" },
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .shadow(8.dp, CircleShape, ambientColor = Color(0xFF1663FF))
-                            .clip(CircleShape)
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(Color(0xFF1663FF), Color(0xFF4A8CFF))
-                                )
-                            )
-                            .border(2.dp, Color.White.copy(alpha = 0.45f), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        TabIconWithBadge(
-                            tab = FiveScreenTab.TRANSFER,
-                            badgeCount = transferBadgeCount,
-                            iconVector = if (transferSelected) NexSendIcons.Send else NexSendIcons.SwapArrows,
-                            label = localizedTabLabel(FiveScreenTab.TRANSFER, state),
-                            tint = Color.White
-                        )
-                    }
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = if (transferSelected) "Send" else localizedTabLabel(FiveScreenTab.TRANSFER, state),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (transferSelected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (transferSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                rightTabs.forEach { tab ->
-                    DockNavButton(
-                        tab = tab,
-                        selected = currentTab == tab,
-                        badgeCount = transferBadgeCount,
-                        label = localizedTabLabel(tab, state),
+                        label = tab.label,
                         onClick = { onSelectTab(tab) },
                         modifier = Modifier.weight(1f)
                     )
@@ -667,10 +683,16 @@ private fun DockNavButton(
 
     Column(
         modifier = modifier
+            .defaultMinSize(minHeight = 48.dp)
             .clip(RoundedCornerShape(18.dp))
             .background(activeBg)
             .nexSendPressable(onClick = onClick)
-            .padding(vertical = 6.dp, horizontal = 4.dp),
+            .semantics {
+                role = Role.Tab
+                this.selected = selected
+                contentDescription = label
+            }
+            .padding(vertical = 7.dp, horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {

@@ -9,25 +9,40 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -51,11 +66,13 @@ fun TransferScreen(
     bridge: NexSendAndroidBridge,
     onOpenProfile: () -> Unit,
     onAddFiles: () -> Unit,
+    onAddFolder: () -> Unit = {},
     onSendToPeer: (PeerUiModel) -> Unit,
     onOpenHistoryItem: (HistoryUiModel) -> Unit
 ) {
     val ext = LocalNexSendColors.current
     val primaryActive = state.activeTransfers.firstOrNull()
+    var confirmClearHistory by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -96,7 +113,7 @@ fun TransferScreen(
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             TransferWaveRing(
-                                progress = (primaryActive.percentComplete / 100f).coerceIn(0f, 1f),
+                                progress = primaryActive.percentComplete.coerceIn(0f, 1f),
                                 primaryLabel = "${primaryActive.speedMbPerSec} MB/s",
                                 secondaryLabel = primaryActive.direction,
                                 size = 158.dp
@@ -141,6 +158,7 @@ fun TransferScreen(
                                             primaryActive.transferId,
                                             cancelReason = "Cancelled by user"
                                         )
+                                        bridge.cancelAllActiveTransfers()
                                     },
                                     modifier = Modifier.weight(1f)
                                 ) {
@@ -176,11 +194,42 @@ fun TransferScreen(
                                 shape = RoundedCornerShape(16.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = Color.White
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
                                 )
                             ) {
                                 Text("+ Add Files to Queue", fontWeight = FontWeight.Bold)
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (state.isStagingFiles) {
+            item(key = "stagingNotice") {
+                WashCard(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.5.dp
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Staging ${state.stagingFileCount} item(s)...",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Preparing local encrypted transfer queue and Web Share bundle.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -199,7 +248,7 @@ fun TransferScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "${t.direction} • ${t.peerName} (${t.percentComplete.toInt()}%)",
+                                text = "${t.direction} • ${t.peerName} (${(t.percentComplete * 100f).toInt().coerceIn(0, 100)}%)",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
@@ -258,10 +307,21 @@ fun TransferScreen(
                                 shape = RoundedCornerShape(999.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = Color.White
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
                                 )
                             ) {
-                                Text("→ ${peer.displayName}", fontWeight = FontWeight.Bold)
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Send to ${peer.displayName}",
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
@@ -281,8 +341,13 @@ fun TransferScreen(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.ExtraBold
                 )
-                FilledTonalButton(onClick = onAddFiles) {
-                    Text("+ Add Files")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(onClick = onAddFolder) {
+                        Text("+ Folder")
+                    }
+                    FilledTonalButton(onClick = onAddFiles) {
+                        Text("+ Add Files")
+                    }
                 }
             }
         }
@@ -311,7 +376,22 @@ fun TransferScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Checkbox(
+                            checked = !item.isPaused,
+                            onCheckedChange = { bridge.togglePauseSingleFile(item.fileId) },
+                            modifier = Modifier.semantics {
+                                contentDescription = if (item.isPaused) {
+                                    "Include ${item.name} in next send"
+                                } else {
+                                    "Exclude ${item.name} from next send"
+                                }
+                            }
+                        )
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .alpha(if (item.isPaused) 0.55f else 1f)
+                        ) {
                             Text(
                                 text = item.name,
                                 style = MaterialTheme.typography.bodyMedium,
@@ -320,16 +400,12 @@ fun TransferScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${item.kind} • ${NexSendAndroidBridge.formatShortSize(item.sizeBytes)}",
+                                text = buildString {
+                                    append("${item.kind} • ${NexSendAndroidBridge.formatShortSize(item.sizeBytes)}")
+                                    if (item.isPaused) append(" • Excluded")
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        IconButton(onClick = { bridge.togglePauseSingleFile(item.fileId) }) {
-                            Icon(
-                                imageVector = if (item.isPaused) NexSendIcons.Play else NexSendIcons.Pause,
-                                contentDescription = if (item.isPaused) "Resume item" else "Pause item",
-                                tint = MaterialTheme.colorScheme.primary
                             )
                         }
                         IconButton(onClick = { bridge.removeOrTrashQueueItem(item) }) {
@@ -345,11 +421,23 @@ fun TransferScreen(
 
         // Transfer History
         item(key = "historyHeader") {
-            Text(
-                text = "Transfer History (${state.historyItems.size})",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.ExtraBold
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Transfer History (${state.historyItems.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.semantics { heading() }
+                )
+                if (state.historyItems.isNotEmpty()) {
+                    TextButton(onClick = { confirmClearHistory = true }) {
+                        Text("Clear History", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
         }
 
         if (state.historyItems.isEmpty()) {
@@ -365,11 +453,16 @@ fun TransferScreen(
             }
         } else {
             itemsIndexed(state.historyItems, key = { _, h -> h.transferId }) { idx, h ->
+                val canOpenLocal = h.savedPaths.any { it.isNotBlank() }
                 WashCard(
                     shape = rememberConnectedTileShape(idx, state.historyItems.size),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .nexSendPressable(onClick = { onOpenHistoryItem(h) })
+                    modifier = if (canOpenLocal) {
+                        Modifier
+                            .fillMaxWidth()
+                            .nexSendPressable(onClick = { onOpenHistoryItem(h) })
+                    } else {
+                        Modifier.fillMaxWidth()
+                    }
                 ) {
                     Row(
                         modifier = Modifier
@@ -393,15 +486,52 @@ fun TransferScreen(
                                 maxLines = 1
                             )
                         }
-                        FilledTonalButton(
-                            onClick = { onOpenHistoryItem(h) },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                        ) {
-                            Text("Open", style = MaterialTheme.typography.labelMedium)
+                        if (canOpenLocal) {
+                            FilledTonalButton(
+                                onClick = { onOpenHistoryItem(h) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Text("Open", style = MaterialTheme.typography.labelMedium)
+                            }
+                        } else {
+                            Text(
+                                text = h.status,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
             }
         }
+    }
+
+    if (confirmClearHistory) {
+        AlertDialog(
+            onDismissRequest = { confirmClearHistory = false },
+            title = { Text("Clear Transfer History?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("This clears your transfer activity log in NexSend. Downloaded files remain untouched on your device.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmClearHistory = false
+                        bridge.clearTransferHistory()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Clear Log")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearHistory = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }

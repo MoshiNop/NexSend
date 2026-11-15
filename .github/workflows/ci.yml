@@ -40,7 +40,7 @@ jobs:
           cargo run -p nexsend-cli -- --help
           cargo run -p nexsend-cli -- snapshot > /dev/null
           cargo run -p nexsend-cli -- diagnostics
-          cargo run -p nexsend-cli -- locales es
+          cargo run -p nexsend-cli -- locales en
 
   android-ffi-and-apk:
     name: Android 3-ABI FFI & APK Build

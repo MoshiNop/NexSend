@@ -4,6 +4,7 @@
     <!-- Modern Android 12–15+ permissions for Nearby Wi-Fi, Multicast, BLE, Media, Apps & Notifications -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
@@ -72,7 +73,7 @@
             android:exported="true"
             android:noHistory="true"
             android:excludeFromRecents="true"
-            android:theme="@style/Theme.NexSend"
+            android:theme="@style/Theme.NexSend.ShareTrampoline"
             android:label="NexSend">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

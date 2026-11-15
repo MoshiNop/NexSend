@@ -240,7 +240,7 @@ impl DiscoveryRegistry {
                 entry.endpoints.push(ep);
             }
         }
-        entry.endpoints.sort_by(|a, b| b.kind.speed_rank().cmp(&a.kind.speed_rank()));
+        entry.endpoints.sort_by_key(|b| std::cmp::Reverse(b.kind.speed_rank()));
         entry.best_transport = entry.endpoints.first().map(|ep| ep.kind);
         entry.connection_quality_label = match entry.best_transport {
             Some(kind) => kind.plain_status_description(false),
@@ -302,6 +302,29 @@ impl DiscoveryRegistry {
     pub fn register_manual_ticket(&mut self, ticket: ManualConnectTicket) {
         self.short_code_tickets
             .insert(ticket.short_code.to_uppercase(), ticket);
+    }
+
+    /// Returns `true` when `raw` looks like a 6-character device pairing code (e.g. `482-910` or `482910`).
+    pub fn is_short_pairing_code(raw: &str) -> bool {
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.contains("://")
+            || trimmed.contains(':')
+            || trimmed.contains('.')
+        {
+            return false;
+        }
+        let mut count = 0usize;
+        for ch in trimmed.chars() {
+            if ch == '-' || ch.is_whitespace() {
+                continue;
+            }
+            if !ch.is_ascii_alphanumeric() {
+                return false;
+            }
+            count += 1;
+        }
+        count == 6
     }
 
     /// Resolves a manual pairing code, `nexsend://` URI, or `IP:Port` endpoint and adds the peer

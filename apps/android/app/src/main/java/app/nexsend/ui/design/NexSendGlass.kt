@@ -469,12 +469,16 @@ fun NexSendSnackbarHost(
             }
 
             val capsuleShape = RoundedCornerShape(999.dp)
-            val frostBg = if (ext.isDark) {
-                Color(0xFF101C3A).copy(alpha = 0.94f)
-            } else {
-                Color(0xFFF6FAFF).copy(alpha = 0.95f)
+            val frostBg = when {
+                ext.isAmoled -> Color(0xFF0C0D12).copy(alpha = 0.97f)
+                ext.isDark -> Color(0xFF101C3A).copy(alpha = 0.94f)
+                else -> Color(0xFFF6FAFF).copy(alpha = 0.95f)
             }
-            val rimTop = if (ext.isDark) Color(0xFF93C5FD).copy(alpha = 0.34f) else Color.White.copy(alpha = 0.96f)
+            val rimTop = when {
+                ext.isAmoled -> Color.White.copy(alpha = 0.16f)
+                ext.isDark -> Color(0xFF93C5FD).copy(alpha = 0.34f)
+                else -> Color.White.copy(alpha = 0.96f)
+            }
             val rimBottom = if (ext.isDark) Color(0xFF3B82F6).copy(alpha = 0.16f) else Color(0xFF1663FF).copy(alpha = 0.16f)
             val ink = if (ext.isDark) Color(0xFFF1F5FF) else Color(0xFF0F1B33)
 
@@ -550,7 +554,7 @@ fun NexSendSnackbarHost(
                                 text = actionLabel,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onPrimary,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
                             )
                         }

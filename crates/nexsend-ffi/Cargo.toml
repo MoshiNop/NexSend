@@ -13,4 +13,5 @@ nexsend-core = { path = "../nexsend-core" }
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+hex.workspace = true
 jni = "0.21"

@@ -17,44 +17,214 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 /**
- * ISO/IEC 18004 QR Code encoder (Versions 1..5, ECC Level L, Byte mode).
+ * Pure Kotlin ISO/IEC 18004 QR encoder (Byte mode, ECC Level L, Versions 1..10, up to 271 UTF-8 bytes)
+ * with Reed-Solomon multi-block interleaving, v7+ version info blocks, BCH format info, and
+ * 8-mask penalty evaluation matching `crates/nexsend-core/src/qr.rs`.
  */
 object QrEncoderIso18004 {
-    private data class QrVersionSpec(val size: Int, val maxBytes: Int, val dataCw: Int, val eccCw: Int, val alignCoord: Int?)
 
-    private val versions = listOf(
-        QrVersionSpec(21, 17, 19, 7, null),
-        QrVersionSpec(25, 32, 34, 10, 18),
-        QrVersionSpec(29, 53, 55, 15, 22),
-        QrVersionSpec(33, 78, 80, 20, 26),
-        QrVersionSpec(37, 106, 108, 26, 30)
+    private data class VersionSpec(
+        val version: Int,
+        val size: Int,
+        val totalDataCw: Int,
+        val eccPerBlock: Int,
+        val g1Blocks: Int,
+        val g1DataCw: Int,
+        val g2Blocks: Int,
+        val g2DataCw: Int,
+        val alignCoords: IntArray,
+        val maxBytes: Int
+    )
+
+    private val versions = arrayOf(
+        VersionSpec(1, 21, 19, 7, 1, 19, 0, 0, intArrayOf(), 17),
+        VersionSpec(2, 25, 34, 10, 1, 34, 0, 0, intArrayOf(6, 18), 32),
+        VersionSpec(3, 29, 55, 15, 1, 55, 0, 0, intArrayOf(6, 22), 53),
+        VersionSpec(4, 33, 80, 20, 1, 80, 0, 0, intArrayOf(6, 26), 78),
+        VersionSpec(5, 37, 108, 26, 1, 108, 0, 0, intArrayOf(6, 30), 106),
+        VersionSpec(6, 41, 136, 18, 2, 68, 0, 0, intArrayOf(6, 34), 134),
+        VersionSpec(7, 45, 156, 20, 2, 78, 0, 0, intArrayOf(6, 22, 38), 154),
+        VersionSpec(8, 49, 194, 24, 2, 97, 0, 0, intArrayOf(6, 24, 42), 192),
+        VersionSpec(9, 53, 232, 30, 2, 116, 0, 0, intArrayOf(6, 26, 46), 230),
+        VersionSpec(10, 57, 274, 18, 2, 68, 2, 69, intArrayOf(6, 28, 50), 271)
     )
 
     fun encodeQrMatrix(text: String): Array<BooleanArray> {
         val raw = text.toByteArray(Charsets.UTF_8)
         val spec = versions.firstOrNull { raw.size <= it.maxBytes } ?: versions.last()
-        val payload = if (raw.size > spec.maxBytes) raw.copyOf(spec.maxBytes) else raw
-        val size = spec.size
-        val modules = Array(size) { BooleanArray(size) }
-        val isFunction = Array(size) { BooleanArray(size) }
+        val dataBytes = if (raw.size > spec.maxBytes) raw.copyOf(spec.maxBytes) else raw
 
-        fun setFunc(r: Int, c: Int, dark: Boolean) {
-            if (r in 0 until size && c in 0 until size) {
-                modules[r][c] = dark
-                isFunction[r][c] = true
-            }
+        val bits = ArrayList<Int>(spec.totalDataCw * 8)
+        pushBits(bits, 0b0100, 4) // Byte mode
+        val charCountBits = if (spec.version >= 10) 16 else 8
+        pushBits(bits, dataBytes.size, charCountBits)
+        for (b in dataBytes) {
+            pushBits(bits, b.toInt() and 0xFF, 8)
         }
 
+        val maxBits = spec.totalDataCw * 8
+        val termBits = minOf(4, maxBits - bits.size)
+        repeat(termBits) { bits.add(0) }
+        while (bits.size % 8 != 0) bits.add(0)
+
+        val codewords = ByteArray(spec.totalDataCw)
+        val byteCount = bits.size / 8
+        for (i in 0 until byteCount) {
+            var v = 0
+            for (b in 0..7) {
+                v = (v shl 1) or bits[i * 8 + b]
+            }
+            codewords[i] = v.toByte()
+        }
+        var padIdx = 0
+        val padBytes = intArrayOf(0xEC, 0x11)
+        for (i in byteCount until spec.totalDataCw) {
+            codewords[i] = padBytes[padIdx % 2].toByte()
+            padIdx++
+        }
+
+        val allCodewords = interleaveBlocksWithEcc(codewords, spec)
+        val size = spec.size
+        val baseModules = BooleanArray(size * size)
+        val isFunc = BooleanArray(size * size)
+
+        placeFunctionPatterns(spec, baseModules, isFunc)
+        placeDataBits(size, allCodewords, baseModules, isFunc)
+
+        var bestPenalty = Int.MAX_VALUE
+        var bestMask = 0
+        var bestModules = baseModules
+        for (mask in 0..7) {
+            val candidate = baseModules.clone()
+            applyMask(size, mask, candidate, isFunc)
+            applyFormatInfo(size, mask, candidate, isFunc)
+            val score = penaltyScore(size, candidate)
+            if (score < bestPenalty) {
+                bestPenalty = score
+                bestMask = mask
+                bestModules = candidate
+            }
+        }
+        if (bestMask < 0) {
+            applyFormatInfo(size, 0, bestModules, isFunc)
+        }
+
+        return Array(size) { r ->
+            BooleanArray(size) { c ->
+                bestModules[r * size + c]
+            }
+        }
+    }
+
+    private fun pushBits(out: MutableList<Int>, value: Int, len: Int) {
+        for (i in (len - 1) downTo 0) {
+            out.add((value ushr i) and 1)
+        }
+    }
+
+    private fun gfMul(xInit: Int, yInit: Int): Int {
+        var x = xInit and 0xFF
+        var y = yInit and 0xFF
+        var res = 0
+        for (i in 0 until 8) {
+            if ((y and 1) != 0) res = res xor x
+            val hi = x and 0x80
+            x = (x shl 1) and 0xFF
+            if (hi != 0) x = x xor 0x1D
+            y = y ushr 1
+        }
+        return res
+    }
+
+    private fun rsGenerator(eccLen: Int): IntArray {
+        val gen = IntArray(eccLen)
+        gen[eccLen - 1] = 1
+        var root = 1
+        for (i in 0 until eccLen) {
+            for (j in 0 until eccLen) {
+                gen[j] = gfMul(gen[j], root)
+                if (j + 1 < eccLen) gen[j] = gen[j] xor gen[j + 1]
+            }
+            root = gfMul(root, 0x02)
+        }
+        return gen
+    }
+
+    private fun rsRemainder(data: ByteArray, gen: IntArray): ByteArray {
+        val eccLen = gen.size
+        val rem = IntArray(eccLen)
+        for (b in data) {
+            val factor = (b.toInt() and 0xFF) xor rem[0]
+            System.arraycopy(rem, 1, rem, 0, eccLen - 1)
+            rem[eccLen - 1] = 0
+            for (j in 0 until eccLen) {
+                rem[j] = rem[j] xor gfMul(gen[j], factor)
+            }
+        }
+        return ByteArray(eccLen) { rem[it].toByte() }
+    }
+
+    private fun interleaveBlocksWithEcc(dataCw: ByteArray, spec: VersionSpec): ByteArray {
+        val gen = rsGenerator(spec.eccPerBlock)
+        val dataBlocks = ArrayList<ByteArray>(spec.g1Blocks + spec.g2Blocks)
+        val eccBlocks = ArrayList<ByteArray>(spec.g1Blocks + spec.g2Blocks)
+
+        var offset = 0
+        repeat(spec.g1Blocks) {
+            val block = dataCw.copyOfRange(offset, offset + spec.g1DataCw)
+            eccBlocks.add(rsRemainder(block, gen))
+            dataBlocks.add(block)
+            offset += spec.g1DataCw
+        }
+        repeat(spec.g2Blocks) {
+            val block = dataCw.copyOfRange(offset, offset + spec.g2DataCw)
+            eccBlocks.add(rsRemainder(block, gen))
+            dataBlocks.add(block)
+            offset += spec.g2DataCw
+        }
+
+        val maxDataLen = maxOf(spec.g1DataCw, spec.g2DataCw)
+        val totalOut = dataCw.size + (spec.g1Blocks + spec.g2Blocks) * spec.eccPerBlock
+        val out = ByteArray(totalOut)
+        var cursor = 0
+        for (col in 0 until maxDataLen) {
+            for (block in dataBlocks) {
+                if (col < block.size) {
+                    out[cursor++] = block[col]
+                }
+            }
+        }
+        for (col in 0 until spec.eccPerBlock) {
+            for (ecc in eccBlocks) {
+                out[cursor++] = ecc[col]
+            }
+        }
+        return out
+    }
+
+    private fun setFunc(
+        size: Int,
+        modules: BooleanArray,
+        isFunc: BooleanArray,
+        r: Int,
+        c: Int,
+        dark: Boolean
+    ) {
+        if (r in 0 until size && c in 0 until size) {
+            val idx = r * size + c
+            modules[idx] = dark
+            isFunc[idx] = true
+        }
+    }
+
+    private fun placeFunctionPatterns(spec: VersionSpec, modules: BooleanArray, isFunc: BooleanArray) {
+        val size = spec.size
         fun drawFinder(topR: Int, leftC: Int) {
             for (dr in -1..7) {
                 for (dc in -1..7) {
-                    val r = topR + dr
-                    val c = leftC + dc
-                    if (r in 0 until size && c in 0 until size) {
-                        val inOuter = dr in 0..6 && dc in 0..6 && (dr == 0 || dr == 6 || dc == 0 || dc == 6)
-                        val inInner = dr in 2..4 && dc in 2..4
-                        setFunc(r, c, inOuter || inInner)
-                    }
+                    val inOuter = dr in 0..6 && dc in 0..6 && (dr == 0 || dr == 6 || dc == 0 || dc == 6)
+                    val inInner = dr in 2..4 && dc in 2..4
+                    setFunc(size, modules, isFunc, topR + dr, leftC + dc, inOuter || inInner)
                 }
             }
         }
@@ -64,118 +234,160 @@ object QrEncoderIso18004 {
         drawFinder(size - 7, 0)
 
         for (i in 8 until size - 8) {
-            setFunc(6, i, i % 2 == 0)
-            setFunc(i, 6, i % 2 == 0)
+            val dark = (i % 2) == 0
+            setFunc(size, modules, isFunc, 6, i, dark)
+            setFunc(size, modules, isFunc, i, 6, dark)
         }
 
-        spec.alignCoord?.let { ac ->
-            for (dr in -2..2) {
-                for (dc in -2..2) {
-                    val dark = dr == -2 || dr == 2 || dc == -2 || dc == 2 || (dr == 0 && dc == 0)
-                    setFunc(ac + dr, ac + dc, dark)
+        for (ar in spec.alignCoords) {
+            for (ac in spec.alignCoords) {
+                if ((ar == 6 && ac == 6) ||
+                    (ar == 6 && ac == size - 7) ||
+                    (ar == size - 7 && ac == 6)
+                ) continue
+                for (dr in -2..2) {
+                    for (dc in -2..2) {
+                        val dark = kotlin.math.abs(dr) == 2 || kotlin.math.abs(dc) == 2 || (dr == 0 && dc == 0)
+                        setFunc(size, modules, isFunc, ar + dr, ac + dc, dark)
+                    }
                 }
             }
         }
 
-        for (i in 0..8) {
-            if (!isFunction[8][i]) setFunc(8, i, false)
-            if (!isFunction[i][8]) setFunc(i, 8, false)
-        }
-        for (i in 0..7) {
-            if (!isFunction[8][size - 1 - i]) setFunc(8, size - 1 - i, false)
-            if (!isFunction[size - 1 - i][8]) setFunc(size - 1 - i, 8, false)
-        }
-        setFunc(size - 8, 8, true)
+        val dummy = BooleanArray(size * size)
+        applyFormatInfo(size, 0, dummy, isFunc)
+        setFunc(size, modules, isFunc, size - 8, 8, true)
 
-        val totalDataBits = spec.dataCw * 8
-        val bits = ArrayList<Int>(totalDataBits)
-        fun pushBits(value: Int, len: Int) {
-            for (i in len - 1 downTo 0) bits.add((value ushr i) and 1)
-        }
-        pushBits(0b0100, 4)
-        pushBits(payload.size, 8)
-        for (b in payload) pushBits(b.toInt() and 0xFF, 8)
-        repeat(4) { if (bits.size < totalDataBits) bits.add(0) }
-        while (bits.size % 8 != 0) bits.add(0)
-        val padBytes = intArrayOf(0xEC, 0x11)
-        var padIdx = 0
-        while (bits.size < totalDataBits) {
-            pushBits(padBytes[padIdx % 2], 8)
-            padIdx++
-        }
-
-        val dataCodewords = IntArray(spec.dataCw) { idx ->
-            var v = 0
-            for (b in 0..7) v = (v shl 1) or bits[idx * 8 + b]
-            v
-        }
-
-        val eccLen = spec.eccCw
-        val gen = IntArray(eccLen).apply { this[eccLen - 1] = 1 }
-        var root = 1
-        fun gfMul(x: Int, y: Int): Int {
-            var res = 0
-            var a = x
-            var b = y
-            for (i in 0..7) {
-                if ((b and 1) != 0) res = res xor a
-                val hi = a and 0x80
-                a = (a shl 1) and 0xFF
-                if (hi != 0) a = a xor 0x1D
-                b = b ushr 1
+        if (spec.version >= 7) {
+            var rem = spec.version
+            repeat(12) {
+                rem = (rem shl 1) xor (((rem ushr 11) and 1) * 0x1F25)
             }
-            return res
-        }
-        repeat(eccLen) {
-            for (j in 0 until eccLen) {
-                gen[j] = gfMul(gen[j], root)
-                if (j + 1 < eccLen) gen[j] = gen[j] xor gen[j + 1]
+            val bits = (spec.version shl 12) or rem
+            for (i in 0 until 18) {
+                val dark = ((bits ushr i) and 1) != 0
+                val a = size - 11 + (i % 3)
+                val b = i / 3
+                setFunc(size, modules, isFunc, a, b, dark)
+                setFunc(size, modules, isFunc, b, a, dark)
             }
-            root = gfMul(root, 2)
         }
-        val ecc = IntArray(eccLen)
-        for (b in dataCodewords) {
-            val factor = b xor ecc[0]
-            for (j in 0 until eccLen - 1) ecc[j] = ecc[j + 1] xor gfMul(gen[j], factor)
-            ecc[eccLen - 1] = gfMul(gen[eccLen - 1], factor)
+    }
+
+    private fun applyFormatInfo(size: Int, mask: Int, modules: BooleanArray, isFunc: BooleanArray) {
+        val data = (0b01 shl 3) or (mask and 0b111) // ECC Level L = 01
+        var rem = data
+        repeat(10) {
+            rem = (rem shl 1) xor (((rem ushr 9) and 1) * 0x537)
         }
+        val bits = ((data shl 10) or rem) xor 0x5412
 
-        val allBytes = IntArray(spec.dataCw + eccLen)
-        System.arraycopy(dataCodewords, 0, allBytes, 0, spec.dataCw)
-        System.arraycopy(ecc, 0, allBytes, spec.dataCw, eccLen)
+        for (i in 0..5) {
+            setFunc(size, modules, isFunc, 8, i, ((bits ushr i) and 1) != 0)
+        }
+        setFunc(size, modules, isFunc, 8, 7, ((bits ushr 6) and 1) != 0)
+        setFunc(size, modules, isFunc, 8, 8, ((bits ushr 7) and 1) != 0)
+        setFunc(size, modules, isFunc, 7, 8, ((bits ushr 8) and 1) != 0)
+        for (i in 9 until 15) {
+            setFunc(size, modules, isFunc, 14 - i, 8, ((bits ushr i) and 1) != 0)
+        }
+        for (i in 0 until 8) {
+            setFunc(size, modules, isFunc, size - 1 - i, 8, ((bits ushr i) and 1) != 0)
+        }
+        for (i in 8 until 15) {
+            setFunc(size, modules, isFunc, 8, size - 15 + i, ((bits ushr i) and 1) != 0)
+        }
+        setFunc(size, modules, isFunc, size - 8, 8, true)
+    }
 
+    private fun placeDataBits(size: Int, codewords: ByteArray, modules: BooleanArray, isFunc: BooleanArray) {
         var bitIdx = 0
+        val totalBits = codewords.size * 8
         var right = size - 1
-        var upward = true
+
         while (right >= 1) {
             if (right == 6) right = 5
-            for (vert in 0 until size) {
-                val r = if (upward) size - 1 - vert else vert
-                for (j in 0..1) {
-                    val c = right - j
-                    if (!isFunction[r][c]) {
-                        val dark = if (bitIdx < allBytes.size * 8) {
-                            ((allBytes[bitIdx / 8] ushr (7 - (bitIdx % 8))) and 1) != 0
-                        } else false
-                        modules[r][c] = dark xor ((r + c) % 2 == 0)
+            val upward = (((size - 1 - right) / 2) % 2) == 0
+            for (step in 0 until size) {
+                val r = if (upward) size - 1 - step else step
+                for (dx in 0..1) {
+                    val c = right - dx
+                    val idx = r * size + c
+                    if (!isFunc[idx]) {
+                        val bit = if (bitIdx < totalBits) {
+                            (((codewords[bitIdx / 8].toInt() and 0xFF) ushr (7 - (bitIdx % 8))) and 1) != 0
+                        } else {
+                            false
+                        }
+                        modules[idx] = bit
                         bitIdx++
                     }
                 }
             }
-            upward = !upward
             right -= 2
         }
+    }
 
-        val formatBits = 0x77C4
-        for (i in 0..5) setFunc(8, i, ((formatBits ushr i) and 1) != 0)
-        setFunc(8, 7, ((formatBits ushr 6) and 1) != 0)
-        setFunc(8, 8, ((formatBits ushr 7) and 1) != 0)
-        setFunc(7, 8, ((formatBits ushr 8) and 1) != 0)
-        for (i in 9..14) setFunc(14 - i, 8, ((formatBits ushr i) and 1) != 0)
-        for (i in 0..7) setFunc(size - 1 - i, 8, ((formatBits ushr i) and 1) != 0)
-        for (i in 8..14) setFunc(8, size - 15 + i, ((formatBits ushr i) and 1) != 0)
+    private fun applyMask(size: Int, mask: Int, modules: BooleanArray, isFunc: BooleanArray) {
+        for (r in 0 until size) {
+            for (c in 0 until size) {
+                val idx = r * size + c
+                if (isFunc[idx]) continue
+                val invert = when (mask) {
+                    0 -> (r + c) % 2 == 0
+                    1 -> r % 2 == 0
+                    2 -> c % 3 == 0
+                    3 -> (r + c) % 3 == 0
+                    4 -> (r / 2 + c / 3) % 2 == 0
+                    5 -> (r * c) % 2 + (r * c) % 3 == 0
+                    6 -> ((r * c) % 2 + (r * c) % 3) % 2 == 0
+                    else -> ((r + c) % 2 + (r * c) % 3) % 2 == 0
+                }
+                if (invert) modules[idx] = !modules[idx]
+            }
+        }
+    }
 
-        return modules
+    private fun penaltyScore(size: Int, modules: BooleanArray): Int {
+        var penalty = 0
+        for (r in 0 until size) {
+            var run = 1
+            for (c in 1 until size) {
+                if (modules[r * size + c] == modules[r * size + c - 1]) {
+                    run++
+                    if (run == 5) penalty += 3 else if (run > 5) penalty += 1
+                } else {
+                    run = 1
+                }
+            }
+        }
+        for (c in 0 until size) {
+            var run = 1
+            for (r in 1 until size) {
+                if (modules[r * size + c] == modules[(r - 1) * size + c]) {
+                    run++
+                    if (run == 5) penalty += 3 else if (run > 5) penalty += 1
+                } else {
+                    run = 1
+                }
+            }
+        }
+        for (r in 0 until size - 1) {
+            for (c in 0 until size - 1) {
+                val color = modules[r * size + c]
+                if (modules[r * size + c + 1] == color &&
+                    modules[(r + 1) * size + c] == color &&
+                    modules[(r + 1) * size + c + 1] == color
+                ) {
+                    penalty += 3
+                }
+            }
+        }
+        var darkCount = 0
+        for (b in modules) if (b) darkCount++
+        val pct = (darkCount * 100) / (size * size)
+        penalty += (kotlin.math.abs(pct - 50) / 5) * 10
+        return penalty
     }
 }
 
@@ -187,7 +399,7 @@ fun RealQrCodeView(
     val matrix = remember(payload) { QrEncoderIso18004.encodeQrMatrix(payload) }
     Surface(
         modifier = modifier.semantics {
-            contentDescription = "QR code for $payload"
+            contentDescription = "QR code for pairing or web access"
         },
         shape = RoundedCornerShape(14.dp),
         color = Color.White
@@ -195,7 +407,7 @@ fun RealQrCodeView(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(10.dp)
+                .padding(12.dp)
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val grid = matrix.size

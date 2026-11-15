@@ -287,7 +287,7 @@ impl TransferSession {
         };
         let done = self.verified_chunks.get(file_id);
         (0..manifest.total_chunks)
-            .filter(|idx| done.map_or(true, |set| !set.contains(idx)))
+            .filter(|idx| done.is_none_or(|set| !set.contains(idx)))
             .collect()
     }
 
@@ -315,7 +315,7 @@ impl TransferSession {
             .filter(|item| {
                 self.verified_chunks
                     .get(&item.file_id)
-                    .map_or(false, |s| s.len() as u32 >= item.total_chunks)
+                    .is_some_and(|s| s.len() as u32 >= item.total_chunks)
             })
             .count()
     }

@@ -9,9 +9,33 @@ pub enum ThemePreference {
     Light,
     Dark,
     Amoled,
+    Dynamic,
 }
 
-/// LocalSend-style Quick Save mode for incoming transfers.
+/// Normalizes cross-platform Web Share link expiry strings into canonical policy codes.
+pub fn normalize_link_expiry_code(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1h" | "1 hour" => "1h",
+        "24h" | "24 hours" => "24h",
+        "7d" | "7 days" => "7d",
+        "one-time" | "one_time" | "onetime" | "1-time" | "1 download" => "one-time",
+        _ => "unlimited",
+    }
+}
+
+/// Strategy used by a receiving device when a file already exists at the destination path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ConflictResolutionPolicy {
+    /// Keep both files by appending `(1)`, `(2)`, etc. (default).
+    #[default]
+    Rename,
+    /// Atomically replace the existing file once the new copy is BLAKE3-verified.
+    Overwrite,
+    /// Skip transferring if the destination file already matches the incoming size and BLAKE3 hash; otherwise rename.
+    SkipIdentical,
+}
+
+/// Quick Save mode for incoming transfers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QuickSaveMode {
     /// Always prompt the user to Accept or Decline incoming files.
@@ -22,7 +46,7 @@ pub enum QuickSaveMode {
     On,
 }
 
-/// LocalSend-style Send Mode controlling how staged items are distributed.
+/// Send Mode controlling how staged items are distributed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SendMode {
     /// Send to a single tapped recipient.
@@ -33,7 +57,7 @@ pub enum SendMode {
     ShareViaLink,
 }
 
-/// Generates a memorable LocalSend-style `"Adjective Noun"` device alias.
+/// Generates a memorable `"Adjective Noun"` device alias.
 pub fn generate_random_alias(seed: u64) -> String {
     const ADJECTIVES: &[&str] = &[
         "Crimson", "Cobalt", "Emerald", "Solar", "Velvet", "Electric", "Cosmic", "Amber",
@@ -56,33 +80,11 @@ pub struct LocaleInfo {
 }
 
 pub fn supported_locales() -> Vec<LocaleInfo> {
-    vec![
-        LocaleInfo {
-            code: "en".to_string(),
-            native_name: "English".to_string(),
-            is_rtl: false,
-        },
-        LocaleInfo {
-            code: "es".to_string(),
-            native_name: "Español".to_string(),
-            is_rtl: false,
-        },
-        LocaleInfo {
-            code: "fr".to_string(),
-            native_name: "Français".to_string(),
-            is_rtl: false,
-        },
-        LocaleInfo {
-            code: "de".to_string(),
-            native_name: "Deutsch".to_string(),
-            is_rtl: false,
-        },
-        LocaleInfo {
-            code: "ar".to_string(),
-            native_name: "العربية".to_string(),
-            is_rtl: true,
-        },
-    ]
+    vec![LocaleInfo {
+        code: "en".to_string(),
+        native_name: "English".to_string(),
+        is_rtl: false,
+    }]
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +169,7 @@ pub struct AppSettings {
     pub transfer_port: u16,
     pub multicast_address: String,
     pub quick_save_mode: QuickSaveMode,
+    pub conflict_resolution_policy: ConflictResolutionPolicy,
     pub send_mode: SendMode,
     pub encryption_enabled: bool,
     pub save_to_gallery: bool,
@@ -195,6 +198,49 @@ pub struct AppSettings {
     pub pause_large_transfers_on_low_battery: bool,
 }
 
+impl AppSettings {
+    /// Synchronizes mirrored settings fields and keeps mandatory wire encryption flags honest.
+    pub fn normalize_consistency(&mut self) {
+        self.locale_code = "en".to_string();
+        self.auto_finish_transfers = self.auto_close_when_done;
+        self.large_file_link_expiry =
+            normalize_link_expiry_code(&self.large_file_link_expiry).to_string();
+        // Wire transport always enforces X25519 + ChaCha20-Poly1305 + BLAKE3 authentication.
+        self.encryption_enabled = true;
+        self.encrypt_files_before_send = true;
+        self.secure_share_aes256 = true;
+
+        match self.quick_save_mode {
+            QuickSaveMode::Off => {
+                self.auto_accept_trusted_devices = false;
+                self.auto_accept_my_devices = false;
+            }
+            QuickSaveMode::Favorites | QuickSaveMode::On => {
+                self.auto_accept_trusted_devices = true;
+                self.auto_accept_my_devices = true;
+            }
+        }
+
+        let normalized_pin = if self.large_file_link_password_enabled {
+            let trimmed = self.large_file_link_password.trim();
+            if trimmed.len() >= 4 {
+                Some(trimmed.chars().take(32).collect::<String>())
+            } else {
+                self.browser_share_pin
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|p| p.len() >= 4)
+                    .map(|p| p.chars().take(32).collect::<String>())
+            }
+        } else {
+            None
+        };
+        self.browser_share_pin = normalized_pin.clone();
+        self.large_file_link_password_enabled = normalized_pin.is_some();
+        self.large_file_link_password = normalized_pin.unwrap_or_default();
+    }
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -202,8 +248,8 @@ impl Default for AppSettings {
             avatar_icon: "radar_teal".to_string(),
             visibility_mode: VisibilityMode::Everyone,
             save_rules: SaveLocationRules::default(),
-            auto_accept_trusted_devices: true,
-            auto_accept_my_devices: true,
+            auto_accept_trusted_devices: false,
+            auto_accept_my_devices: false,
             auto_accept_max_size_mb: 2_048,
             enable_lan_wifi: true,
             enable_wifi_direct: true,
@@ -215,6 +261,7 @@ impl Default for AppSettings {
             transfer_port: DEFAULT_TRANSFER_PORT,
             multicast_address: "224.0.0.167".to_string(),
             quick_save_mode: QuickSaveMode::Off,
+            conflict_resolution_policy: ConflictResolutionPolicy::Rename,
             send_mode: SendMode::SingleRecipient,
             encryption_enabled: true,
             save_to_gallery: true,
@@ -224,7 +271,7 @@ impl Default for AppSettings {
             auto_close_when_done: true,
             encrypt_files_before_send: true,
             secure_share_aes256: true,
-            large_file_link_expiry: "24 hours".to_string(),
+            large_file_link_expiry: "24h".to_string(),
             large_file_link_password_enabled: false,
             large_file_link_password: String::new(),
             browser_share_auto_start: true,
@@ -235,7 +282,7 @@ impl Default for AppSettings {
             require_sas_verification_on_first_connect: true,
             enable_notifications: true,
             enable_sound_and_haptics: true,
-            theme: ThemePreference::Light,
+            theme: ThemePreference::System,
             accent_color_hex: "#486D9A".to_string(),
             locale_code: "en".to_string(),
             privacy_no_history_mode: false,

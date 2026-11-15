@@ -3,7 +3,7 @@ name = "nexsend-desktop"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
-description = "NexSend Tauri v2 Desktop Rust shell (Windows & Linux)"
+description = "NexSend Tauri v2 Desktop Rust shell (Windows, Linux & macOS)"
 
 [lib]
 name = "nexsend_desktop_lib"
@@ -18,15 +18,11 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 nexsend-core = { path = "../../../crates/nexsend-core" }
-tauri = { version = "2", features = [] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+tauri = { version = "2", features = ["tray-icon"] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal"] }
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-chacha20poly1305.workspace = true
-blake3.workspace = true
-sha2.workspace = true
 zeroize = "1"
 rand.workspace = true
 hex.workspace = true

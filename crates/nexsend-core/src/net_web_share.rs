@@ -4,6 +4,7 @@
 //! ISO 18004 SVG QR code (`/api/v1/qr.svg`), streaming file downloads (`/api/v1/download/<id>`),
 //! streaming browser uploads (`/api/v1/upload`), and instant text sharing (`/api/v1/text`).
 
+use crate::boundary::CoreEvent;
 use crate::crypto::compute_blake3_hex;
 use crate::engine::NexSendCore;
 use crate::error::{CoreError, CoreResult};
@@ -47,8 +48,18 @@ pub struct BrowserPortalInfoResponse {
     pub pin_required: bool,
     #[serde(default)]
     pub authenticated: bool,
+    #[serde(default)]
+    pub visitor_approved: bool,
+    #[serde(default)]
+    pub visitor_approval_pending: bool,
+    #[serde(default)]
+    pub visitor_declined: bool,
     pub expiry_mode: String,
     pub link_expired: bool,
+    #[serde(default)]
+    pub locale_code: String,
+    #[serde(default)]
+    pub max_upload_bytes: u64,
     pub shared_items: Vec<PublicBrowserSharedItem>,
 }
 
@@ -80,11 +91,17 @@ pub struct BrowserShareHttpServer {
 impl BrowserShareHttpServer {
     /// Binds the Browser Sharing server on `bind_addr` (`0.0.0.0:53320` or `127.0.0.1:0` in tests).
     pub async fn bind(bind_addr: SocketAddr, save_dir: PathBuf) -> CoreResult<Self> {
-        let listener = TcpListener::bind(bind_addr)
-            .await
-            .map_err(|e| CoreError::IoError {
-                message: format!("Failed to bind Browser Share server on {bind_addr}: {e}"),
-            })?;
+        let listener = TcpListener::bind(bind_addr).await.map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AddrInUse {
+                CoreError::PortInUse {
+                    port: bind_addr.port(),
+                }
+            } else {
+                CoreError::ConnectionFailed {
+                    detail: format!("Failed to bind Browser Share server on {bind_addr}: {e}"),
+                }
+            }
+        })?;
         Ok(Self { listener, save_dir })
     }
 
@@ -164,6 +181,7 @@ impl Drop for TempFileGuard {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn await_visitor_approval(
     core: &NexSendCore,
     stream: &mut TcpStream,
@@ -200,6 +218,61 @@ async fn await_visitor_approval(
         return Ok(false);
     }
     Ok(true)
+}
+
+async fn ensure_visitor_approved(
+    core: &NexSendCore,
+    stream: &mut TcpStream,
+    peer_addr: SocketAddr,
+    auth: &AuthDecision,
+    now: u64,
+    set_cookie_hdr: Option<&str>,
+) -> CoreResult<bool> {
+    match core.browser_visitor_access_decision(&auth.session_id) {
+        Some(true) => Ok(true),
+        Some(false) => {
+            write_http_response_with_cookie(
+                stream,
+                403,
+                "Forbidden",
+                "application/json",
+                br#"{"error":"Web Share access was declined by the host device."}"#,
+                None,
+                set_cookie_hdr,
+            )
+            .await?;
+            Ok(false)
+        }
+        None => {
+            let visitor_label = format!("Browser ({})", peer_addr.ip());
+            let req_id = format!("vis-req-{now}-{}", rand::random::<u16>());
+            let req = core.check_or_request_browser_visitor_access(
+                &req_id,
+                &visitor_label,
+                &auth.session_id,
+                now,
+            )?;
+            if req.approved == Some(true) {
+                return Ok(true);
+            }
+            let body = if req.approved == Some(false) {
+                br#"{"error":"Web Share access was declined by the host device."}"#.as_slice()
+            } else {
+                br#"{"error":"Waiting for host approval on the NexSend device."}"#.as_slice()
+            };
+            write_http_response_with_cookie(
+                stream,
+                403,
+                "Forbidden",
+                "application/json",
+                body,
+                None,
+                set_cookie_hdr,
+            )
+            .await?;
+            Ok(false)
+        }
+    }
 }
 
 async fn handle_http_connection(
@@ -262,8 +335,13 @@ async fn handle_http_connection(
                     short_access_code: String::new(),
                     pin_required: snap.browser_share.pin_code.is_some(),
                     authenticated: false,
+                    visitor_approved: false,
+                    visitor_approval_pending: false,
+                    visitor_declined: false,
                     expiry_mode: snap.browser_share.expiry_mode,
                     link_expired: expired,
+                    locale_code: snap.settings.locale_code,
+                    max_upload_bytes: MAX_UPLOAD_BYTES,
                     shared_items: Vec::new(),
                 };
                 let json = serde_json::to_vec(&info).unwrap_or_default();
@@ -326,6 +404,16 @@ async fn handle_http_connection(
 
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/") | ("GET", "/index.html") => {
+            if auth.authenticated && snap.browser_share.status == BrowserShareStatus::Running {
+                let visitor_label = format!("Browser ({})", peer_addr.ip());
+                let req_id = format!("vis-req-{now}-{}", rand::random::<u16>());
+                let _ = core.check_or_request_browser_visitor_access(
+                    &req_id,
+                    &visitor_label,
+                    &auth.session_id,
+                    now,
+                );
+            }
             write_http_response_with_cookie(
                 stream,
                 200,
@@ -340,7 +428,27 @@ async fn handle_http_connection(
 
         ("GET", "/api/v1/info") => {
             let expired = core.is_browser_share_expired(None, now);
-            let show_sensitive = !expired && auth.authenticated;
+            let (visitor_approved, visitor_approval_pending, visitor_declined) =
+                if auth.authenticated && snap.browser_share.status == BrowserShareStatus::Running {
+                    let visitor_label = format!("Browser ({})", peer_addr.ip());
+                    let req_id = format!("vis-req-{now}-{}", rand::random::<u16>());
+                    match core.check_or_request_browser_visitor_access(
+                        &req_id,
+                        &visitor_label,
+                        &auth.session_id,
+                        now,
+                    ) {
+                        Ok(req) => (
+                            req.approved == Some(true),
+                            req.approved.is_none(),
+                            req.approved == Some(false),
+                        ),
+                        Err(_) => (false, false, false),
+                    }
+                } else {
+                    (false, false, false)
+                };
+            let show_sensitive = !expired && auth.authenticated && visitor_approved;
             let info = BrowserPortalInfoResponse {
                 device_name: snap.local_profile.display_name,
                 status: snap.browser_share.status,
@@ -356,8 +464,13 @@ async fn handle_http_connection(
                 },
                 pin_required: snap.browser_share.pin_code.is_some(),
                 authenticated: auth.authenticated,
+                visitor_approved,
+                visitor_approval_pending,
+                visitor_declined,
                 expiry_mode: snap.browser_share.expiry_mode,
                 link_expired: expired,
+                locale_code: snap.settings.locale_code,
+                max_upload_bytes: MAX_UPLOAD_BYTES,
                 shared_items: if show_sensitive {
                     snap.browser_share
                         .shared_items
@@ -381,6 +494,21 @@ async fn handle_http_connection(
             .await
         }
 
+        ("GET", "/api/v1/events") => {
+            if !auth.authenticated {
+                return write_http_response(
+                    stream,
+                    401,
+                    "Unauthorized",
+                    "application/json",
+                    br#"{"error":"Invalid or missing PIN code"}"#,
+                    None,
+                )
+                .await;
+            }
+            serve_sse_events(stream, core, set_cookie_hdr).await
+        }
+
         ("GET", "/api/v1/qr.svg") => {
             if !auth.authenticated {
                 return write_http_response(
@@ -392,6 +520,9 @@ async fn handle_http_connection(
                     None,
                 )
                 .await;
+            }
+            if !ensure_visitor_approved(core, stream, peer_addr, &auth, now, set_cookie_hdr).await? {
+                return Ok(());
             }
             let svg = generate_qr_svg(
                 &snap.browser_share.qr_payload,
@@ -409,6 +540,173 @@ async fn handle_http_connection(
             .await
         }
 
+        ("GET", "/api/v1/download-check-all") => {
+            if !auth.authenticated {
+                return write_http_response(
+                    stream,
+                    401,
+                    "Unauthorized",
+                    "application/json",
+                    br#"{"error":"Invalid or missing PIN code"}"#,
+                    None,
+                )
+                .await;
+            }
+            if !ensure_visitor_approved(core, stream, peer_addr, &auth, now, set_cookie_hdr).await? {
+                return Ok(());
+            }
+            if snap.browser_share.shared_items.is_empty() {
+                return write_http_response(
+                    stream,
+                    404,
+                    "Not Found",
+                    "application/json",
+                    br#"{"error":"No shared items available for download."}"#,
+                    None,
+                )
+                .await;
+            }
+            if core.is_browser_share_expired(None, now) {
+                return write_http_response(
+                    stream,
+                    410,
+                    "Gone",
+                    "application/json",
+                    br#"{"error":"This share portal link has expired or reached its one-time download limit."}"#,
+                    None,
+                )
+                .await;
+            }
+            let mut sources = Vec::new();
+            for item in &snap.browser_share.shared_items {
+                collect_zip_sources(Path::new(&item.local_path), &item.display_name, &mut sources)
+                    .await;
+            }
+            let estimated_bytes = estimate_zip_bytes(&sources).await;
+            if core
+                .verify_sufficient_storage(&std::env::temp_dir(), estimated_bytes)
+                .is_err()
+            {
+                return write_http_response(
+                    stream,
+                    507,
+                    "Insufficient Storage",
+                    "application/json",
+                    br#"{"error":"Insufficient disk space to build ZIP archive"}"#,
+                    None,
+                )
+                .await;
+            }
+            let json = serde_json::json!({
+                "ok": true,
+                "is_zip": true,
+                "estimated_bytes": estimated_bytes,
+            })
+            .to_string();
+            write_http_response_with_cookie(
+                stream,
+                200,
+                "OK",
+                "application/json",
+                json.as_bytes(),
+                None,
+                set_cookie_hdr,
+            )
+            .await
+        }
+
+        ("GET", p) if p.starts_with("/api/v1/download-check/") => {
+            if !auth.authenticated {
+                return write_http_response(
+                    stream,
+                    401,
+                    "Unauthorized",
+                    "application/json",
+                    br#"{"error":"Invalid or missing PIN code"}"#,
+                    None,
+                )
+                .await;
+            }
+            if !ensure_visitor_approved(core, stream, peer_addr, &auth, now, set_cookie_hdr).await? {
+                return Ok(());
+            }
+            let item_id = percent_decode(&p["/api/v1/download-check/".len()..]);
+            let Some(item) = snap
+                .browser_share
+                .shared_items
+                .iter()
+                .find(|i| i.item_id == item_id)
+            else {
+                return write_http_response(
+                    stream,
+                    404,
+                    "Not Found",
+                    "application/json",
+                    br#"{"error":"Shared item not found"}"#,
+                    None,
+                )
+                .await;
+            };
+            if core.is_browser_share_expired(Some(&item_id), now) {
+                return write_http_response(
+                    stream,
+                    410,
+                    "Gone",
+                    "application/json",
+                    br#"{"error":"This share link has expired or reached its one-time download limit."}"#,
+                    None,
+                )
+                .await;
+            }
+            let is_zip = item.is_folder || Path::new(&item.local_path).is_dir();
+            if is_zip {
+                let mut sources = Vec::new();
+                collect_zip_sources(Path::new(&item.local_path), &item.display_name, &mut sources)
+                    .await;
+                let estimated_bytes = estimate_zip_bytes(&sources).await;
+                if core
+                    .verify_sufficient_storage(&std::env::temp_dir(), estimated_bytes)
+                    .is_err()
+                {
+                    return write_http_response(
+                        stream,
+                        507,
+                        "Insufficient Storage",
+                        "application/json",
+                        br#"{"error":"Insufficient disk space to build ZIP archive"}"#,
+                        None,
+                    )
+                    .await;
+                }
+            } else if !Path::new(&item.local_path).exists() {
+                return write_http_response(
+                    stream,
+                    404,
+                    "Not Found",
+                    "application/json",
+                    br#"{"error":"Shared file is no longer available on the host device."}"#,
+                    None,
+                )
+                .await;
+            }
+            let json = serde_json::json!({
+                "ok": true,
+                "is_zip": is_zip,
+                "estimated_bytes": item.size_bytes,
+            })
+            .to_string();
+            write_http_response_with_cookie(
+                stream,
+                200,
+                "OK",
+                "application/json",
+                json.as_bytes(),
+                None,
+                set_cookie_hdr,
+            )
+            .await
+        }
+
         ("GET", p) if p.starts_with("/api/v1/download/") => {
             if !auth.authenticated {
                 return write_http_response(
@@ -420,6 +718,9 @@ async fn handle_http_connection(
                     None,
                 )
                 .await;
+            }
+            if !ensure_visitor_approved(core, stream, peer_addr, &auth, now, set_cookie_hdr).await? {
+                return Ok(());
             }
             let item_id = percent_decode(&p["/api/v1/download/".len()..]);
             let Some(item) = snap
@@ -508,8 +809,10 @@ async fn handle_http_connection(
                 ));
                 let disposition = format!("attachment; filename=\"{safe_zip_name}\"");
                 let zip_path = zip_guard.path().unwrap().clone();
-                let res = stream_disk_file_response(
+                let range_hdr = req.headers.get("range").map(String::as_str);
+                let res = stream_disk_file_range_response(
                     stream,
+                    range_hdr,
                     &zip_path,
                     "application/zip",
                     &disposition,
@@ -531,8 +834,10 @@ async fn handle_http_connection(
 
             let safe_disp_name = sanitize_content_disposition_filename(&item.display_name);
             let disposition = format!("attachment; filename=\"{safe_disp_name}\"");
-            if let Err(e) = stream_disk_file_response(
+            let range_hdr = req.headers.get("range").map(String::as_str);
+            if let Err(e) = stream_disk_file_range_response(
                 stream,
+                range_hdr,
                 Path::new(&item.local_path),
                 &item.mime_type,
                 &disposition,
@@ -562,6 +867,9 @@ async fn handle_http_connection(
                     None,
                 )
                 .await;
+            }
+            if !ensure_visitor_approved(core, stream, peer_addr, &auth, now, set_cookie_hdr).await? {
+                return Ok(());
             }
             let reserved_ids = match core.try_reserve_browser_download(None, now) {
                 Ok(ids) => ids,
@@ -628,8 +936,10 @@ async fn handle_http_connection(
                 }
             };
             let zip_path = zip_guard.path().unwrap().clone();
-            let res = stream_disk_file_response(
+            let range_hdr = req.headers.get("range").map(String::as_str);
+            let res = stream_disk_file_range_response(
                 stream,
+                range_hdr,
                 &zip_path,
                 "application/zip",
                 "attachment; filename=\"NexSend_Shared_Items.zip\"",
@@ -662,6 +972,9 @@ async fn handle_http_connection(
                     None,
                 )
                 .await;
+            }
+            if !ensure_visitor_approved(core, stream, peer_addr, &auth, now, set_cookie_hdr).await? {
+                return Ok(());
             }
             if core.is_browser_share_expired(None, now) {
                 return write_http_response(
@@ -786,7 +1099,7 @@ async fn handle_http_connection(
             let _ = part_guard.take();
 
             core.record_browser_upload_completed(
-                format!("web-up-{now}"),
+                core.next_transfer_id("web-up", now),
                 visitor_label,
                 safe_name.clone(),
                 final_path.display().to_string(),
@@ -825,6 +1138,9 @@ async fn handle_http_connection(
                     None,
                 )
                 .await;
+            }
+            if !ensure_visitor_approved(core, stream, peer_addr, &auth, now, set_cookie_hdr).await? {
+                return Ok(());
             }
             if core.is_browser_share_expired(None, now) {
                 return write_http_response(
@@ -923,7 +1239,7 @@ async fn handle_http_connection(
             };
 
             core.record_browser_upload_completed(
-                format!("web-txt-{now}"),
+                core.next_transfer_id("web-txt", now),
                 visitor_label.clone(),
                 snippet.chars().take(64).collect(),
                 saved_path_str.clone(),
@@ -1163,7 +1479,60 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n")
 }
 
-async fn write_http_headers_with_cookie(
+async fn serve_sse_events(
+    stream: &mut TcpStream,
+    core: &NexSendCore,
+    set_cookie: Option<&str>,
+) -> CoreResult<()> {
+    let mut header = String::from(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nX-Accel-Buffering: no\r\n",
+    );
+    if let Some(cookie) = set_cookie {
+        header.push_str(&format!("Set-Cookie: {cookie}\r\n"));
+    }
+    header.push_str("\r\nevent: refresh\ndata: {\"status\":\"connected\"}\n\n");
+
+    if tokio::time::timeout(HTTP_IO_TIMEOUT, stream.write_all(header.as_bytes()))
+        .await
+        .is_err()
+    {
+        return Ok(());
+    }
+    let _ = stream.flush().await;
+
+    let mut ev_rx = core.subscribe_events();
+    let mut keepalive = tokio::time::interval(Duration::from_secs(15));
+    keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    keepalive.tick().await;
+
+    loop {
+        tokio::select! {
+            _ = keepalive.tick() => {
+                if stream.write_all(b": keepalive\n\n").await.is_err() {
+                    break;
+                }
+            }
+            ev = ev_rx.recv() => {
+                match ev {
+                    Ok(CoreEvent::BrowserShareUpdated { .. } | CoreEvent::SettingsUpdated { .. })
+                    | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let payload = b"event: refresh\ndata: {\"updated\":true}\n\n";
+                        if stream.write_all(payload).await.is_err() {
+                            break;
+                        }
+                        let _ = stream.flush().await;
+                    }
+                    Ok(_) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn write_http_headers_with_cookie_and_range(
     stream: &mut TcpStream,
     status_code: u16,
     status_text: &str,
@@ -1171,10 +1540,18 @@ async fn write_http_headers_with_cookie(
     content_length: u64,
     content_disposition: Option<&str>,
     set_cookie: Option<&str>,
+    content_range: Option<&str>,
+    accept_ranges: bool,
 ) -> CoreResult<()> {
     let mut header = format!(
         "HTTP/1.1 {status_code} {status_text}\r\nContent-Type: {content_type}\r\nContent-Length: {content_length}\r\nConnection: close\r\nCache-Control: no-store\r\n"
     );
+    if accept_ranges {
+        header.push_str("Accept-Ranges: bytes\r\n");
+    }
+    if let Some(cr) = content_range {
+        header.push_str(&format!("Content-Range: {cr}\r\n"));
+    }
     if let Some(disp) = content_disposition {
         header.push_str(&format!("Content-Disposition: {disp}\r\n"));
     }
@@ -1191,6 +1568,29 @@ async fn write_http_headers_with_cookie(
         .map_err(|e| CoreError::IoError {
             message: e.to_string(),
         })
+}
+
+async fn write_http_headers_with_cookie(
+    stream: &mut TcpStream,
+    status_code: u16,
+    status_text: &str,
+    content_type: &str,
+    content_length: u64,
+    content_disposition: Option<&str>,
+    set_cookie: Option<&str>,
+) -> CoreResult<()> {
+    write_http_headers_with_cookie_and_range(
+        stream,
+        status_code,
+        status_text,
+        content_type,
+        content_length,
+        content_disposition,
+        set_cookie,
+        None,
+        false,
+    )
+    .await
 }
 
 async fn write_http_response(
@@ -1805,13 +2205,70 @@ async fn collect_zip_sources(root: &Path, prefix: &str, out: &mut Vec<(String, P
     }
 }
 
-async fn stream_disk_file_response(
+/// Parses a single HTTP `Range: bytes=...` byte range against `total_len`.
+/// Returns `Ok(None)` when absent or malformed/multi-range (serve full 200),
+/// `Ok(Some((start, end_inclusive)))` for valid partial reads, or `Err(())` for unsatisfiable `416`.
+fn parse_http_range_header(range_header: Option<&str>, total_len: u64) -> Result<Option<(u64, u64)>, ()> {
+    let Some(raw) = range_header else {
+        return Ok(None);
+    };
+    let spec = raw.trim();
+    let Some(rest) = spec
+        .strip_prefix("bytes=")
+        .or_else(|| spec.strip_prefix("BYTES="))
+    else {
+        return Ok(None);
+    };
+    // Multi-range requests fall back to full 200 response for simplicity and stream compatibility.
+    if rest.contains(',') {
+        return Ok(None);
+    }
+    let Some((start_s, end_s)) = rest.trim().split_once('-') else {
+        return Ok(None);
+    };
+    if total_len == 0 {
+        return Err(());
+    }
+    if start_s.is_empty() {
+        let Ok(suffix) = end_s.trim().parse::<u64>() else {
+            return Ok(None);
+        };
+        if suffix == 0 {
+            return Err(());
+        }
+        let start = total_len.saturating_sub(suffix);
+        return Ok(Some((start, total_len - 1)));
+    }
+    let Ok(start) = start_s.trim().parse::<u64>() else {
+        return Ok(None);
+    };
+    if start >= total_len {
+        return Err(());
+    }
+    let end = if end_s.trim().is_empty() {
+        total_len - 1
+    } else {
+        let Ok(e) = end_s.trim().parse::<u64>() else {
+            return Ok(None);
+        };
+        if e < start {
+            return Err(());
+        }
+        e.min(total_len - 1)
+    };
+    Ok(Some((start, end)))
+}
+
+async fn stream_disk_file_range_response(
     stream: &mut TcpStream,
+    req_range: Option<&str>,
     file_path: &Path,
     content_type: &str,
     disposition: &str,
     set_cookie: Option<&str>,
 ) -> CoreResult<()> {
+    use tokio::io::AsyncSeekExt;
+
     let meta = fs::symlink_metadata(file_path)
         .await
         .map_err(|e| CoreError::IoError {
@@ -1822,24 +2279,80 @@ async fn stream_disk_file_response(
             message: "Refusing non-regular or symlink file download".to_string(),
         });
     }
+    let total_len = meta.len();
+    let parsed_range = match parse_http_range_header(req_range, total_len) {
+        Ok(r) => r,
+        Err(()) => {
+            let content_range = format!("bytes */{total_len}");
+            write_http_headers_with_cookie_and_range(
+                stream,
+                416,
+                "Range Not Satisfiable",
+                "application/json",
+                0,
+                None,
+                set_cookie,
+                Some(&content_range),
+                true,
+            )
+            .await?;
+            return stream.flush().await.map_err(|e| CoreError::IoError {
+                message: e.to_string(),
+            });
+        }
+    };
+
     let mut file = fs::File::open(file_path)
         .await
         .map_err(|e| CoreError::IoError {
             message: e.to_string(),
         })?;
-    write_http_headers_with_cookie(
-        stream,
-        200,
-        "OK",
-        content_type,
-        meta.len(),
-        Some(disposition),
-        set_cookie,
-    )
-    .await?;
+
+    let (start_offset, mut remaining) = match parsed_range {
+        Some((start, end)) => {
+            let len = end - start + 1;
+            let content_range = format!("bytes {start}-{end}/{total_len}");
+            file.seek(std::io::SeekFrom::Start(start))
+                .await
+                .map_err(|e| CoreError::IoError {
+                    message: e.to_string(),
+                })?;
+            write_http_headers_with_cookie_and_range(
+                stream,
+                206,
+                "Partial Content",
+                content_type,
+                len,
+                Some(disposition),
+                set_cookie,
+                Some(&content_range),
+                true,
+            )
+            .await?;
+            (start, len)
+        }
+        None => {
+            write_http_headers_with_cookie_and_range(
+                stream,
+                200,
+                "OK",
+                content_type,
+                total_len,
+                Some(disposition),
+                set_cookie,
+                None,
+                true,
+            )
+            .await?;
+            (0, total_len)
+        }
+    };
+    let _ = start_offset;
+
     let mut buf = vec![0u8; HTTP_STREAM_CHUNK_SIZE];
-    loop {
-        let n = file.read(&mut buf).await.map_err(|e| CoreError::IoError {
+    while remaining > 0 {
+        let max_read = (buf.len() as u64).min(remaining) as usize;
+        let n = file.read(&mut buf[..max_read]).await.map_err(|e| CoreError::IoError {
             message: e.to_string(),
         })?;
         if n == 0 {
@@ -1853,10 +2366,23 @@ async fn stream_disk_file_response(
             .map_err(|e| CoreError::IoError {
                 message: e.to_string(),
             })?;
+        remaining -= n as u64;
     }
     stream.flush().await.map_err(|e| CoreError::IoError {
         message: e.to_string(),
     })
+}
+
+#[allow(dead_code)]
+async fn stream_disk_file_response(
+    stream: &mut TcpStream,
+    file_path: &Path,
+    content_type: &str,
+    disposition: &str,
+    set_cookie: Option<&str>,
+) -> CoreResult<()> {
+    stream_disk_file_range_response(stream, None, file_path, content_type, disposition, set_cookie)
+        .await
 }
 
 fn percent_decode(input: &str) -> String {

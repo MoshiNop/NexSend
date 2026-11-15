@@ -27,8 +27,22 @@ fi
 
 cat > "${NAUTILUS_SCRIPTS}/Send with NexSend" << 'EOF'
 #!/usr/bin/env bash
+set -f
 IFS=$'\n'
-exec nexsend-desktop --send $NAUTILUS_SCRIPT_SELECTED_FILE_PATHS
+selected_paths=()
+for p in ${NAUTILUS_SCRIPT_SELECTED_FILE_PATHS:-}; do
+  [ -n "${p}" ] && selected_paths+=("${p}")
+done
+set +f
+[ ${#selected_paths[@]} -gt 0 ] || exit 0
+if command -v nexsend-desktop >/dev/null 2>&1; then
+  exec nexsend-desktop --send "${selected_paths[@]}"
+elif command -v NexSend >/dev/null 2>&1; then
+  exec NexSend --send "${selected_paths[@]}"
+else
+  echo "NexSend executable not found on PATH." >&2
+  exit 1
+fi
 EOF
 chmod +x "${NAUTILUS_SCRIPTS}/Send with NexSend"
 

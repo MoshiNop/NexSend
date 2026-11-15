@@ -10,3 +10,11 @@
 -keepclasseswithmembernames class * {
     native <methods>;
 }
+
+# Keep ML Kit Barcode Scanning & CameraX classes used via reflection in release builds
+-keep class com.google.mlkit.vision.barcode.** { *; }
+-keep class com.google.mlkit.vision.common.** { *; }
+-keep class com.google.android.gms.internal.mlkit_vision_barcode.** { *; }
+-keep class androidx.camera.** { *; }
+-dontwarn javax.annotation.**
+-dontwarn com.google.errorprone.annotations.**

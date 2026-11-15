@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -32,6 +33,10 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -107,7 +112,7 @@ fun HomeScreen(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Column(
                         modifier = Modifier.weight(1f),
@@ -130,6 +135,7 @@ fun HomeScreen(
                         )
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(top = 4.dp)
                         ) {
                             Box(
@@ -151,21 +157,24 @@ fun HomeScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     Icon(
                                         imageVector = NexSendIcons.Send,
                                         contentDescription = null,
                                         tint = Color(0xFF1663FF),
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(15.dp)
                                     )
                                     Text(
                                         text = "Send",
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = Color(0xFF1663FF)
+                                        color = Color(0xFF1663FF),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -187,15 +196,15 @@ fun HomeScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     Icon(
                                         imageVector = NexSendIcons.Receive,
                                         contentDescription = null,
                                         tint = Color.White,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(15.dp)
                                     )
                                     Text(
                                         text = state.timerRemainingSecs?.let { secs ->
@@ -203,7 +212,10 @@ fun HomeScreen(
                                         } ?: "Receive",
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color.White
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -211,7 +223,7 @@ fun HomeScreen(
                     }
 
                     NexSendElephantMascot(
-                        size = 104.dp,
+                        size = 86.dp,
                         floating = true
                     )
                 }
@@ -221,14 +233,47 @@ fun HomeScreen(
         // 2x2 Quick Share Methods Bento
         item(key = "methods") {
             val isDark = ext.isDark
-            val wifiTop = if (isDark) Color(0xFF192B52) else Color(0xFFE6F0FF)
-            val wifiBot = if (isDark) Color(0xFF121F3C) else Color(0xFFD5E6FF)
-            val btTop = if (isDark) Color(0xFF21244D) else Color(0xFFEDE8FF)
-            val btBot = if (isDark) Color(0xFF171A38) else Color(0xFFDFD7FF)
-            val qrTop = if (isDark) Color(0xFF13333A) else Color(0xFFE0F7F4)
-            val qrBot = if (isDark) Color(0xFF0E262B) else Color(0xFFCCF0EC)
-            val webTop = if (isDark) Color(0xFF332620) else Color(0xFFFFEFE5)
-            val webBot = if (isDark) Color(0xFF261C17) else Color(0xFFFFE1CE)
+            val isAmoled = ext.isAmoled
+            val wifiTop = when {
+                isAmoled -> Color(0xFF0E1420)
+                isDark -> Color(0xFF192B52)
+                else -> Color(0xFFE6F0FF)
+            }
+            val wifiBot = when {
+                isAmoled -> Color(0xFF0A0E17)
+                isDark -> Color(0xFF121F3C)
+                else -> Color(0xFFD5E6FF)
+            }
+            val btTop = when {
+                isAmoled -> Color(0xFF121122)
+                isDark -> Color(0xFF21244D)
+                else -> Color(0xFFEDE8FF)
+            }
+            val btBot = when {
+                isAmoled -> Color(0xFF0C0C18)
+                isDark -> Color(0xFF171A38)
+                else -> Color(0xFFDFD7FF)
+            }
+            val qrTop = when {
+                isAmoled -> Color(0xFF0C1B1E)
+                isDark -> Color(0xFF13333A)
+                else -> Color(0xFFE0F7F4)
+            }
+            val qrBot = when {
+                isAmoled -> Color(0xFF081416)
+                isDark -> Color(0xFF0E262B)
+                else -> Color(0xFFCCF0EC)
+            }
+            val webTop = when {
+                isAmoled -> Color(0xFF1B1411)
+                isDark -> Color(0xFF332620)
+                else -> Color(0xFFFFEFE5)
+            }
+            val webBot = when {
+                isAmoled -> Color(0xFF140F0D)
+                isDark -> Color(0xFF261C17)
+                else -> Color(0xFFFFE1CE)
+            }
 
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -248,8 +293,8 @@ fun HomeScreen(
                     )
                     BentoActionTile(
                         icon = NexSendIcons.Bluetooth,
-                        title = "Bluetooth",
-                        subtitle = "BLE fast wake",
+                        title = "BLE Beacon",
+                        subtitle = "Fast nearby wake",
                         toneTop = btTop,
                         toneBottom = btBot,
                         accentColor = ext.tileVideosFg,
@@ -274,7 +319,11 @@ fun HomeScreen(
                     BentoActionTile(
                         icon = NexSendIcons.WebLink,
                         title = "Web Link",
-                        subtitle = if (state.browserShareRunning) "Portal active • ${state.browserShareCode}" else "Any browser share",
+                        subtitle = if (state.browserShareRunning) {
+                            if (state.browserShareHasApprovedVisitor) "Live • Visitor active" else "Live • Direct URL QR"
+                        } else {
+                            "Server stopped"
+                        },
                         toneTop = webTop,
                         toneBottom = webBot,
                         accentColor = ext.tileAppsFg,
@@ -286,29 +335,55 @@ fun HomeScreen(
             }
         }
 
-        // Quick Pair Code Pill Strip
+        // Peer Pairing Code Strip
         item(key = "pairStrip") {
             WashCard(modifier = Modifier.fillMaxWidth()) {
-                Row(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "Pair Code",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = if (state.browserShareRunning) "Browser portal live" else "Server paused",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    val stackVertically = maxWidth < 360.dp
+                    if (stackVertically) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Peer Pairing Code",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Share this code with nearby NexSend apps to pair",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            SegmentedCodeStrip(code = state.browserShareCode)
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f, fill = false),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "Peer Pairing Code",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "For NexSend app-to-app pairing",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            SegmentedCodeStrip(code = state.browserShareCode)
+                        }
                     }
-                    SegmentedCodeStrip(code = state.browserShareCode)
                 }
             }
         }
@@ -323,34 +398,55 @@ fun HomeScreen(
                 Text(
                     text = "Nearby Radar (${state.nearbyPeers.size})",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.semantics { heading() }
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GlassPill(
                         containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
                         borderColor = MaterialTheme.colorScheme.outlineVariant,
-                        modifier = Modifier.nexSendPressable(onClick = onAddManualPeer)
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .nexSendPressable(onClick = onAddManualPeer)
+                            .semantics { role = Role.Button }
                     ) {
-                        Text(
-                            text = "+ IP / Code",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "+ Add IP",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                        }
                     }
                     GlassPill(
                         containerColor = MaterialTheme.colorScheme.primary,
-                        borderColor = Color.White.copy(alpha = 0.35f),
-                        modifier = Modifier.nexSendPressable(onClick = onScanNow)
+                        borderColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.25f),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .nexSendPressable(onClick = onScanNow)
+                            .semantics { role = Role.Button }
                     ) {
-                        Text(
-                            text = if (state.isScanning) "Scanning..." else "Scan Now",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            modifier = Modifier.padding(horizontal = 15.dp, vertical = 8.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .padding(horizontal = 16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (state.isScanning) "Scanning..." else "Scan Now",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
@@ -395,15 +491,52 @@ fun HomeScreen(
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = peer.displayName + if (peer.isFavorite) " ★" else "",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                val pairedLabel = when {
+                                    peer.trustLevel.equals("MyDevice", ignoreCase = true) -> "My Device"
+                                    peer.trustLevel.equals("Trusted", ignoreCase = true) ||
+                                        peer.trustLevel.equals("Paired", ignoreCase = true) -> "Paired"
+                                    peer.trustLevel.equals("Blocked", ignoreCase = true) -> "Blocked"
+                                    else -> "Unpaired"
+                                }
+                                val badgeBg = when (pairedLabel) {
+                                    "Paired", "My Device" -> ext.successBg
+                                    "Blocked" -> MaterialTheme.colorScheme.errorContainer
+                                    else -> MaterialTheme.colorScheme.surfaceContainerHighest
+                                }
+                                val badgeFg = when (pairedLabel) {
+                                    "Paired", "My Device" -> ext.successFg
+                                    "Blocked" -> MaterialTheme.colorScheme.onErrorContainer
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = badgeBg
+                                ) {
+                                    Text(
+                                        text = pairedLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = badgeFg,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                             Text(
-                                text = peer.displayName + if (peer.isFavorite) " ★" else "",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${peer.platform} • ${peer.transportLabel} • ${peer.trustLevel}",
+                                text = "${peer.platform} • ${peer.ipPort} • ${peer.transportLabel}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -413,16 +546,18 @@ fun HomeScreen(
                         Button(
                             onClick = { onSelectRadarPeer(peer) },
                             shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = Color.White
+                                contentColor = MaterialTheme.colorScheme.onPrimary
                             )
                         ) {
                             Text(
                                 text = if (state.stagedItems.isNotEmpty()) "Send (${state.stagedItems.size})" else "Send",
                                 style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -436,7 +571,8 @@ fun HomeScreen(
                 Text(
                     text = "Recent Transfers",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.semantics { heading() }
                 )
             }
             val topHistory = state.historyItems.take(4)
