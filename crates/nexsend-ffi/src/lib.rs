@@ -2,7 +2,8 @@
 //!
 //! Embeds the Tokio async runtime and `NexSendRuntime` background daemon inside
 //! `NexSendFfiHandle` so Android and FFI consumers get live UDP discovery, encrypted
-//! TCP file/text transfers, embedded Browser Share HTTP server, real event pushing,
+//! TCP file/text transfers, embedded Browser Share HTTP server, persistent JNI event
+//! delivery with 15 Hz progress coalescing, debounced state persistence, batch staging,
 //! and native Android hardware delegation (`LocalOnlyHotspot`, MulticastLock, BLE, StatFs).
 
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
@@ -10,25 +11,44 @@ use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::{JNIEnv, JavaVM};
 use nexsend_core::boundary::NoopHardwareAdapter;
 use nexsend_core::crypto::compute_blake3_hex;
+use nexsend_core::discovery::VisibilityMode;
 use nexsend_core::error::{CoreError, CoreResult};
 use nexsend_core::folder_scanner::scan_paths_for_transfer_cancellable;
 use nexsend_core::identity::{DeviceFormFactor, DevicePlatform};
 use nexsend_core::net_discovery::{BeaconKind, UdpDiscoveryNode};
 use nexsend_core::net_transport::{send_files_over_lan, send_text_over_lan, OutgoingFileSpec};
+use nexsend_core::radio_coordinator::BleFastBeacon;
 use nexsend_core::runtime::{NexSendRuntime, RuntimeConfig};
 use nexsend_core::settings::AppSettings;
-use nexsend_core::transfer::{sanitize_relative_path, TransferContentKind, TransferItemManifest};
+use nexsend_core::transfer::{
+    sanitize_relative_path, TransferContentKind, TransferItemManifest, TransferStatus,
+};
 use nexsend_core::transport::TransportKind;
-use nexsend_core::{CoreCommand, CoreEvent, HotspotCredentials, NexSendCore, PlatformHardwareAdapter};
+use nexsend_core::web_share::BrowserSharedItem;
+use nexsend_core::{
+    CoreCommand, CoreEvent, HotspotCredentials, NexSendCore, PlatformHardwareAdapter,
+};
+use serde::Deserialize;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::net::SocketAddr;
 use std::os::raw::c_char;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Monotonically incremented FFI/JNI protocol version verified immediately after
+/// `System.loadLibrary("nexsend_ffi")` so stale `.so` mismatches fail fast at startup.
+pub const NEXSEND_FFI_ABI_VERSION: i32 = 3;
+
+/// Minimum interval (`~15 Hz`) between non-terminal `TransferProgressUpdated` notifications
+/// per `transfer_id` across the JNI boundary.
+const PROGRESS_COALESCE_INTERVAL: Duration = Duration::from_millis(65);
+
+/// Debounce window coalescing rapid `nexsend-state.json` writes onto a background task.
+const STATE_SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 
 static NEXT_HANDLE_ID: AtomicUsize = AtomicUsize::new(1);
 static HANDLE_REGISTRY: OnceLock<RwLock<HashMap<usize, Arc<NexSendFfiHandle>>>> = OnceLock::new();
@@ -91,7 +111,7 @@ fn error_json(msg: &str) -> String {
     serde_json::json!({ "error": msg }).to_string()
 }
 
-/// Callback interface implemented in Kotlin so Android receives live `CoreEvent` notifications.
+/// Callback interface implemented by Rust tests or FFI consumers for `CoreEvent` notifications.
 pub trait FfiEventListener: Send + Sync {
     fn on_core_event(&self, event_json: String);
 }
@@ -141,20 +161,38 @@ impl PlatformHardwareAdapter for JniHardwareSlot {
             return NoopHardwareAdapter.set_ble_discovery(enabled, payload_bytes);
         };
         let (ref vm, ref obj) = *slot;
-        let payload_hex: String = payload_bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let payload_hex = hex::encode(payload_bytes);
         if let Ok(mut env) = vm.attach_current_thread() {
-            if let Ok(jhex) = env.new_string(&payload_hex) {
-                let _ = env.call_method(
+            let forwarded_bytes = if let Ok(jbytes) = env.byte_array_from_slice(payload_bytes) {
+                let jbytes_obj = JObject::from(jbytes);
+                let res = env.call_method(
                     obj.as_obj(),
-                    "setBleAdvertising",
-                    "(ZLjava/lang/String;)V",
+                    "setBleDiscovery",
+                    "(Z[B)V",
                     &[
                         JValue::Bool(if enabled { JNI_TRUE } else { JNI_FALSE }),
-                        JValue::Object(&jhex),
+                        JValue::Object(&jbytes_obj),
                     ],
                 );
+                !clear_jni_exception(&mut env) && res.is_ok()
+            } else {
+                clear_jni_exception(&mut env);
+                false
+            };
+            if !forwarded_bytes {
+                if let Ok(jhex) = env.new_string(&payload_hex) {
+                    let _ = env.call_method(
+                        obj.as_obj(),
+                        "setBleAdvertising",
+                        "(ZLjava/lang/String;)V",
+                        &[
+                            JValue::Bool(if enabled { JNI_TRUE } else { JNI_FALSE }),
+                            JValue::Object(&jhex),
+                        ],
+                    );
+                }
+                clear_jni_exception(&mut env);
             }
-            clear_jni_exception(&mut env);
         }
         Ok(())
     }
@@ -169,23 +207,32 @@ impl PlatformHardwareAdapter for JniHardwareSlot {
                 message: "Failed to attach JVM thread for LocalOnlyHotspot".to_string(),
             });
         };
-        let res = env.call_method(obj.as_obj(), "startLocalHotspotJson", "()Ljava/lang/String;", &[]);
+        let res = env.call_method(
+            obj.as_obj(),
+            "startLocalHotspotJson",
+            "()Ljava/lang/String;",
+            &[],
+        );
         if clear_jni_exception(&mut env) {
+            let _ = self.stop_local_hotspot();
             return Err(CoreError::IoError {
                 message: "Android LocalOnlyHotspot threw an exception".to_string(),
             });
         }
         let Ok(val) = res else {
+            let _ = self.stop_local_hotspot();
             return Err(CoreError::IoError {
                 message: "Android LocalOnlyHotspot invocation failed".to_string(),
             });
         };
         let Ok(jobj) = val.l() else {
+            let _ = self.stop_local_hotspot();
             return Err(CoreError::IoError {
                 message: "Android LocalOnlyHotspot returned null".to_string(),
             });
         };
         if jobj.is_null() {
+            let _ = self.stop_local_hotspot();
             return Err(CoreError::IoError {
                 message: "LocalOnlyHotspot unavailable (check Wi-Fi & Location permission)"
                     .to_string(),
@@ -194,13 +241,25 @@ impl PlatformHardwareAdapter for JniHardwareSlot {
         let jstr = JString::from(jobj);
         let json: String = env.get_string(&jstr).map(Into::into).unwrap_or_default();
         clear_jni_exception(&mut env);
+        if json.trim().is_empty() {
+            let _ = self.stop_local_hotspot();
+            return Err(CoreError::IoError {
+                message: "LocalOnlyHotspot could not start (verify Wi-Fi & Nearby permission)"
+                    .to_string(),
+            });
+        }
         if let Some(err) = json.strip_prefix("ERROR:") {
+            let _ = self.stop_local_hotspot();
             return Err(CoreError::IoError {
                 message: err.to_string(),
             });
         }
-        serde_json::from_str::<HotspotCredentials>(&json).map_err(|e| CoreError::IoError {
-            message: format!("Invalid HotspotCredentials JSON from Android: {e}"),
+        serde_json::from_str::<HotspotCredentials>(&json).map_err(|e| {
+            // Ensure active SoftAP radio is torn down immediately if JSON deserialization fails.
+            let _ = self.stop_local_hotspot();
+            CoreError::IoError {
+                message: format!("Invalid HotspotCredentials JSON from Android: {e}"),
+            }
         })
     }
 
@@ -251,25 +310,179 @@ impl PlatformHardwareAdapter for JniHardwareSlot {
     }
 }
 
-/// JNI implementation forwarding serialized `CoreEvent`s to Kotlin `onCoreEvent(String)`.
-struct JniEventListener {
-    vm: JavaVM,
-    callback_ref: GlobalRef,
+/// Messages processed by the dedicated persistent OS event-listener thread.
+enum EventWorkerCommand {
+    AttachJni { vm: JavaVM, callback_ref: GlobalRef },
+    SetRustListener(Arc<dyn FfiEventListener>),
+    DeliverEvent(String),
+    Shutdown,
 }
 
-impl FfiEventListener for JniEventListener {
-    fn on_core_event(&self, event_json: String) {
-        if let Ok(mut env) = self.vm.attach_current_thread() {
-            if let Ok(jstr) = env.new_string(&event_json) {
-                let _ = env.call_method(
-                    self.callback_ref.as_obj(),
-                    "onCoreEvent",
-                    "(Ljava/lang/String;)V",
-                    &[JValue::Object(&jstr)],
-                );
+/// Spawns a single persistent OS thread that attaches to `JavaVM` once for the lifetime
+/// of the listener loop, avoiding per-event `spawn_blocking` + `AttachCurrentThread` churn.
+fn spawn_persistent_event_thread(
+    rx: mpsc::Receiver<EventWorkerCommand>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::Builder::new()
+        .name("nexsend-jni-events".to_string())
+        .spawn(move || {
+            let mut jni_target: Option<(JavaVM, GlobalRef)> = None;
+            let mut jvm_permanently_attached = false;
+            let mut rust_listener: Option<Arc<dyn FfiEventListener>> = None;
+
+            while let Ok(cmd) = rx.recv() {
+                match cmd {
+                    EventWorkerCommand::AttachJni { vm, callback_ref } => {
+                        if !jvm_permanently_attached
+                            && vm.attach_current_thread_permanently().is_ok()
+                        {
+                            jvm_permanently_attached = true;
+                        }
+                        jni_target = Some((vm, callback_ref));
+                    }
+                    EventWorkerCommand::SetRustListener(listener) => {
+                        rust_listener = Some(listener);
+                    }
+                    EventWorkerCommand::DeliverEvent(event_json) => {
+                        if let Some(ref listener) = rust_listener {
+                            listener.on_core_event(event_json.clone());
+                        }
+                        if let Some((ref vm, ref callback_ref)) = jni_target {
+                            let env_res = if jvm_permanently_attached {
+                                vm.get_env()
+                            } else {
+                                vm.attach_current_thread_permanently().inspect(|_| {
+                                    jvm_permanently_attached = true;
+                                })
+                            };
+                            if let Ok(mut env) = env_res {
+                                // Bound local JNI references per event so long-lived thread never overflows ART's local ref table.
+                                let _ = env.with_local_frame(8, |env| -> jni::errors::Result<()> {
+                                    if let Ok(jstr) = env.new_string(&event_json) {
+                                        let _ = env.call_method(
+                                            callback_ref.as_obj(),
+                                            "onCoreEvent",
+                                            "(Ljava/lang/String;)V",
+                                            &[JValue::Object(&jstr)],
+                                        );
+                                    }
+                                    clear_jni_exception(env);
+                                    Ok(())
+                                });
+                            }
+                        }
+                    }
+                    EventWorkerCommand::Shutdown => {
+                        let maybe_vm = jni_target.take().map(|(vm, _)| vm);
+                        drop(rust_listener.take());
+                        if jvm_permanently_attached {
+                            if let Some(vm) = maybe_vm {
+                                // SAFETY: This dedicated OS thread attached itself above and is exiting immediately.
+                                unsafe {
+                                    vm.detach_current_thread();
+                                }
+                            }
+                        }
+                        break;
+                    }
+                }
             }
-            clear_jni_exception(&mut env);
+        })
+        .expect("spawn persistent nexsend-jni-events thread")
+}
+
+#[derive(Debug, Deserialize)]
+struct BatchStageItemInput {
+    file_id: String,
+    relative_path: String,
+    #[serde(default)]
+    local_path: String,
+    size_bytes: u64,
+    #[serde(default = "default_octet_stream")]
+    mime_type: String,
+    #[serde(default)]
+    content_kind: Option<TransferContentKind>,
+    #[serde(default)]
+    is_executable_warning: bool,
+    #[serde(default)]
+    modified_unix_ms: Option<u64>,
+    #[serde(default = "default_true")]
+    share_on_web: bool,
+}
+
+fn default_octet_stream() -> String {
+    "application/octet-stream".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_throttlable_progress_event(ev: &CoreEvent) -> Option<&str> {
+    if let CoreEvent::TransferProgressUpdated { progress } = ev {
+        let non_terminal_streaming = matches!(progress.status, TransferStatus::InProgress)
+            && (progress.total_bytes == 0 || progress.bytes_transferred < progress.total_bytes);
+        if non_terminal_streaming {
+            return Some(progress.transfer_id.as_str());
         }
+    }
+    None
+}
+
+fn should_persist_on_event(ev: &CoreEvent) -> bool {
+    matches!(
+        ev,
+        CoreEvent::TransferCompleted { .. }
+            | CoreEvent::SettingsUpdated { .. }
+            | CoreEvent::IncomingTextReceived { .. }
+    )
+}
+
+fn build_ble_beacon_for_snapshot(snap: &nexsend_core::boundary::CoreStateSnapshot) -> Option<[u8; 20]> {
+    let clean_id: String = snap
+        .local_profile
+        .device_id
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .collect();
+    let id_hex = if clean_id.len() >= 16 {
+        clean_id[..16].to_ascii_uppercase()
+    } else if snap.local_profile.public_key_hex.len() >= 16 {
+        snap.local_profile.public_key_hex[..16].to_ascii_uppercase()
+    } else {
+        format!("{clean_id:0<16}")
+    };
+    let short_token: String = snap
+        .browser_share
+        .short_access_code
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(7)
+        .collect();
+    let beacon = BleFastBeacon {
+        version: 1,
+        platform: snap.local_profile.platform,
+        form_factor: snap.local_profile.form_factor,
+        device_id_hex: id_hex,
+        supports_lan: snap.settings.enable_lan_wifi,
+        supports_wifi_direct: snap.settings.enable_wifi_direct,
+        supports_hotspot: snap.settings.enable_hotspot,
+        short_token,
+    };
+    beacon.to_bytes().ok()
+}
+
+fn sync_multicast_for_core(core: &NexSendCore, hw: &dyn PlatformHardwareAdapter) {
+    let snap = core.state_snapshot(current_unix_ms());
+    let should_hold = snap.server_running && snap.effective_visibility != VisibilityMode::Hidden;
+    let _ = hw.set_multicast_lock(should_hold);
+    let should_ble = should_hold && snap.settings.enable_bluetooth;
+    if should_ble {
+        if let Some(beacon_bytes) = build_ble_beacon_for_snapshot(&snap) {
+            let _ = hw.set_ble_discovery(true, &beacon_bytes);
+        }
+    } else {
+        let _ = hw.set_ble_discovery(false, &[]);
     }
 }
 
@@ -277,12 +490,18 @@ impl FfiEventListener for JniEventListener {
 pub struct NexSendFfiHandle {
     core: NexSendCore,
     data_dir: Option<PathBuf>,
+    owns_temp_data_dir: bool,
     tokio_rt: tokio::runtime::Runtime,
     net_runtime: Mutex<Option<NexSendRuntime>>,
-    listeners: Arc<Mutex<Vec<Arc<dyn FfiEventListener>>>>,
+    direct_listener: RwLock<Option<Arc<dyn FfiEventListener>>>,
+    event_worker_tx: Mutex<Option<mpsc::Sender<EventWorkerCommand>>>,
+    event_worker_join: Mutex<Option<std::thread::JoinHandle<()>>>,
     hw_slot: JniHardwareSlot,
     has_event_pump: bool,
     pump_abort: Mutex<Option<tokio::task::AbortHandle>>,
+    save_abort: Mutex<Option<tokio::task::AbortHandle>>,
+    save_notify: Arc<tokio::sync::Notify>,
+    dirty_state: Arc<AtomicBool>,
     transfer_seq: AtomicU64,
     startup_warnings: Mutex<Vec<String>>,
 }
@@ -326,24 +545,40 @@ impl NexSendFfiHandle {
         Self {
             core,
             data_dir: None,
+            owns_temp_data_dir: false,
             tokio_rt,
             net_runtime: Mutex::new(None),
-            listeners: Arc::new(Mutex::new(Vec::new())),
+            direct_listener: RwLock::new(None),
+            event_worker_tx: Mutex::new(None),
+            event_worker_join: Mutex::new(None),
             hw_slot,
             has_event_pump: false,
             pump_abort: Mutex::new(None),
+            save_abort: Mutex::new(None),
+            save_notify: Arc::new(tokio::sync::Notify::new()),
+            dirty_state: Arc::new(AtomicBool::new(false)),
             transfer_seq: AtomicU64::new(0),
             startup_warnings: Mutex::new(Vec::new()),
         }
     }
 
     /// Loads or initializes persisted state in `data_dir` and launches the live `NexSendRuntime`
-    /// background network daemon + async `CoreEvent` pump.
+    /// background network daemon + persistent event pump + debounced state persistence worker.
     pub fn new_with_live_runtime(
         device_name: String,
         is_tablet: bool,
         initial_lan_ip: String,
         data_dir: PathBuf,
+    ) -> Self {
+        Self::new_with_live_runtime_inner(device_name, is_tablet, initial_lan_ip, data_dir, false)
+    }
+
+    fn new_with_live_runtime_inner(
+        device_name: String,
+        is_tablet: bool,
+        initial_lan_ip: String,
+        data_dir: PathBuf,
+        owns_temp_data_dir: bool,
     ) -> Self {
         let settings = AppSettings {
             device_name,
@@ -376,9 +611,8 @@ impl NexSendFfiHandle {
                 if state_path.exists() {
                     let backup = data_dir.join("nexsend-state.json.corrupt.bak");
                     let _ = std::fs::rename(&state_path, &backup);
-                    startup_warnings.push(
-                        CoreError::CorruptState.user_message_localized(&settings.locale_code),
-                    );
+                    startup_warnings
+                        .push(CoreError::CorruptState.user_message_localized(&settings.locale_code));
                 }
                 NexSendCore::new(
                     settings,
@@ -443,7 +677,9 @@ impl NexSendFfiHandle {
                         download_dir,
                         heartbeat_interval: Duration::from_secs(2),
                     };
-                    NexSendRuntime::start(core_clone.clone(), fallback_cfg).await.ok()
+                    NexSendRuntime::start(core_clone.clone(), fallback_cfg)
+                        .await
+                        .ok()
                 }
             };
 
@@ -468,49 +704,144 @@ impl NexSendFfiHandle {
             started
         });
 
-        let listeners: Arc<Mutex<Vec<Arc<dyn FfiEventListener>>>> =
-            Arc::new(Mutex::new(Vec::new()));
+        let (worker_tx, worker_rx) = mpsc::channel::<EventWorkerCommand>();
+        let worker_join = spawn_persistent_event_thread(worker_rx);
 
-        // Forward every CoreEvent (background discovery, offers, progress, completions, text) to registered listeners.
-        let mut rx = core.subscribe_events();
-        let pump_listeners = listeners.clone();
-        let pump_core = core.clone();
-        let pump_dir = data_dir.clone();
-        let pump_handle = tokio_rt.spawn(async move {
+        // Debounced (`500 ms`) background persistence worker.
+        let save_notify = Arc::new(tokio::sync::Notify::new());
+        let dirty_state = Arc::new(AtomicBool::new(false));
+        let save_notify_rx = save_notify.clone();
+        let dirty_rx = dirty_state.clone();
+        let save_core = core.clone();
+        let save_dir = data_dir.clone();
+        let save_handle = tokio_rt.spawn(async move {
             loop {
-                let ev = match rx.recv().await {
-                    Ok(ev) => ev,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                        eprintln!(
-                            "nexsend-ffi warning: broadcast listener lagged by {skipped} events; continuing pump"
-                        );
-                        continue;
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                };
-                if matches!(
-                    ev,
-                    CoreEvent::TransferCompleted { .. } | CoreEvent::SettingsUpdated { .. }
-                ) {
-                    let core_save = pump_core.clone();
-                    let dir_save = pump_dir.clone();
+                save_notify_rx.notified().await;
+                tokio::time::sleep(STATE_SAVE_DEBOUNCE).await;
+                if dirty_rx.swap(false, Ordering::AcqRel) {
+                    let c = save_core.clone();
+                    let d = save_dir.clone();
                     let _ = tokio::task::spawn_blocking(move || {
-                        let _ = core_save.save_to_dir(&dir_save);
+                        let _ = c.save_to_dir(&d);
                     })
                     .await;
                 }
-                if let Ok(json) = serde_json::to_string(&ev) {
-                    let snapshot_vec = {
-                        let guard = pump_listeners.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.clone()
-                    };
-                    if !snapshot_vec.is_empty() {
-                        let _ = tokio::task::spawn_blocking(move || {
-                            for listener in snapshot_vec {
-                                listener.on_core_event(json.clone());
+            }
+        });
+
+        // Async event pump with 15 Hz (`65 ms`) per-transfer progress coalescing
+        // and automatic MulticastLock synchronization.
+        let mut rx = core.subscribe_events();
+        let pump_worker_tx = worker_tx.clone();
+        let pump_core = core.clone();
+        let pump_hw = hw_slot.clone();
+        let pump_dirty = dirty_state.clone();
+        let pump_save_notify = save_notify.clone();
+        let pump_handle = tokio_rt.spawn(async move {
+            let mut last_progress_emit: HashMap<String, tokio::time::Instant> = HashMap::new();
+            let mut pending_progress: HashMap<String, CoreEvent> = HashMap::new();
+
+            loop {
+                let next_flush_deadline = if pending_progress.is_empty() {
+                    None
+                } else {
+                    pending_progress
+                        .keys()
+                        .filter_map(|tid| last_progress_emit.get(tid))
+                        .map(|last| *last + PROGRESS_COALESCE_INTERVAL)
+                        .min()
+                };
+
+                tokio::select! {
+                    biased;
+                    recv_res = rx.recv() => {
+                        let ev = match recv_res {
+                            Ok(ev) => ev,
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                                eprintln!(
+                                    "nexsend-ffi warning: broadcast listener lagged by {skipped} events; continuing pump"
+                                );
+                                continue;
                             }
-                        })
-                        .await;
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        };
+
+                        if matches!(ev, CoreEvent::VisibilityChanged { .. }) {
+                            sync_multicast_for_core(&pump_core, &pump_hw);
+                        }
+
+                        if should_persist_on_event(&ev) {
+                            pump_dirty.store(true, Ordering::Release);
+                            pump_save_notify.notify_one();
+                        }
+
+                        if let Some(tid) = is_throttlable_progress_event(&ev) {
+                            let now = tokio::time::Instant::now();
+                            let can_emit_now = last_progress_emit
+                                .get(tid)
+                                .map(|last| now.duration_since(*last) >= PROGRESS_COALESCE_INTERVAL)
+                                .unwrap_or(true);
+                            if can_emit_now {
+                                let tid_owned = tid.to_string();
+                                last_progress_emit.insert(tid_owned.clone(), now);
+                                pending_progress.remove(&tid_owned);
+                                if let Ok(json) = serde_json::to_string(&ev) {
+                                    let _ = pump_worker_tx.send(EventWorkerCommand::DeliverEvent(json));
+                                }
+                            } else {
+                                pending_progress.insert(tid.to_string(), ev);
+                            }
+                            continue;
+                        }
+
+                        // Terminal, state-transition, or prompt events clear any buffered progress for that transfer
+                        // and forward immediately without throttling!
+                        match &ev {
+                            CoreEvent::TransferCompleted { transfer_id, .. }
+                            | CoreEvent::TransferFailed { transfer_id, .. } => {
+                                pending_progress.remove(transfer_id);
+                                last_progress_emit.remove(transfer_id);
+                            }
+                            CoreEvent::TransferProgressUpdated { progress } => {
+                                pending_progress.remove(&progress.transfer_id);
+                                last_progress_emit.insert(
+                                    progress.transfer_id.clone(),
+                                    tokio::time::Instant::now(),
+                                );
+                            }
+                            _ => {}
+                        }
+
+                        if let Ok(json) = serde_json::to_string(&ev) {
+                            let _ = pump_worker_tx.send(EventWorkerCommand::DeliverEvent(json));
+                        }
+                    }
+                    _ = async {
+                        if let Some(deadline) = next_flush_deadline {
+                            tokio::time::sleep_until(deadline).await;
+                        } else {
+                            std::future::pending::<()>().await;
+                        }
+                    } => {
+                        let now = tokio::time::Instant::now();
+                        let ready_ids: Vec<String> = pending_progress
+                            .keys()
+                            .filter(|tid| {
+                                last_progress_emit
+                                    .get(*tid)
+                                    .map(|last| now.duration_since(*last) >= PROGRESS_COALESCE_INTERVAL)
+                                    .unwrap_or(true)
+                            })
+                            .cloned()
+                            .collect();
+                        for tid in ready_ids {
+                            if let Some(ev) = pending_progress.remove(&tid) {
+                                last_progress_emit.insert(tid, now);
+                                if let Ok(json) = serde_json::to_string(&ev) {
+                                    let _ = pump_worker_tx.send(EventWorkerCommand::DeliverEvent(json));
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -519,35 +850,51 @@ impl NexSendFfiHandle {
         Self {
             core,
             data_dir: Some(data_dir),
+            owns_temp_data_dir,
             tokio_rt,
             net_runtime: Mutex::new(net_rt),
-            listeners,
+            direct_listener: RwLock::new(None),
+            event_worker_tx: Mutex::new(Some(worker_tx)),
+            event_worker_join: Mutex::new(Some(worker_join)),
             hw_slot,
             has_event_pump: true,
             pump_abort: Mutex::new(Some(pump_handle.abort_handle())),
+            save_abort: Mutex::new(Some(save_handle.abort_handle())),
+            save_notify,
+            dirty_state,
             transfer_seq: AtomicU64::new(0),
             startup_warnings: Mutex::new(startup_warnings),
         }
     }
 
-    /// Registers a Kotlin event listener to receive real-time events from `nexsend-core`.
-    pub fn add_event_listener(&self, listener: Arc<dyn FfiEventListener>) {
-        let mut guard = self.listeners.lock().unwrap_or_else(|e| e.into_inner());
-        guard.push(listener);
-        drop(guard);
-        self.flush_startup_warnings();
-    }
-
-    /// Replaces registered listeners with a single Kotlin bridge listener (avoids duplicates across recompositions).
+    /// Replaces registered listeners with a single Rust/FFI listener (avoids duplicates across recompositions).
     pub fn set_single_event_listener(&self, listener: Arc<dyn FfiEventListener>) {
-        let mut guard = self.listeners.lock().unwrap_or_else(|e| e.into_inner());
-        guard.clear();
-        guard.push(listener);
-        drop(guard);
-        self.flush_startup_warnings();
+        *self
+            .direct_listener
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(listener.clone());
+        if let Some(ref tx) = *self
+            .event_worker_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+        {
+            let _ = tx.send(EventWorkerCommand::SetRustListener(listener));
+        }
+        self.flush_startup_warnings_sync_or_worker(false);
     }
 
-    fn flush_startup_warnings(&self) {
+    fn set_jni_event_listener(&self, vm: JavaVM, callback_ref: GlobalRef) {
+        if let Some(ref tx) = *self
+            .event_worker_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+        {
+            let _ = tx.send(EventWorkerCommand::AttachJni { vm, callback_ref });
+        }
+        self.flush_startup_warnings_sync_or_worker(true);
+    }
+
+    fn flush_startup_warnings_sync_or_worker(&self, via_worker: bool) {
         let warnings: Vec<String> = {
             let mut guard = self
                 .startup_warnings
@@ -562,7 +909,33 @@ impl NexSendFfiHandle {
             .into_iter()
             .map(|user_message| CoreEvent::ErrorBanner { user_message })
             .collect();
-        self.notify_listeners(&events);
+        if via_worker {
+            if let Some(ref tx) = *self
+                .event_worker_tx
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+            {
+                for ev in &events {
+                    if let Ok(json) = serde_json::to_string(ev) {
+                        let _ = tx.send(EventWorkerCommand::DeliverEvent(json));
+                    }
+                }
+            }
+        } else {
+            self.notify_direct_listener(&events);
+        }
+    }
+
+    /// Synchronizes Android `WifiManager.MulticastLock` with `server_running && effective_visibility != Hidden`.
+    pub fn sync_multicast_lock(&self) {
+        sync_multicast_for_core(&self.core, &self.hw_slot);
+    }
+
+    fn request_debounced_save(&self) {
+        if self.data_dir.is_some() {
+            self.dirty_state.store(true, Ordering::Release);
+            self.save_notify.notify_one();
+        }
     }
 
     /// Returns the live `nexsend://pair?...` URI directly from `NexSendCore`.
@@ -576,7 +949,8 @@ impl NexSendFfiHandle {
         serde_json::to_string(&snap).unwrap_or_else(|_| "{}".to_string())
     }
 
-    /// Dispatches a serialized `CoreCommand` from Kotlin, persists state, and notifies listeners if no async pump is running.
+    /// Dispatches a serialized `CoreCommand` from Kotlin, schedules debounced persistence,
+    /// syncs hardware locks, and notifies listeners if no async pump is running.
     pub fn dispatch_command_json(&self, command_json: &str) -> Result<String, String> {
         let locale = self
             .core
@@ -591,7 +965,16 @@ impl NexSendFfiHandle {
             .user_message_localized(&locale)
         })?;
 
-        let events = if let CoreCommand::ConnectByManualCode { ref code } = cmd {
+        let is_start_hotspot = matches!(cmd, CoreCommand::StartGuidedHotspot);
+        let syncs_multicast = matches!(
+            cmd,
+            CoreCommand::SetVisibilityMode { .. }
+                | CoreCommand::EnableEveryoneForTenMinutes
+                | CoreCommand::SetServerRunning { .. }
+                | CoreCommand::UpdateSettings { .. }
+        );
+
+        let dispatch_res = if let CoreCommand::ConnectByManualCode { ref code } = cmd {
             let udp_node = {
                 let rt_guard = self.net_runtime.lock().unwrap_or_else(|e| e.into_inner());
                 rt_guard.as_ref().map(|rt| rt.udp_node())
@@ -603,19 +986,28 @@ impl NexSendFfiHandle {
                     code,
                     current_unix_ms,
                 ))
-                .map_err(|e| e.user_message_localized(&locale))?
         } else {
-            self.core
-                .dispatch(cmd, current_unix_ms())
-                .map_err(|e| e.user_message_localized(&locale))?
+            self.core.dispatch(cmd, current_unix_ms())
         };
 
-        if let Some(dir) = &self.data_dir {
-            let _ = self.core.save_to_dir(dir);
+        let events = match dispatch_res {
+            Ok(ev) => ev,
+            Err(err) => {
+                if is_start_hotspot {
+                    let _ = self.hw_slot.stop_local_hotspot();
+                }
+                return Err(err.user_message_localized(&locale));
+            }
+        };
+
+        if syncs_multicast {
+            self.sync_multicast_lock();
         }
 
+        self.request_debounced_save();
+
         if !self.has_event_pump {
-            self.notify_listeners(&events);
+            self.notify_direct_listener(&events);
         }
         serde_json::to_string(&events).map_err(|e| {
             eprintln!("nexsend-ffi failed to serialize events: {e}");
@@ -624,6 +1016,61 @@ impl NexSendFfiHandle {
             }
             .user_message_localized(&locale)
         })
+    }
+
+    /// Stages multiple outgoing items and optional Web Share entries in a single FFI call without
+    /// `O(N²)` per-file `nexsend-state.json` serialization or `fsync` storms.
+    pub fn stage_items_batch_json(&self, batch_json: &str) -> Result<String, String> {
+        let now = current_unix_ms();
+        let locale = self.core.state_snapshot(now).settings.locale_code;
+        let items: Vec<BatchStageItemInput> = serde_json::from_str(batch_json).map_err(|e| {
+            eprintln!("nexsend-ffi invalid batch stage JSON: {e}");
+            CoreError::ActionUnavailable {
+                message: "Invalid batch staging payload.".to_string(),
+            }
+            .user_message_localized(&locale)
+        })?;
+
+        let mut staged_count = 0usize;
+        for entry in items {
+            if entry.file_id.trim().is_empty() || entry.relative_path.trim().is_empty() {
+                continue;
+            }
+            let size_bytes = entry.size_bytes.max(1);
+            let total_chunks = size_bytes.div_ceil(262_144).max(1) as u32;
+            let manifest = TransferItemManifest {
+                file_id: entry.file_id.clone(),
+                relative_path: entry.relative_path.clone(),
+                size_bytes,
+                mime_type: entry.mime_type.clone(),
+                content_kind: entry.content_kind.unwrap_or(TransferContentKind::File),
+                total_chunks,
+                full_file_blake3_hex: "0".repeat(64),
+                thumbnail_base64: None,
+                is_executable_warning: entry.is_executable_warning,
+                modified_unix_ms: entry.modified_unix_ms,
+            };
+            let _ = self
+                .core
+                .dispatch(CoreCommand::StageSendItem { item: manifest }, now);
+            if entry.share_on_web && !entry.local_path.is_empty() {
+                let web_item = BrowserSharedItem {
+                    item_id: entry.file_id,
+                    display_name: entry.relative_path,
+                    local_path: entry.local_path,
+                    size_bytes,
+                    mime_type: entry.mime_type,
+                    is_folder: false,
+                };
+                let _ = self
+                    .core
+                    .dispatch(CoreCommand::AddBrowserSharedItem { item: web_item }, now);
+            }
+            staged_count += 1;
+        }
+
+        self.request_debounced_save();
+        Ok(serde_json::json!({ "staged_count": staged_count }).to_string())
     }
 
     /// Broadcasts UDP discovery `Probe` beacons across multicast, broadcast, and local subnet (`/24`).
@@ -707,98 +1154,6 @@ impl NexSendFfiHandle {
         })
     }
 
-    /// Sends one or more local files or folders over an encrypted LAN session to `target_addr`.
-    pub fn send_files_blocking(
-        &self,
-        target_addr_str: &str,
-        paths: &[PathBuf],
-    ) -> Result<String, String> {
-        let locale = self
-            .core
-            .state_snapshot(current_unix_ms())
-            .settings
-            .locale_code;
-        let target_addr: SocketAddr = target_addr_str.parse().map_err(|e| {
-            eprintln!("nexsend-ffi invalid target address '{target_addr_str}': {e}");
-            CoreError::ConnectionFailed {
-                detail: "invalid address".to_string(),
-            }
-            .user_message_localized(&locale)
-        })?;
-        let core_clone = self.core.clone();
-        let rel_map = staged_relative_path_map(&self.core);
-        let paths_vec = paths.to_vec();
-        let seq = self.transfer_seq.fetch_add(1, Ordering::Relaxed);
-        let tx_id = format!("tx-{}-{seq}", current_unix_ms());
-        let err_locale = locale.clone();
-
-        let result = self.tokio_rt.block_on(async move {
-            let scanned = scan_paths_for_transfer_cancellable(&paths_vec, 512 * 1024, || {
-                core_clone.is_transfer_stopped(&tx_id)
-            })
-            .await
-            .map_err(|e| e.user_message_localized(&err_locale))?;
-            let mut specs: Vec<OutgoingFileSpec> = scanned.into_iter().map(|(s, _)| s).collect();
-            apply_staged_relative_paths(&mut specs, &rel_map);
-            send_files_over_lan(&core_clone, target_addr, tx_id, &specs, 0)
-                .await
-                .map_err(|e| e.user_message_localized(&err_locale))
-        })?;
-
-        if let Some(dir) = &self.data_dir {
-            let _ = self.core.save_to_dir(dir);
-        }
-
-        Ok(serde_json::json!({
-            "transfer_id": result.transfer_id,
-            "total_bytes": result.total_bytes,
-            "peer_name": result.peer_profile.display_name,
-            "sas_digits": result.sas.digits,
-        })
-        .to_string())
-    }
-
-    /// Sends an instant text/URL snippet over an encrypted LAN session to `target_addr`.
-    pub fn send_text_blocking(
-        &self,
-        target_addr_str: &str,
-        text_content: &str,
-    ) -> Result<String, String> {
-        let locale = self
-            .core
-            .state_snapshot(current_unix_ms())
-            .settings
-            .locale_code;
-        let target_addr: SocketAddr = target_addr_str.parse().map_err(|e| {
-            eprintln!("nexsend-ffi invalid target address '{target_addr_str}': {e}");
-            CoreError::ConnectionFailed {
-                detail: "invalid address".to_string(),
-            }
-            .user_message_localized(&locale)
-        })?;
-        let core_clone = self.core.clone();
-        let msg = text_content.to_string();
-        let seq = self.transfer_seq.fetch_add(1, Ordering::Relaxed);
-        let tx_id = format!("tx-txt-{}-{seq}", current_unix_ms());
-        let err_locale = locale.clone();
-        let result = self.tokio_rt.block_on(async move {
-            send_text_over_lan(&core_clone, target_addr, tx_id, &msg)
-                .await
-                .map_err(|e| e.user_message_localized(&err_locale))
-        })?;
-
-        if let Some(dir) = &self.data_dir {
-            let _ = self.core.save_to_dir(dir);
-        }
-
-        Ok(serde_json::json!({
-            "transfer_id": result.transfer_id,
-            "total_bytes": result.total_bytes,
-            "peer_name": result.peer_profile.display_name,
-        })
-        .to_string())
-    }
-
     /// Registers a queued outgoing file transfer immediately and spawns non-blocking execution
     /// on the Tokio runtime so callers receive the authoritative `transfer_id` right away
     /// and can cancel/pause during pre-flight scanning, hashing, or TCP connect.
@@ -853,6 +1208,7 @@ impl NexSendFfiHandle {
                     full_file_blake3_hex: String::new(),
                     thumbnail_base64: None,
                     is_executable_warning: false,
+                    modified_unix_ms: None,
                 }
             })
             .collect();
@@ -867,7 +1223,8 @@ impl NexSendFfiHandle {
         );
 
         let core_clone = self.core.clone();
-        let data_dir_clone = self.data_dir.clone();
+        let dirty_clone = self.dirty_state.clone();
+        let notify_clone = self.save_notify.clone();
         let paths_vec = paths.to_vec();
         let tx_spawn = tx_id.clone();
         let err_locale = locale;
@@ -893,9 +1250,8 @@ impl NexSendFfiHandle {
             apply_staged_relative_paths(&mut specs, &rel_map);
             match send_files_over_lan(&core_clone, target_addr, &tx_spawn, &specs, 0).await {
                 Ok(_) => {
-                    if let Some(ref dir) = data_dir_clone {
-                        let _ = core_clone.save_to_dir(dir);
-                    }
+                    dirty_clone.store(true, Ordering::Release);
+                    notify_clone.notify_one();
                 }
                 Err(e) => {
                     core_clone.fail_transfer(&tx_spawn, e.user_message_localized(&err_locale));
@@ -948,6 +1304,7 @@ impl NexSendFfiHandle {
             full_file_blake3_hex: compute_blake3_hex(raw_bytes),
             thumbnail_base64: None,
             is_executable_warning: false,
+            modified_unix_ms: Some(now),
         };
         self.core.register_queued_outgoing_transfer(
             &tx_id,
@@ -959,16 +1316,16 @@ impl NexSendFfiHandle {
         );
 
         let core_clone = self.core.clone();
-        let data_dir_clone = self.data_dir.clone();
+        let dirty_clone = self.dirty_state.clone();
+        let notify_clone = self.save_notify.clone();
         let msg = text_content.to_string();
         let tx_spawn = tx_id.clone();
         let err_locale = locale;
         self.tokio_rt.spawn(async move {
             match send_text_over_lan(&core_clone, target_addr, &tx_spawn, &msg).await {
                 Ok(_) => {
-                    if let Some(ref dir) = data_dir_clone {
-                        let _ = core_clone.save_to_dir(dir);
-                    }
+                    dirty_clone.store(true, Ordering::Release);
+                    notify_clone.notify_one();
                 }
                 Err(e) => {
                     core_clone.fail_transfer(&tx_spawn, e.user_message_localized(&err_locale));
@@ -982,7 +1339,8 @@ impl NexSendFfiHandle {
         .to_string())
     }
 
-    /// Gracefully shuts down the background network daemon (broadcasting `Goodbye`).
+    /// Gracefully shuts down the background network daemon, detaches the persistent JNI listener
+    /// thread, and flushes persisted state to disk immediately.
     pub fn shutdown_runtime(&self) {
         if let Some(abort) = self
             .pump_abort
@@ -992,10 +1350,41 @@ impl NexSendFfiHandle {
         {
             abort.abort();
         }
-        self.listeners
+        if let Some(abort) = self
+            .save_abort
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clear();
+            .take()
+        {
+            abort.abort();
+        }
+        *self
+            .direct_listener
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+
+        if let Some(tx) = self
+            .event_worker_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = tx.send(EventWorkerCommand::Shutdown);
+        }
+        if let Some(join) = self
+            .event_worker_join
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            if join.thread().id() != std::thread::current().id() {
+                let _ = join.join();
+            }
+        }
+
+        let _ = self.hw_slot.set_ble_discovery(false, &[]);
+        let _ = self.hw_slot.set_multicast_lock(false);
+        let _ = self.hw_slot.stop_local_hotspot();
         self.hw_slot.clear();
 
         let rt_opt = self
@@ -1006,8 +1395,17 @@ impl NexSendFfiHandle {
         if let Some(rt) = rt_opt {
             self.tokio_rt.block_on(rt.shutdown());
         }
+        self.dirty_state.store(false, Ordering::Release);
         if let Some(dir) = &self.data_dir {
             let _ = self.core.save_to_dir(dir);
+        }
+    }
+
+    fn cleanup_owned_temp_dir(&self) {
+        if self.owns_temp_data_dir {
+            if let Some(ref dir) = self.data_dir {
+                let _ = std::fs::remove_dir_all(dir);
+            }
         }
     }
 
@@ -1016,19 +1414,55 @@ impl NexSendFfiHandle {
         &self.core
     }
 
-    fn notify_listeners(&self, events: &[CoreEvent]) {
-        let guard = self.listeners.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.is_empty() {
+    fn notify_direct_listener(&self, events: &[CoreEvent]) {
+        let listener_opt = self
+            .direct_listener
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some(listener) = listener_opt else {
             return;
-        }
+        };
         for ev in events {
             if let Ok(json) = serde_json::to_string(ev) {
-                for listener in guard.iter() {
-                    listener.on_core_event(json.clone());
-                }
+                listener.on_core_event(json);
             }
         }
     }
+}
+
+/// Streams a detached Unix/Android file descriptor (`ParcelFileDescriptor.detachFd()`) directly
+/// into `dst_path` using native kernel I/O without JVM `byte[]` bounce buffers, closing the FD on completion.
+#[cfg(unix)]
+pub fn copy_detached_fd_to_path(raw_fd: i32, dst_path: &Path) -> Result<u64, String> {
+    use std::io::{BufReader, BufWriter, Write};
+    use std::os::unix::io::FromRawFd;
+
+    if raw_fd < 0 {
+        return Err("Invalid file descriptor".to_string());
+    }
+    // SAFETY: Caller detached `raw_fd` and transferred exclusive ownership to Rust.
+    let src_file = unsafe { std::fs::File::from_raw_fd(raw_fd) };
+    if let Some(parent) = dst_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let dst_file = std::fs::File::create(dst_path)
+        .map_err(|e| format!("Failed to create staged destination file: {e}"))?;
+    let mut reader = BufReader::with_capacity(256 * 1024, src_file);
+    let mut writer = BufWriter::with_capacity(256 * 1024, dst_file);
+    let copied = std::io::copy(&mut reader, &mut writer)
+        .map_err(|e| format!("Failed to copy from detached file descriptor: {e}"))?;
+    writer
+        .flush()
+        .map_err(|e| format!("Failed to flush staged file: {e}"))?;
+    Ok(copied)
+}
+
+#[cfg(not(unix))]
+pub fn copy_detached_fd_to_path(raw_fd: i32, _dst_path: &Path) -> Result<u64, String> {
+    Err(format!(
+        "Detached file descriptor staging (fd={raw_fd}) is only supported on Unix/Android"
+    ))
 }
 
 fn staged_relative_path_map(core: &NexSendCore) -> HashMap<String, String> {
@@ -1104,6 +1538,11 @@ fn new_jstring_safe(env: &mut JNIEnv, text: String) -> jstring {
 // C-ABI Entrypoints
 // ============================================================================
 
+#[no_mangle]
+pub extern "C" fn nexsend_ffi_abi_version() -> i32 {
+    NEXSEND_FFI_ABI_VERSION
+}
+
 /// # Safety
 /// `device_name_ptr` and `lan_ip_ptr` must be either null or valid NUL-terminated UTF-8 C strings.
 #[no_mangle]
@@ -1116,7 +1555,9 @@ pub unsafe extern "C" fn nexsend_ffi_create(
         let device_name = if device_name_ptr.is_null() {
             "Android Device".to_string()
         } else {
-            CStr::from_ptr(device_name_ptr).to_string_lossy().to_string()
+            CStr::from_ptr(device_name_ptr)
+                .to_string_lossy()
+                .to_string()
         };
         let lan_ip = if lan_ip_ptr.is_null() {
             "127.0.0.1".to_string()
@@ -1130,11 +1571,12 @@ pub unsafe extern "C" fn nexsend_ffi_create(
             current_unix_ms(),
             NEXT_HANDLE_ID.load(Ordering::Relaxed)
         ));
-        let id = register_handle(NexSendFfiHandle::new_with_live_runtime(
+        let id = register_handle(NexSendFfiHandle::new_with_live_runtime_inner(
             device_name,
             is_tablet,
             lan_ip,
             data_dir,
+            true,
         ));
         id as *mut NexSendFfiHandle
     }))
@@ -1148,6 +1590,7 @@ pub unsafe extern "C" fn nexsend_ffi_destroy(handle_ptr: *mut NexSendFfiHandle) 
     let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
         if let Some(handle) = unregister_handle(handle_ptr as usize) {
             handle.shutdown_runtime();
+            handle.cleanup_owned_temp_dir();
         }
     }));
 }
@@ -1178,8 +1621,10 @@ pub unsafe extern "C" fn nexsend_ffi_dispatch_command_json(
     command_json_ptr: *const c_char,
 ) -> *mut c_char {
     std::panic::catch_unwind(AssertUnwindSafe(|| {
-        let (Some(handle), false) = (checkout_handle(handle_ptr as usize), command_json_ptr.is_null())
-        else {
+        let (Some(handle), false) = (
+            checkout_handle(handle_ptr as usize),
+            command_json_ptr.is_null(),
+        ) else {
             return std::ptr::null_mut();
         };
         let cmd_str = CStr::from_ptr(command_json_ptr).to_string_lossy();
@@ -1208,6 +1653,14 @@ pub unsafe extern "C" fn nexsend_ffi_free_string(str_ptr: *mut c_char) {
 // ============================================================================
 // Android JNI Entrypoints (`app.nexsend.bridge.NexSendNative`)
 // ============================================================================
+
+#[no_mangle]
+pub extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeAbiProtocolVersion(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    NEXSEND_FFI_ABI_VERSION as jint
+}
 
 #[no_mangle]
 pub extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeCreate(
@@ -1255,7 +1708,7 @@ pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeSetEve
         }
         match (env.get_java_vm(), env.new_global_ref(callback_obj)) {
             (Ok(vm), Ok(callback_ref)) => {
-                handle.set_single_event_listener(Arc::new(JniEventListener { vm, callback_ref }));
+                handle.set_jni_event_listener(vm, callback_ref);
             }
             _ => {
                 clear_jni_exception(&mut env);
@@ -1283,6 +1736,8 @@ pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeSetHar
         match (env.get_java_vm(), env.new_global_ref(bridge_obj)) {
             (Ok(vm), Ok(bridge_ref)) => {
                 handle.hw_slot.attach(vm, bridge_ref);
+                // Immediately synchronize Android MulticastLock once Kotlin hardware bridge is wired.
+                handle.sync_multicast_lock();
             }
             _ => {
                 clear_jni_exception(&mut env);
@@ -1336,6 +1791,57 @@ pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeDispat
 }
 
 /// # Safety
+/// Caller must pass a valid JNI environment, `handle_ptr`, and valid JSON array string.
+#[no_mangle]
+pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeStageItemsBatchJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle_ptr: jlong,
+    batch_json: JString,
+) -> jstring {
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let Some(handle) = checkout_handle(handle_ptr as usize) else {
+            return new_jstring_safe(&mut env, error_json("Native core is closed"));
+        };
+        let resp = match extract_jstring_strict(&mut env, &batch_json) {
+            Ok(raw) => match handle.stage_items_batch_json(&raw) {
+                Ok(ok_json) => ok_json,
+                Err(err) => error_json(&err),
+            },
+            Err(err) => error_json(&err),
+        };
+        new_jstring_safe(&mut env, resp)
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+/// # Safety
+/// Caller must pass an exclusively detached OS file descriptor (`ParcelFileDescriptor.detachFd()`)
+/// and destination file path. Rust takes ownership and closes `detached_fd`.
+#[no_mangle]
+pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeCopyFdToFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    detached_fd: jint,
+    dst_path: JString,
+) -> jlong {
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let Ok(dst_str) = extract_jstring_strict(&mut env, &dst_path) else {
+            #[cfg(unix)]
+            if detached_fd >= 0 {
+                let _ = libc::close(detached_fd);
+            }
+            return -1;
+        };
+        match copy_detached_fd_to_path(detached_fd, Path::new(&dst_str)) {
+            Ok(bytes) => bytes.min(i64::MAX as u64) as jlong,
+            Err(_) => -1,
+        }
+    }))
+    .unwrap_or(-1)
+}
+
+/// # Safety
 /// Caller must pass a valid JNI environment, `handle_ptr`, and valid JNI string arguments.
 #[no_mangle]
 pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeScanNetwork(
@@ -1356,72 +1862,6 @@ pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeScanNe
         }
     }))
     .unwrap_or(JNI_FALSE)
-}
-
-/// # Safety
-/// Caller must pass a valid JNI environment, `handle_ptr`, and valid JNI string arguments.
-#[no_mangle]
-pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeSendFiles(
-    mut env: JNIEnv,
-    _class: JClass,
-    handle_ptr: jlong,
-    target_addr: JString,
-    paths_newline_sep: JString,
-) -> jstring {
-    std::panic::catch_unwind(AssertUnwindSafe(|| {
-        let Some(handle) = checkout_handle(handle_ptr as usize) else {
-            return new_jstring_safe(&mut env, error_json("Native core is closed"));
-        };
-        let resp = match (
-            extract_jstring_strict(&mut env, &target_addr),
-            extract_jstring_strict(&mut env, &paths_newline_sep),
-        ) {
-            (Ok(addr_str), Ok(raw_paths)) => {
-                let paths: Vec<PathBuf> = raw_paths
-                    .lines()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(PathBuf::from)
-                    .collect();
-                match handle.send_files_blocking(&addr_str, &paths) {
-                    Ok(ok_json) => ok_json,
-                    Err(err) => error_json(&err),
-                }
-            }
-            (Err(err), _) | (_, Err(err)) => error_json(&err),
-        };
-        new_jstring_safe(&mut env, resp)
-    }))
-    .unwrap_or(std::ptr::null_mut())
-}
-
-/// # Safety
-/// Caller must pass a valid JNI environment, `handle_ptr`, and valid JNI string arguments.
-#[no_mangle]
-pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeSendText(
-    mut env: JNIEnv,
-    _class: JClass,
-    handle_ptr: jlong,
-    target_addr: JString,
-    text_content: JString,
-) -> jstring {
-    std::panic::catch_unwind(AssertUnwindSafe(|| {
-        let Some(handle) = checkout_handle(handle_ptr as usize) else {
-            return new_jstring_safe(&mut env, error_json("Native core is closed"));
-        };
-        let resp = match (
-            extract_jstring_strict(&mut env, &target_addr),
-            extract_jstring_strict(&mut env, &text_content),
-        ) {
-            (Ok(addr_str), Ok(msg)) => match handle.send_text_blocking(&addr_str, &msg) {
-                Ok(ok_json) => ok_json,
-                Err(err) => error_json(&err),
-            },
-            (Err(err), _) | (_, Err(err)) => error_json(&err),
-        };
-        new_jstring_safe(&mut env, resp)
-    }))
-    .unwrap_or(std::ptr::null_mut())
 }
 
 /// # Safety
@@ -1632,7 +2072,8 @@ pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeVaultD
 }
 
 fn decode_key_32(hex_str: &str) -> Result<[u8; 32], String> {
-    let bytes = hex::decode(hex_str.trim()).map_err(|_| "Invalid vault key encoding.".to_string())?;
+    let bytes =
+        hex::decode(hex_str.trim()).map_err(|_| "Invalid vault key encoding.".to_string())?;
     let arr: [u8; 32] = bytes
         .try_into()
         .map_err(|_| "Invalid vault key length.".to_string())?;
@@ -1681,6 +2122,12 @@ mod tests {
     }
 
     #[test]
+    fn test_abi_protocol_version_stamp_is_v3() {
+        assert_eq!(NEXSEND_FFI_ABI_VERSION, 3);
+        assert_eq!(nexsend_ffi_abi_version(), 3);
+    }
+
+    #[test]
     fn test_ffi_handle_dispatches_and_notifies_kotlin_listener() {
         let handle = NexSendFfiHandle::new(
             "Galaxy S25".to_string(),
@@ -1691,7 +2138,7 @@ mod tests {
         let listener = Arc::new(TestKotlinListener {
             count: AtomicUsize::new(0),
         });
-        handle.add_event_listener(listener.clone());
+        handle.set_single_event_listener(listener.clone());
 
         let cmd_json = r#"{"command":"enable_everyone_for_ten_minutes"}"#;
         let resp = handle.dispatch_command_json(cmd_json).unwrap();
@@ -1703,13 +2150,16 @@ mod tests {
     }
 
     #[test]
-    fn test_c_abi_create_dispatch_snapshot_destroy_and_stale_handle_safety() {
+    fn test_c_abi_create_dispatch_snapshot_destroy_cleans_temp_dir() {
         let name = CString::new("Pixel 9 Pro").unwrap();
         let ip = CString::new("192.168.1.99").unwrap();
 
         unsafe {
             let ptr = nexsend_ffi_create(name.as_ptr(), false, ip.as_ptr());
             assert!(!ptr.is_null());
+
+            let temp_dir_opt = checkout_handle(ptr as usize).and_then(|h| h.data_dir.clone());
+            assert!(temp_dir_opt.as_ref().is_some_and(|d| d.exists()));
 
             let snap_ptr = nexsend_ffi_get_snapshot_json(ptr);
             assert!(!snap_ptr.is_null());
@@ -1726,11 +2176,74 @@ mod tests {
 
             nexsend_ffi_destroy(ptr);
 
+            // C-ABI fallback temp directory must be removed cleanly on destroy.
+            assert!(!temp_dir_opt.unwrap().exists());
+
             // Stale pointer access after destroy must safely return null instead of UAF.
             assert!(nexsend_ffi_get_snapshot_json(ptr).is_null());
             assert!(nexsend_ffi_dispatch_command_json(ptr, cmd.as_ptr()).is_null());
             nexsend_ffi_destroy(ptr);
         }
+    }
+
+    #[test]
+    fn test_ffi_batch_stage_items_avoids_per_file_sync_storm() {
+        let data_dir = std::env::temp_dir().join(format!(
+            "nexsend_ffi_batch_stage_{}_{}",
+            std::process::id(),
+            current_unix_ms()
+        ));
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let sample = data_dir.join("doc1.pdf");
+        std::fs::write(&sample, b"sample-pdf-bytes").unwrap();
+
+        let handle = NexSendFfiHandle::new_with_live_runtime(
+            "Batch Stager".to_string(),
+            false,
+            "127.0.0.1".to_string(),
+            data_dir.clone(),
+        );
+
+        let batch = serde_json::json!([
+            {
+                "file_id": "b-1",
+                "relative_path": "FolderA/doc1.pdf",
+                "local_path": sample.to_string_lossy(),
+                "size_bytes": 16,
+                "mime_type": "application/pdf",
+                "content_kind": "File",
+                "is_executable_warning": false,
+                "share_on_web": true
+            },
+            {
+                "file_id": "b-2",
+                "relative_path": "FolderA/installer.apk",
+                "local_path": sample.to_string_lossy(),
+                "size_bytes": 4096,
+                "mime_type": "application/vnd.android.package-archive",
+                "content_kind": "File",
+                "is_executable_warning": true,
+                "share_on_web": true
+            }
+        ])
+        .to_string();
+
+        let resp = handle.stage_items_batch_json(&batch).unwrap();
+        assert!(resp.contains(r#""staged_count":2"#), "got: {resp}");
+
+        let snap: serde_json::Value = serde_json::from_str(&handle.state_snapshot_json()).unwrap();
+        assert_eq!(snap["staged_send_items"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            snap["browser_share"]["shared_items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+
+        handle.shutdown_runtime();
+        assert!(data_dir.join("nexsend-state.json").exists());
+        let _ = std::fs::remove_dir_all(&data_dir);
     }
 
     #[test]
@@ -1751,7 +2264,9 @@ mod tests {
             let _ = h_scan.trigger_network_scan("127.0.0");
         });
         handle.shutdown_runtime();
-        scan_thread.join().expect("scan thread completes without deadlock");
+        scan_thread
+            .join()
+            .expect("scan thread completes without deadlock");
         let _ = std::fs::remove_dir_all(&data_dir);
     }
 
@@ -1783,12 +2298,14 @@ mod tests {
         handle.set_single_event_listener(Arc::new(BannerCollector(banners.clone())));
         assert!(data_dir.join("nexsend-state.json.corrupt.bak").exists());
         assert_eq!(banners.lock().unwrap().len(), 1);
-        assert!(handle.local_pairing_uri().starts_with("nexsend://pair?ip="));
+        assert!(handle
+            .local_pairing_uri()
+            .starts_with("nexsend://pair?ip="));
 
         // Clean up and verify invalid JSON / address errors are humanized (no raw serde/AddrParse internals)
         let bad_cmd = handle.dispatch_command_json("{bad").unwrap_err();
         assert!(!bad_cmd.contains("expected ident") && !bad_cmd.contains("key must be"));
-        let bad_addr = handle.send_text_blocking("not-an-ip", "hi").unwrap_err();
+        let bad_addr = handle.start_send_text_async("not-an-ip", "hi").unwrap_err();
         assert!(!bad_addr.contains("invalid socket address syntax"));
 
         handle.shutdown_runtime();
@@ -1813,7 +2330,6 @@ mod tests {
             data_dir.clone(),
         );
 
-        // Start async send toward a non-routable / closed localhost port: returns immediately!
         let start_json = handle
             .start_send_files_async("127.0.0.1:9", std::slice::from_ref(&sample))
             .unwrap();
@@ -1821,7 +2337,6 @@ mod tests {
         let start_val: serde_json::Value = serde_json::from_str(&start_json).unwrap();
         let tx_id = start_val["transfer_id"].as_str().unwrap().to_string();
 
-        // Session must already exist under the canonical transfer_id returned to caller
         let snap_before: serde_json::Value =
             serde_json::from_str(&handle.state_snapshot_json()).unwrap();
         let active_arr = snap_before["active_transfers"].as_array().unwrap();
@@ -1832,7 +2347,6 @@ mod tests {
             "expected pre-registered transfer {tx_id} in snapshot"
         );
 
-        // Cancelling immediately with canonical tx_id must stop pre-flight cleanly
         let cancel_cmd = serde_json::json!({
             "command": "control_transfer",
             "transfer_id": tx_id,
@@ -1870,8 +2384,13 @@ mod tests {
         let verifier = nexsend_core::vault::compute_verifier(&decoded);
         let wrong_key = nexsend_core::vault::derive_vault_key_pbkdf2("000000", &salt, 10_000);
         let wrong_verifier = nexsend_core::vault::compute_verifier(&wrong_key);
-        assert!(nexsend_core::vault::constant_time_eq_hex(&verifier, &verifier));
-        assert!(!nexsend_core::vault::constant_time_eq_hex(&verifier, &wrong_verifier));
+        assert!(nexsend_core::vault::constant_time_eq_hex(
+            &verifier, &verifier
+        ));
+        assert!(!nexsend_core::vault::constant_time_eq_hex(
+            &verifier,
+            &wrong_verifier
+        ));
 
         nexsend_core::vault::stream_encrypt_file_v2(&decoded, &plain, &enc).unwrap();
         assert!(std::fs::read(&enc).unwrap().starts_with(b"NXVLT2"));
@@ -1905,7 +2424,7 @@ mod tests {
         );
         core.dispatch(
             CoreCommand::AddBrowserSharedItem {
-                item: nexsend_core::web_share::BrowserSharedItem {
+                item: BrowserSharedItem {
                     item_id: "fld-1".to_string(),
                     display_name: "TripDocs/Day1/notes.txt".to_string(),
                     local_path: staged_file.to_string_lossy().to_string(),
@@ -1930,5 +2449,67 @@ mod tests {
         assert_eq!(specs[0].relative_path, "TripDocs/Day1/notes.txt");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_ffi_sync_multicast_and_ble_fast_beacon_payload() {
+        struct RecordingHw {
+            ble_enabled: Mutex<bool>,
+            ble_payload: Mutex<Vec<u8>>,
+        }
+        impl PlatformHardwareAdapter for RecordingHw {
+            fn set_multicast_lock(&self, _enabled: bool) -> CoreResult<()> {
+                Ok(())
+            }
+            fn set_ble_discovery(&self, enabled: bool, payload_bytes: &[u8]) -> CoreResult<()> {
+                *self.ble_enabled.lock().unwrap() = enabled;
+                *self.ble_payload.lock().unwrap() = payload_bytes.to_vec();
+                Ok(())
+            }
+            fn start_local_hotspot(&self) -> CoreResult<HotspotCredentials> {
+                NoopHardwareAdapter.start_local_hotspot()
+            }
+            fn stop_local_hotspot(&self) -> CoreResult<()> {
+                Ok(())
+            }
+            fn query_available_storage_bytes(&self, _path: &str) -> CoreResult<u64> {
+                Ok(10_000_000)
+            }
+        }
+
+        let hw = Arc::new(RecordingHw {
+            ble_enabled: Mutex::new(false),
+            ble_payload: Mutex::new(Vec::new()),
+        });
+        let core = NexSendCore::new(
+            AppSettings {
+                device_name: "Pixel BLE".to_string(),
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Phone,
+            DevicePlatform::Android,
+            "192.168.1.77",
+            Some(hw.clone()),
+        );
+
+        sync_multicast_for_core(&core, hw.as_ref());
+        assert!(*hw.ble_enabled.lock().unwrap());
+        let raw = hw.ble_payload.lock().unwrap().clone();
+        assert_eq!(raw.len(), 20);
+        assert_eq!(&raw[0..2], b"NX");
+        let parsed = BleFastBeacon::from_bytes(&raw).unwrap();
+        assert_eq!(parsed.platform, DevicePlatform::Android);
+        assert_eq!(parsed.form_factor, DeviceFormFactor::Phone);
+        assert!(parsed.supports_lan);
+
+        core.dispatch(
+            CoreCommand::SetVisibilityMode {
+                mode: VisibilityMode::Hidden,
+            },
+            2_000,
+        )
+        .unwrap();
+        sync_multicast_for_core(&core, hw.as_ref());
+        assert!(!*hw.ble_enabled.lock().unwrap());
     }
 }

@@ -8,6 +8,6 @@ description = "Headless CLI and diagnostic runner for NexSend"
 [dependencies]
 nexsend-core = { path = "../nexsend-core" }
 serde_json.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["signal"] }
 rand.workspace = true
 

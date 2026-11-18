@@ -3,23 +3,32 @@
 //! persistent cryptographic identity, Browser Share hosting, and diagnostics.
 
 use nexsend_core::diagnostics::{analyze_diagnostics, DiagnosticProbeInput};
-use nexsend_core::discovery::NetworkInterfaceInfo;
-use nexsend_core::folder_scanner::scan_paths_for_transfer;
-use nexsend_core::identity::{DeviceFormFactor, DevicePlatform};
-use nexsend_core::net_discovery::{BeaconKind, UdpDiscoveryNode};
-use nexsend_core::net_transport::{
-    receive_once_over_lan, send_files_over_lan, send_text_over_lan, OutgoingFileSpec,
+use nexsend_core::discovery::{
+    is_safe_local_interface, DiscoveredDevice, DiscoveryRegistry, NetworkInterfaceInfo,
+    DEFAULT_TRANSFER_PORT,
 };
+use nexsend_core::folder_scanner::{guess_mime_type, scan_paths_for_transfer};
+use nexsend_core::identity::{DeviceFormFactor, DevicePlatform};
+use nexsend_core::net_discovery::{
+    enumerate_os_network_interfaces, BeaconKind, UdpDiscoveryNode,
+};
+use nexsend_core::net_transport::{
+    CompletedLanTransfer, OutgoingFileSpec, receive_once_over_lan, send_files_over_lan,
+    send_text_over_lan,
+};
+use nexsend_core::net_web_share::BrowserShareHttpServer;
 use nexsend_core::protocol::ReceiverDecisionChoice;
 use nexsend_core::qr::QrMatrix;
 use nexsend_core::settings::{supported_locales, AppSettings, QuickSaveMode};
 use nexsend_core::transfer::TransferContentKind;
-use nexsend_core::web_share::BrowserShareStatus;
+use nexsend_core::transport::TransportKind;
+use nexsend_core::web_share::{BrowserShareStatus, BrowserSharedItem};
 use nexsend_core::{CoreCommand, CoreEvent, NexSendCore};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, BufRead, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener as StdTcpListener, TcpStream, UdpSocket};
-use std::path::PathBuf;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener as StdTcpListener, TcpStream, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
@@ -34,6 +43,8 @@ struct CliParsed {
     dir: Option<PathBuf>,
     data_dir: Option<PathBuf>,
     pin: Option<String>,
+    relay: Option<String>,
+    code: Option<String>,
     auto_accept: bool,
     json_output: bool,
     timeout_secs: u64,
@@ -76,12 +87,30 @@ fn default_cli_data_dir() -> PathBuf {
 }
 
 fn detect_primary_lan_ip() -> String {
+    let os_ifaces = enumerate_os_network_interfaces();
+    // When internet routing exists, prefer the safe local interface matching the OS default route.
     if let Ok(udp) = std::net::UdpSocket::bind("0.0.0.0:0") {
         if udp.connect("8.8.8.8:80").is_ok() {
             if let Ok(local) = udp.local_addr() {
-                return local.ip().to_string();
+                let routed_ip = local.ip().to_string();
+                if os_ifaces
+                    .iter()
+                    .any(|i| i.ip_address == routed_ip && is_safe_local_interface(i))
+                {
+                    return routed_ip;
+                }
             }
         }
+    }
+    // Offline Wi-Fi router / local SoftAP hotspot fallback: pick the first safe physical interface.
+    if let Some(safe) = os_ifaces.iter().find(|i| is_safe_local_interface(i)) {
+        return safe.ip_address.clone();
+    }
+    if let Some(any_up) = os_ifaces
+        .iter()
+        .find(|i| i.is_up && !i.is_loopback && !i.ip_address.is_empty())
+    {
+        return any_up.ip_address.clone();
     }
     "127.0.0.1".to_string()
 }
@@ -223,8 +252,11 @@ fn check_os_firewall_rule_installed(platform: DevicePlatform) -> (bool, &'static
 
 fn probe_local_diagnostics(lan_ip: &str, platform: DevicePlatform) -> (DiagnosticProbeInput, Vec<String>) {
     let mut notes = Vec::new();
-    let mut ifaces = Vec::new();
-    if lan_ip != "127.0.0.1" {
+    let mut ifaces: Vec<NetworkInterfaceInfo> = enumerate_os_network_interfaces()
+        .into_iter()
+        .filter(|i| !i.is_loopback)
+        .collect();
+    if ifaces.is_empty() && lan_ip != "127.0.0.1" {
         ifaces.push(NetworkInterfaceInfo {
             name: "primary-lan".to_string(),
             ip_address: lan_ip.to_string(),
@@ -392,6 +424,8 @@ fn parse_cli_args(raw: &[String]) -> Result<CliParsed, String> {
     let mut dir = None;
     let mut data_dir = None;
     let mut pin = None;
+    let mut relay = None;
+    let mut code = None;
     let mut auto_accept = false;
     let mut json_output = false;
     let mut timeout_secs = 3u64;
@@ -401,13 +435,16 @@ fn parse_cli_args(raw: &[String]) -> Result<CliParsed, String> {
         let arg = &raw[i];
         match arg.as_str() {
             "--help" | "-h" => {
+                let topic = positionals.first().cloned().into_iter().collect();
                 return Ok(CliParsed {
                     command: "help".to_string(),
-                    positionals: Vec::new(),
+                    positionals: topic,
                     port: None,
                     dir: None,
                     data_dir: None,
                     pin: None,
+                    relay: None,
+                    code: None,
                     auto_accept: false,
                     json_output: false,
                     timeout_secs,
@@ -441,6 +478,20 @@ fn parse_cli_args(raw: &[String]) -> Result<CliParsed, String> {
                 i += 1;
                 let val = raw.get(i).ok_or_else(|| "Missing value for --pin".to_string())?;
                 pin = Some(val.clone());
+            }
+            "--relay" => {
+                i += 1;
+                let val = raw
+                    .get(i)
+                    .ok_or_else(|| "Missing value for --relay".to_string())?;
+                relay = Some(val.clone());
+            }
+            "--code" => {
+                i += 1;
+                let val = raw
+                    .get(i)
+                    .ok_or_else(|| "Missing value for --code".to_string())?;
+                code = Some(val.clone());
             }
             "--timeout" => {
                 i += 1;
@@ -479,6 +530,8 @@ fn parse_cli_args(raw: &[String]) -> Result<CliParsed, String> {
         dir,
         data_dir,
         pin,
+        relay,
+        code,
         auto_accept,
         json_output,
         timeout_secs,
@@ -607,6 +660,47 @@ fn spawn_cli_event_assistant(
                         );
                     }
                 }
+                CoreEvent::BrowserVisitorApprovalRequested { request } => {
+                    if auto_accept {
+                        let _ = core.dispatch(
+                            CoreCommand::RespondToBrowserVisitorAccess {
+                                request_id: request.request_id,
+                                approve: true,
+                                trust_session: true,
+                            },
+                            now_ms(),
+                        );
+                    } else {
+                        let visitor = request.visitor_label.clone();
+                        let approve = tokio::task::spawn_blocking(move || {
+                            eprintln!();
+                            eprintln!(
+                                "[Web Share] First-time browser visitor '{}' wants to open the portal.",
+                                visitor
+                            );
+                            eprint!("Allow visitor access? [y/N]: ");
+                            let _ = io::stderr().flush();
+                            let mut line = String::new();
+                            if io::stdin().lock().read_line(&mut line).is_ok() {
+                                let ans = line.trim().to_ascii_lowercase();
+                                ans == "y" || ans == "yes" || ans == "a" || ans == "allow"
+                            } else {
+                                false
+                            }
+                        })
+                        .await
+                        .unwrap_or(false);
+
+                        let _ = core.dispatch(
+                            CoreCommand::RespondToBrowserVisitorAccess {
+                                request_id: request.request_id,
+                                approve,
+                                trust_session: approve,
+                            },
+                            now_ms(),
+                        );
+                    }
+                }
                 CoreEvent::BrowserUploadApprovalRequested { request } => {
                     if auto_accept {
                         eprintln!(
@@ -619,7 +713,7 @@ fn spawn_cli_event_assistant(
                             CoreCommand::RespondToBrowserUpload {
                                 request_id: request.request_id,
                                 approve: true,
-                                trust_session: false,
+                                trust_session: true,
                             },
                             now_ms(),
                         );
@@ -679,6 +773,15 @@ fn spawn_cli_event_assistant(
                         eprintln!("  Saved snippet to: {path}");
                     }
                 }
+                CoreEvent::ClipboardSynced {
+                    sender_name,
+                    text_content,
+                    ..
+                } => {
+                    eprintln!();
+                    eprintln!("[Clipboard Synced] From '{sender_name}':");
+                    eprintln!("  {text_content}");
+                }
                 CoreEvent::TransferProgressUpdated { progress } if print_progress => {
                     let pct = progress
                         .bytes_transferred
@@ -725,30 +828,589 @@ fn spawn_cli_event_assistant(
     })
 }
 
-fn print_help() {
+fn resolve_serve_web_args(
+    parsed: &CliParsed,
+    default_port: u16,
+    default_dir: PathBuf,
+) -> Result<(u16, PathBuf, Vec<PathBuf>), String> {
+    let save_dir = parsed.dir.clone().unwrap_or(default_dir);
+    if let Some(port) = parsed.port {
+        let shared = parsed.positionals.iter().map(PathBuf::from).collect();
+        return Ok((port, save_dir, shared));
+    }
+
+    if let Some(first) = parsed.positionals.first() {
+        let as_path = Path::new(first);
+        if !as_path.exists() {
+            if let Ok(p) = first.parse::<u16>() {
+                if p == 0 {
+                    return Err("Invalid port '0' (expected 1..=65535)".to_string());
+                }
+                let shared = parsed.positionals[1..].iter().map(PathBuf::from).collect();
+                return Ok((p, save_dir, shared));
+            }
+        }
+    }
+
+    let shared = parsed.positionals.iter().map(PathBuf::from).collect();
+    Ok((default_port, save_dir, shared))
+}
+
+async fn compute_directory_size_bytes(root: &Path) -> Result<u64, String> {
+    let mut total = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let mut rd = tokio::fs::read_dir(&dir)
+            .await
+            .map_err(|e| format!("Cannot read directory '{}': {e}", dir.display()))?;
+        while let Some(entry) = rd
+            .next_entry()
+            .await
+            .map_err(|e| format!("Error reading directory '{}': {e}", dir.display()))?
+        {
+            let ft = entry
+                .file_type()
+                .await
+                .map_err(|e| format!("Cannot inspect '{}': {e}", entry.path().display()))?;
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                stack.push(entry.path());
+            } else if ft.is_file() {
+                let meta = entry
+                    .metadata()
+                    .await
+                    .map_err(|e| format!("Cannot stat '{}': {e}", entry.path().display()))?;
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    Ok(total)
+}
+
+async fn register_cli_web_shared_paths(
+    core: &NexSendCore,
+    paths: &[PathBuf],
+) -> Result<usize, String> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut registered = 0usize;
+    for raw_path in paths {
+        let abs_path = if raw_path.is_absolute() {
+            raw_path.clone()
+        } else {
+            cwd.join(raw_path)
+        };
+        let meta = tokio::fs::symlink_metadata(&abs_path)
+            .await
+            .map_err(|e| format!("Cannot access shared path '{}': {e}", raw_path.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "Refusing symlink path for Web Share: '{}'",
+                raw_path.display()
+            ));
+        }
+        let display_name = abs_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| format!("Invalid file/folder name for '{}'", raw_path.display()))?
+            .to_string();
+        let is_folder = meta.is_dir();
+        let (size_bytes, mime_type) = if is_folder {
+            (
+                compute_directory_size_bytes(&abs_path).await?,
+                "inode/directory".to_string(),
+            )
+        } else if meta.is_file() {
+            (meta.len(), guess_mime_type(&display_name))
+        } else {
+            return Err(format!(
+                "Unsupported filesystem entry at '{}'",
+                raw_path.display()
+            ));
+        };
+        let item_id = next_transfer_id("web-item");
+        core.dispatch(
+            CoreCommand::AddBrowserSharedItem {
+                item: BrowserSharedItem {
+                    item_id,
+                    display_name,
+                    local_path: abs_path.to_string_lossy().to_string(),
+                    size_bytes,
+                    mime_type,
+                    is_folder,
+                },
+            },
+            now_ms(),
+        )
+        .map_err(|e| e.user_message())?;
+        registered += 1;
+    }
+    Ok(registered)
+}
+
+fn select_peer_by_id_or_name(
+    peers: &[DiscoveredDevice],
+    query: &str,
+) -> Result<Option<SocketAddr>, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(None);
+    }
+    let extract_addr = |dev: &DiscoveredDevice| -> Option<SocketAddr> {
+        dev.endpoints
+            .iter()
+            .filter(|ep| ep.kind == TransportKind::Lan || ep.kind == TransportKind::Hotspot)
+            .find_map(|ep| ep.address.parse::<SocketAddr>().ok())
+            .or_else(|| {
+                dev.endpoints
+                    .iter()
+                    .find_map(|ep| ep.address.parse::<SocketAddr>().ok())
+            })
+    };
+
+    if let Some(exact_id) = peers
+        .iter()
+        .find(|d| d.profile.device_id.eq_ignore_ascii_case(q))
+    {
+        if let Some(addr) = extract_addr(exact_id) {
+            return Ok(Some(addr));
+        }
+    }
+
+    let q_lower = q.to_lowercase();
+    let matches: Vec<&DiscoveredDevice> = peers
+        .iter()
+        .filter(|d| d.profile.display_name.to_lowercase().contains(&q_lower))
+        .collect();
+    match matches.len() {
+        0 => Ok(None),
+        1 => Ok(extract_addr(matches[0])),
+        _ => {
+            let names: Vec<String> = matches
+                .iter()
+                .map(|d| format!("'{}' ({})", d.profile.display_name, d.profile.device_id))
+                .collect();
+            Err(format!(
+                "Ambiguous peer target '{q}' matched multiple devices: {}. Specify the exact DeviceId or IP:Port.",
+                names.join(", ")
+            ))
+        }
+    }
+}
+
+async fn resolve_cli_target_endpoint(
+    core: &NexSendCore,
+    target: &str,
+    discovery_port_override: Option<u16>,
+    timeout_secs: u64,
+) -> Result<SocketAddr, String> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return Err("Target cannot be empty.".to_string());
+    }
+
+    // 1. Direct `IP:Port`
+    if let Ok(sock) = trimmed.parse::<SocketAddr>() {
+        if sock.port() == 0 {
+            return Err("Invalid target port 0.".to_string());
+        }
+        return Ok(sock);
+    }
+
+    // 2. Bare `IpAddr` -> default transfer port
+    if let Ok(ip) = trimmed
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<IpAddr>()
+    {
+        return Ok(SocketAddr::new(ip, DEFAULT_TRANSFER_PORT));
+    }
+
+    // 3. `nexsend://pair?...` URI
+    if trimmed.starts_with("nexsend://") || trimmed.starts_with("NEXSEND://") {
+        let events = core
+            .dispatch(
+                CoreCommand::ConnectByManualCode {
+                    code: trimmed.to_string(),
+                },
+                now_ms(),
+            )
+            .map_err(|e| e.user_message())?;
+        for ev in events {
+            if let CoreEvent::DeviceDiscoveredOrUpdated { device } = ev {
+                if let Some(addr) = device
+                    .endpoints
+                    .iter()
+                    .find_map(|ep| ep.address.parse::<SocketAddr>().ok())
+                {
+                    return Ok(addr);
+                }
+            }
+        }
+        return Err("Resolved pairing URI contained no reachable IP:Port endpoint.".to_string());
+    }
+
+    if let Some(dp) = discovery_port_override {
+        let mut s = core.state_snapshot(now_ms()).settings;
+        s.discovery_port = dp;
+        let _ = core.dispatch(CoreCommand::UpdateSettings { settings: s }, now_ms());
+    }
+
+    // 4. 6-digit pairing code (via targeted probe supporting Hidden/ContactsOnly peers)
+    if DiscoveryRegistry::is_short_pairing_code(trimmed) {
+        let snap = core.state_snapshot(now_ms());
+        let udp = Arc::new(
+            UdpDiscoveryNode::bind(
+                SocketAddr::from(([0, 0, 0, 0], 0)),
+                core.local_identity(),
+                snap.settings.transfer_port,
+            )
+            .await
+            .map_err(|e| e.user_message())?,
+        );
+        let udp_rx = udp.clone();
+        let core_rx = core.clone();
+        let rx_task = tokio::spawn(async move {
+            loop {
+                if udp_rx.recv_and_process_once(&core_rx).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let probe_res =
+            UdpDiscoveryNode::connect_by_manual_code_with_probe(core, Some(&udp), trimmed, now_ms)
+                .await;
+        rx_task.abort();
+        let events = probe_res.map_err(|e| e.user_message())?;
+        for ev in events {
+            if let CoreEvent::DeviceDiscoveredOrUpdated { device } = ev {
+                if let Some(addr) = device
+                    .endpoints
+                    .iter()
+                    .find_map(|ep| ep.address.parse::<SocketAddr>().ok())
+                {
+                    return Ok(addr);
+                }
+            }
+        }
+        return Err(format!(
+            "Pairing code '{trimmed}' resolved without a reachable LAN address."
+        ));
+    }
+
+    // 5. Discovered peer `DeviceId` or case-insensitive `display_name` substring
+    {
+        let existing = core.state_snapshot(now_ms()).nearby_devices;
+        if let Some(addr) = select_peer_by_id_or_name(&existing, trimmed)? {
+            return Ok(addr);
+        }
+    }
+
+    let snap = core.state_snapshot(now_ms());
+    let disc_port = discovery_port_override.unwrap_or(snap.settings.discovery_port);
+    let udp = UdpDiscoveryNode::bind(
+        SocketAddr::from(([0, 0, 0, 0], 0)),
+        core.local_identity(),
+        snap.settings.transfer_port,
+    )
+    .await
+    .map_err(|e| e.user_message())?;
+
+    let _ = udp
+        .send_beacon(
+            BeaconKind::Probe,
+            SocketAddr::from(([127, 0, 0, 1], disc_port)),
+        )
+        .await;
+    udp.probe_local_subnets_for_core(core).await;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs.max(1));
+    while tokio::time::Instant::now() < deadline {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(rem.min(Duration::from_millis(200)), udp.recv_and_process_once(core))
+            .await
+        {
+            Ok(Ok(Some(_))) => {
+                let peers = core.state_snapshot(now_ms()).nearby_devices;
+                if let Some(addr) = select_peer_by_id_or_name(&peers, trimmed)? {
+                    return Ok(addr);
+                }
+            }
+            Ok(Ok(None)) | Ok(Err(_)) | Err(_) => {
+                let peers = core.state_snapshot(now_ms()).nearby_devices;
+                if let Some(addr) = select_peer_by_id_or_name(&peers, trimmed)? {
+                    return Ok(addr);
+                }
+            }
+        }
+    }
+
+    Err(format!(
+        "Could not resolve target '{trimmed}'. Pass <ip:port>, a nexsend://pair URI, a 6-digit pairing code, or a nearby peer name/ID."
+    ))
+}
+
+async fn prepare_serve_web_server(
+    core: &NexSendCore,
+    bind_addr: SocketAddr,
+    save_dir: PathBuf,
+    shared_paths: &[PathBuf],
+    auto_accept: bool,
+    json_output: bool,
+) -> Result<(BrowserShareHttpServer, tokio::task::JoinHandle<()>), String> {
+    if auto_accept {
+        let _ = core.dispatch(
+            CoreCommand::SetBrowserShareRequireVisitorApproval {
+                require_approval: false,
+            },
+            now_ms(),
+        );
+        let _ = core.dispatch(
+            CoreCommand::SetBrowserShareRequireApproval {
+                require_approval: false,
+            },
+            now_ms(),
+        );
+    }
+    register_cli_web_shared_paths(core, shared_paths).await?;
+    let _ = core.dispatch(
+        CoreCommand::SetBrowserShareStatus {
+            status: BrowserShareStatus::Running,
+        },
+        now_ms(),
+    );
+    let server = BrowserShareHttpServer::bind(bind_addr, save_dir)
+        .await
+        .map_err(|e| e.user_message())?;
+    let assistant = spawn_cli_event_assistant(core.clone(), auto_accept, !json_output);
+    Ok((server, assistant))
+}
+
+async fn execute_cli_receive_once(
+    core: &NexSendCore,
+    listener: &TcpListener,
+    save_dir: &Path,
+    auto_accept: bool,
+    json_output: bool,
+) -> Result<CompletedLanTransfer, String> {
+    if auto_accept {
+        let _ = core.dispatch(
+            CoreCommand::SetQuickSaveMode {
+                mode: QuickSaveMode::On,
+            },
+            now_ms(),
+        );
+    }
+    let assistant = spawn_cli_event_assistant(core.clone(), auto_accept, !json_output);
+    let res = receive_once_over_lan(core, listener, save_dir, BTreeMap::new()).await;
+    assistant.abort();
+    res.map_err(|e| e.user_message())
+}
+
+async fn execute_cli_send_paths(
+    core: &NexSendCore,
+    target: &str,
+    paths: &[PathBuf],
+    discovery_port_override: Option<u16>,
+    timeout_secs: u64,
+    auto_accept: bool,
+    json_output: bool,
+) -> Result<(String, usize, CompletedLanTransfer), String> {
+    let _ = core.dispatch(CoreCommand::SetServerRunning { running: false }, now_ms());
+    let target_addr =
+        resolve_cli_target_endpoint(core, target, discovery_port_override, timeout_secs).await?;
+    let scanned = scan_paths_for_transfer(paths, 256 * 1024)
+        .await
+        .map_err(|e| format!("Failed to scan source paths: {}", e.user_message()))?;
+    if scanned.is_empty() {
+        return Err("No transferable files or directories found at specified path(s).".to_string());
+    }
+    let specs: Vec<OutgoingFileSpec> = scanned.into_iter().map(|(s, _)| s).collect();
+    let item_count = specs.len();
+    let tid = next_transfer_id("cli-send");
+    let assistant = spawn_cli_event_assistant(core.clone(), auto_accept, !json_output);
+    let res = send_files_over_lan(core, target_addr, &tid, &specs, 256 * 1024).await;
+    assistant.abort();
+    let done = res.map_err(|e| e.user_message())?;
+    Ok((tid, item_count, done))
+}
+
+async fn execute_cli_send_text(
+    core: &NexSendCore,
+    target: &str,
+    text_msg: &str,
+    discovery_port_override: Option<u16>,
+    timeout_secs: u64,
+    auto_accept: bool,
+) -> Result<(String, CompletedLanTransfer), String> {
+    let _ = core.dispatch(CoreCommand::SetServerRunning { running: false }, now_ms());
+    let target_addr =
+        resolve_cli_target_endpoint(core, target, discovery_port_override, timeout_secs).await?;
+    let tid = next_transfer_id("cli-text");
+    let assistant = spawn_cli_event_assistant(core.clone(), auto_accept, false);
+    let res = send_text_over_lan(core, target_addr, &tid, text_msg).await;
+    assistant.abort();
+    let done = res.map_err(|e| e.user_message())?;
+    Ok((tid, done))
+}
+
+fn resolve_cli_relay_addr(parsed: &CliParsed, core: &NexSendCore) -> Result<SocketAddr, String> {
+    let raw = parsed
+        .relay
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| core.state_snapshot(now_ms()).settings.relay_server_url);
+    if raw.trim().is_empty() {
+        return Err(
+            "Missing relay server address. Pass --relay <HOST:PORT> or configure relay_server_url."
+                .to_string(),
+        );
+    }
+    nexsend_core::relay_net::parse_relay_server_addr(&raw).map_err(|e| e.user_message())
+}
+
+async fn execute_cli_wormhole_send(
+    core: &NexSendCore,
+    relay_addr: SocketAddr,
+    code: &str,
+    paths: &[PathBuf],
+    auto_accept: bool,
+    json_output: bool,
+) -> Result<(String, CompletedLanTransfer), String> {
+    let _ = core.dispatch(CoreCommand::SetServerRunning { running: false }, now_ms());
+    let tid = next_transfer_id("cli-wh-send");
+    let assistant = spawn_cli_event_assistant(core.clone(), auto_accept, !json_output);
+    let res = nexsend_core::relay_net::send_via_wormhole(core, relay_addr, code, &tid, paths).await;
+    assistant.abort();
+    let done = res.map_err(|e| e.user_message())?;
+    Ok((tid, done))
+}
+
+async fn execute_cli_wormhole_receive(
+    core: &NexSendCore,
+    relay_addr: SocketAddr,
+    code: &str,
+    save_dir: &Path,
+    auto_accept: bool,
+    json_output: bool,
+) -> Result<CompletedLanTransfer, String> {
+    if auto_accept {
+        let _ = core.dispatch(
+            CoreCommand::SetQuickSaveMode {
+                mode: QuickSaveMode::On,
+            },
+            now_ms(),
+        );
+    }
+    let assistant = spawn_cli_event_assistant(core.clone(), auto_accept, !json_output);
+    let res = nexsend_core::relay_net::receive_via_wormhole(core, relay_addr, code, save_dir).await;
+    assistant.abort();
+    res.map_err(|e| e.user_message())
+}
+
+async fn execute_cli_folder_sync(
+    core: &NexSendCore,
+    target: &str,
+    folder_path: &Path,
+    discovery_port_override: Option<u16>,
+    timeout_secs: u64,
+    auto_accept: bool,
+    json_output: bool,
+) -> Result<(String, nexsend_core::folder_sync::FolderSyncSummary), String> {
+    let _ = core.dispatch(CoreCommand::SetServerRunning { running: false }, now_ms());
+    let target_addr =
+        resolve_cli_target_endpoint(core, target, discovery_port_override, timeout_secs).await?;
+    let tid = next_transfer_id("cli-sync");
+    let assistant = spawn_cli_event_assistant(core.clone(), auto_accept, !json_output);
+    let res =
+        nexsend_core::folder_sync::sync_folder_delta_over_lan(core, target_addr, &tid, folder_path)
+            .await;
+    assistant.abort();
+    let summary = res.map_err(|e| e.user_message())?;
+    Ok((tid, summary))
+}
+
+fn print_help(topic: Option<&str>) {
+    match topic {
+        Some("send") => {
+            println!("Usage: nexsend-cli send <TARGET> <PATH...> [-y] [-p <disc_port>] [--timeout <secs>] [--json]");
+            println!();
+            println!("Arguments:");
+            println!("  <TARGET>    IP:Port, nexsend://pair URI, 6-digit pairing code, or peer DeviceId / name");
+            println!("  <PATH...>   One or more file and/or folder paths (preserves nested trees, empty dirs & mtime)");
+            return;
+        }
+        Some("sync") => {
+            println!("Usage: nexsend-cli sync <TARGET> <FOLDER> [-y] [-p <disc_port>] [--timeout <secs>] [--json]");
+            println!();
+            println!("Arguments:");
+            println!("  <TARGET>    IP:Port, nexsend://pair URI, 6-digit pairing code, or peer DeviceId / name");
+            println!("  <FOLDER>    Local folder to incrementally delta-sync (skips unchanged files)");
+            return;
+        }
+        Some("serve-relay") => {
+            println!("Usage: nexsend-cli serve-relay [--port 53325] [--json]");
+            println!();
+            println!("Starts the self-hostable zero-knowledge E2EE NexSend Relay & Wormhole server.");
+            return;
+        }
+        Some("wormhole-send") => {
+            println!("Usage: nexsend-cli wormhole-send --relay <HOST:PORT> --code <CODE> <PATHS...> [-y] [--json]");
+            return;
+        }
+        Some("wormhole-receive") => {
+            println!("Usage: nexsend-cli wormhole-receive --relay <HOST:PORT> --code <CODE> [SAVE_DIR] [-y] [--json]");
+            return;
+        }
+        Some("send-text") => {
+            println!("Usage: nexsend-cli send-text <TARGET> <TEXT...> [-y] [-p <disc_port>] [--timeout <secs>] [--json]");
+            println!();
+            println!("Arguments:");
+            println!("  <TARGET>    IP:Port, nexsend://pair URI, 6-digit pairing code, or peer DeviceId / name");
+            println!("  <TEXT...>   Text or URL snippet to transmit end-to-end encrypted");
+            return;
+        }
+        Some("serve-web") => {
+            println!("Usage: nexsend-cli serve-web [PATHS...] [-p <port>] [-d <save_dir>] [--pin <code>] [-y] [--json]");
+            println!();
+            println!("Arguments:");
+            println!("  [PATHS...]  Optional files and/or folders to publish for browser downloads");
+            return;
+        }
+        _ => {}
+    }
+
     println!("NexSend CLI (nexsend-core runner)");
     println!("Usage: nexsend-cli <command> [args] [flags]");
     println!();
     println!("Commands:");
     println!("  discover                         Probe local LAN/subnet for nearby NexSend peers");
-    println!("  snapshot                         Print JSON CoreStateSnapshot");
+    println!("  snapshot [--json]                Print JSON CoreStateSnapshot");
     println!("  daemon [save_dir]                Start full UDP discovery + TCP transfer + Browser Share daemon");
-    println!("  serve-web [port] [save_dir]      Start Browser Share HTTP server (with terminal QR & PIN)");
+    println!("  serve-web [paths...]             Start Browser Share HTTP server (with optional shared files/folders)");
     println!("  receive [port] [save_dir]        Listen for one encrypted LAN transfer");
-    println!("  send <ip:port> <paths...>        Send files or directories over encrypted LAN");
-    println!("  send-text <ip:port> <message>    Send a quick text/link snippet over encrypted LAN");
-    println!("  diagnostics                      Run socket/firewall probes & privacy-scrubbed diagnostic check");
+    println!("  send <target> <paths...>         Send files or folders (IP:Port, URI, 6-digit code, or peer name/ID)");
+    println!("  sync <target> <folder>           Incrementally delta-sync a folder (skipping unchanged files)");
+    println!("  send-text <target> <message>     Send a quick text/link snippet over encrypted LAN");
+    println!("  serve-relay [--port 53325]       Start self-hostable zero-knowledge E2EE relay & wormhole server");
+    println!("  wormhole-send <paths...>         Send files/folders cross-network (--relay <host:port> --code <code>)");
+    println!("  wormhole-receive [save_dir]      Receive cross-network wormhole transfer (--relay <host:port> --code <code>)");
+    println!("  diagnostics [--json]             Run socket/firewall probes & privacy-scrubbed diagnostic check");
     println!("  locales [code]                   List supported locales and inspect localized strings");
     println!("  demo                             Run local loopback discovery & E2E verification");
     println!("  help                             Show this usage guide (also shown when no command is passed)");
     println!();
     println!("Flags:");
     println!("  -h, --help                       Show this usage guide");
-    println!("  -p, --port <port>                Override listening port (1-65535)");
+    println!("  -p, --port <port>                Override listening / discovery port (1-65535)");
     println!("  -d, --dir <path>                 Override downloads / save directory");
     println!("      --data-dir <path>            Override persistent state/identity directory");
-    println!("      --pin <code>                 Set Browser Share PIN (4-12 chars)");
-    println!("  -y, --yes                        Auto-accept SAS pairing, LAN transfers & browser uploads");
+    println!("      --pin <code>                 Set Browser Share PIN (4-32 chars)");
+    println!("      --relay <host:port>          Zero-knowledge E2EE relay server address");
+    println!("      --code <code>                Wormhole rendezvous code (4+ chars)");
+    println!("  -y, --yes                        Auto-accept SAS pairing, LAN transfers, visitors & uploads");
     println!("      --timeout <secs>             Discovery scan timeout in seconds (1-30, default 3)");
     println!("      --json                       Emit machine-readable JSON output where supported");
 }
@@ -765,7 +1427,7 @@ async fn main() {
     };
 
     if parsed.command == "help" {
-        print_help();
+        print_help(parsed.positionals.first().map(String::as_str));
         return;
     }
 
@@ -782,6 +1444,7 @@ async fn main() {
         ..AppSettings::default()
     };
 
+    let os_ifaces = enumerate_os_network_interfaces();
     let lan_ip = detect_primary_lan_ip();
     let core = match NexSendCore::load_or_init(
         &data_dir,
@@ -801,6 +1464,15 @@ async fn main() {
             std::process::exit(1);
         }
     };
+
+    if !os_ifaces.is_empty() {
+        let _ = core.dispatch(
+            CoreCommand::NotifyNetworkChanged {
+                interfaces: os_ifaces,
+            },
+            now_ms(),
+        );
+    }
 
     // Preserve saved QuickSaveMode unless --yes was explicitly passed on the CLI.
     if parsed.auto_accept {
@@ -971,6 +1643,20 @@ async fn main() {
                     std::process::exit(1);
                 }
             };
+            if effective_auto_accept {
+                let _ = core.dispatch(
+                    CoreCommand::SetBrowserShareRequireVisitorApproval {
+                        require_approval: false,
+                    },
+                    now_ms(),
+                );
+                let _ = core.dispatch(
+                    CoreCommand::SetBrowserShareRequireApproval {
+                        require_approval: false,
+                    },
+                    now_ms(),
+                );
+            }
             let _ = core.dispatch(
                 CoreCommand::SetBrowserShareStatus {
                     status: BrowserShareStatus::Running,
@@ -1042,8 +1728,8 @@ async fn main() {
         }
 
         "serve-web" => {
-            let (port, save_dir) =
-                match resolve_port_and_save_dir(&parsed, 53320, fallback_save_dir) {
+            let (port, save_dir, shared_paths) =
+                match resolve_serve_web_args(&parsed, 53320, fallback_save_dir) {
                     Ok(v) => v,
                     Err(e) => {
                         eprintln!("Argument error: {e}");
@@ -1051,22 +1737,20 @@ async fn main() {
                     }
                 };
 
-            let _ = core.dispatch(
-                CoreCommand::SetBrowserShareStatus {
-                    status: BrowserShareStatus::Running,
-                },
-                now_ms(),
-            );
             let bind_addr = SocketAddr::from(([0, 0, 0, 0], port));
-            let server = match nexsend_core::net_web_share::BrowserShareHttpServer::bind(
+            let (server, assistant) = match prepare_serve_web_server(
+                &core,
                 bind_addr,
                 save_dir.clone(),
+                &shared_paths,
+                effective_auto_accept,
+                parsed.json_output,
             )
             .await
             {
-                Ok(s) => s,
+                Ok(v) => v,
                 Err(e) => {
-                    eprintln!("Failed to start Browser Share HTTP server: {}", e.user_message());
+                    eprintln!("Failed to start Browser Share HTTP server: {e}");
                     std::process::exit(1);
                 }
             };
@@ -1089,21 +1773,20 @@ async fn main() {
             let approval_label = if effective_auto_accept {
                 "Auto-accept (--yes / Quick Save On)"
             } else {
-                "Interactive terminal approval per upload"
+                "Interactive terminal approval per visitor & upload"
             };
-
-            let assistant = spawn_cli_event_assistant(
-                core.clone(),
-                effective_auto_accept,
-                !parsed.json_output,
-            );
 
             println!("Browser Share active:");
             println!("  URL           : {share_url}");
+            println!(
+                "  Capability URL: http://{lan_ip}:{bound_port}/s/{}",
+                snap.browser_share.share_slug
+            );
             println!("  Access Code   : {}", snap.browser_share.short_access_code);
             println!("  Web Share PIN : {pin_label}");
+            println!("  Shared Items  : {}", snap.browser_share.shared_items.len());
             println!("  Save Dir      : {}", save_dir.display());
-            println!("  Upload Mode   : {approval_label}");
+            println!("  Approval Mode : {approval_label}");
             if let Some(qr_ascii) = render_terminal_qr(&share_url) {
                 println!("  Scan QR Code  :");
                 print!("{qr_ascii}");
@@ -1162,13 +1845,14 @@ async fn main() {
                 eprintln!("Interactive mode: you will verify the SAS code & accept before saving.");
             }
 
-            let assistant = spawn_cli_event_assistant(
-                core.clone(),
+            let res = execute_cli_receive_once(
+                &core,
+                &listener,
+                &save_dir,
                 effective_auto_accept,
-                !parsed.json_output,
-            );
-            let res = receive_once_over_lan(&core, &listener, &save_dir, BTreeMap::new()).await;
-            assistant.abort();
+                parsed.json_output,
+            )
+            .await;
             let _ = core.save_to_dir(&data_dir);
 
             match res {
@@ -1202,7 +1886,7 @@ async fn main() {
                     }
                 }
                 Err(e) => {
-                    eprintln!("Receive error: {}", e.user_message());
+                    eprintln!("Receive error: {e}");
                     std::process::exit(1);
                 }
             }
@@ -1210,46 +1894,26 @@ async fn main() {
 
         "send" => {
             if parsed.positionals.len() < 2 {
-                eprintln!("Usage: nexsend-cli send <ip:port> <file_or_folder_path>... [-y] [--dir <path>] [--json]");
+                eprintln!("Usage: nexsend-cli send <target> <file_or_folder_path>... [-y] [-p <disc_port>] [--timeout <secs>] [--json]");
                 std::process::exit(1);
             }
-            let target_addr: SocketAddr = match parsed.positionals[0].parse() {
-                Ok(a) => a,
-                Err(_) => {
-                    eprintln!(
-                        "Invalid target '{}'. Expected <ip:port> (e.g., 192.168.1.25:53319).",
-                        parsed.positionals[0]
-                    );
-                    std::process::exit(1);
-                }
-            };
+            let target_spec = &parsed.positionals[0];
             let paths: Vec<PathBuf> = parsed.positionals[1..].iter().map(PathBuf::from).collect();
-            let scanned = match scan_paths_for_transfer(&paths, 256 * 1024).await {
-                Ok(s) if !s.is_empty() => s,
-                Ok(_) => {
-                    eprintln!("No regular files found at specified path(s).");
-                    std::process::exit(1);
-                }
-                Err(e) => {
-                    eprintln!("Failed to scan source paths: {}", e.user_message());
-                    std::process::exit(1);
-                }
-            };
-            let specs: Vec<OutgoingFileSpec> = scanned.into_iter().map(|(s, _)| s).collect();
-            let file_count = specs.len();
-            let tid = next_transfer_id("cli-send");
 
-            let assistant = spawn_cli_event_assistant(
-                core.clone(),
+            let res = execute_cli_send_paths(
+                &core,
+                target_spec,
+                &paths,
+                parsed.port,
+                parsed.timeout_secs,
                 effective_auto_accept,
-                !parsed.json_output,
-            );
-            let res = send_files_over_lan(&core, target_addr, &tid, &specs, 256 * 1024).await;
-            assistant.abort();
+                parsed.json_output,
+            )
+            .await;
             let _ = core.save_to_dir(&data_dir);
 
             match res {
-                Ok(done) => {
+                Ok((tid, file_count, done)) => {
                     if parsed.json_output {
                         let out = serde_json::json!({
                             "status": "sent",
@@ -1277,7 +1941,7 @@ async fn main() {
                     }
                 }
                 Err(e) => {
-                    eprintln!("Send error: {}", e.user_message());
+                    eprintln!("Send error: {e}");
                     std::process::exit(1);
                 }
             }
@@ -1285,26 +1949,25 @@ async fn main() {
 
         "send-text" => {
             if parsed.positionals.len() < 2 {
-                eprintln!("Usage: nexsend-cli send-text <ip:port> <message> [-y] [--json]");
+                eprintln!("Usage: nexsend-cli send-text <target> <message> [-y] [-p <disc_port>] [--timeout <secs>] [--json]");
                 std::process::exit(1);
             }
-            let target_addr: SocketAddr = match parsed.positionals[0].parse() {
-                Ok(a) => a,
-                Err(_) => {
-                    eprintln!("Invalid target '{}'. Expected <ip:port>.", parsed.positionals[0]);
-                    std::process::exit(1);
-                }
-            };
+            let target_spec = &parsed.positionals[0];
             let text_msg = parsed.positionals[1..].join(" ");
-            let tid = next_transfer_id("cli-text");
 
-            let assistant = spawn_cli_event_assistant(core.clone(), effective_auto_accept, false);
-            let res = send_text_over_lan(&core, target_addr, &tid, &text_msg).await;
-            assistant.abort();
+            let res = execute_cli_send_text(
+                &core,
+                target_spec,
+                &text_msg,
+                parsed.port,
+                parsed.timeout_secs,
+                effective_auto_accept,
+            )
+            .await;
             let _ = core.save_to_dir(&data_dir);
 
             match res {
-                Ok(done) => {
+                Ok((tid, done)) => {
                     if parsed.json_output {
                         let out = serde_json::json!({
                             "status": "sent-text",
@@ -1330,7 +1993,237 @@ async fn main() {
                     }
                 }
                 Err(e) => {
-                    eprintln!("Send text error: {}", e.user_message());
+                    eprintln!("Send text error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        "sync" => {
+            if parsed.positionals.len() != 2 {
+                eprintln!(
+                    "Usage: nexsend-cli sync <target> <folder_path> [-y] [-p <disc_port>] [--timeout <secs>] [--json]"
+                );
+                std::process::exit(1);
+            }
+            let target_spec = &parsed.positionals[0];
+            let folder_path = PathBuf::from(&parsed.positionals[1]);
+
+            let res = execute_cli_folder_sync(
+                &core,
+                target_spec,
+                &folder_path,
+                parsed.port,
+                parsed.timeout_secs,
+                effective_auto_accept,
+                parsed.json_output,
+            )
+            .await;
+            let _ = core.save_to_dir(&data_dir);
+
+            match res {
+                Ok((_tid, summary)) => {
+                    if parsed.json_output {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&summary)
+                                .unwrap_or_else(|_| "{}".to_string())
+                        );
+                    } else {
+                        println!(
+                            "Folder delta sync '{}' complete: {} transferred ({}), {} unchanged skipped (out of {} scanned entries).",
+                            summary.root_folder,
+                            summary.transferred_files_count,
+                            format_human_bytes(summary.transferred_bytes),
+                            summary.skipped_unchanged_count,
+                            summary.total_scanned_entries
+                        );
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Folder sync error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        "serve-relay" => {
+            let port = parsed
+                .port
+                .unwrap_or(nexsend_core::relay_net::DEFAULT_RELAY_PORT);
+            let bind_addr = SocketAddr::from(([0, 0, 0, 0], port));
+            let relay = match nexsend_core::relay_net::RelayServer::bind(bind_addr).await {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!(
+                        "Failed to bind zero-knowledge RelayServer on {bind_addr}: {}",
+                        e.user_message()
+                    );
+                    std::process::exit(1);
+                }
+            };
+            let local_addr = relay.local_addr();
+            if parsed.json_output {
+                let out = serde_json::json!({
+                    "status": "listening",
+                    "bind_addr": local_addr.to_string(),
+                    "port": local_addr.port(),
+                    "mode": "zero-knowledge-e2ee-splice",
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&out).unwrap_or_else(|_| "{}".to_string())
+                );
+            } else {
+                println!(
+                    "NexSend Zero-Knowledge E2EE Relay Server listening on {local_addr} (Ctrl+C to stop)"
+                );
+            }
+            let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+            let run_task = tokio::spawn(async move { relay.run_until_shutdown(shutdown_rx).await });
+            let _ = tokio::signal::ctrl_c().await;
+            let _ = shutdown_tx.send(true);
+            let _ = tokio::time::timeout(Duration::from_secs(2), run_task).await;
+        }
+
+        "wormhole-send" => {
+            let Some(code) = parsed.code.clone().filter(|c| c.trim().len() >= 4) else {
+                eprintln!(
+                    "Usage: nexsend-cli wormhole-send --relay <HOST:PORT> --code <CODE> <PATHS...> [-y] [--json]"
+                );
+                std::process::exit(1);
+            };
+            if parsed.positionals.is_empty() {
+                eprintln!(
+                    "Usage: nexsend-cli wormhole-send --relay <HOST:PORT> --code <CODE> <PATHS...> [-y] [--json]"
+                );
+                std::process::exit(1);
+            }
+            let relay_addr = match resolve_cli_relay_addr(&parsed, &core) {
+                Ok(a) => a,
+                Err(e) => {
+                    eprintln!("Relay error: {e}");
+                    std::process::exit(1);
+                }
+            };
+            let paths: Vec<PathBuf> = parsed.positionals.iter().map(PathBuf::from).collect();
+            let res = execute_cli_wormhole_send(
+                &core,
+                relay_addr,
+                &code,
+                &paths,
+                effective_auto_accept,
+                parsed.json_output,
+            )
+            .await;
+            let _ = core.save_to_dir(&data_dir);
+
+            match res {
+                Ok((tid, done)) => {
+                    if parsed.json_output {
+                        let out = serde_json::json!({
+                            "status": "sent-wormhole",
+                            "transfer_id": tid,
+                            "relay": relay_addr.to_string(),
+                            "total_bytes": done.total_bytes,
+                            "total_human": format_human_bytes(done.total_bytes),
+                            "peer_name": done.peer_profile.display_name,
+                            "peer_device_id": done.peer_profile.device_id,
+                            "sas_digits": done.sas.digits,
+                        });
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&out).unwrap_or_else(|_| "{}".to_string())
+                        );
+                    } else {
+                        println!(
+                            "Wormhole sent {} ({} bytes) to '{}' via relay {relay_addr} (SAS: {} {})",
+                            format_human_bytes(done.total_bytes),
+                            done.total_bytes,
+                            done.peer_profile.display_name,
+                            done.sas.digits,
+                            done.sas.emojis.join(" ")
+                        );
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Wormhole send error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        "wormhole-receive" => {
+            let Some(code) = parsed.code.clone().filter(|c| c.trim().len() >= 4) else {
+                eprintln!(
+                    "Usage: nexsend-cli wormhole-receive --relay <HOST:PORT> --code <CODE> [SAVE_DIR] [-y] [--json]"
+                );
+                std::process::exit(1);
+            };
+            if parsed.positionals.len() > 1 {
+                eprintln!(
+                    "Unexpected extra positional argument '{}'.",
+                    parsed.positionals[1]
+                );
+                std::process::exit(1);
+            }
+            let relay_addr = match resolve_cli_relay_addr(&parsed, &core) {
+                Ok(a) => a,
+                Err(e) => {
+                    eprintln!("Relay error: {e}");
+                    std::process::exit(1);
+                }
+            };
+            let save_dir = parsed
+                .dir
+                .clone()
+                .or_else(|| parsed.positionals.first().map(PathBuf::from))
+                .unwrap_or(fallback_save_dir);
+
+            let res = execute_cli_wormhole_receive(
+                &core,
+                relay_addr,
+                &code,
+                &save_dir,
+                effective_auto_accept,
+                parsed.json_output,
+            )
+            .await;
+            let _ = core.save_to_dir(&data_dir);
+
+            match res {
+                Ok(done) => {
+                    if parsed.json_output {
+                        let out = serde_json::json!({
+                            "status": "received-wormhole",
+                            "relay": relay_addr.to_string(),
+                            "total_bytes": done.total_bytes,
+                            "total_human": format_human_bytes(done.total_bytes),
+                            "peer_name": done.peer_profile.display_name,
+                            "peer_device_id": done.peer_profile.device_id,
+                            "sas_digits": done.sas.digits,
+                            "saved_files": done.saved_files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
+                        });
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&out).unwrap_or_else(|_| "{}".to_string())
+                        );
+                    } else {
+                        println!(
+                            "Wormhole received {} ({} bytes) from '{}' (SAS: {} {})",
+                            format_human_bytes(done.total_bytes),
+                            done.total_bytes,
+                            done.peer_profile.display_name,
+                            done.sas.digits,
+                            done.sas.emojis.join(" ")
+                        );
+                        for path in done.saved_files {
+                            println!("  Saved: {}", path.display());
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Wormhole receive error: {e}");
                     std::process::exit(1);
                 }
             }
@@ -1616,5 +2509,524 @@ mod tests {
         assert!(probe.tcp_listener_reachable);
         assert!(probe.udp_broadcast_receiving);
         assert!(!details.is_empty());
+    }
+
+    async fn send_raw_http_request(addr: SocketAddr, raw_req: &[u8]) -> (u16, String, Vec<u8>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(raw_req).await.unwrap();
+        stream.flush().await.unwrap();
+        let mut resp = Vec::new();
+        stream.read_to_end(&mut resp).await.unwrap();
+        let split_idx = resp
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("valid HTTP response headers");
+        let headers = String::from_utf8_lossy(&resp[..split_idx]).to_string();
+        let status = headers
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse::<u16>().ok())
+            .expect("HTTP status code");
+        (status, headers, resp[split_idx + 4..].to_vec())
+    }
+
+    #[tokio::test]
+    async fn cli_serve_web_yes_end_to_end_info_download_and_text_post() {
+        let temp_root = std::env::temp_dir().join(format!(
+            "nexsend_cli_web_e2e_{}_{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let share_dir = temp_root.join("shared");
+        let save_dir = temp_root.join("downloads");
+        tokio::fs::create_dir_all(&share_dir).await.unwrap();
+        tokio::fs::create_dir_all(&save_dir).await.unwrap();
+
+        let shared_file = share_dir.join("release_bundle.txt");
+        let expected_bytes = b"NexSend headless serve-web integration payload!\n";
+        tokio::fs::write(&shared_file, expected_bytes).await.unwrap();
+
+        let shared_sub = share_dir.join("docs_folder");
+        tokio::fs::create_dir_all(&shared_sub).await.unwrap();
+        tokio::fs::write(shared_sub.join("readme.md"), b"# Folder Share\n")
+            .await
+            .unwrap();
+
+        let core = NexSendCore::new(
+            AppSettings {
+                quick_save_mode: QuickSaveMode::On,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            detect_host_platform(),
+            "127.0.0.1",
+            None,
+        );
+        let mut ev_rx = core.subscribe_events();
+
+        let (server, assistant) = prepare_serve_web_server(
+            &core,
+            "127.0.0.1:0".parse().unwrap(),
+            save_dir.clone(),
+            &[shared_file.clone(), shared_sub.clone()],
+            true,
+            true,
+        )
+        .await
+        .unwrap();
+        let addr = server.local_addr().unwrap();
+
+        let core_srv = core.clone();
+        let accept_loop = tokio::spawn(async move {
+            while let Ok((stream, peer_addr, dir)) = server.accept_connection().await {
+                let c = core_srv.clone();
+                tokio::spawn(async move {
+                    let _ = nexsend_core::net_web_share::serve_http_stream(stream, peer_addr, c, dir)
+                        .await;
+                });
+            }
+        });
+
+        // 1. Fetch `/api/v1/info` without hanging at 403 visitor approval
+        let info_req = format!(
+            "GET /api/v1/info HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+            addr.port()
+        );
+        let (status, _hdrs, body) = send_raw_http_request(addr, info_req.as_bytes()).await;
+        assert_eq!(status, 200);
+        let info: nexsend_core::net_web_share::BrowserPortalInfoResponse =
+            serde_json::from_slice(&body).unwrap();
+        assert!(info.visitor_approved);
+        assert_eq!(info.shared_items.len(), 2);
+        let file_item = info
+            .shared_items
+            .iter()
+            .find(|i| !i.is_folder)
+            .expect("shared file item");
+        let folder_item = info
+            .shared_items
+            .iter()
+            .find(|i| i.is_folder)
+            .expect("shared folder item");
+        assert_eq!(folder_item.size_bytes, b"# Folder Share\n".len() as u64);
+
+        // 2. Download the shared file directly without hanging at 403
+        let dl_req = format!(
+            "GET /api/v1/download/{} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+            file_item.item_id,
+            addr.port()
+        );
+        let (dl_status, _, dl_body) = send_raw_http_request(addr, dl_req.as_bytes()).await;
+        assert_eq!(dl_status, 200);
+        assert_eq!(dl_body, expected_bytes);
+
+        // 3. POST `/api/v1/text` snippet with same-origin header
+        let text_payload = "Hello from CLI Web Share test!";
+        let post_req = format!(
+            "POST /api/v1/text HTTP/1.1\r\nHost: 127.0.0.1:{0}\r\nOrigin: http://127.0.0.1:{0}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {1}\r\nConnection: close\r\n\r\n{2}",
+            addr.port(),
+            text_payload.len(),
+            text_payload
+        );
+        let (post_status, _, post_body) = send_raw_http_request(addr, post_req.as_bytes()).await;
+        assert_eq!(
+            post_status,
+            200,
+            "unexpected POST /api/v1/text response: {}",
+            String::from_utf8_lossy(&post_body)
+        );
+
+        let mut saw_text_event = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(Ok(CoreEvent::IncomingTextReceived { text_content, .. })) =
+                tokio::time::timeout(Duration::from_millis(200), ev_rx.recv()).await
+            {
+                if text_content == text_payload {
+                    saw_text_event = true;
+                    break;
+                }
+            }
+        }
+        assert!(saw_text_event, "expected IncomingTextReceived event from POST /api/v1/text");
+
+        accept_loop.abort();
+        assistant.abort();
+        let _ = tokio::fs::remove_dir_all(&temp_root).await;
+    }
+
+    #[tokio::test]
+    async fn cli_receive_and_send_nested_folder_preserves_empty_dirs_and_mtime() {
+        let temp_root = std::env::temp_dir().join(format!(
+            "nexsend_cli_send_recv_{}_{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let src_project = temp_root.join("SampleProject");
+        let nested_docs = src_project.join("docs");
+        let empty_leaf = src_project.join("empty_artifacts");
+        let dst_dir = temp_root.join("inbox");
+        tokio::fs::create_dir_all(&nested_docs).await.unwrap();
+        tokio::fs::create_dir_all(&empty_leaf).await.unwrap();
+        tokio::fs::create_dir_all(&dst_dir).await.unwrap();
+
+        let src_file = nested_docs.join("spec.md");
+        let file_bytes = b"CLI E2E folder + mtime + empty-dir test\n".repeat(128);
+        tokio::fs::write(&src_file, &file_bytes).await.unwrap();
+
+        // Set a deterministic historical modification timestamp (2023-11-14T22:13:20Z = 1_700_000_000_000 ms)
+        let target_mtime_ms: u64 = 1_700_000_000_000;
+        let target_mtime = UNIX_EPOCH + Duration::from_millis(target_mtime_ms);
+        {
+            let f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&src_file)
+                .unwrap();
+            f.set_modified(target_mtime).unwrap();
+        }
+
+        let receiver_core = NexSendCore::new(
+            AppSettings {
+                device_name: "CLI Receiver".to_string(),
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            detect_host_platform(),
+            "127.0.0.1",
+            None,
+        );
+        let sender_core = NexSendCore::new(
+            AppSettings {
+                device_name: "CLI Sender".to_string(),
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            detect_host_platform(),
+            "127.0.0.1",
+            None,
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let recv_addr = listener.local_addr().unwrap();
+
+        let rx_core = receiver_core.clone();
+        let rx_dst = dst_dir.clone();
+        let recv_handle = tokio::spawn(async move {
+            execute_cli_receive_once(&rx_core, &listener, &rx_dst, true, true).await
+        });
+
+        let (_tid, item_count, sent_done) = execute_cli_send_paths(
+            &sender_core,
+            &recv_addr.to_string(),
+            std::slice::from_ref(&src_project),
+            None,
+            2,
+            true,
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(item_count, 2, "expected 1 file + 1 empty directory manifest");
+        assert_eq!(sent_done.total_bytes, file_bytes.len() as u64);
+
+        let recv_done = recv_handle.await.unwrap().unwrap();
+        assert_eq!(recv_done.total_bytes, file_bytes.len() as u64);
+
+        let received_file = dst_dir.join("SampleProject/docs/spec.md");
+        let received_empty_dir = dst_dir.join("SampleProject/empty_artifacts");
+        assert_eq!(
+            tokio::fs::read(&received_file).await.unwrap(),
+            file_bytes
+        );
+        assert!(
+            tokio::fs::metadata(&received_empty_dir)
+                .await
+                .unwrap()
+                .is_dir(),
+            "empty subdirectory must be created on receiver"
+        );
+
+        let actual_mtime_ms = tokio::fs::metadata(&received_file)
+            .await
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        assert!(
+            actual_mtime_ms.abs_diff(target_mtime_ms) <= 2_000,
+            "expected preserved mtime ~{target_mtime_ms} ms, got {actual_mtime_ms} ms"
+        );
+
+        let _ = tokio::fs::remove_dir_all(&temp_root).await;
+    }
+
+    #[tokio::test]
+    async fn cli_send_text_resolves_pairing_uri_and_peer_name_over_loopback() {
+        use nexsend_core::discovery::VisibilityMode;
+
+        let temp_root = std::env::temp_dir().join(format!(
+            "nexsend_cli_target_res_{}_{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        tokio::fs::create_dir_all(&temp_root).await.unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tx_port = listener.local_addr().unwrap().port();
+
+        let receiver_core = NexSendCore::new(
+            AppSettings {
+                device_name: "HiddenVaultHost".to_string(),
+                transfer_port: tx_port,
+                visibility_mode: VisibilityMode::Hidden,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Phone,
+            DevicePlatform::Android,
+            "127.0.0.1",
+            None,
+        );
+        let udp_rx = Arc::new(
+            UdpDiscoveryNode::bind(
+                "127.0.0.1:0".parse().unwrap(),
+                receiver_core.local_identity(),
+                tx_port,
+            )
+            .await
+            .unwrap(),
+        );
+        let disc_port = udp_rx.local_addr().unwrap().port();
+        let udp_rx_bg = udp_rx.clone();
+        let rx_core_bg = receiver_core.clone();
+        let udp_loop = tokio::spawn(async move {
+            loop {
+                if udp_rx_bg.recv_and_process_once(&rx_core_bg).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let sender_core = NexSendCore::new(
+            AppSettings {
+                device_name: "CliTextSender".to_string(),
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            detect_host_platform(),
+            "127.0.0.1",
+            None,
+        );
+
+        let rx_core_for_tcp = receiver_core.clone();
+        let dst_clone = temp_root.clone();
+        let recv_handle = tokio::spawn(async move {
+            execute_cli_receive_once(&rx_core_for_tcp, &listener, &dst_clone, true, true).await
+        });
+
+        let hidden_code = receiver_core.local_short_access_code();
+        let (_tid, done) = execute_cli_send_text(
+            &sender_core,
+            &hidden_code,
+            "Secret note via Hidden 6-digit code",
+            Some(disc_port),
+            2,
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(done.peer_profile.display_name, "HiddenVaultHost");
+
+        let rx_done = recv_handle.await.unwrap().unwrap();
+        assert_eq!(
+            rx_done.total_bytes,
+            "Secret note via Hidden 6-digit code".len() as u64
+        );
+
+        udp_loop.abort();
+        let _ = tokio::fs::remove_dir_all(&temp_root).await;
+    }
+
+    #[test]
+    fn cli_parses_relay_wormhole_and_sync_flags_and_subcommands() {
+        let wh_send: Vec<String> = [
+            "nexsend-cli",
+            "wormhole-send",
+            "--relay",
+            "127.0.0.1:53325",
+            "--code",
+            "ALPHA-9921",
+            "report.pdf",
+            "--yes",
+            "--json",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let parsed = parse_cli_args(&wh_send).unwrap();
+        assert_eq!(parsed.command, "wormhole-send");
+        assert_eq!(parsed.relay.as_deref(), Some("127.0.0.1:53325"));
+        assert_eq!(parsed.code.as_deref(), Some("ALPHA-9921"));
+        assert_eq!(parsed.positionals, vec!["report.pdf"]);
+        assert!(parsed.auto_accept);
+        assert!(parsed.json_output);
+
+        let relay_srv: Vec<String> = ["nexsend-cli", "serve-relay", "--port", "53325"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let parsed_srv = parse_cli_args(&relay_srv).unwrap();
+        assert_eq!(parsed_srv.command, "serve-relay");
+        assert_eq!(parsed_srv.port, Some(53325));
+    }
+
+    #[tokio::test]
+    async fn cli_wormhole_send_receive_and_incremental_sync_end_to_end() {
+        let temp_root = std::env::temp_dir().join(format!(
+            "nexsend_cli_wh_sync_{}_{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let src_folder = temp_root.join("ProjectSync");
+        let wormhole_inbox = temp_root.join("wh_inbox");
+        let sync_inbox = temp_root.join("sync_inbox");
+        tokio::fs::create_dir_all(&src_folder).await.unwrap();
+        tokio::fs::create_dir_all(&wormhole_inbox).await.unwrap();
+        tokio::fs::create_dir_all(&sync_inbox).await.unwrap();
+
+        let f1 = src_folder.join("notes.txt");
+        tokio::fs::write(&f1, b"Cross-network wormhole + CLI sync payload\n")
+            .await
+            .unwrap();
+
+        // 1. Live self-hosted RelayServer + CLI wormhole-send / wormhole-receive
+        let relay = nexsend_core::relay_net::RelayServer::bind("127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let relay_addr = relay.local_addr();
+        let relay_handle = relay.spawn();
+
+        let wh_sender = NexSendCore::new(
+            AppSettings {
+                device_name: "CLI Wormhole Sender".to_string(),
+                enable_lan_wifi: false,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            detect_host_platform(),
+            "127.0.0.1",
+            None,
+        );
+        let wh_receiver = NexSendCore::new(
+            AppSettings {
+                device_name: "CLI Wormhole Receiver".to_string(),
+                enable_lan_wifi: false,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            detect_host_platform(),
+            "127.0.0.1",
+            None,
+        );
+
+        let rx_core = wh_receiver.clone();
+        let rx_dir = wormhole_inbox.clone();
+        let rx_join = tokio::spawn(async move {
+            execute_cli_wormhole_receive(&rx_core, relay_addr, "CLI-WH-7742", &rx_dir, true, true)
+                .await
+        });
+
+        let (_wh_tid, wh_sent) = execute_cli_wormhole_send(
+            &wh_sender,
+            relay_addr,
+            "CLI-WH-7742",
+            std::slice::from_ref(&f1),
+            true,
+            true,
+        )
+        .await
+        .unwrap();
+        let wh_received = rx_join.await.unwrap().unwrap();
+        assert_eq!(wh_sent.sas.digits, wh_received.sas.digits);
+        assert_eq!(
+            tokio::fs::read(wormhole_inbox.join("notes.txt"))
+                .await
+                .unwrap(),
+            b"Cross-network wormhole + CLI sync payload\n"
+        );
+        relay_handle.shutdown().await;
+
+        // 2. CLI incremental `sync <TARGET> <FOLDER>`: Round 1 transfers 1 file, Round 2 transfers 0 files
+        let sync_rx_core = NexSendCore::new(
+            AppSettings {
+                device_name: "CLI Sync Host".to_string(),
+                quick_save_mode: QuickSaveMode::On,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            detect_host_platform(),
+            "127.0.0.1",
+            None,
+        );
+        let sync_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let sync_addr = sync_listener.local_addr().unwrap();
+        let sync_rx_bg = sync_rx_core.clone();
+        let sync_dst_bg = sync_inbox.clone();
+        let sync_srv = tokio::spawn(async move {
+            while let Ok((stream, _)) = sync_listener.accept().await {
+                let c = sync_rx_bg.clone();
+                let d = sync_dst_bg.clone();
+                let _a = spawn_cli_event_assistant(c.clone(), true, false);
+                let _ = nexsend_core::net_transport::receive_stream_over_lan(
+                    &c,
+                    stream,
+                    &d,
+                    BTreeMap::new(),
+                )
+                .await;
+            }
+        });
+
+        let sync_tx_core = NexSendCore::new(
+            AppSettings::default(),
+            DeviceFormFactor::Desktop,
+            detect_host_platform(),
+            "127.0.0.1",
+            None,
+        );
+
+        let (_tid1, sum1) = execute_cli_folder_sync(
+            &sync_tx_core,
+            &sync_addr.to_string(),
+            &src_folder,
+            None,
+            2,
+            true,
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(sum1.transferred_files_count, 1);
+        assert_eq!(sum1.skipped_unchanged_count, 0);
+
+        let (_tid2, sum2) = execute_cli_folder_sync(
+            &sync_tx_core,
+            &sync_addr.to_string(),
+            &src_folder,
+            None,
+            2,
+            true,
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(sum2.transferred_files_count, 0);
+        assert_eq!(sum2.skipped_unchanged_count, 1);
+
+        sync_srv.abort();
+        let _ = tokio::fs::remove_dir_all(&temp_root).await;
     }
 }
