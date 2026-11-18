@@ -1,6 +1,7 @@
 package app.nexsend.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -9,12 +10,13 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -23,16 +25,19 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.NexSendAppHolder
+import app.nexsend.bridge.RecentFileUiModel
 import app.nexsend.ui.theme.resolveIsDarkTheme
 import app.nexsend.ui.viewmodel.FiveScreenTab
 import app.nexsend.ui.viewmodel.NexSendViewModel
 
 class MainActivity : ComponentActivity() {
     private val viewModel: NexSendViewModel by viewModels()
-    private lateinit var bridge: NexSendAndroidBridge
     private var requestedTabState by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -42,12 +47,12 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT)
         )
 
-        bridge = viewModel.bridge
-        NexSendAppHolder.startBackgroundService(applicationContext)
-
+        NexSendAppHolder.warmUpAsync(applicationContext)
         handleIncomingIntent(intent)
 
         setContent {
+            val liveBridgeOpt by viewModel.bridgeFlow.collectAsState()
+            val activeBridge = liveBridgeOpt ?: viewModel.ensureLiveBridge()
             val uiState by viewModel.uiState.collectAsState()
             val currentTabName by viewModel.currentTabName.collectAsState()
             val searchQuery by viewModel.searchQuery.collectAsState()
@@ -79,11 +84,23 @@ class MainActivity : ComponentActivity() {
                 ActivityResultContracts.RequestPermission()
             ) { _ -> }
 
-            LaunchedEffect(uiState.isTransferringNow) {
-                if (uiState.isTransferringNow &&
+            var askedNotificationPerm by rememberSaveable { mutableStateOf(false) }
+            val needsInboundNotifications = uiState.enableNotifications &&
+                (!uiState.visibilityMode.equals("Hidden", ignoreCase = true) ||
+                    uiState.browserShareRunning ||
+                    uiState.isTransferringNow)
+
+            // Proactively request POST_NOTIFICATIONS on Android 13+ when Receive or Web Share is active.
+            LaunchedEffect(needsInboundNotifications) {
+                if (needsInboundNotifications &&
+                    !askedNotificationPerm &&
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                    ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) != PackageManager.PERMISSION_GRANTED
                 ) {
+                    askedNotificationPerm = true
                     notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
             }
@@ -91,54 +108,73 @@ class MainActivity : ComponentActivity() {
             val filePickerLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.OpenMultipleDocuments()
             ) { uris: List<Uri> ->
+                val bridge = viewModel.ensureLiveBridge()
                 if (uris.isNotEmpty()) {
                     bridge.stageContentUris(uris, "File")
                     viewModel.selectTab(FiveScreenTab.TRANSFER)
+                } else {
+                    bridge.setPendingTargetPeer(null)
                 }
             }
 
+            // Zero-permission Android Photo Picker for Photos & Videos.
             val photoPickerLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.OpenMultipleDocuments()
+                ActivityResultContracts.PickMultipleVisualMedia()
             ) { uris: List<Uri> ->
+                val bridge = viewModel.ensureLiveBridge()
                 if (uris.isNotEmpty()) {
                     bridge.stageContentUris(uris, "PhotoOrVideo")
                     viewModel.selectTab(FiveScreenTab.TRANSFER)
+                } else {
+                    bridge.setPendingTargetPeer(null)
                 }
             }
 
             val videoPickerLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.OpenMultipleDocuments()
+                ActivityResultContracts.PickMultipleVisualMedia()
             ) { uris: List<Uri> ->
+                val bridge = viewModel.ensureLiveBridge()
                 if (uris.isNotEmpty()) {
                     bridge.stageContentUris(uris, "PhotoOrVideo")
                     viewModel.selectTab(FiveScreenTab.TRANSFER)
+                } else {
+                    bridge.setPendingTargetPeer(null)
                 }
             }
 
             val audioPickerLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.OpenMultipleDocuments()
             ) { uris: List<Uri> ->
+                val bridge = viewModel.ensureLiveBridge()
                 if (uris.isNotEmpty()) {
                     bridge.stageContentUris(uris, "File")
                     viewModel.selectTab(FiveScreenTab.TRANSFER)
+                } else {
+                    bridge.setPendingTargetPeer(null)
                 }
             }
 
             val docPickerLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.OpenMultipleDocuments()
             ) { uris: List<Uri> ->
+                val bridge = viewModel.ensureLiveBridge()
                 if (uris.isNotEmpty()) {
                     bridge.stageContentUris(uris, "File")
                     viewModel.selectTab(FiveScreenTab.TRANSFER)
+                } else {
+                    bridge.setPendingTargetPeer(null)
                 }
             }
 
             val archivePickerLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.OpenMultipleDocuments()
             ) { uris: List<Uri> ->
+                val bridge = viewModel.ensureLiveBridge()
                 if (uris.isNotEmpty()) {
                     bridge.stageContentUris(uris, "File")
                     viewModel.selectTab(FiveScreenTab.TRANSFER)
+                } else {
+                    bridge.setPendingTargetPeer(null)
                 }
             }
 
@@ -146,7 +182,7 @@ class MainActivity : ComponentActivity() {
                 ActivityResultContracts.OpenMultipleDocuments()
             ) { uris: List<Uri> ->
                 if (uris.isNotEmpty()) {
-                    bridge.lockContentUrisIntoSafeVault(uris, null)
+                    viewModel.ensureLiveBridge().lockContentUrisIntoSafeVault(uris, null)
                 }
             }
 
@@ -154,33 +190,64 @@ class MainActivity : ComponentActivity() {
                 ActivityResultContracts.OpenDocumentTree()
             ) { treeUri: Uri? ->
                 if (treeUri != null) {
-                    bridge.setCustomDownloadTreeUri(treeUri)
+                    viewModel.ensureLiveBridge().setCustomDownloadTreeUri(treeUri)
                 }
             }
 
             val outgoingFolderLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.OpenDocumentTree()
             ) { treeUri: Uri? ->
+                val bridge = viewModel.ensureLiveBridge()
                 if (treeUri != null) {
                     bridge.stageFolderTreeUri(treeUri)
+                    viewModel.selectTab(FiveScreenTab.TRANSFER)
+                } else {
+                    bridge.setPendingTargetPeer(null)
                 }
             }
 
-            LaunchedEffect(Unit) {
-                bridge.refreshAllMediaAndStorage()
+            var pendingContactsPermCallback by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+            val contactsPermLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                pendingContactsPermCallback?.invoke(granted)
+                pendingContactsPermCallback = null
+            }
+
+            var pendingMediaTrashEntries by remember { mutableStateOf<List<RecentFileUiModel>>(emptyList()) }
+            val mediaTrashLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.StartIntentSenderForResult()
+            ) { result ->
+                val entries = pendingMediaTrashEntries
+                pendingMediaTrashEntries = emptyList()
+                if (result.resultCode == Activity.RESULT_OK && entries.isNotEmpty()) {
+                    viewModel.ensureLiveBridge().onMediaStoreTrashConfirmed(entries)
+                }
+            }
+
+            LaunchedEffect(activeBridge) {
+                activeBridge.refreshAllMediaAndStorage()
             }
 
             NexSendComposeRoot(
                 state = uiState,
-                bridge = bridge,
+                bridge = activeBridge,
                 currentTab = currentTab,
                 searchQuery = searchQuery,
                 onSelectTab = viewModel::selectTab,
                 onSearchQueryChange = viewModel::setSearchQuery,
                 onPickFiles = { filePickerLauncher.launch(arrayOf("*/*")) },
                 onPickFolder = { outgoingFolderLauncher.launch(null) },
-                onPickPhotos = { photoPickerLauncher.launch(arrayOf("image/*")) },
-                onPickVideos = { videoPickerLauncher.launch(arrayOf("video/*")) },
+                onPickPhotos = {
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                onPickVideos = {
+                    videoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                    )
+                },
                 onPickAudio = { audioPickerLauncher.launch(arrayOf("audio/*")) },
                 onPickDocuments = {
                     docPickerLauncher.launch(
@@ -188,13 +255,26 @@ class MainActivity : ComponentActivity() {
                             "application/pdf",
                             "text/*",
                             "application/msword",
-                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                            "application/vnd.ms-excel",
+                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            "application/vnd.openxmlformats-officedocument.presentationml.presentation"
                         )
                     )
                 },
                 onPickArchives = {
                     archivePickerLauncher.launch(
-                        arrayOf("application/zip", "application/x-tar", "application/gzip", "*/*")
+                        arrayOf(
+                            "application/zip",
+                            "application/x-7z-compressed",
+                            "application/x-rar-compressed",
+                            "application/vnd.rar",
+                            "application/gzip",
+                            "application/x-gzip",
+                            "application/x-tar",
+                            "application/x-bzip2",
+                            "application/x-xz"
+                        )
                     )
                 },
                 onPickFilesForVault = {
@@ -206,9 +286,47 @@ class MainActivity : ComponentActivity() {
                 onPickCustomDownloadFolder = {
                     val initial = uiState.customDownloadTreeUriString?.let { Uri.parse(it) }
                     customFolderLauncher.launch(initial)
+                },
+                onRequestMediaStoreTrash = { intentSender, entries ->
+                    runCatching {
+                        pendingMediaTrashEntries = entries
+                        mediaTrashLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                    }.onFailure {
+                        pendingMediaTrashEntries = emptyList()
+                        activeBridge.moveReceivedFilesToTrashBatch(entries)
+                    }
+                },
+                onRequestContactsPermission = { callback ->
+                    if (ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.READ_CONTACTS
+                        ) == PackageManager.PERMISSION_GRANTED
+                    ) {
+                        callback(true)
+                    } else {
+                        pendingContactsPermCallback = callback
+                        contactsPermLauncher.launch(Manifest.permission.READ_CONTACTS)
+                    }
+                },
+                onStopServiceAndExit = {
+                    activeBridge.stopServiceAndExit {
+                        finishAndRemoveTask()
+                    }
                 }
             )
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        NexSendAppHolder.onUiStarted()
+        viewModel.ensureLiveBridge()
+        NexSendAppHolder.warmUpAsync(applicationContext)
+    }
+
+    override fun onStop() {
+        NexSendAppHolder.onUiStopped()
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -218,9 +336,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleClipboardPaste() {
+        val bridge = viewModel.ensureLiveBridge()
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         val clip = cm?.primaryClip
         if (clip == null || clip.itemCount == 0) {
+            bridge.setPendingTargetPeer(null)
             bridge.showToast("Clipboard is empty — copy text or an image first")
             return
         }
@@ -238,41 +358,49 @@ class MainActivity : ComponentActivity() {
             bridge.stageTextSnippet(text)
             viewModel.selectTab(FiveScreenTab.TRANSFER)
         } else {
+            bridge.setPendingTargetPeer(null)
             bridge.showToast("Clipboard is empty — copy text or an image first")
         }
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        val bridge = viewModel.ensureLiveBridge()
         intent.getStringExtra("nexsend_open_tab")?.let { tab ->
             requestedTabState = tab
         }
         if (intent.getBooleanExtra("nexsend_intent_consumed", false)) {
             return
         }
+        val directPeerId = intent.getStringExtra(NexSendAndroidBridge.EXTRA_DIRECT_SHARE_PEER_ID)
+        if (!directPeerId.isNullOrBlank()) {
+            bridge.selectDirectShareTargetPeer(directPeerId)
+        }
         when (intent.action) {
             Intent.ACTION_SEND -> {
                 intent.putExtra("nexsend_intent_consumed", true)
                 var stagedAny = false
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT)
-                if (!text.isNullOrBlank()) {
-                    bridge.stageTextSnippet(text)
-                    stagedAny = true
-                }
                 val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
                 } else {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra(Intent.EXTRA_STREAM)
                 } ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+
                 if (uri != null) {
-                    bridge.stageContentUris(listOf(uri), "File")
+                    bridge.stageContentUris(listOf(uri), "File", directSharePeerId = directPeerId)
+                    stagedAny = true
+                }
+                if (!text.isNullOrBlank() && uri == null) {
+                    bridge.stageTextSnippet(text, directSharePeerId = directPeerId)
                     stagedAny = true
                 }
                 if (stagedAny) {
                     viewModel.selectTab(FiveScreenTab.TRANSFER)
                 }
             }
+
             Intent.ACTION_SEND_MULTIPLE -> {
                 intent.putExtra("nexsend_intent_consumed", true)
                 val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -292,7 +420,7 @@ class MainActivity : ComponentActivity() {
                     uris
                 }
                 if (fallbackClip.isNotEmpty()) {
-                    bridge.stageContentUris(fallbackClip, "File")
+                    bridge.stageContentUris(fallbackClip, "File", directSharePeerId = directPeerId)
                     viewModel.selectTab(FiveScreenTab.TRANSFER)
                 }
             }
@@ -300,7 +428,6 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        // Keep NexSendAppHolder running if background service stays alive.
         super.onDestroy()
     }
 }

@@ -4,6 +4,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+import java.io.File
 import java.util.Properties
 
 val keystorePropsFile = rootProject.file("keystore.properties")
@@ -12,6 +13,28 @@ val keystoreProps = Properties().apply {
         keystorePropsFile.inputStream().use { load(it) }
     }
 }
+
+val localPropsFile = rootProject.file("local.properties")
+val localProps = Properties().apply {
+    if (localPropsFile.exists()) {
+        localPropsFile.inputStream().use { load(it) }
+    }
+}
+
+val allAndroidAbis = mapOf(
+    "arm64-v8a" to Triple("aarch64-linux-android", "aarch64-linux-android24-clang", "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER"),
+    "armeabi-v7a" to Triple("armv7-linux-androideabi", "armv7a-linux-androideabi24-clang", "CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER"),
+    "x86_64" to Triple("x86_64-linux-android", "x86_64-linux-android24-clang", "CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER")
+)
+
+val requestedAbis = providers.gradleProperty("nexsendAbi").orNull
+    ?.split(',')
+    ?.map { it.trim() }
+    ?.filter { it.isNotEmpty() }
+
+val allowUnsignedOrDebugRelease = providers.gradleProperty("allowUnsignedOrDebugRelease")
+    .map { it.equals("true", ignoreCase = true) }
+    .getOrElse(false)
 
 android {
     namespace = "app.nexsend"
@@ -24,10 +47,6 @@ android {
         versionCode = 1
         versionName = "0.1.0"
 
-        val requestedAbis = providers.gradleProperty("nexsendAbi").orNull
-            ?.split(',')
-            ?.map { it.trim() }
-            ?.filter { it.isNotEmpty() }
         if (!requestedAbis.isNullOrEmpty()) {
             ndk {
                 abiFilters += requestedAbis
@@ -50,7 +69,8 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
+                ?: if (allowUnsignedOrDebugRelease) signingConfigs.getByName("debug") else null
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -62,6 +82,10 @@ android {
         compose = true
     }
 
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -70,6 +94,186 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+}
+
+val hasReleaseKeystore = keystorePropsFile.exists() && keystoreProps.getProperty("storeFile") != null
+
+tasks.matching {
+    it.name.equals("preReleaseBuild", ignoreCase = true) ||
+        it.name.equals("assembleRelease", ignoreCase = true) ||
+        it.name.equals("bundleRelease", ignoreCase = true)
+}.configureEach {
+    doFirst {
+        if (!hasReleaseKeystore && !allowUnsignedOrDebugRelease) {
+            throw GradleException(
+                "Release keystore (keystore.properties) is missing. Configure release signing keys or pass -PallowUnsignedOrDebugRelease=true for local non-production builds."
+            )
+        }
+    }
+}
+
+fun resolveAndroidNdkDir(): File? {
+    val candidates = buildList {
+        System.getenv("ANDROID_NDK_HOME")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+        System.getenv("ANDROID_NDK_ROOT")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+        localProps.getProperty("ndk.dir")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+        val sdkDir = localProps.getProperty("sdk.dir")?.takeIf { it.isNotBlank() }
+            ?: System.getenv("ANDROID_HOME")
+            ?: System.getenv("ANDROID_SDK_ROOT")
+        if (!sdkDir.isNullOrBlank()) {
+            val ndkRoot = File(sdkDir, "ndk")
+            if (ndkRoot.isDirectory) {
+                ndkRoot.listFiles()
+                    ?.filter { it.isDirectory }
+                    ?.sortedByDescending { it.name }
+                    ?.forEach { add(it) }
+            }
+            add(File(sdkDir, "ndk-bundle"))
+        }
+    }
+    return candidates.firstOrNull { File(it, "toolchains/llvm/prebuilt").isDirectory }
+}
+
+fun hasCargoNdkOnPath(isWindows: Boolean): Boolean {
+    val exeName = if (isWindows) "cargo-ndk.exe" else "cargo-ndk"
+    val pathDirs = System.getenv("PATH").orEmpty().split(File.pathSeparator)
+    return pathDirs.any { dir -> dir.isNotBlank() && File(dir, exeName).isFile }
+}
+
+tasks.register("buildRustJniLibs") {
+    group = "rust"
+    description = "Cross-compiles crates/nexsend-ffi into src/main/jniLibs/{arm64-v8a,armeabi-v7a,x86_64}/libnexsend_ffi.so"
+
+    val skipRustBuild = providers.gradleProperty("skipRustBuild")
+        .map { it.equals("true", ignoreCase = true) }
+        .orElse(false)
+    val offlineMode = gradle.startParameter.isOffline
+    val workspaceRoot = rootProject.projectDir.parentFile.parentFile
+    val jniLibsRoot = project.file("src/main/jniLibs")
+    val selectedAbis = requestedAbis?.filter { allAndroidAbis.containsKey(it) }
+        ?.takeIf { it.isNotEmpty() }
+        ?: allAndroidAbis.keys.toList()
+
+    doLast {
+        if (skipRustBuild.get()) {
+            logger.lifecycle("Skipping Rust JNI build (-PskipRustBuild=true); verifying prebuilt jniLibs...")
+            for (abi in selectedAbis) {
+                val soFile = File(jniLibsRoot, "$abi/libnexsend_ffi.so")
+                check(soFile.isFile && soFile.length() > 0L) {
+                    "Missing prebuilt native library at ${soFile.absolutePath} while -PskipRustBuild=true"
+                }
+            }
+            return@doLast
+        }
+
+        val isWindows = System.getProperty("os.name").lowercase().contains("win")
+        val cargoBin = if (isWindows) {
+            val userHome = System.getProperty("user.home").orEmpty()
+            File(userHome, ".cargo/bin/cargo.exe").takeIf { it.isFile }?.absolutePath ?: "cargo"
+        } else {
+            val userHome = System.getProperty("user.home").orEmpty()
+            File(userHome, ".cargo/bin/cargo").takeIf { it.isFile }?.absolutePath ?: "cargo"
+        }
+
+        val ndkDir = resolveAndroidNdkDir()
+            ?: throw GradleException(
+                "Android NDK not found. Set ANDROID_NDK_HOME or install NDK under sdk.dir/ndk (or pass -PskipRustBuild=true when jniLibs are prebuilt)."
+            )
+
+        val cargoTargetDir = System.getenv("CARGO_TARGET_DIR")
+            ?.takeIf { it.isNotBlank() }
+            ?.let { File(it) }
+            ?: File(workspaceRoot, "target")
+
+        if (hasCargoNdkOnPath(isWindows)) {
+            val cmd = mutableListOf(cargoBin, "ndk", "--platform", "24")
+            for (abi in selectedAbis) {
+                cmd.add("-t")
+                cmd.add(abi)
+            }
+            cmd.addAll(listOf("-o", jniLibsRoot.absolutePath, "build", "-p", "nexsend-ffi", "--release"))
+            if (offlineMode) cmd.add("--offline")
+
+            val proc = ProcessBuilder(cmd)
+                .directory(workspaceRoot)
+                .apply {
+                    environment()["ANDROID_NDK_HOME"] = ndkDir.absolutePath
+                    environment()["CARGO_TARGET_DIR"] = cargoTargetDir.absolutePath
+                }
+                .inheritIO()
+                .start()
+            val code = proc.waitFor()
+            if (code != 0) {
+                throw GradleException("cargo ndk build failed with exit code $code")
+            }
+        } else {
+            val prebuiltRoot = File(ndkDir, "toolchains/llvm/prebuilt")
+            val hostToolchainBin = prebuiltRoot.listFiles()
+                ?.firstOrNull { it.isDirectory && File(it, "bin").isDirectory }
+                ?.let { File(it, "bin") }
+                ?: throw GradleException("No LLVM prebuilt toolchain bin found under ${prebuiltRoot.absolutePath}")
+
+            for (abi in selectedAbis) {
+                val (rustTriple, clangPrefix, linkerEnvKey) = allAndroidAbis.getValue(abi)
+                val clangWrapper = if (isWindows) {
+                    File(hostToolchainBin, "$clangPrefix.cmd").takeIf { it.isFile }
+                        ?: File(hostToolchainBin, "$clangPrefix.exe")
+                } else {
+                    File(hostToolchainBin, clangPrefix)
+                }
+                if (!clangWrapper.isFile) {
+                    throw GradleException("NDK clang linker not found at ${clangWrapper.absolutePath}")
+                }
+
+                val cmd = mutableListOf(
+                    cargoBin,
+                    "build",
+                    "--manifest-path",
+                    File(workspaceRoot, "Cargo.toml").absolutePath,
+                    "-p",
+                    "nexsend-ffi",
+                    "--target",
+                    rustTriple,
+                    "--release"
+                )
+                if (offlineMode) cmd.add("--offline")
+
+                val envSafeTriple = rustTriple.replace('-', '_')
+                val llvmAr = File(hostToolchainBin, if (isWindows) "llvm-ar.exe" else "llvm-ar")
+
+                logger.lifecycle("Building libnexsend_ffi.so for $abi ($rustTriple)...")
+                val proc = ProcessBuilder(cmd)
+                    .directory(workspaceRoot)
+                    .apply {
+                        environment()["ANDROID_NDK_HOME"] = ndkDir.absolutePath
+                        environment()["CARGO_TARGET_DIR"] = cargoTargetDir.absolutePath
+                        environment()[linkerEnvKey] = clangWrapper.absolutePath
+                        environment()["CC_$envSafeTriple"] = clangWrapper.absolutePath
+                        if (llvmAr.isFile) {
+                            environment()["AR_$envSafeTriple"] = llvmAr.absolutePath
+                        }
+                    }
+                    .inheritIO()
+                    .start()
+                val code = proc.waitFor()
+                if (code != 0) {
+                    throw GradleException("cargo build for $rustTriple failed with exit code $code")
+                }
+
+                val builtSo = File(cargoTargetDir, "$rustTriple/release/libnexsend_ffi.so")
+                if (!builtSo.isFile) {
+                    throw GradleException("Expected Rust shared library missing at ${builtSo.absolutePath}")
+                }
+                val dstSo = File(jniLibsRoot, "$abi/libnexsend_ffi.so")
+                dstSo.parentFile.mkdirs()
+                builtSo.copyTo(dstSo, overwrite = true)
+            }
+        }
+    }
+}
+
+tasks.matching { it.name == "preBuild" }.configureEach {
+    dependsOn("buildRustJniLibs")
 }
 
 configurations.configureEach {

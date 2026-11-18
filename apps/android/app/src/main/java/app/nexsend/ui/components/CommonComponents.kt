@@ -9,7 +9,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,17 +31,15 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -66,9 +64,10 @@ fun HeaderAvatarBar(
     title: String,
     alias: String,
     onOpenSearch: (() -> Unit)? = null,
-    onOpenProfile: () -> Unit
+    onOpenProfile: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val compact = maxWidth < 370.dp
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -78,19 +77,19 @@ fun HeaderAvatarBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                NexSendBrandMark(size = 36.dp)
+                NexSendBrandMark(size = 34.dp)
                 Text(
                     text = title,
                     style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.ExtraBold,
-                    color = MaterialTheme.colorScheme.onBackground,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.semantics { heading() }
                 )
                 if (onOpenSearch != null && !compact) {
                     GlassPill(
-                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 48.dp)
@@ -98,7 +97,7 @@ fun HeaderAvatarBar(
                             .semantics { role = Role.Button }
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -119,6 +118,27 @@ fun HeaderAvatarBar(
                     }
                 } else {
                     Box(modifier = Modifier.weight(1f))
+                }
+                if (onOpenSearch != null && compact) {
+                    GlassCircle(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .nexSendPressable(onClick = onOpenSearch)
+                            .semantics {
+                                role = Role.Button
+                                contentDescription = "Search files, apps, and peers"
+                            }
+                    ) {
+                        Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                 }
                 GlassCircle(
                     containerColor = MaterialTheme.colorScheme.primary,
@@ -144,37 +164,64 @@ fun HeaderAvatarBar(
                     }
                 }
             }
-            if (onOpenSearch != null && compact) {
-                GlassPill(
-                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
-                        .nexSendPressable(onClick = onOpenSearch)
-                        .semantics { role = Role.Button }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Search,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "Search files & peers",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
+        }
+    }
+}
+
+/**
+ * WCAG / TalkBack compliant Material 3 switch row:
+ * merges label + optional subtitle + `Switch` into a single `Role.Switch` toggleable surface
+ * with `>= 48.dp` touch target and `onCheckedChange = null` on the inner `Switch`.
+ */
+@Composable
+fun AccessibleSwitchRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    enabled: Boolean = true
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = onCheckedChange
+            )
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            enabled = enabled
+        )
     }
 }
 
@@ -184,6 +231,7 @@ fun StorageBreakdownBar(
     secondaryFraction: Float,
     modifier: Modifier = Modifier
 ) {
+    val scheme = MaterialTheme.colorScheme
     val showSecondary = secondaryFraction > 0.001f
     val animP by animateFloatAsState(
         targetValue = primaryFraction.coerceIn(0.02f, if (showSecondary) 0.90f else 0.98f),
@@ -206,7 +254,7 @@ fun StorageBreakdownBar(
             .fillMaxWidth()
             .height(10.dp)
             .clip(RoundedCornerShape(999.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            .background(scheme.surfaceContainerHighest)
             .semantics {
                 contentDescription = if (showSecondary) {
                     "Storage breakdown: ${(animP * 100).toInt()} percent primary, ${(animS * 100).toInt()} percent secondary"
@@ -221,7 +269,7 @@ fun StorageBreakdownBar(
                 .fillMaxHeight()
                 .background(
                     Brush.horizontalGradient(
-                        listOf(Color(0xFF1663FF), Color(0xFF4A8CFF))
+                        listOf(scheme.primary, scheme.secondary)
                     )
                 )
         )
@@ -230,7 +278,7 @@ fun StorageBreakdownBar(
                 modifier = Modifier
                     .weight(animS)
                     .fillMaxHeight()
-                    .background(MaterialTheme.colorScheme.tertiary)
+                    .background(scheme.tertiary)
             )
         }
         Box(
@@ -245,23 +293,25 @@ fun StorageBreakdownBar(
 fun QuickConnectRadar(
     peers: List<PeerUiModel>,
     localAlias: String,
-    onPeerClick: (PeerUiModel) -> Unit
+    onPeerClick: (PeerUiModel) -> Unit,
+    isScanning: Boolean = false
 ) {
     val ext = LocalNexSendColors.current
     val policy = LocalMotionPolicy.current
-    val sweep by if (!policy.reduceMotion) {
+    val sweep = if (isScanning && !policy.reduceMotion) {
         val pulseTransition = rememberInfiniteTransition(label = "radarPulse")
-        pulseTransition.animateFloat(
+        val animated by pulseTransition.animateFloat(
             initialValue = 0.20f,
             targetValue = 1.0f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 2400, easing = LinearEasing),
+                animation = tween(durationMillis = 2200, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart
             ),
             label = "sweep"
         )
+        animated
     } else {
-        remember { mutableStateOf(0.55f) }
+        0.62f
     }
 
     val ringColor = ext.radarRing
@@ -270,10 +320,10 @@ fun QuickConnectRadar(
     GlassPanel(
         shape = RoundedCornerShape(22.dp),
         containerColor = ext.radarField,
-        elevation = 4.dp,
+        elevation = 2.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 200.dp)
+            .defaultMinSize(minHeight = 148.dp)
             .semantics {
                 contentDescription = "Nearby radar for $localAlias showing ${peers.size} discovered device(s)"
             }
@@ -281,40 +331,42 @@ fun QuickConnectRadar(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 200.dp)
+                .defaultMinSize(minHeight = 148.dp)
                 .padding(12.dp)
         ) {
             Canvas(
                 modifier = Modifier
                     .matchParentSize()
-                    .height(176.dp)
+                    .height(128.dp)
             ) {
                 val center = Offset(size.width / 2f, size.height / 2f)
                 val maxR = (size.minDimension / 2f - 6f).coerceAtLeast(24f)
                 drawCircle(ringColor, maxR * 0.42f, center, style = Stroke(2f))
                 drawCircle(ringColor, maxR * 0.68f, center, style = Stroke(2f))
                 drawCircle(ringColor, maxR * 0.96f, center, style = Stroke(2f))
-                drawCircle(
-                    color = centerColor.copy(alpha = (1f - sweep) * 0.42f),
-                    radius = maxR * sweep,
-                    center = center,
-                    style = Stroke(3.dp.toPx())
-                )
-                drawCircle(centerColor.copy(alpha = 0.16f), radius = 18.dp.toPx(), center = center)
-                drawCircle(centerColor, radius = 10.dp.toPx(), center = center)
+                if (isScanning) {
+                    drawCircle(
+                        color = centerColor.copy(alpha = (1f - sweep) * 0.42f),
+                        radius = maxR * sweep,
+                        center = center,
+                        style = Stroke(3.dp.toPx())
+                    )
+                }
+                drawCircle(centerColor.copy(alpha = 0.16f), radius = 16.dp.toPx(), center = center)
+                drawCircle(centerColor, radius = 9.dp.toPx(), center = center)
             }
 
             if (peers.isEmpty()) {
                 Surface(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 6.dp),
+                        .padding(bottom = 4.dp),
                     shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
                     Text(
-                        text = "Listening for nearby NexSend devices...",
+                        text = if (isScanning) "Scanning local subnet..." else "Listening for nearby NexSend devices...",
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -326,7 +378,7 @@ fun QuickConnectRadar(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(top = 84.dp),
+                        .padding(top = 64.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -346,7 +398,7 @@ fun QuickConnectRadar(
                                     contentDescription = "Send to ${peer.displayName}, ${peer.platform}, $trustBadge"
                                 },
                             shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             tonalElevation = 2.dp
                         ) {

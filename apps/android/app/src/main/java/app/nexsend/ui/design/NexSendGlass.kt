@@ -1,16 +1,12 @@
 package app.nexsend.ui.design
 
-import android.graphics.Bitmap
-import android.graphics.Canvas as AndroidCanvas
-import android.graphics.Paint
-import android.graphics.RadialGradient
-import android.graphics.Shader
 import android.os.SystemClock
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,9 +18,8 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -46,25 +41,23 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,6 +66,8 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import app.nexsend.ui.theme.LocalNexSendColors
 import kotlinx.coroutines.delay
+
+val LocalNexSendSnackbarHostState = staticCompositionLocalOf<SnackbarHostState?> { null }
 
 enum class AuroraMood {
     Home, Files, Transfer, Connect, Settings
@@ -112,77 +107,80 @@ fun connectedTileShape(
     }
 }
 
-
+/**
+ * Zero-allocation ambient backdrop drawn strictly via `Modifier.drawWithCache` radial gradients
+ * derived from `MaterialTheme.colorScheme`, honoring `#000000` AMOLED black.
+ */
 @Composable
 fun NexSendAuroraBackdrop(
     mood: AuroraMood,
     isAmoled: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val ext = LocalNexSendColors.current
-    val baseColor = MaterialTheme.colorScheme.background
-    val targetGlow1 = when (mood) {
-        AuroraMood.Home -> if (ext.isDark) Color(0xFF1663FF).copy(alpha = 0.28f) else Color(0xFF5298FF).copy(alpha = 0.30f)
-        AuroraMood.Files -> if (ext.isDark) Color(0xFF3B82F6).copy(alpha = 0.24f) else Color(0xFF7DAEFF).copy(alpha = 0.28f)
-        AuroraMood.Transfer -> if (ext.isDark) Color(0xFF0EA5E9).copy(alpha = 0.28f) else Color(0xFF38BDF8).copy(alpha = 0.26f)
-        AuroraMood.Connect -> if (ext.isDark) Color(0xFF6366F1).copy(alpha = 0.24f) else Color(0xFF818CF8).copy(alpha = 0.24f)
-        AuroraMood.Settings -> if (ext.isDark) Color(0xFF2563EB).copy(alpha = 0.20f) else Color(0xFFA7CCFF).copy(alpha = 0.34f)
-    }
-    val glow1 by animateColorAsState(
-        targetValue = targetGlow1,
-        animationSpec = tween(durationMillis = 750, easing = NexSendMotion.SoftEasing),
-        label = "auroraGlow1"
-    )
-    val glow2 = if (ext.isDark) Color(0xFF1D4ED8).copy(alpha = 0.16f) else Color(0xFFC4DCFF).copy(alpha = 0.42f)
-
     if (isAmoled) {
         Box(modifier = modifier.background(Color.Black))
         return
     }
 
-    val bitmap: ImageBitmap = remember(baseColor, glow1, glow2) {
-        val w = 136
-        val h = 240
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = AndroidCanvas(bmp)
-        c.drawColor(baseColor.toArgb())
+    val scheme = MaterialTheme.colorScheme
+    val ext = LocalNexSendColors.current
+    val policy = LocalMotionPolicy.current
+    val baseColor = scheme.background
 
-        val p1 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = RadialGradient(
-                w * 0.2f, h * 0.08f, w * 0.95f,
-                glow1.toArgb(), Color.Transparent.toArgb(), Shader.TileMode.CLAMP
-            )
-        }
-        c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p1)
-
-        val p2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = RadialGradient(
-                w * 0.88f, h * 0.85f, w * 0.9f,
-                glow2.toArgb(), Color.Transparent.toArgb(), Shader.TileMode.CLAMP
-            )
-        }
-        c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p2)
-        bmp.asImageBitmap()
+    val glowAlpha1 = if (ext.isDark) 0.16f else 0.18f
+    val targetGlow1 = when (mood) {
+        AuroraMood.Home -> scheme.primary.copy(alpha = glowAlpha1)
+        AuroraMood.Files -> scheme.secondary.copy(alpha = glowAlpha1)
+        AuroraMood.Transfer -> scheme.tertiary.copy(alpha = glowAlpha1)
+        AuroraMood.Connect -> scheme.primary.copy(alpha = glowAlpha1 * 0.9f)
+        AuroraMood.Settings -> scheme.secondary.copy(alpha = glowAlpha1 * 0.8f)
     }
+    val glow1 by animateColorAsState(
+        targetValue = targetGlow1,
+        animationSpec = if (policy.reduceMotion) snap() else tween(durationMillis = 600, easing = NexSendMotion.SoftEasing),
+        label = "auroraGlow1"
+    )
+    val glow2 = scheme.tertiaryContainer.copy(alpha = if (ext.isDark) 0.14f else 0.28f)
 
-    Image(
-        bitmap = bitmap,
-        contentDescription = null,
-        contentScale = ContentScale.Crop,
-        modifier = modifier
+    Box(
+        modifier = modifier.drawWithCache {
+            val w = size.width.coerceAtLeast(1f)
+            val h = size.height.coerceAtLeast(1f)
+            val maxDim = size.maxDimension.coerceAtLeast(1f)
+            val brush1 = Brush.radialGradient(
+                colors = listOf(glow1, Color.Transparent),
+                center = Offset(w * 0.18f, h * 0.08f),
+                radius = maxDim * 0.72f
+            )
+            val brush2 = Brush.radialGradient(
+                colors = listOf(glow2, Color.Transparent),
+                center = Offset(w * 0.88f, h * 0.86f),
+                radius = maxDim * 0.68f
+            )
+            onDrawBehind {
+                drawRect(color = baseColor)
+                drawRect(brush = brush1)
+                drawRect(brush = brush2)
+            }
+        }
     )
 }
 
-
+/**
+ * Standard Material 3 interactive modifier preserving `LocalIndication.current` (`ripple()` + visible
+ * keyboard/Chromebook/D-Pad focus rings) and gating haptics on `LocalHapticsEnabled`.
+ */
 fun Modifier.nexSendPressable(
     onClick: () -> Unit,
     enabled: Boolean = true,
-    pressedScale: Float = 0.968f,
+    pressedScale: Float = 0.975f,
     enableHaptics: Boolean = true,
     role: Role = Role.Button
 ): Modifier = composed {
     val policy = LocalMotionPolicy.current
-    val view = LocalView.current
+    val haptic = LocalHapticFeedback.current
+    val hapticsAllowed = LocalHapticsEnabled.current
+    val indication = LocalIndication.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale = remember { Animatable(1f) }
@@ -213,17 +211,19 @@ fun Modifier.nexSendPressable(
         }
         .clickable(
             interactionSource = interactionSource,
-            indication = null,
+            indication = indication,
             enabled = enabled,
             role = role
         ) {
-            if (enableHaptics) NexSendHaptics.tap(view)
+            if (enableHaptics && hapticsAllowed) {
+                NexSendHaptics.tap(haptic, enabled = true)
+            }
             onClick()
         }
 }
 
 /**
- * Frosted glass card for prominent Showcase panels & floating containers.
+ * Elevated Material 3 container derived from `MaterialTheme.colorScheme`.
  */
 @Composable
 fun GlassPanel(
@@ -231,33 +231,35 @@ fun GlassPanel(
     shape: Shape = RoundedCornerShape(24.dp),
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
     borderColor: Color = MaterialTheme.colorScheme.outlineVariant,
-    elevation: Dp = 8.dp,
+    elevation: Dp = 6.dp,
     content: @Composable BoxScope.() -> Unit
 ) {
     val ext = LocalNexSendColors.current
-    val rimColor = if (ext.isDark) Color(0xFF93C5FD).copy(alpha = 0.20f) else Color.White.copy(alpha = 0.88f)
-    Box(
-        modifier = modifier
-            .shadow(elevation = elevation, shape = shape, clip = false, ambientColor = Color(0xFF123EA0).copy(alpha = 0.14f))
-            .clip(shape)
-            .background(containerColor)
-            .border(
-                width = 1.dp,
-                brush = Brush.verticalGradient(listOf(rimColor, borderColor)),
-                shape = shape
-            ),
-        content = content
-    )
+    val effectiveElevation = if (ext.isAmoled) 0.dp else elevation
+    Surface(
+        modifier = modifier.shadow(
+            elevation = effectiveElevation,
+            shape = shape,
+            clip = false,
+            ambientColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+        ),
+        shape = shape,
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor),
+        tonalElevation = 0.dp
+    ) {
+        Box(content = content)
+    }
 }
 
 /**
- * Lightweight frosted surface optimized for scrollable lists (zero render-target blur overhead).
+ * Lightweight Material 3 surface optimized for scrollable lists.
  */
 @Composable
 fun WashCard(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(22.dp),
-    containerColor: Color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
     borderColor: Color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f),
     content: @Composable BoxScope.() -> Unit
 ) {
@@ -313,8 +315,7 @@ fun rememberConnectedTileShape(index: Int, count: Int, radii: ConnectedRadii = C
 }
 
 /**
- * Pastel bento action tile with vertical tonal wash, radial ambient corner glow,
- * specular glass rim, rotated top-right watermark icon, and left/bottom-aligned typography.
+ * Tonal Material 3 bento action tile honoring Dynamic Color and AMOLED.
  */
 @Composable
 fun BentoActionTile(
@@ -329,60 +330,36 @@ fun BentoActionTile(
     isActive: Boolean = false
 ) {
     val ext = LocalNexSendColors.current
-    val shape = RoundedCornerShape(24.dp)
-    val rimTop = if (ext.isDark) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.82f)
-    val rimBottom = if (ext.isDark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.24f)
-    val inkPrimary = if (ext.isDark) Color(0xFFF1F5FF) else Color(0xFF0F1B33)
-    val inkMuted = if (ext.isDark) Color(0xFFBACAE6) else Color(0xFF425474)
+    val shape = RoundedCornerShape(22.dp)
+    val rimColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (ext.isAmoled) 0.85f else 0.65f)
+    val inkPrimary = MaterialTheme.colorScheme.onSurface
+    val inkMuted = MaterialTheme.colorScheme.onSurfaceVariant
 
     Box(
         modifier = modifier
-            .shadow(
-                elevation = if (ext.isDark) 6.dp else 8.dp,
-                shape = shape,
-                clip = false,
-                ambientColor = accentColor.copy(alpha = 0.22f)
-            )
-            .nexSendPressable(onClick = onClick, pressedScale = 0.955f)
+            .defaultMinSize(minHeight = 64.dp)
             .clip(shape)
+            .nexSendPressable(onClick = onClick, pressedScale = 0.965f)
             .drawBehind {
                 drawRect(Brush.verticalGradient(listOf(toneTop, toneBottom)))
-                val glowCenter = Offset(size.width * 0.86f, size.height * 0.12f)
-                val glowRadius = size.maxDimension * 0.78f
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = if (ext.isDark) 0.12f else 0.48f),
-                            Color.Transparent
-                        ),
-                        center = glowCenter,
-                        radius = glowRadius
-                    ),
-                    radius = glowRadius,
-                    center = glowCenter
-                )
             }
-            .border(
-                width = 1.dp,
-                brush = Brush.verticalGradient(listOf(rimTop, rimBottom)),
-                shape = shape
-            )
+            .border(width = 1.dp, color = rimColor, shape = shape)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = accentColor.copy(alpha = if (ext.isDark) 0.26f else 0.16f),
+            tint = accentColor.copy(alpha = if (ext.isDark) 0.18f else 0.12f),
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .offset(x = 12.dp, y = (-6).dp)
-                .size(64.dp)
+                .offset(x = 10.dp, y = (-4).dp)
+                .size(56.dp)
                 .rotate(-12f)
         )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -392,15 +369,10 @@ fun BentoActionTile(
                 Box(
                     modifier = Modifier
                         .size(34.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(11.dp))
                         .background(
-                            if (ext.isDark) accentColor.copy(alpha = 0.24f)
-                            else Color.White.copy(alpha = 0.76f)
-                        )
-                        .border(
-                            1.dp,
-                            Color.White.copy(alpha = if (ext.isDark) 0.18f else 0.90f),
-                            RoundedCornerShape(12.dp)
+                            if (ext.isDark) accentColor.copy(alpha = 0.20f)
+                            else MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.82f)
                         ),
                     contentAlignment = Alignment.Center
                 ) {
@@ -417,7 +389,7 @@ fun BentoActionTile(
                             .size(9.dp)
                             .clip(CircleShape)
                             .background(accentColor)
-                            .border(1.5.dp, Color.White, CircleShape)
+                            .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
                     )
                 }
             }
@@ -425,7 +397,7 @@ fun BentoActionTile(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.ExtraBold,
+                    fontWeight = FontWeight.Bold,
                     color = inkPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -443,7 +415,7 @@ fun BentoActionTile(
 }
 
 /**
- * Floating frosted glass capsule Snackbar host rising smoothly above the dock.
+ * Semantic Material 3 capsule Snackbar host honoring Dynamic Color, AMOLED, and sheet overlays.
  */
 @Composable
 fun NexSendSnackbarHost(
@@ -458,6 +430,7 @@ fun NexSendSnackbarHost(
         snackbar = { data: SnackbarData ->
             val ext = LocalNexSendColors.current
             val policy = LocalMotionPolicy.current
+            val scheme = MaterialTheme.colorScheme
             val appear = remember(data) { Animatable(if (policy.reduceMotion) 1f else 0f) }
 
             LaunchedEffect(data, policy.reduceMotion) {
@@ -468,95 +441,86 @@ fun NexSendSnackbarHost(
                 }
             }
 
-            val capsuleShape = RoundedCornerShape(999.dp)
-            val frostBg = when {
-                ext.isAmoled -> Color(0xFF0C0D12).copy(alpha = 0.97f)
-                ext.isDark -> Color(0xFF101C3A).copy(alpha = 0.94f)
-                else -> Color(0xFFF6FAFF).copy(alpha = 0.95f)
-            }
-            val rimTop = when {
-                ext.isAmoled -> Color.White.copy(alpha = 0.16f)
-                ext.isDark -> Color(0xFF93C5FD).copy(alpha = 0.34f)
-                else -> Color.White.copy(alpha = 0.96f)
-            }
-            val rimBottom = if (ext.isDark) Color(0xFF3B82F6).copy(alpha = 0.16f) else Color(0xFF1663FF).copy(alpha = 0.16f)
-            val ink = if (ext.isDark) Color(0xFFF1F5FF) else Color(0xFF0F1B33)
+            val capsuleShape = RoundedCornerShape(24.dp)
+            val containerBg = if (ext.isAmoled) Color(0xFF141720) else scheme.inverseSurface
+            val contentInk = if (ext.isAmoled) Color(0xFFF1F5F9) else scheme.inverseOnSurface
 
             Box(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center
             ) {
-                Row(
+                Surface(
                     modifier = Modifier
                         .graphicsLayer {
                             val p = appear.value.coerceIn(0f, 1.05f)
-                            translationY = (1f - p) * 20.dp.toPx()
+                            translationY = (1f - p) * 18.dp.toPx()
                             alpha = p.coerceIn(0f, 1f)
-                            val s = 0.95f + 0.05f * p
-                            scaleX = s
-                            scaleY = s
                         }
-                        .widthIn(max = 520.dp)
-                        .shadow(
-                            elevation = 16.dp,
-                            shape = capsuleShape,
-                            clip = false,
-                            ambientColor = Color(0xFF1663FF).copy(alpha = 0.24f)
-                        )
-                        .clip(capsuleShape)
-                        .background(frostBg)
-                        .border(1.dp, Brush.verticalGradient(listOf(rimTop, rimBottom)), capsuleShape)
-                        .padding(
-                            start = 12.dp,
-                            end = if (data.visuals.actionLabel != null) 6.dp else 18.dp,
-                            top = 8.dp,
-                            bottom = 8.dp
-                        ),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        .widthIn(max = 540.dp),
+                    shape = capsuleShape,
+                    color = containerBg,
+                    tonalElevation = 6.dp,
+                    shadowElevation = 10.dp,
+                    border = if (ext.isAmoled) BorderStroke(1.dp, scheme.outlineVariant) else null
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(Color(0xFF1663FF), Color(0xFF5298FF))
-                                )
-                            ),
-                        contentAlignment = Alignment.Center
+                    Row(
+                        modifier = Modifier.padding(
+                            start = 12.dp,
+                            end = if (data.visuals.actionLabel != null) 8.dp else 16.dp,
+                            top = 10.dp,
+                            bottom = 10.dp
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = "N",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = Color.White
-                        )
-                    }
-                    Text(
-                        text = data.visuals.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = ink,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    val actionLabel = data.visuals.actionLabel
-                    if (!actionLabel.isNullOrBlank()) {
-                        Spacer(Modifier.width(2.dp))
-                        Surface(
-                            shape = capsuleShape,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.nexSendPressable(onClick = { data.performAction() })
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(scheme.primary),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = actionLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                text = "N",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = scheme.onPrimary
                             )
+                        }
+                        Text(
+                            text = data.visuals.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = contentInk,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        val actionLabel = data.visuals.actionLabel
+                        if (!actionLabel.isNullOrBlank()) {
+                            Spacer(Modifier.width(4.dp))
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = scheme.inversePrimary,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 36.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .nexSendPressable(onClick = { data.performAction() })
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = actionLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = scheme.onPrimaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 }

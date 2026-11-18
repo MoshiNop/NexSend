@@ -19,13 +19,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,15 +44,20 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.nexsend.R
-import app.nexsend.ui.theme.LocalNexSendColors
 import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -63,7 +72,7 @@ fun NexSendBrandMark(
 ) {
     Image(
         painter = painterResource(id = R.drawable.ic_nexsend_brand),
-        contentDescription = "NexSend",
+        contentDescription = null,
         contentScale = ContentScale.Crop,
         modifier = modifier
             .size(size)
@@ -72,18 +81,18 @@ fun NexSendBrandMark(
 }
 
 /**
- * Cute Blue Elephant Mascot holding the N-emblem laptop from NexSend Showcase.png.
+ * NexSend mascot graphic; pauses infinite animation when `floating == false` or `reduceMotion == true`.
  */
 @Composable
 fun NexSendElephantMascot(
     modifier: Modifier = Modifier,
-    size: Dp = 112.dp,
-    floating: Boolean = true
+    size: Dp = 96.dp,
+    floating: Boolean = false
 ) {
     val policy = LocalMotionPolicy.current
-    val inf = rememberInfiniteTransition(label = "mascotFloat")
-    val dy by if (floating && !policy.reduceMotion) {
-        inf.animateFloat(
+    val dy = if (floating && !policy.reduceMotion) {
+        val inf = rememberInfiniteTransition(label = "mascotFloat")
+        val animated by inf.animateFloat(
             initialValue = -3f,
             targetValue = 3f,
             animationSpec = infiniteRepeatable(
@@ -92,8 +101,9 @@ fun NexSendElephantMascot(
             ),
             label = "mascotDy"
         )
+        animated
     } else {
-        androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(0f) }
+        0f
     }
 
     Canvas(
@@ -104,14 +114,11 @@ fun NexSendElephantMascot(
         val w = this.size.width
         val h = this.size.height
 
-        // Ground shadow
         drawOval(
             color = Color(0xFF0A2E7A).copy(alpha = 0.22f),
             topLeft = Offset(w * 0.18f, h * 0.88f),
             size = Size(w * 0.64f, h * 0.09f)
         )
-
-        // Ears
         drawOval(
             color = Color(0xFF2874FF),
             topLeft = Offset(w * 0.06f, h * 0.24f),
@@ -132,40 +139,28 @@ fun NexSendElephantMascot(
             topLeft = Offset(w * 0.74f, h * 0.29f),
             size = Size(w * 0.15f, h * 0.23f)
         )
-
-        // Body
         drawRoundRect(
             brush = Brush.verticalGradient(listOf(Color(0xFF5EA3FF), Color(0xFF2563EB))),
             topLeft = Offset(w * 0.25f, h * 0.44f),
             size = Size(w * 0.50f, h * 0.44f),
             cornerRadius = CornerRadius(w * 0.24f, w * 0.24f)
         )
-
-        // Head
         drawCircle(
             brush = Brush.verticalGradient(listOf(Color(0xFF77B4FF), Color(0xFF2F7BFF))),
             radius = w * 0.26f,
             center = Offset(w * 0.50f, h * 0.34f)
         )
-
-        // Eyes
         drawCircle(Color(0xFF0F1B33), radius = w * 0.032f, center = Offset(w * 0.40f, h * 0.31f))
         drawCircle(Color.White, radius = w * 0.012f, center = Offset(w * 0.41f, h * 0.30f))
         drawCircle(Color(0xFF0F1B33), radius = w * 0.032f, center = Offset(w * 0.60f, h * 0.31f))
         drawCircle(Color.White, radius = w * 0.012f, center = Offset(w * 0.61f, h * 0.30f))
 
-        // Curled trunk
         val trunk = Path().apply {
             moveTo(w * 0.46f, h * 0.37f)
             quadraticTo(w * 0.50f, h * 0.54f, w * 0.60f, h * 0.49f)
         }
-        drawPath(
-            trunk,
-            color = Color(0xFF3E89FF),
-            style = Stroke(width = w * 0.085f, cap = StrokeCap.Round)
-        )
+        drawPath(trunk, color = Color(0xFF3E89FF), style = Stroke(width = w * 0.085f, cap = StrokeCap.Round))
 
-        // Laptop on lap with white lid + glowing N mark
         drawRoundRect(
             color = Color.White,
             topLeft = Offset(w * 0.29f, h * 0.56f),
@@ -187,38 +182,48 @@ fun NexSendElephantMascot(
 }
 
 /**
- * 6-digit segmented pairing/SAS pill strip from Showcase Pair-with-Code & SAS verification cards.
+ * Fluid, font-scale-resilient 6-digit pairing/SAS strip with merged TalkBack semantics.
  */
 @Composable
 fun SegmentedCodeStrip(
     code: String,
     modifier: Modifier = Modifier
 ) {
-    val ext = LocalNexSendColors.current
     val clean = code.replace("-", "").replace(" ", "").trim().ifBlank { "------" }
     val digits = clean.take(6).padEnd(6, '-')
+    val spokenCode = digits.toCharArray().joinToString(" ")
+    val bg = MaterialTheme.colorScheme.surfaceContainerHigh
+    val border = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
 
     Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {
+                contentDescription = "Security code $spokenCode"
+            },
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         digits.forEach { ch ->
-            val bg = if (ext.isDark) Color(0xFF142140) else Color(0xFFF6FAFF)
-            val border = if (ext.isDark) Color(0xFF60A5FA).copy(alpha = 0.35f) else Color(0xFF1663FF).copy(alpha = 0.22f)
             Box(
                 modifier = Modifier
-                    .size(width = 36.dp, height = 46.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .weight(1f)
+                    .heightIn(min = 46.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(bg)
-                    .border(1.dp, border, RoundedCornerShape(14.dp)),
+                    .border(1.dp, border, RoundedCornerShape(12.dp))
+                    .padding(vertical = 6.dp, horizontal = 2.dp)
+                    .clearAndSetSemantics { },
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = ch.toString(),
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.ExtraBold,
-                    fontSize = 18.sp,
+                    fontSize = 17.sp,
+                    lineHeight = 22.sp,
+                    maxLines = 1,
+                    textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.primary
                 )
             }
@@ -227,7 +232,8 @@ fun SegmentedCodeStrip(
 }
 
 /**
- * Large Showcase Radial Progress Ring for active transfer progress.
+ * Adaptive radial transfer progress ring scaling cleanly with `LocalDensity.current.fontScale`
+ * and supporting `headlineOverride` (`"Ready"` instead of misleading `"100%"` in standby).
  */
 @Composable
 fun TransferWaveRing(
@@ -235,19 +241,32 @@ fun TransferWaveRing(
     primaryLabel: String,
     secondaryLabel: String,
     modifier: Modifier = Modifier,
-    size: Dp = 152.dp
+    size: Dp = 152.dp,
+    headlineOverride: String? = null
 ) {
+    val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 1.38f)
+    val adaptiveSize = size * fontScale
     val clamped = progress.coerceIn(0f, 1f)
     val animatedProgress by animateFloatAsState(
         targetValue = clamped,
         animationSpec = NexSendMotion.fineFloatSpring(),
         label = "ringProgress"
     )
-    val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    val scheme = MaterialTheme.colorScheme
+    val trackColor = scheme.surfaceContainerHighest
+    val ringColors = listOf(scheme.primary, scheme.tertiary, scheme.secondary, scheme.primary)
+    val headlineText = headlineOverride ?: "${(animatedProgress * 100f).roundToInt()}%"
 
-    Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
+    Box(
+        modifier = modifier
+            .size(adaptiveSize)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "$headlineText, $primaryLabel, $secondaryLabel"
+            },
+        contentAlignment = Alignment.Center
+    ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokePx = 12.dp.toPx()
+            val strokePx = 11.dp.toPx()
             val pad = strokePx / 2f
             val arcSize = Size(this.size.width - strokePx, this.size.height - strokePx)
 
@@ -260,59 +279,75 @@ fun TransferWaveRing(
                 size = arcSize,
                 style = Stroke(width = strokePx, cap = StrokeCap.Round)
             )
-            drawArc(
-                brush = Brush.sweepGradient(
-                    colors = listOf(Color(0xFF1663FF), Color(0xFF38BDF8), Color(0xFF5298FF), Color(0xFF1663FF))
-                ),
-                startAngle = -90f,
-                sweepAngle = 360f * animatedProgress,
-                useCenter = false,
-                topLeft = Offset(pad, pad),
-                size = arcSize,
-                style = Stroke(width = strokePx, cap = StrokeCap.Round)
-            )
+            if (animatedProgress > 0.001f) {
+                drawArc(
+                    brush = Brush.sweepGradient(colors = ringColors),
+                    startAngle = -90f,
+                    sweepAngle = 360f * animatedProgress,
+                    useCenter = false,
+                    topLeft = Offset(pad, pad),
+                    size = arcSize,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                )
+            }
         }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            modifier = Modifier.padding(horizontal = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
             Text(
-                text = "${(animatedProgress * 100f).roundToInt()}%",
+                text = headlineText,
                 style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.ExtraBold
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = primaryLabel,
                 style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.Bold
+                color = scheme.primary,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = secondaryLabel,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = scheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
 }
 
 /**
- * Dual layered translucent ocean waves along the footer of Showcase Transferring screens.
+ * Dual layered translucent waves along the footer of Transfer cards; pauses infinite redraws when idle.
  */
 @Composable
 fun OceanWavesBackdrop(
     modifier: Modifier = Modifier,
-    isDark: Boolean
+    isDark: Boolean,
+    active: Boolean = false
 ) {
     val policy = LocalMotionPolicy.current
-    val inf = rememberInfiniteTransition(label = "oceanWave")
-    val phase by if (!policy.reduceMotion) {
-        inf.animateFloat(
+    val scheme = MaterialTheme.colorScheme
+    val phase = if (active && !policy.reduceMotion) {
+        val inf = rememberInfiniteTransition(label = "oceanWave")
+        val animated by inf.animateFloat(
             initialValue = 0f,
             targetValue = (2f * PI).toFloat(),
             animationSpec = infiniteRepeatable(tween(4200, easing = LinearEasing)),
             label = "wavePhase"
         )
+        animated
     } else {
-        androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(0f) }
+        val staticPhase by remember { mutableFloatStateOf(0.8f) }
+        staticPhase
     }
+
+    val wave1Color = scheme.primary.copy(alpha = if (isDark) 0.16f else 0.09f)
+    val wave2Color = scheme.tertiary.copy(alpha = if (isDark) 0.12f else 0.11f)
 
     Canvas(modifier = modifier) {
         val w = size.width
@@ -321,45 +356,39 @@ fun OceanWavesBackdrop(
             moveTo(0f, h)
             var x = 0f
             while (x <= w + 16f) {
-                val y = h * 0.42f + sin((x / w) * 2.5f * PI.toFloat() + phase) * (h * 0.14f)
+                val y = h * 0.46f + sin((x / w.coerceAtLeast(1f)) * 2.5f * PI.toFloat() + phase) * (h * 0.12f)
                 lineTo(x, y)
                 x += 16f
             }
             lineTo(w, h)
             close()
         }
-        drawPath(
-            wave1,
-            color = if (isDark) Color(0xFF2563EB).copy(alpha = 0.22f) else Color(0xFF1663FF).copy(alpha = 0.10f)
-        )
+        drawPath(wave1, color = wave1Color)
 
         val wave2 = Path().apply {
             moveTo(0f, h)
             var x = 0f
             while (x <= w + 16f) {
-                val y = h * 0.62f + sin((x / w) * 3.1f * PI.toFloat() - phase * 0.8f) * (h * 0.12f)
+                val y = h * 0.66f + sin((x / w.coerceAtLeast(1f)) * 3.1f * PI.toFloat() - phase * 0.8f) * (h * 0.10f)
                 lineTo(x, y)
                 x += 16f
             }
             lineTo(w, h)
             close()
         }
-        drawPath(
-            wave2,
-            color = if (isDark) Color(0xFF38BDF8).copy(alpha = 0.16f) else Color(0xFF5298FF).copy(alpha = 0.14f)
-        )
+        drawPath(wave2, color = wave2Color)
     }
 }
 
 /**
- * Showcase dark QR reticle overlay with glowing cyan corner brackets and animated sweep laser.
+ * QR reticle overlay with corner brackets and sweep line; respects `reduceMotion`.
  */
 @Composable
 fun QrScannerReticleOverlay(modifier: Modifier = Modifier) {
     val policy = LocalMotionPolicy.current
-    val inf = rememberInfiniteTransition(label = "qrLaser")
-    val progress by if (!policy.reduceMotion) {
-        inf.animateFloat(
+    val progress = if (!policy.reduceMotion) {
+        val inf = rememberInfiniteTransition(label = "qrLaser")
+        val animated by inf.animateFloat(
             initialValue = 0.12f,
             targetValue = 0.88f,
             animationSpec = infiniteRepeatable(
@@ -368,40 +397,42 @@ fun QrScannerReticleOverlay(modifier: Modifier = Modifier) {
             ),
             label = "laserY"
         )
+        animated
     } else {
-        androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(0.5f) }
+        0.5f
     }
 
-    Box(modifier = modifier.size(182.dp)) {
+    val accent = MaterialTheme.colorScheme.primary
+
+    Box(modifier = modifier.size(168.dp)) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            val arm = 26.dp.toPx()
+            val arm = 24.dp.toPx()
             val sw = 4.dp.toPx()
-            val cyan = Color(0xFF38BDF8)
+            val bracketColor = Color(0xFF38BDF8)
 
-            // 4 illuminated L brackets
-            drawLine(cyan, Offset(0f, arm), Offset(0f, 0f), strokeWidth = sw, cap = StrokeCap.Round)
-            drawLine(cyan, Offset(0f, 0f), Offset(arm, 0f), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(bracketColor, Offset(0f, arm), Offset(0f, 0f), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(bracketColor, Offset(0f, 0f), Offset(arm, 0f), strokeWidth = sw, cap = StrokeCap.Round)
 
-            drawLine(cyan, Offset(w - arm, 0f), Offset(w, 0f), strokeWidth = sw, cap = StrokeCap.Round)
-            drawLine(cyan, Offset(w, 0f), Offset(w, arm), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(bracketColor, Offset(w - arm, 0f), Offset(w, 0f), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(bracketColor, Offset(w, 0f), Offset(w, arm), strokeWidth = sw, cap = StrokeCap.Round)
 
-            drawLine(cyan, Offset(0f, h - arm), Offset(0f, h), strokeWidth = sw, cap = StrokeCap.Round)
-            drawLine(cyan, Offset(0f, h), Offset(arm, h), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(bracketColor, Offset(0f, h - arm), Offset(0f, h), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(bracketColor, Offset(0f, h), Offset(arm, h), strokeWidth = sw, cap = StrokeCap.Round)
 
-            drawLine(cyan, Offset(w - arm, h), Offset(w, h), strokeWidth = sw, cap = StrokeCap.Round)
-            drawLine(cyan, Offset(w, h - arm), Offset(w, h), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(bracketColor, Offset(w - arm, h), Offset(w, h), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(bracketColor, Offset(w, h - arm), Offset(w, h), strokeWidth = sw, cap = StrokeCap.Round)
         }
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(3.dp)
-                .offset { IntOffset(0, (progress * 176.dp.toPx()).roundToInt()) }
+                .offset { IntOffset(0, (progress * 162.dp.toPx()).roundToInt()) }
                 .background(
                     Brush.horizontalGradient(
-                        listOf(Color.Transparent, Color(0xFF38BDF8), Color(0xFF93C5FD), Color(0xFF38BDF8), Color.Transparent)
+                        listOf(Color.Transparent, Color(0xFF38BDF8), accent, Color(0xFF38BDF8), Color.Transparent)
                     )
                 )
         )

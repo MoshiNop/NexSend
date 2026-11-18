@@ -17,7 +17,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 /**
- * Pure Kotlin ISO/IEC 18004 QR encoder (Byte mode, ECC Level L, Versions 1..10, up to 271 UTF-8 bytes)
+ * Pure Kotlin ISO/IEC 18004 QR encoder (Byte mode, ECC Level L, Versions 1..18, up to 718 UTF-8 bytes)
  * with Reed-Solomon multi-block interleaving, v7+ version info blocks, BCH format info, and
  * 8-mask penalty evaluation matching `crates/nexsend-core/src/qr.rs`.
  */
@@ -46,7 +46,15 @@ object QrEncoderIso18004 {
         VersionSpec(7, 45, 156, 20, 2, 78, 0, 0, intArrayOf(6, 22, 38), 154),
         VersionSpec(8, 49, 194, 24, 2, 97, 0, 0, intArrayOf(6, 24, 42), 192),
         VersionSpec(9, 53, 232, 30, 2, 116, 0, 0, intArrayOf(6, 26, 46), 230),
-        VersionSpec(10, 57, 274, 18, 2, 68, 2, 69, intArrayOf(6, 28, 50), 271)
+        VersionSpec(10, 57, 274, 18, 2, 68, 2, 69, intArrayOf(6, 28, 50), 271),
+        VersionSpec(11, 61, 324, 20, 4, 81, 0, 0, intArrayOf(6, 30, 54), 321),
+        VersionSpec(12, 65, 370, 24, 2, 92, 2, 93, intArrayOf(6, 32, 58), 367),
+        VersionSpec(13, 69, 428, 26, 4, 107, 0, 0, intArrayOf(6, 34, 62), 425),
+        VersionSpec(14, 73, 461, 30, 3, 115, 1, 116, intArrayOf(6, 26, 46, 66), 458),
+        VersionSpec(15, 77, 523, 22, 5, 87, 1, 88, intArrayOf(6, 26, 48, 70), 520),
+        VersionSpec(16, 81, 589, 24, 5, 98, 1, 99, intArrayOf(6, 26, 50, 74), 586),
+        VersionSpec(17, 85, 647, 28, 1, 107, 5, 108, intArrayOf(6, 30, 54, 78), 644),
+        VersionSpec(18, 89, 721, 30, 5, 120, 1, 121, intArrayOf(6, 30, 56, 82), 718)
     )
 
     fun encodeQrMatrix(text: String): Array<BooleanArray> {
@@ -291,10 +299,10 @@ object QrEncoderIso18004 {
         for (i in 9 until 15) {
             setFunc(size, modules, isFunc, 14 - i, 8, ((bits ushr i) and 1) != 0)
         }
-        for (i in 0 until 8) {
+        for (i in 0 until 7) {
             setFunc(size, modules, isFunc, size - 1 - i, 8, ((bits ushr i) and 1) != 0)
         }
-        for (i in 8 until 15) {
+        for (i in 7 until 15) {
             setFunc(size, modules, isFunc, 8, size - 15 + i, ((bits ushr i) and 1) != 0)
         }
         setFunc(size, modules, isFunc, size - 8, 8, true)
@@ -407,13 +415,15 @@ fun RealQrCodeView(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(12.dp)
+                .padding(6.dp)
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val grid = matrix.size
-                val cell = size.minDimension / grid
-                val offsetX = (size.width - cell * grid) / 2f
-                val offsetY = (size.height - cell * grid) / 2f
+                val quiet = 4
+                val totalModules = grid + quiet * 2
+                val cell = size.minDimension / totalModules
+                val offsetX = (size.width - cell * totalModules) / 2f + quiet * cell
+                val offsetY = (size.height - cell * totalModules) / 2f + quiet * cell
                 for (r in 0 until grid) {
                     for (c in 0 until grid) {
                         if (matrix[r][c]) {

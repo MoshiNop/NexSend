@@ -3,12 +3,8 @@ package app.nexsend.ui.design
 import android.animation.ValueAnimator
 import android.app.ActivityManager
 import android.content.Context
-import android.os.Build
 import android.os.SystemClock
-import android.os.VibrationAttributes
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
+import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.compose.animation.ContentTransform
@@ -16,7 +12,6 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -30,6 +25,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntOffset
 
@@ -41,15 +38,24 @@ data class MotionPolicy(
 
 val LocalMotionPolicy = staticCompositionLocalOf { MotionPolicy() }
 
+val LocalHapticsEnabled = staticCompositionLocalOf { true }
+
 @Composable
 fun rememberMotionPolicy(userReduceMotion: Boolean = false): MotionPolicy {
     val context = LocalContext.current
     return remember(userReduceMotion, context) {
         val animatorsEnabled = runCatching { ValueAnimator.areAnimatorsEnabled() }.getOrDefault(true)
+        val durationScaleZero = runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) == 0f
+        }.getOrDefault(false)
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val isLowRam = am?.isLowRamDevice ?: false
         MotionPolicy(
-            reduceMotion = userReduceMotion || !animatorsEnabled,
+            reduceMotion = userReduceMotion || !animatorsEnabled || durationScaleZero,
             lowMemoryDevice = isLowRam
         )
     }
@@ -109,58 +115,32 @@ object NexSendMotion {
             scaleOut(targetScale = 0.95f, animationSpec = tween(150, easing = LeaveEasing))
 }
 
+/**
+ * Accessibility-safe haptics helper respecting both Android system touch feedback settings
+ * (`LocalHapticFeedback` / `View.performHapticFeedback`) and `state.enableSoundAndHaptics`.
+ */
 object NexSendHaptics {
     private var lastUptimeMs = 0L
 
-    private fun vibrator(context: Context): Vibrator? = runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
-        } else {
-            @Suppress("DEPRECATION")
-            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-        }
-    }.getOrNull()
-
-    private fun safeVibrate(v: Vibrator, effect: VibrationEffect): Boolean = runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            v.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_TOUCH))
-        } else {
-            @Suppress("DEPRECATION")
-            v.vibrate(effect)
-        }
-        true
-    }.getOrDefault(false)
-
-    private fun safePrimitiveVibrate(view: View, primitiveId: Int, scale: Float): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
-        val v = vibrator(view.context) ?: return false
-        val supported = runCatching {
-            v.hasVibrator() && v.areAllPrimitivesSupported(primitiveId)
-        }.getOrDefault(false)
-        if (!supported) return false
-        val effect = runCatching {
-            VibrationEffect.startComposition()
-                .addPrimitive(primitiveId, scale)
-                .compose()
-        }.getOrNull() ?: return false
-        return safeVibrate(v, effect)
-    }
-
-    fun tap(view: View) {
+    fun tap(haptic: HapticFeedback, enabled: Boolean = true) {
+        if (!enabled) return
         val now = SystemClock.uptimeMillis()
         if (now - lastUptimeMs < 35L) return
         lastUptimeMs = now
-        if (safePrimitiveVibrate(view, VibrationEffect.Composition.PRIMITIVE_TICK, 0.35f)) return
-        runCatching { view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
+        runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
     }
 
-    fun confirm(view: View) {
+    fun tap(view: View, enabled: Boolean = true) {
+        if (!enabled) return
+        val now = SystemClock.uptimeMillis()
+        if (now - lastUptimeMs < 35L) return
+        lastUptimeMs = now
+        runCatching { view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP) }
+    }
+
+    fun confirm(view: View, enabled: Boolean = true) {
+        if (!enabled) return
         lastUptimeMs = SystemClock.uptimeMillis()
-        if (safePrimitiveVibrate(view, VibrationEffect.Composition.PRIMITIVE_CLICK, 0.55f)) return
-        runCatching { view.performHapticFeedback(HapticFeedbackConstants.CONFIRM) }
-    }
-
-    fun reject(view: View) {
-        runCatching { view.performHapticFeedback(HapticFeedbackConstants.REJECT) }
+        runCatching { view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY) }
     }
 }

@@ -1,47 +1,115 @@
 package app.nexsend.ui
 
+import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.core.content.pm.ShortcutManagerCompat
+import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.NexSendAppHolder
+import app.nexsend.bridge.safeCatching
 
 /**
- * Receives system Share Sheet intents (ACTION_SEND / ACTION_SEND_MULTIPLE) for files,
- * photos, videos, or text and forwards them—along with read URI grants—to MainActivity
- * on the Transfer tab so streams remain readable after this trampoline activity finishes.
+ * Receives system Share Sheet and Direct Share intents (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`)
+ * for files, photos, videos, or text and forwards them—preserving `ClipData` + `FLAG_GRANT_READ_URI_PERMISSION`
+ * and Direct Share shortcut target peer IDs—to `MainActivity` without blocking cold start.
  */
 class ShareReceiverActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        NexSendAppHolder.getOrCreate(applicationContext)
-        NexSendAppHolder.startBackgroundService(applicationContext)
+        NexSendAppHolder.warmUpAsync(applicationContext)
 
         val incoming = intent
+        val sharedUris = collectIncomingUris(incoming)
+        val shortcutId = incoming?.getStringExtra(ShortcutManagerCompat.EXTRA_SHORTCUT_ID)
+            ?: incoming?.getStringExtra(Intent.EXTRA_SHORTCUT_ID)
+        val directPeerId = incoming?.getStringExtra(NexSendAndroidBridge.EXTRA_DIRECT_SHARE_PEER_ID)
+            ?: shortcutId?.removePrefix(NexSendAndroidBridge.DIRECT_SHARE_SHORTCUT_PREFIX)
+
+        if (!shortcutId.isNullOrBlank()) {
+            safeCatching("ShareReceiver", "reportShortcutUsed") {
+                ShortcutManagerCompat.reportShortcutUsed(applicationContext, shortcutId)
+            }
+        }
+
         val launchMain = Intent(this, MainActivity::class.java).apply {
             action = incoming?.action ?: Intent.ACTION_MAIN
             type = incoming?.type
-            clipData = incoming?.clipData
             incoming?.getStringExtra(Intent.EXTRA_TEXT)?.let { putExtra(Intent.EXTRA_TEXT, it) }
+
             if (incoming?.action == Intent.ACTION_SEND) {
-                val streamUri = readParcelableUri(incoming, Intent.EXTRA_STREAM)
-                if (streamUri != null) putExtra(Intent.EXTRA_STREAM, streamUri)
+                sharedUris.firstOrNull()?.let { putExtra(Intent.EXTRA_STREAM, it) }
             } else if (incoming?.action == Intent.ACTION_SEND_MULTIPLE) {
-                val uris = readParcelableUriList(incoming, Intent.EXTRA_STREAM)
-                if (uris.isNotEmpty()) putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                if (sharedUris.isNotEmpty()) {
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(sharedUris))
+                }
             }
+
+            // Always attach ClipData + FLAG_GRANT_READ_URI_PERMISSION so Android 11–15 never strips
+            // URI read grants across the trampoline finish().
+            val mergedClip = buildMergedClipData(incoming?.clipData, sharedUris)
+            if (mergedClip != null) {
+                clipData = mergedClip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+
+            if (!directPeerId.isNullOrBlank()) {
+                putExtra(NexSendAndroidBridge.EXTRA_DIRECT_SHARE_PEER_ID, directPeerId)
+            }
+
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
             )
             putExtra("nexsend_open_tab", "TRANSFER")
         }
         startActivity(launchMain)
         finish()
+    }
+
+    private fun collectIncomingUris(src: Intent?): List<Uri> {
+        if (src == null) return emptyList()
+        val collected = LinkedHashSet<Uri>()
+        when (src.action) {
+            Intent.ACTION_SEND -> {
+                readParcelableUri(src, Intent.EXTRA_STREAM)?.let { collected.add(it) }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                collected.addAll(readParcelableUriList(src, Intent.EXTRA_STREAM))
+            }
+        }
+        src.data?.let { collected.add(it) }
+        val cd = src.clipData
+        if (cd != null) {
+            for (i in 0 until cd.itemCount) {
+                cd.getItemAt(i)?.uri?.let { collected.add(it) }
+            }
+        }
+        return collected.toList()
+    }
+
+    private fun buildMergedClipData(existing: ClipData?, uris: List<Uri>): ClipData? {
+        if (uris.isEmpty()) return existing
+        var result = existing
+        val existingSet = HashSet<Uri>()
+        if (result != null) {
+            for (i in 0 until result.itemCount) {
+                result.getItemAt(i)?.uri?.let { existingSet.add(it) }
+            }
+        }
+        for (uri in uris) {
+            if (!existingSet.add(uri)) continue
+            if (result == null) {
+                result = ClipData.newRawUri("NexSend Shared URI", uri)
+            } else {
+                result.addItem(ClipData.Item(uri))
+            }
+        }
+        return result
     }
 
     private fun readParcelableUri(src: Intent, key: String): Uri? =

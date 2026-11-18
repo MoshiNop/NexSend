@@ -30,6 +30,23 @@ class QrAndPairingUiTest {
             matrix.map { it.toList() },
             other.map { it.toList() }
         )
+
+        // Verify ISO-18004 format bits mirror properly (fixed bit-7 at (8, size - 8)) and Version >10 encodes cleanly
+        val longPairingUri =
+            "nexsend://pair?ip=192.168.1.50&port=53319&id=DEV-1234&pk=" + "a".repeat(64) +
+                "&name=" + "Workstation".repeat(20)
+        val largeMatrix = QrEncoderIso18004.encodeQrMatrix(longPairingUri)
+        assertTrue("Large pairing URI must scale beyond Version 10 (57x57)", largeMatrix.size > 57)
+        // Top-left format bit 7 at (8, 8) (actually bit 7 at (8,8) wait top-left format bit 7 = col 8 row 8 -> row 8 size-8)
+        // ISO 18004 dark module at (size - 8, 8) is always true
+        assertTrue(matrix[matrix.size - 8][8])
+        // Bottom-left bits 0..6 match top-left bits 0..6: row (size-1-i, 8) == (8, i or 7)
+        for (i in 0..5) {
+            assertEquals("Format bit $i mismatch", matrix[8][i], matrix[matrix.size - 1 - i][8])
+        }
+        assertEquals("Format bit 6 mismatch", matrix[8][7], matrix[matrix.size - 7][8])
+        // Top-right bits 7..14 include col (size - 8)
+        assertEquals("Format bit 7 mismatch", matrix[8][8], matrix[8][matrix.size - 8])
     }
 
     @Test

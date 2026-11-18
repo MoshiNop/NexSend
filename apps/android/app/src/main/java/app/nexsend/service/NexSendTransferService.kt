@@ -1,5 +1,6 @@
 package app.nexsend.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -17,10 +19,14 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import androidx.core.content.ContextCompat
 import app.nexsend.R
+import app.nexsend.bridge.ActiveTransferUiModel
 import app.nexsend.bridge.AndroidUiState
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.NexSendAppHolder
+import app.nexsend.bridge.NexSendDiagLog
+import app.nexsend.bridge.safeCatching
 import app.nexsend.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,44 +38,82 @@ import kotlinx.coroutines.launch
 
 /**
  * Foreground service keeping LAN discovery sockets, TCP receiver, and Web Share portal
- * alive reliably while showing live transfer progress and notification playback controls.
+ * alive while enforcing bounded `WakeLock`/`WifiLock` lifecycles, Android 15
+ * `DATA_SYNC` timeout safety, and `IMPORTANCE_HIGH` heads-up approval notifications.
  */
 class NexSendTransferService : Service() {
 
     private val brandLargeIcon: Bitmap? by lazy {
-        runCatching { BitmapFactory.decodeResource(resources, R.drawable.ic_nexsend_brand) }.getOrNull()
+        safeCatching("TransferService", "decode downscaled 64dp brand icon") {
+            val targetPx = (64f * resources.displayMetrics.density).toInt().coerceIn(64, 192)
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeResource(resources, R.drawable.ic_nexsend_brand, boundsOpts)
+            var sampleSize = 1
+            while ((boundsOpts.outWidth / (sampleSize * 2)) >= targetPx &&
+                (boundsOpts.outHeight / (sampleSize * 2)) >= targetPx
+            ) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val decoded = BitmapFactory.decodeResource(resources, R.drawable.ic_nexsend_brand, decodeOpts)
+                ?: return@safeCatching null
+            if (decoded.width > targetPx || decoded.height > targetPx) {
+                val scaled = Bitmap.createScaledBitmap(decoded, targetPx, targetPx, true)
+                if (scaled !== decoded) decoded.recycle()
+                scaled
+            } else {
+                decoded
+            }
+        }
     }
 
     companion object {
         const val CHANNEL_ID = "nexsend_transfer_channel"
+        const val REQUESTS_CHANNEL_ID = "nexsend_requests"
         const val NOTIFICATION_ID = 1001
+
+        private const val WAKE_LOCK_TIMEOUT_MS = 30L * 60L * 1000L
+        private const val WAKE_LOCK_RENEW_INTERVAL_MS = 60_000L
+
         const val ACTION_STOP = "app.nexsend.action.STOP_SERVICE"
         const val ACTION_STOP_WEB_SHARE = "app.nexsend.action.STOP_WEB_SHARE"
         const val ACTION_TOGGLE_PAUSE = "app.nexsend.action.TOGGLE_PAUSE"
         const val ACTION_CANCEL_ACTIVE = "app.nexsend.action.CANCEL_ACTIVE"
         const val ACTION_ACCEPT_INCOMING = "app.nexsend.action.ACCEPT_INCOMING"
         const val ACTION_DECLINE_INCOMING = "app.nexsend.action.DECLINE_INCOMING"
+        const val ACTION_APPROVE_VISITOR = "app.nexsend.action.APPROVE_VISITOR"
+        const val ACTION_DECLINE_VISITOR = "app.nexsend.action.DECLINE_VISITOR"
+        const val ACTION_APPROVE_UPLOAD = "app.nexsend.action.APPROVE_UPLOAD"
+        const val ACTION_DECLINE_UPLOAD = "app.nexsend.action.DECLINE_UPLOAD"
+
         const val EXTRA_TRANSFER_ID = "transfer_id"
+        const val EXTRA_REQUEST_ID = "request_id"
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var observerJob: Job? = null
+    private var observedBridge: NexSendAndroidBridge? = null
     private var lastNotificationSignature: String = ""
     private var lastNotifyAtMs: Long = 0L
+    private var lastWakeLockRenewMs: Long = 0L
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val postedRequestNotifIds = HashMap<String, Int>()
+
     @Volatile
     private var currentNetworkSummary: String = "Active LAN"
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        ensureChannel()
+        ensureChannels()
 
         when (intent?.action) {
             ACTION_STOP -> {
                 observerJob?.cancel()
+                observedBridge = null
+                cancelAllRequestNotifications()
                 releaseTransferLocks()
                 unregisterNetworkMonitor()
                 CoroutineScope(Dispatchers.IO).launch {
@@ -79,25 +123,68 @@ class NexSendTransferService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
+
             ACTION_STOP_WEB_SHARE -> {
                 NexSendAppHolder.getIfAlive()?.setBrowserShareStatus(false)
             }
+
             ACTION_TOGGLE_PAUSE -> {
                 NexSendAppHolder.getIfAlive()?.togglePauseAllTransfers()
             }
+
             ACTION_CANCEL_ACTIVE -> {
                 NexSendAppHolder.getIfAlive()?.cancelAllActiveTransfers()
             }
+
             ACTION_ACCEPT_INCOMING -> {
                 val tid = intent.getStringExtra(EXTRA_TRANSFER_ID)
                 if (!tid.isNullOrBlank()) {
-                    NexSendAppHolder.getIfAlive()?.respondToIncomingTransfer(tid, "Accept")
+                    cancelRequestNotification("tx:$tid")
+                    NexSendAppHolder.getOrCreate(applicationContext).respondToIncomingTransfer(tid, "Accept")
                 }
             }
+
             ACTION_DECLINE_INCOMING -> {
                 val tid = intent.getStringExtra(EXTRA_TRANSFER_ID)
                 if (!tid.isNullOrBlank()) {
-                    NexSendAppHolder.getIfAlive()?.respondToIncomingTransfer(tid, "Decline")
+                    cancelRequestNotification("tx:$tid")
+                    NexSendAppHolder.getOrCreate(applicationContext).respondToIncomingTransfer(tid, "Decline")
+                }
+            }
+
+            ACTION_APPROVE_VISITOR -> {
+                val reqId = intent.getStringExtra(EXTRA_REQUEST_ID)
+                if (!reqId.isNullOrBlank()) {
+                    cancelRequestNotification("vis:$reqId")
+                    NexSendAppHolder.getOrCreate(applicationContext)
+                        .respondToBrowserVisitorAccess(reqId, allow = true, trustSession = true)
+                }
+            }
+
+            ACTION_DECLINE_VISITOR -> {
+                val reqId = intent.getStringExtra(EXTRA_REQUEST_ID)
+                if (!reqId.isNullOrBlank()) {
+                    cancelRequestNotification("vis:$reqId")
+                    NexSendAppHolder.getOrCreate(applicationContext)
+                        .respondToBrowserVisitorAccess(reqId, allow = false, trustSession = false)
+                }
+            }
+
+            ACTION_APPROVE_UPLOAD -> {
+                val reqId = intent.getStringExtra(EXTRA_REQUEST_ID)
+                if (!reqId.isNullOrBlank()) {
+                    cancelRequestNotification("upl:$reqId")
+                    NexSendAppHolder.getOrCreate(applicationContext)
+                        .respondToBrowserUpload(reqId, allow = true, trustSession = true)
+                }
+            }
+
+            ACTION_DECLINE_UPLOAD -> {
+                val reqId = intent.getStringExtra(EXTRA_REQUEST_ID)
+                if (!reqId.isNullOrBlank()) {
+                    cancelRequestNotification("upl:$reqId")
+                    NexSendAppHolder.getOrCreate(applicationContext)
+                        .respondToBrowserUpload(reqId, allow = false, trustSession = false)
                 }
             }
         }
@@ -105,18 +192,7 @@ class NexSendTransferService : Service() {
         registerNetworkMonitor()
 
         val initialState = NexSendAppHolder.getIfAlive()?.uiState?.value ?: AndroidUiState()
-        val initialNotification = buildNotification(initialState)
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                initialNotification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, initialNotification)
-        }
+        promoteToForeground(initialState)
 
         val existing = NexSendAppHolder.getIfAlive()
         if (existing != null) {
@@ -124,6 +200,7 @@ class NexSendTransferService : Service() {
         } else {
             serviceScope.launch(Dispatchers.IO) {
                 val bridge = NexSendAppHolder.getOrCreate(applicationContext)
+                bridge.awaitNativeReady()
                 launch(Dispatchers.Main.immediate) {
                     startObservingBridge(bridge)
                 }
@@ -132,12 +209,68 @@ class NexSendTransferService : Service() {
         return START_STICKY
     }
 
+    private fun promoteToForeground(state: AndroidUiState) {
+        val notification = buildNotification(state)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val activeNonTerminal = state.activeTransfers.filter { !it.isTerminal }
+            val needDataSync = activeNonTerminal.isNotEmpty() || state.browserShareRunning
+            val hasConnectedDevicePerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.NEARBY_WIFI_DEVICES
+                ) == PackageManager.PERMISSION_GRANTED ||
+                    ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.BLUETOOTH_CONNECT
+                    ) == PackageManager.PERMISSION_GRANTED ||
+                    ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.BLUETOOTH_ADVERTISE
+                    ) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+            val fgsTypes = when {
+                hasConnectedDevicePerm && needDataSync ->
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                hasConnectedDevicePerm ->
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                else ->
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            }
+            try {
+                startForeground(NOTIFICATION_ID, notification, fgsTypes)
+            } catch (se: SecurityException) {
+                NexSendDiagLog.warn("TransferService", "Fallback to DATA_SYNC foreground type", se)
+                safeCatching("TransferService", "startForeground DATA_SYNC fallback") {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    )
+                }
+            }
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
     override fun onTimeout(startId: Int, fgsType: Int) {
         observerJob?.cancel()
+        observedBridge = null
         releaseTransferLocks()
         unregisterNetworkMonitor()
-        CoroutineScope(Dispatchers.IO).launch {
-            NexSendAppHolder.shutdown()
+        cancelAllRequestNotifications()
+        // Android 15 DATA_SYNC FGS timeout: NEVER destroy the live bridge if the Activity is open.
+        if (NexSendAppHolder.isUiVisible()) {
+            NexSendAppHolder.getIfAlive()?.showToast(
+                "Background service time limit reached — keep NexSend open to continue active transfers"
+            )
+        } else {
+            CoroutineScope(Dispatchers.IO).launch {
+                NexSendAppHolder.shutdown()
+            }
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf(startId)
@@ -145,6 +278,8 @@ class NexSendTransferService : Service() {
 
     override fun onDestroy() {
         observerJob?.cancel()
+        observedBridge = null
+        cancelAllRequestNotifications()
         releaseTransferLocks()
         unregisterNetworkMonitor()
         serviceScope.cancel()
@@ -152,41 +287,70 @@ class NexSendTransferService : Service() {
     }
 
     private fun startObservingBridge(bridge: NexSendAndroidBridge) {
-        if (observerJob?.isActive == true) return
+        if (observerJob?.isActive == true && observedBridge === bridge) return
+        observerJob?.cancel()
+        observedBridge = bridge
         observerJob = serviceScope.launch {
             bridge.uiState.collectLatest { state ->
-                val active = state.activeTransfers.firstOrNull()
-                val transferring = state.isTransferringNow || active != null
-                val webServerAwake = state.browserShareRunning && state.browserShareHasApprovedVisitor
-                syncTransferLocks(transferring || webServerAwake, bridge)
-                val pct = ((active?.percentComplete ?: state.activeTransferProgress) * 100f)
-                    .toInt()
-                    .coerceIn(0, 100)
-                val promptId = state.incomingPrompts.firstOrNull()?.transferId.orEmpty()
-                val visitorId = state.browserVisitorApprovals.firstOrNull()?.requestId.orEmpty()
-                val sig = "$transferring|$webServerAwake|${state.browserShareRunning}|$pct|${state.isAllPaused}|${state.alias}|${state.visibilityMode}|${state.browserShareUrl}|$promptId|$visitorId"
-                val now = System.currentTimeMillis()
-                if (sig != lastNotificationSignature && (!transferring || now - lastNotifyAtMs >= 400L || pct == 100)) {
-                    lastNotificationSignature = sig
-                    lastNotifyAtMs = now
-                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                    nm?.notify(NOTIFICATION_ID, buildNotification(state))
-                }
+                updateForegroundAndLocks(bridge, state)
             }
         }
     }
 
+    private fun updateForegroundAndLocks(bridge: NexSendAndroidBridge, state: AndroidUiState) {
+        val activeNonTerminal = state.activeTransfers.filter { !it.isTerminal }
+        val primaryActive = activeNonTerminal.firstOrNull()
+        val hasUnpausedTransfer = activeNonTerminal.any { !it.isPaused }
+        val webServerAwake = state.browserShareRunning && state.browserShareHasApprovedVisitor
+        val shouldHoldLocks = hasUnpausedTransfer || webServerAwake
+
+        syncTransferLocks(shouldHoldLocks, bridge)
+        syncHeadsUpRequestNotifications(state)
+
+        // Demote & stop foreground service automatically when hidden, idle, and Web Share is off.
+        if (bridge.isNativeInitialized && !NexSendAppHolder.shouldRunForeground(state)) {
+            releaseTransferLocks()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
+
+        val transferring = activeNonTerminal.isNotEmpty()
+        val pct = ((primaryActive?.percentComplete ?: if (transferring) state.activeTransferProgress else 0f) * 100f)
+            .toInt()
+            .coerceIn(0, 100)
+        val promptId = state.incomingPrompts.firstOrNull()?.transferId.orEmpty()
+        val visitorId = state.browserVisitorApprovals.firstOrNull()?.requestId.orEmpty()
+        val uploadId = state.browserUploadApprovals.firstOrNull()?.requestId.orEmpty()
+        val sig = "$transferring|$shouldHoldLocks|${state.browserShareRunning}|$pct|${primaryActive?.isPaused}|${state.alias}|${state.visibilityMode}|${state.browserShareUrl}|$promptId|$visitorId|$uploadId"
+        val now = System.currentTimeMillis()
+        if (sig != lastNotificationSignature && (!transferring || now - lastNotifyAtMs >= 400L || pct == 100)) {
+            lastNotificationSignature = sig
+            lastNotifyAtMs = now
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            nm?.notify(NOTIFICATION_ID, buildNotification(state, activeNonTerminal))
+        }
+    }
+
     @Synchronized
-    private fun syncTransferLocks(shouldHold: Boolean, bridge: NexSendAndroidBridge? = NexSendAppHolder.getIfAlive()) {
+    private fun syncTransferLocks(
+        shouldHold: Boolean,
+        bridge: NexSendAndroidBridge? = NexSendAppHolder.getIfAlive()
+    ) {
         if (shouldHold) {
+            val now = System.currentTimeMillis()
             if (wakeLock == null) {
                 val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
                 wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NexSend:TransferWakeLock")?.apply {
                     setReferenceCounted(false)
                 }
             }
-            if (wakeLock?.isHeld == false) {
-                runCatching { wakeLock?.acquire() }
+            // Bounded 30-minute WakeLock renewed on active progress ( — never infinite!).
+            if (wakeLock?.isHeld == false || now - lastWakeLockRenewMs >= WAKE_LOCK_RENEW_INTERVAL_MS) {
+                safeCatching("TransferService", "acquire bounded WakeLock") {
+                    wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
+                    lastWakeLockRenewMs = now
+                }
             }
             if (wifiLock == null) {
                 val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -201,7 +365,9 @@ class NexSendTransferService : Service() {
                 }
             }
             if (wifiLock?.isHeld == false) {
-                runCatching { wifiLock?.acquire() }
+                safeCatching("TransferService", "acquire WifiLock") {
+                    wifiLock?.acquire()
+                }
             }
             val held = (wakeLock?.isHeld == true) || (wifiLock?.isHeld == true)
             bridge?.updatePowerLockStatus(held, currentNetworkSummary)
@@ -216,12 +382,242 @@ class NexSendTransferService : Service() {
 
     @Synchronized
     private fun releaseTransferLocks() {
-        runCatching {
+        lastWakeLockRenewMs = 0L
+        safeCatching("TransferService", "release WakeLock") {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         }
-        runCatching {
+        safeCatching("TransferService", "release WifiLock") {
             if (wifiLock?.isHeld == true) wifiLock?.release()
         }
+    }
+
+    @Synchronized
+    private fun syncHeadsUpRequestNotifications(state: AndroidUiState) {
+        if (!state.enableNotifications) {
+            cancelAllRequestNotifications()
+            return
+        }
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val activeKeys = HashSet<String>()
+
+        for (prompt in state.incomingPrompts) {
+            if (prompt.transferId.isBlank()) continue
+            val key = "tx:${prompt.transferId}"
+            activeKeys.add(key)
+            if (!postedRequestNotifIds.containsKey(key)) {
+                val notifId = allocateRequestNotifId(key)
+                postedRequestNotifIds[key] = notifId
+                nm.notify(notifId, buildIncomingTransferHeadsUp(prompt, notifId))
+            }
+        }
+
+        for (visitor in state.browserVisitorApprovals) {
+            if (visitor.requestId.isBlank()) continue
+            val key = "vis:${visitor.requestId}"
+            activeKeys.add(key)
+            if (!postedRequestNotifIds.containsKey(key)) {
+                val notifId = allocateRequestNotifId(key)
+                postedRequestNotifIds[key] = notifId
+                nm.notify(notifId, buildVisitorApprovalHeadsUp(visitor.requestId, visitor.visitorLabel, notifId))
+            }
+        }
+
+        for (upload in state.browserUploadApprovals) {
+            if (upload.requestId.isBlank()) continue
+            val key = "upl:${upload.requestId}"
+            activeKeys.add(key)
+            if (!postedRequestNotifIds.containsKey(key)) {
+                val notifId = allocateRequestNotifId(key)
+                postedRequestNotifIds[key] = notifId
+                nm.notify(
+                    notifId,
+                    buildUploadApprovalHeadsUp(
+                        upload.requestId,
+                        upload.clientLabel,
+                        upload.fileNames.size,
+                        upload.totalBytes,
+                        notifId
+                    )
+                )
+            }
+        }
+
+        val staleKeys = postedRequestNotifIds.keys.filter { it !in activeKeys }
+        for (stale in staleKeys) {
+            postedRequestNotifIds.remove(stale)?.let { nm.cancel(it) }
+        }
+    }
+
+    private fun allocateRequestNotifId(key: String): Int {
+        var candidate = 2000 + (key.hashCode() and 0x3FFF)
+        while (postedRequestNotifIds.containsValue(candidate)) {
+            candidate++
+        }
+        return candidate
+    }
+
+    @Synchronized
+    private fun cancelRequestNotification(key: String) {
+        val id = postedRequestNotifIds.remove(key) ?: return
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        nm?.cancel(id)
+    }
+
+    @Synchronized
+    private fun cancelAllRequestNotifications() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        for (id in postedRequestNotifIds.values) {
+            nm?.cancel(id)
+        }
+        postedRequestNotifIds.clear()
+    }
+
+    private fun buildIncomingTransferHeadsUp(
+        prompt: app.nexsend.bridge.IncomingTransferPromptUiModel,
+        notifId: Int
+    ): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra("nexsend_open_tab", "TRANSFER")
+        }
+        val openPending = PendingIntent.getActivity(
+            this,
+            notifId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val acceptPending = PendingIntent.getService(
+            this,
+            notifId + 10_000,
+            Intent(this, NexSendTransferService::class.java).apply {
+                action = ACTION_ACCEPT_INCOMING
+                putExtra(EXTRA_TRANSFER_ID, prompt.transferId)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val declinePending = PendingIntent.getService(
+            this,
+            notifId + 20_000,
+            Intent(this, NexSendTransferService::class.java).apply {
+                action = ACTION_DECLINE_INCOMING
+                putExtra(EXTRA_TRANSFER_ID, prompt.transferId)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val detailText = buildString {
+            append("${prompt.itemCount} item(s) • ${NexSendAndroidBridge.formatShortSize(prompt.totalBytes)}")
+            if (!prompt.sasDigits.isNullOrBlank()) {
+                append(" • SAS: ${prompt.sasDigits}")
+            }
+        }
+        return Notification.Builder(this, REQUESTS_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_nexsend)
+            .setColor(0xFF1663FF.toInt())
+            .apply { brandLargeIcon?.let { setLargeIcon(it) } }
+            .setCategory(Notification.CATEGORY_CALL)
+            .setAutoCancel(true)
+            .setContentIntent(openPending)
+            .setContentTitle("Incoming from ${prompt.senderName}")
+            .setContentText(detailText)
+            .addAction(Notification.Action.Builder(null, "Accept", acceptPending).build())
+            .addAction(Notification.Action.Builder(null, "Decline", declinePending).build())
+            .build()
+    }
+
+    private fun buildVisitorApprovalHeadsUp(
+        requestId: String,
+        visitorLabel: String,
+        notifId: Int
+    ): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra("nexsend_open_tab", "CONNECT")
+        }
+        val openPending = PendingIntent.getActivity(
+            this,
+            notifId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val acceptPending = PendingIntent.getService(
+            this,
+            notifId + 10_000,
+            Intent(this, NexSendTransferService::class.java).apply {
+                action = ACTION_APPROVE_VISITOR
+                putExtra(EXTRA_REQUEST_ID, requestId)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val declinePending = PendingIntent.getService(
+            this,
+            notifId + 20_000,
+            Intent(this, NexSendTransferService::class.java).apply {
+                action = ACTION_DECLINE_VISITOR
+                putExtra(EXTRA_REQUEST_ID, requestId)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return Notification.Builder(this, REQUESTS_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_nexsend)
+            .setColor(0xFF1663FF.toInt())
+            .apply { brandLargeIcon?.let { setLargeIcon(it) } }
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .setAutoCancel(true)
+            .setContentIntent(openPending)
+            .setContentTitle("Web Share Visitor Request")
+            .setContentText("$visitorLabel wants to open your Web Share portal")
+            .addAction(Notification.Action.Builder(null, "Accept", acceptPending).build())
+            .addAction(Notification.Action.Builder(null, "Decline", declinePending).build())
+            .build()
+    }
+
+    private fun buildUploadApprovalHeadsUp(
+        requestId: String,
+        clientLabel: String,
+        fileCount: Int,
+        totalBytes: Long,
+        notifId: Int
+    ): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra("nexsend_open_tab", "CONNECT")
+        }
+        val openPending = PendingIntent.getActivity(
+            this,
+            notifId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val acceptPending = PendingIntent.getService(
+            this,
+            notifId + 10_000,
+            Intent(this, NexSendTransferService::class.java).apply {
+                action = ACTION_APPROVE_UPLOAD
+                putExtra(EXTRA_REQUEST_ID, requestId)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val declinePending = PendingIntent.getService(
+            this,
+            notifId + 20_000,
+            Intent(this, NexSendTransferService::class.java).apply {
+                action = ACTION_DECLINE_UPLOAD
+                putExtra(EXTRA_REQUEST_ID, requestId)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return Notification.Builder(this, REQUESTS_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_nexsend)
+            .setColor(0xFF1663FF.toInt())
+            .apply { brandLargeIcon?.let { setLargeIcon(it) } }
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .setAutoCancel(true)
+            .setContentIntent(openPending)
+            .setContentTitle("Browser Upload from $clientLabel")
+            .setContentText("$fileCount file(s) • ${NexSendAndroidBridge.formatShortSize(totalBytes)}")
+            .addAction(Notification.Action.Builder(null, "Accept", acceptPending).build())
+            .addAction(Notification.Action.Builder(null, "Decline", declinePending).build())
+            .build()
     }
 
     @Synchronized
@@ -247,7 +643,7 @@ class NexSendTransferService : Service() {
                 }
             }
         }
-        runCatching {
+        safeCatching("TransferService", "registerDefaultNetworkCallback") {
             cm.registerDefaultNetworkCallback(callback)
             networkCallback = callback
             cm.getNetworkCapabilities(cm.activeNetwork)?.let { caps ->
@@ -264,7 +660,9 @@ class NexSendTransferService : Service() {
     private fun unregisterNetworkMonitor() {
         val cb = networkCallback ?: return
         val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        runCatching { cm?.unregisterNetworkCallback(cb) }
+        safeCatching("TransferService", "unregisterNetworkCallback") {
+            cm?.unregisterNetworkCallback(cb)
+        }
         networkCallback = null
     }
 
@@ -290,9 +688,12 @@ class NexSendTransferService : Service() {
         NexSendAppHolder.getIfAlive()?.notifyOsNetworkChanged(summary)
     }
 
-    private fun buildNotification(state: AndroidUiState): Notification {
-        val active = state.activeTransfers.firstOrNull()
-        val transferring = state.isTransferringNow || active != null
+    private fun buildNotification(
+        state: AndroidUiState,
+        activeNonTerminal: List<ActiveTransferUiModel> = state.activeTransfers.filter { !it.isTerminal }
+    ): Notification {
+        val active = activeNonTerminal.firstOrNull()
+        val transferring = active != null
 
         val openIntent = Intent(this, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -319,21 +720,19 @@ class NexSendTransferService : Service() {
             .apply { brandLargeIcon?.let { setLargeIcon(it) } }
             .setContentIntent(openPending)
 
-        if (transferring) {
-            val pct = ((active?.percentComplete ?: state.activeTransferProgress) * 100f)
-                .toInt()
-                .coerceIn(0, 100)
-            val paused = active?.isPaused ?: state.isAllPaused
-            val speed = active?.speedMbPerSec ?: state.activeTransferSpeedMbPerSec
+        if (active != null) {
+            val pct = (active.percentComplete * 100f).toInt().coerceIn(0, 100)
+            val paused = active.isPaused
             val title = if (paused) {
                 "Transfer Paused ($pct%)"
             } else {
-                val peer = active?.peerName ?: "Nearby Peer"
-                "Transferring with $peer ($pct%)"
+                "Transferring with ${active.peerName} ($pct%)"
             }
             val subText = buildString {
                 append(state.activeTransferRemainingText)
-                if (speed > 0) append(" • $speed MB/s")
+                if (active.speedBytesPerSec > 0L && !paused) {
+                    append(" • ${NexSendAndroidBridge.formatTransferSpeed(active.speedBytesPerSec)}")
+                }
             }
 
             val pausePending = PendingIntent.getService(
@@ -363,46 +762,6 @@ class NexSendTransferService : Service() {
                 .addAction(
                     Notification.Action.Builder(null, "Cancel", cancelPending).build()
                 )
-                .addAction(
-                    Notification.Action.Builder(null, "Stop", stopPending).build()
-                )
-        } else if (state.incomingPrompts.isNotEmpty()) {
-            val prompt = state.incomingPrompts.first()
-            val acceptPending = PendingIntent.getService(
-                this,
-                4,
-                Intent(this, NexSendTransferService::class.java).apply {
-                    action = ACTION_ACCEPT_INCOMING
-                    putExtra(EXTRA_TRANSFER_ID, prompt.transferId)
-                },
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            val declinePending = PendingIntent.getService(
-                this,
-                5,
-                Intent(this, NexSendTransferService::class.java).apply {
-                    action = ACTION_DECLINE_INCOMING
-                    putExtra(EXTRA_TRANSFER_ID, prompt.transferId)
-                },
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            builder
-                .setContentTitle("Incoming from ${prompt.senderName}")
-                .setContentText("${prompt.itemCount} item(s) • ${NexSendAndroidBridge.formatShortSize(prompt.totalBytes)}")
-                .addAction(
-                    Notification.Action.Builder(null, "Accept", acceptPending).build()
-                )
-                .addAction(
-                    Notification.Action.Builder(null, "Decline", declinePending).build()
-                )
-                .addAction(
-                    Notification.Action.Builder(null, "Stop", stopPending).build()
-                )
-        } else if (state.browserVisitorApprovals.isNotEmpty()) {
-            val visitor = state.browserVisitorApprovals.first()
-            builder
-                .setContentTitle("Browser Portal Request")
-                .setContentText("${visitor.visitorLabel} wants to open ${state.browserShareUrl}")
                 .addAction(
                     Notification.Action.Builder(null, "Stop", stopPending).build()
                 )
@@ -439,7 +798,7 @@ class NexSendTransferService : Service() {
         return builder.build()
     }
 
-    private fun ensureChannel() {
+    private fun ensureChannels() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             if (nm.getNotificationChannel(CHANNEL_ID) == null) {
@@ -452,6 +811,18 @@ class NexSendTransferService : Service() {
                     setShowBadge(false)
                 }
                 nm.createNotificationChannel(channel)
+            }
+            if (nm.getNotificationChannel(REQUESTS_CHANNEL_ID) == null) {
+                val reqChannel = NotificationChannel(
+                    REQUESTS_CHANNEL_ID,
+                    "Incoming Transfers & Approvals",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Heads-up alerts when nearby peers or browsers request to send files."
+                    enableVibration(true)
+                    setShowBadge(true)
+                }
+                nm.createNotificationChannel(reqChannel)
             }
         }
     }
