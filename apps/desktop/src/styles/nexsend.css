@@ -201,6 +201,88 @@ button:focus-visible {
   gap: 12px;
 }
 
+.ns-hero-layout {
+  padding: 24px 28px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 18px;
+  align-items: center;
+}
+
+.ns-split-2col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.ns-ip-port-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(96px, 1fr);
+  gap: 8px;
+}
+
+.ns-transfer-spotlight {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 24px;
+  align-items: center;
+}
+
+.ns-webshare-card-grid {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 22px;
+  align-items: center;
+}
+
+.ns-category-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(156px, 1fr));
+  gap: 11px;
+}
+
+.ns-utility-bento-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.ns-radar-canvas {
+  position: relative;
+  height: 268px;
+  min-height: 268px;
+  border-radius: 20px;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+
+.ns-batch-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 16px;
+}
+
+.ns-transfer-item-card {
+  border-radius: 14px;
+  padding: 9px 12px;
+  display: grid;
+  gap: 6px;
+}
+
+.ns-history-file-sublist {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+}
+
 /* Segmented 6-Digit Pairing Code Slots */
 .ns-code-strip {
   display: inline-flex;
@@ -236,6 +318,27 @@ button:focus-visible {
 
   .ns-grid-home,
   .ns-grid-home-radar {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 920px) {
+
+  .ns-grid-home,
+  .ns-grid-home-radar,
+  .ns-grid-2col,
+  .ns-split-2col,
+  .ns-hero-layout,
+  .ns-transfer-spotlight,
+  .ns-webshare-card-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .ns-method-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ns-ip-port-grid {
     grid-template-columns: 1fr;
   }
 }

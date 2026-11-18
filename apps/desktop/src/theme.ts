@@ -167,6 +167,26 @@ export function formatClock(ms: number): string {
   }
 }
 
+export function formatDateTime(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "1970-01-01 00:00";
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return "1970-01-01 00:00";
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const min = String(d.getMinutes()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
+}
+
+export function formatTransferSpeed(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return "0.0 MB/s";
+  if (bytesPerSec < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bytesPerSec / 1024))} KB/s`;
+  }
+  return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+}
+
 export function formatTimer(secs: number | null): string {
   if (secs === null || secs <= 0) return "10 min";
   const m = Math.floor(secs / 60);

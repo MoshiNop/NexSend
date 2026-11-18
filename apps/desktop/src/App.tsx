@@ -9,9 +9,9 @@ import {
   DesktopStorageReport,
   DiagnosticReport,
   IncomingTransferPrompt,
-  ReceiverDecisionChoice,
   SasPairingPrompt,
   SaveLocationRules,
+  SnapshotWithQr,
   TrashItem,
   VaultItem,
   desktopApi,
@@ -19,6 +19,7 @@ import {
   subscribeCloseRequested,
   subscribeCoreEvents,
   subscribeLaunchSend,
+  subscribeResync,
 } from "./bridge";
 import {
   ActiveModal,
@@ -42,7 +43,8 @@ import {
   NexSendLogoMark,
   NexSendElephantMascot,
 } from "./components/ShowcaseArtwork";
-import { resolveDesktopTheme } from "./theme";
+import { formatBytes, resolveDesktopTheme } from "./theme";
+import { selectActiveDesktopModal } from "./utils/transferHelpers";
 
 export type TabId = "start" | "browse" | "transfer" | "connect" | "utilities";
 
@@ -50,13 +52,56 @@ const IS_MAC_PLATFORM =
   typeof navigator !== "undefined" && /Mac|iPhone|iPad|Darwin/i.test(navigator.platform || navigator.userAgent);
 const MOD_SHORTCUT_PREFIX = IS_MAC_PLATFORM ? "⌘" : "Ctrl+";
 
-export function NexSendDesktopApp() {
-  const [snapshot, setSnapshot] = useState<CoreStateSnapshot | null>(null);
+function inspectDropTargetAt(pos?: { x: number; y: number }): {
+  isWebShareZone: boolean;
+  peerDeviceId: string | null;
+} {
+  if (!pos || typeof document === "undefined") {
+    return { isWebShareZone: false, peerDeviceId: null };
+  }
+  const dpr = window.devicePixelRatio || 1;
+  const candidates: (Element | null)[] = [
+    document.elementFromPoint(pos.x / dpr, pos.y / dpr),
+    dpr !== 1 ? document.elementFromPoint(pos.x, pos.y) : null,
+  ];
+  for (const el of candidates) {
+    if (!el) continue;
+    const peerEl = el.closest?.("[data-peer-drop-id]");
+    if (peerEl) {
+      const peerId = peerEl.getAttribute("data-peer-drop-id")?.trim();
+      if (peerId) {
+        return { isWebShareZone: false, peerDeviceId: peerId };
+      }
+    }
+    if (el.closest?.('[data-webshare-dropzone="true"]')) {
+      return { isWebShareZone: true, peerDeviceId: null };
+    }
+  }
+  return { isWebShareZone: false, peerDeviceId: null };
+}
+
+function isEditableFocusElement(node: EventTarget | Element | null): boolean {
+  if (!node || !(node instanceof HTMLElement)) return false;
+  const tag = node.tagName.toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") return true;
+  if (node.isContentEditable) return true;
+  return Boolean(node.closest?.('[contenteditable="true"]'));
+}
+
+export function NexSendDesktopApp({
+  initialSnapshot,
+}: {
+  initialSnapshot?: CoreStateSnapshot;
+} = {}) {
+  const [snapshot, setSnapshot] = useState<CoreStateSnapshot | null>(initialSnapshot ?? null);
   const [qrSvg, setQrSvg] = useState<string>("");
+  const [pairingQrSvg, setPairingQrSvg] = useState<string>("");
   const [pairingUri, setPairingUri] = useState<string>("");
+  const [retryableTransferIds, setRetryableTransferIds] = useState<string[]>([]);
   const [tab, setTab] = useState<TabId>("start");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedPeerId, setSelectedPeerId] = useState("");
+  const [selectedMultiPeerIds, setSelectedMultiPeerIds] = useState<string[]>([]);
   const [downloads, setDownloads] = useState<DesktopFileEntry[]>([]);
   const [selectedCategory, setSelectedCategory] = useState("All");
   const [storageReport, setStorageReport] = useState<DesktopStorageReport | null>(null);
@@ -74,6 +119,7 @@ export function NexSendDesktopApp() {
   const [browserVisitorQueue, setBrowserVisitorQueue] = useState<BrowserVisitorRequest[]>([]);
   const [incomingText, setIncomingText] = useState<IncomingTextModalState | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
+  const [dragTargetKind, setDragTargetKind] = useState<"lan" | "webshare" | "peer">("lan");
   const [systemDarkSeq, setSystemDarkSeq] = useState(0);
   const [reduceMotion, setReduceMotion] = useState<boolean>(() => {
     try {
@@ -90,17 +136,23 @@ export function NexSendDesktopApp() {
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const toastTimer = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const compactDockRef = useRef<HTMLElement | null>(null);
 
   const tabRef = useRef<TabId>(tab);
   tabRef.current = tab;
-  const anyModalOpen =
-    modal !== null ||
-    sasQueue.length > 0 ||
-    incomingQueue.length > 0 ||
-    browserUploadQueue.length > 0 ||
-    browserVisitorQueue.length > 0 ||
-    incomingText !== null ||
-    closeConfirmOpen;
+  const selectedPeerIdRef = useRef<string>(selectedPeerId);
+  selectedPeerIdRef.current = selectedPeerId;
+  const activeModalPresentation = selectActiveDesktopModal({
+    closeConfirmOpen,
+    sasQueue,
+    incomingQueue,
+    browserVisitorQueue,
+    browserUploadQueue,
+    incomingText,
+    utilityModal: modal,
+  });
+  const anyModalOpen = activeModalPresentation !== null;
   const anyModalOpenRef = useRef(anyModalOpen);
   anyModalOpenRef.current = anyModalOpen;
   const blockingPromptOpen =
@@ -111,6 +163,19 @@ export function NexSendDesktopApp() {
     closeConfirmOpen;
   const blockingPromptOpenRef = useRef(blockingPromptOpen);
   blockingPromptOpenRef.current = blockingPromptOpen;
+
+  useEffect(() => {
+    const shellEl = shellRef.current as (HTMLDivElement & { inert?: boolean }) | null;
+    const dockEl = compactDockRef.current as (HTMLElement & { inert?: boolean }) | null;
+    if (shellEl) shellEl.inert = anyModalOpen;
+    if (dockEl) dockEl.inert = anyModalOpen;
+  }, [anyModalOpen]);
+
+  useEffect(() => {
+    if (!snapshot) return;
+    const liveIds = new Set(snapshot.nearby_devices.map((d) => d.profile.device_id));
+    setSelectedMultiPeerIds((prev) => prev.filter((id) => liveIds.has(id)));
+  }, [snapshot]);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -141,17 +206,33 @@ export function NexSendDesktopApp() {
     }
   }, []);
 
+  const applySnapshotWithQr = useCallback((res: SnapshotWithQr) => {
+    setSnapshot(res.snapshot);
+    setQrSvg(res.qr_svg);
+    setPairingQrSvg(res.pairing_qr_svg ?? "");
+    setPairingUri(res.pairing_uri);
+    setRetryableTransferIds(res.retryable_transfer_ids ?? []);
+
+    const pendingUploads = (res.snapshot.browser_share.pending_uploads ?? []).filter(
+      (u) => u.approved === null,
+    );
+    setBrowserUploadQueue(pendingUploads);
+
+    const pendingVisitors = (res.snapshot.browser_share.pending_visitors ?? []).filter(
+      (v) => v.approved === null,
+    );
+    setBrowserVisitorQueue(pendingVisitors);
+  }, []);
+
   const refreshSnapshot = useCallback(async () => {
     try {
       const res = await desktopApi.getSnapshot();
-      setSnapshot(res.snapshot);
-      setQrSvg(res.qr_svg);
-      setPairingUri(res.pairing_uri);
+      applySnapshotWithQr(res);
       setLoadError(null);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : String(err));
     }
-  }, []);
+  }, [applySnapshotWithQr]);
 
   useEffect(() => {
     void refreshSnapshot();
@@ -174,6 +255,7 @@ export function NexSendDesktopApp() {
     let unlistenDrag: (() => void) | null = null;
     let unlistenLaunchSend: (() => void) | null = null;
     let unlistenCloseReq: (() => void) | null = null;
+    let unlistenResync: (() => void) | null = null;
 
     subscribeLaunchSend((paths) => {
       if (paths.length > 0) {
@@ -192,6 +274,15 @@ export function NexSendDesktopApp() {
     })
       .then((fn) => {
         unlistenCloseReq = fn;
+      })
+      .catch(() => {});
+
+    subscribeResync(() => {
+      void refreshSnapshot();
+      void refreshFilesAndStorage();
+    })
+      .then((fn) => {
+        unlistenResync = fn;
       })
       .catch(() => {});
 
@@ -255,6 +346,15 @@ export function NexSendDesktopApp() {
         notify(ev.user_message);
         return;
       }
+      if (ev.event === "clipboard_synced") {
+        if (isTauriRuntime()) {
+          void desktopApi.writeClipboardText(ev.text_content).catch(() => {});
+        } else {
+          void navigator.clipboard?.writeText(ev.text_content).catch(() => {});
+        }
+        notify(`Clipboard synced from ${ev.sender_name}`);
+        return;
+      }
       if (ev.event === "incoming_text_received") {
         setIncomingText({
           senderName: ev.sender_name,
@@ -292,31 +392,51 @@ export function NexSendDesktopApp() {
             const payload = event.payload;
             if (blockingPromptOpenRef.current) {
               setIsDragOver(false);
+              setDragTargetKind("lan");
               return;
             }
             if (payload.type === "enter" || payload.type === "over") {
               setIsDragOver(true);
+              const hit = inspectDropTargetAt(payload.position);
+              setDragTargetKind(
+                hit.peerDeviceId ? "peer" : hit.isWebShareZone ? "webshare" : "lan",
+              );
             } else if (payload.type === "leave") {
               setIsDragOver(false);
+              setDragTargetKind("lan");
             } else if (payload.type === "drop") {
               setIsDragOver(false);
+              setDragTargetKind("lan");
               if (payload.paths.length > 0) {
                 const droppedPaths = payload.paths;
-                const onConnectTab = tabRef.current === "connect";
-                desktopApi
-                  .stagePaths(droppedPaths, onConnectTab)
-                  .then((res) => {
-                    setSnapshot(res.snapshot);
-                    setQrSvg(res.qr_svg);
-                    setPairingUri(res.pairing_uri);
-                    if (onConnectTab) {
-                      notify(`Shared ${droppedPaths.length} dropped item(s) to Web Share`);
-                    } else {
+                const hit = inspectDropTargetAt(payload.position);
+                if (hit.peerDeviceId) {
+                  const targetPeerId = hit.peerDeviceId;
+                  desktopApi
+                    .stagePaths(droppedPaths, false)
+                    .then(async (res) => {
+                      applySnapshotWithQr(res);
+                      const sent = await desktopApi.sendToPeer(targetPeerId, droppedPaths);
                       setTab("transfer");
-                      notify(`Queued ${droppedPaths.length} dropped item(s) for LAN transfer`);
-                    }
-                  })
-                  .catch((e) => notify(String(e)));
+                      notify(`Sending ${droppedPaths.length} dropped item(s) to ${sent.peer_name}...`);
+                      void refreshSnapshot();
+                    })
+                    .catch((e) => notify(e instanceof Error ? e.message : String(e)));
+                } else {
+                  const shareToWeb = hit.isWebShareZone;
+                  desktopApi
+                    .stagePaths(droppedPaths, shareToWeb)
+                    .then((res) => {
+                      applySnapshotWithQr(res);
+                      if (shareToWeb) {
+                        notify(`Shared ${droppedPaths.length} dropped item(s) to Web Share`);
+                      } else {
+                        setTab("transfer");
+                        notify(`Queued ${droppedPaths.length} dropped item(s) privately for LAN transfer`);
+                      }
+                    })
+                    .catch((e) => notify(e instanceof Error ? e.message : String(e)));
+                }
               }
             }
           });
@@ -330,16 +450,15 @@ export function NexSendDesktopApp() {
       unlistenDrag?.();
       unlistenLaunchSend?.();
       unlistenCloseReq?.();
+      unlistenResync?.();
     };
-  }, [notify, refreshFilesAndStorage, refreshSnapshot]);
+  }, [applySnapshotWithQr, notify, refreshFilesAndStorage, refreshSnapshot]);
 
   const dispatchCommand = useCallback(
     async (cmd: CoreCommand): Promise<boolean> => {
       try {
         const res = await desktopApi.dispatch(cmd);
-        setSnapshot(res.snapshot);
-        setQrSvg(res.qr_svg);
-        setPairingUri(res.pairing_uri);
+        applySnapshotWithQr(res);
         if (cmd.command === "connect_by_manual_code" || cmd.command === "add_manual_peer") {
           const newest = res.snapshot.nearby_devices.find(
             (d) =>
@@ -358,7 +477,7 @@ export function NexSendDesktopApp() {
         return false;
       }
     },
-    [notify],
+    [applySnapshotWithQr, notify],
   );
 
   const stagePaths = useCallback(
@@ -366,9 +485,7 @@ export function NexSendDesktopApp() {
       if (paths.length === 0) return;
       try {
         const res = await desktopApi.stagePaths(paths, shareToWeb);
-        setSnapshot(res.snapshot);
-        setQrSvg(res.qr_svg);
-        setPairingUri(res.pairing_uri);
+        applySnapshotWithQr(res);
         notify(
           shareToWeb
             ? `Shared ${paths.length} item(s) to Web Share`
@@ -378,7 +495,7 @@ export function NexSendDesktopApp() {
         notify(err instanceof Error ? err.message : String(err));
       }
     },
-    [notify],
+    [applySnapshotWithQr, notify],
   );
 
   const pickAndStage = useCallback(
@@ -401,14 +518,18 @@ export function NexSendDesktopApp() {
   const shareStagedToWeb = useCallback(async () => {
     try {
       const res = await desktopApi.shareStagedToWeb();
-      setSnapshot(res.snapshot);
-      setQrSvg(res.qr_svg);
-      setPairingUri(res.pairing_uri);
+      applySnapshotWithQr(res);
       notify(`Exposed ${res.snapshot.browser_share.shared_items.length} item(s) on Web Share`);
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err));
     }
-  }, [notify]);
+  }, [applySnapshotWithQr, notify]);
+
+  const toggleMultiPeerId = useCallback((deviceId: string) => {
+    setSelectedMultiPeerIds((prev) =>
+      prev.includes(deviceId) ? prev.filter((id) => id !== deviceId) : [...prev, deviceId],
+    );
+  }, []);
 
   const sendStagedToPeer = useCallback(
     async (deviceId: string) => {
@@ -419,9 +540,7 @@ export function NexSendDesktopApp() {
           const picked = await desktopApi.pickPaths(false);
           if (picked.length === 0) return;
           const staged = await desktopApi.stagePaths(picked, false);
-          setSnapshot(staged.snapshot);
-          setQrSvg(staged.qr_svg);
-          setPairingUri(staged.pairing_uri);
+          applySnapshotWithQr(staged);
           itemRefs = staged.snapshot.staged_send_items.map((i) => i.file_id);
         }
         const res = await desktopApi.sendToPeer(deviceId, itemRefs);
@@ -432,8 +551,71 @@ export function NexSendDesktopApp() {
         notify(err instanceof Error ? err.message : String(err));
       }
     },
-    [notify, refreshSnapshot, snapshot],
+    [applySnapshotWithQr, notify, refreshSnapshot, snapshot],
   );
+
+  const sendStagedToMultiplePeers = useCallback(
+    async (deviceIds: string[]) => {
+      if (!snapshot || deviceIds.length === 0) return;
+      try {
+        let itemRefs = snapshot.staged_send_items.map((i) => i.file_id);
+        if (itemRefs.length === 0) {
+          const picked = await desktopApi.pickPaths(false);
+          if (picked.length === 0) return;
+          const staged = await desktopApi.stagePaths(picked, false);
+          applySnapshotWithQr(staged);
+          itemRefs = staged.snapshot.staged_send_items.map((i) => i.file_id);
+        }
+        const results = await Promise.allSettled(
+          deviceIds.map((id) => desktopApi.sendToPeer(id, itemRefs)),
+        );
+        const okCount = results.filter((r) => r.status === "fulfilled").length;
+        if (okCount > 0) {
+          notify(`Sending ${itemRefs.length} item(s) to ${okCount} device(s)...`);
+          setTab("transfer");
+          void refreshSnapshot();
+        } else {
+          const firstRejected = results.find((r) => r.status === "rejected") as
+            | PromiseRejectedResult
+            | undefined;
+          notify(firstRejected ? String(firstRejected.reason) : "Could not send to selected devices.");
+        }
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [applySnapshotWithQr, notify, refreshSnapshot, snapshot],
+  );
+
+  const handleRetryTransfer = useCallback(
+    async (transferId: string) => {
+      try {
+        const res = await desktopApi.retryTransfer(transferId);
+        notify(`Retrying transfer to ${res.peer_name}...`);
+        setTab("transfer");
+        void refreshSnapshot();
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [notify, refreshSnapshot],
+  );
+
+  const handleShareStagedToRoom = useCallback(async () => {
+    if (!snapshot?.active_room) return;
+    const myId = snapshot.local_profile.device_id;
+    const roomMemberIds = Object.keys(snapshot.active_room.members).filter((id) => id !== myId);
+    const reachableSet = new Set(snapshot.nearby_devices.map((d) => d.profile.device_id));
+    const targetIds = roomMemberIds.filter((id) => reachableSet.has(id));
+
+    if (targetIds.length === 0) {
+      notify(
+        `No other reachable peers are in Room ${snapshot.active_room.room_code} yet. Have a peer join the same room code on LAN first.`,
+      );
+      return;
+    }
+    await sendStagedToMultiplePeers(targetIds);
+  }, [notify, sendStagedToMultiplePeers, snapshot]);
 
   const copyText = useCallback(
     (value: string, label: string) => {
@@ -460,13 +642,9 @@ export function NexSendDesktopApp() {
     [dispatchCommand],
   );
 
-  const handleConsentResponse = useCallback(
-    async (transferId: string, decision: ReceiverDecisionChoice) => {
-      const ok = await dispatchCommand({
-        command: "respond_to_incoming_transfer",
-        transfer_id: transferId,
-        decision,
-      });
+  const handleConsentCommand = useCallback(
+    async (transferId: string, cmd: CoreCommand) => {
+      const ok = await dispatchCommand(cmd);
       if (ok) {
         setIncomingQueue((prev) => prev.filter((item) => item.transfer_id !== transferId));
       }
@@ -548,30 +726,26 @@ export function NexSendDesktopApp() {
     try {
       const updated = await desktopApi.pickDownloadFolder();
       if (updated) {
-        setSnapshot(updated.snapshot);
-        setQrSvg(updated.qr_svg);
-        setPairingUri(updated.pairing_uri);
+        applySnapshotWithQr(updated);
         void refreshFilesAndStorage();
         notify(`Download folder set to ${updated.snapshot.settings.save_rules.default_download_dir}`);
       }
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err));
     }
-  }, [notify, refreshFilesAndStorage]);
+  }, [applySnapshotWithQr, notify, refreshFilesAndStorage]);
 
   const handleUpdateSaveRules = useCallback(
     async (rules: SaveLocationRules) => {
       try {
         const updated = await desktopApi.updateSaveRules(rules);
-        setSnapshot(updated.snapshot);
-        setQrSvg(updated.qr_svg);
-        setPairingUri(updated.pairing_uri);
+        applySnapshotWithQr(updated);
         notify("Save location rules updated");
       } catch (err) {
         notify(err instanceof Error ? err.message : String(err));
       }
     },
-    [notify],
+    [applySnapshotWithQr, notify],
   );
 
   const handleRunDiagnostics = useCallback(async () => {
@@ -615,15 +789,148 @@ export function NexSendDesktopApp() {
     [notify, refreshFilesAndStorage],
   );
 
-  const handleCloneDownloads = useCallback(async () => {
-    const allPaths = downloads.map((d) => d.path);
-    if (allPaths.length > 0) {
-      await stagePaths(allPaths);
-      setTab("transfer");
-    } else {
-      await pickAndStage(true);
+  const handleCleanTempFiles = useCallback(async () => {
+    try {
+      const cleaned = await desktopApi.cleanTempFiles();
+      void refreshFilesAndStorage();
+      if (cleaned.removed_files === 0) {
+        notify("No orphaned incomplete or temporary files found.");
+      } else {
+        notify(
+          `Cleaned ${cleaned.removed_files} incomplete/temp file(s) (${formatBytes(cleaned.reclaimed_bytes)} reclaimed)`,
+        );
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err));
     }
-  }, [downloads, pickAndStage, stagePaths]);
+  }, [notify, refreshFilesAndStorage]);
+
+  const handleUpdateBandwidthLimits = useCallback(
+    async (maxUploadBytesPerSec: number, maxDownloadBytesPerSec: number) => {
+      try {
+        const updated = await desktopApi.updateBandwidthLimits(
+          maxUploadBytesPerSec,
+          maxDownloadBytesPerSec,
+        );
+        applySnapshotWithQr(updated);
+        notify("Bandwidth limits updated");
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [applySnapshotWithQr, notify],
+  );
+
+  const handleQueueForOfflinePeer = useCallback(
+    async (deviceId: string) => {
+      if (!snapshot) return;
+      try {
+        if (snapshot.staged_send_items.length === 0) {
+          const picked = await desktopApi.pickPaths(false);
+          if (picked.length === 0) return;
+          const staged = await desktopApi.stagePaths(picked, false);
+          applySnapshotWithQr(staged);
+        }
+        const updated = await desktopApi.queueForOfflinePeer(deviceId);
+        applySnapshotWithQr(updated);
+        notify("Queued staged item(s) to send automatically when device comes online");
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [applySnapshotWithQr, notify, snapshot],
+  );
+
+  const handleSendStagedViaWormhole = useCallback(
+    async (wormholeCode: string) => {
+      if (!snapshot) return;
+      const trimmed = wormholeCode.trim();
+      if (trimmed.length < 4) {
+        notify("Enter or generate a Wormhole code (4+ characters) first.");
+        return;
+      }
+      try {
+        if (snapshot.staged_send_items.length === 0) {
+          const picked = await desktopApi.pickPaths(false);
+          if (picked.length === 0) return;
+          const staged = await desktopApi.stagePaths(picked, false);
+          applySnapshotWithQr(staged);
+        }
+        const updated = await desktopApi.sendStagedViaWormhole(trimmed);
+        applySnapshotWithQr(updated);
+        setTab("transfer");
+        notify(`Sending staged item(s) via E2EE Wormhole ${trimmed}...`);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [applySnapshotWithQr, notify, snapshot],
+  );
+
+  const handleSyncFolderDelta = useCallback(
+    async (deviceId: string) => {
+      try {
+        const picked = await desktopApi.pickPaths(true);
+        if (picked.length === 0) return;
+        const chosenFolder = picked[0];
+        const ok = await dispatchCommand({
+          command: "sync_folder_delta",
+          target_device_id: deviceId,
+          folder_path: chosenFolder,
+        });
+        if (ok) {
+          setTab("transfer");
+          notify(`Incremental folder delta sync started for ${chosenFolder}`);
+        }
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [dispatchCommand, notify],
+  );
+
+  const handlePushClipboardNow = useCallback(async () => {
+    try {
+      const updated = await desktopApi.pushClipboardNow();
+      applySnapshotWithQr(updated);
+      notify("Pushed clipboard text to My Devices");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err));
+    }
+  }, [applySnapshotWithQr, notify]);
+
+  const handleUpdateRelayConfig = useCallback(
+    async (enableInternetRelayOptIn: boolean, relayServerUrl: string) => {
+      try {
+        const updated = await desktopApi.updateRelayConfig(
+          enableInternetRelayOptIn,
+          relayServerUrl,
+        );
+        applySnapshotWithQr(updated);
+        notify("Cross-network relay configuration saved");
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [applySnapshotWithQr, notify],
+  );
+
+  const handleSetLocalSendCompat = useCallback(
+    async (enabled: boolean) => {
+      try {
+        const updated = await desktopApi.setLocalSendCompat(enabled);
+        applySnapshotWithQr(updated);
+        notify(
+          enabled
+            ? "LocalSend v2 compatibility (:53317) enabled"
+            : "LocalSend v2 compatibility disabled",
+        );
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [applySnapshotWithQr, notify],
+  );
 
   void systemDarkSeq;
   const theme = resolveDesktopTheme(snapshot?.settings.theme ?? "System");
@@ -707,6 +1014,43 @@ export function NexSendDesktopApp() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [handleScanNetwork, pickAndStage]);
 
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (!isTauriRuntime() || anyModalOpenRef.current) return;
+      if (isEditableFocusElement(e.target) || isEditableFocusElement(document.activeElement)) {
+        return;
+      }
+      e.preventDefault();
+      void desktopApi
+        .pasteClipboard()
+        .then((res) => {
+          if (res.kind === "files") {
+            if (res.snapshot) applySnapshotWithQr(res.snapshot);
+            setTab("transfer");
+            notify(`Pasted ${res.paths.length} copied item(s) into Transfer Queue`);
+          } else if (res.kind === "image") {
+            if (res.snapshot) applySnapshotWithQr(res.snapshot);
+            setTab("transfer");
+            notify("Pasted screenshot from clipboard into Transfer Queue");
+          } else if (res.kind === "text" && res.text) {
+            setModal({
+              type: "send_text",
+              preselectedDeviceId: selectedPeerIdRef.current || undefined,
+              initialText: res.text,
+            });
+            notify("Clipboard text pasted — select a peer to send");
+          } else {
+            notify("Clipboard is empty or has no pastable files, screenshots, or text");
+          }
+        })
+        .catch((err) => {
+          notify(err instanceof Error ? err.message : String(err));
+        });
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [applySnapshotWithQr, notify]);
+
   const rootVars = {
     "--ns-border": theme.borderSubtle,
     "--ns-shadow": theme.shadowCard,
@@ -786,12 +1130,13 @@ export function NexSendDesktopApp() {
   }
 
   const locStrings = snapshot.localized_bundle?.strings ?? {};
+  const isRtl = Boolean(snapshot.localized_bundle?.is_rtl);
   const navItems: { id: TabId; label: string; badge?: number }[] = [
     { id: "start", label: locStrings["nav.nearby"] ?? "Home", badge: snapshot.nearby_devices.length || undefined },
-    { id: "browse", label: "Files", badge: downloads.length || undefined },
+    { id: "browse", label: locStrings["nav.files"] ?? "Files", badge: downloads.length || undefined },
     {
       id: "transfer",
-      label: locStrings["nav.transfers"] ?? "Transfer",
+      label: locStrings["nav.transfers"] ?? "Transfers & History",
       badge:
         snapshot.active_transfers.length > 0
           ? snapshot.active_transfers.length
@@ -847,10 +1192,14 @@ export function NexSendDesktopApp() {
     theme,
     snapshot,
     qrSvg,
+    retryableTransferIds,
     searchQuery,
     setSearchQuery,
     selectedPeerId,
     setSelectedPeerId,
+    selectedMultiPeerIds,
+    onToggleMultiPeerId: toggleMultiPeerId,
+    onSendStagedToMultiplePeers: sendStagedToMultiplePeers,
     downloads,
     selectedCategory,
     setSelectedCategory,
@@ -863,6 +1212,8 @@ export function NexSendDesktopApp() {
     onStagePaths: stagePaths,
     onShareStagedToWeb: shareStagedToWeb,
     onSendStagedToPeer: sendStagedToPeer,
+    onRetryTransfer: handleRetryTransfer,
+    onShareStagedToRoom: handleShareStagedToRoom,
     onScanNetwork: handleScanNetwork,
     onCopy: copyText,
     onOpenDownloads: handleOpenDownloads,
@@ -870,19 +1221,26 @@ export function NexSendDesktopApp() {
     onRevealInFolder: handleRevealInFolder,
     onPickDownloadFolder: handlePickDownloadFolder,
     onUpdateSaveRules: handleUpdateSaveRules,
+    onUpdateBandwidthLimits: handleUpdateBandwidthLimits,
+    onCleanTempFiles: handleCleanTempFiles,
     onRunDiagnostics: () => {
       setModal({ type: "diagnostics" });
       void handleRunDiagnostics();
     },
     onVaultLockPath: handleVaultLockPath,
     onTrashMovePath: handleTrashMovePath,
-    onCloneDownloads: handleCloneDownloads,
+    onQueueForOfflinePeer: handleQueueForOfflinePeer,
+    onSendStagedViaWormhole: handleSendStagedViaWormhole,
+    onSyncFolderDelta: handleSyncFolderDelta,
+    onPushClipboardNow: handlePushClipboardNow,
+    onUpdateRelayConfig: handleUpdateRelayConfig,
+    onSetLocalSendCompat: handleSetLocalSendCompat,
     onNotify: notify,
   };
 
   return (
     <div
-      dir={snapshot.localized_bundle?.is_rtl ? "rtl" : "ltr"}
+      dir={isRtl ? "rtl" : "ltr"}
       data-reduce-motion={reduceMotion ? "true" : "false"}
       className="ns-app-root"
       style={{
@@ -927,7 +1285,12 @@ export function NexSendDesktopApp() {
         </div>
       )}
 
-      <div className="ns-shell">
+      <div
+        ref={shellRef}
+        dir={isRtl ? "rtl" : "ltr"}
+        className="ns-shell"
+        aria-hidden={anyModalOpen ? "true" : undefined}
+      >
         {/* Desktop Left Frosted Navigation Rail */}
         <aside
           className="ns-sidebar"
@@ -979,7 +1342,7 @@ export function NexSendDesktopApp() {
           >
             <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <span style={{ fontSize: 17, lineHeight: 1 }}>+</span>
-              <span>Send Files</span>
+              <span>{locStrings["action.send"] ?? "Send Files"}</span>
             </span>
             <span
               style={{
@@ -1199,8 +1562,10 @@ export function NexSendDesktopApp() {
 
       {/* Narrow-Window Floating Glass Dock (hidden >= 821px) */}
       <nav
+        ref={compactDockRef}
         className="ns-compact-dock"
         aria-label="Compact navigation"
+        aria-hidden={anyModalOpen ? "true" : undefined}
         style={{
           background: theme.glassFrost,
         }}
@@ -1255,10 +1620,18 @@ export function NexSendDesktopApp() {
           <div style={{ textAlign: "center", display: "grid", justifyItems: "center", gap: 10 }}>
             <NexSendElephantMascot size={110} floating />
             <div style={{ fontSize: 22, fontWeight: 800, color: theme.brandBlue }}>
-              Drop files or folders to stage
+              {dragTargetKind === "peer"
+                ? "Drop to send directly to this peer"
+                : dragTargetKind === "webshare"
+                ? "Drop to publish on Web Share"
+                : "Drop files or folders to stage privately"}
             </div>
-            <div style={{ fontSize: 13, color: theme.textMuted }}>
-              Added to your LAN Transfer Queue (private from Web Share until shared)
+            <div style={{ fontSize: 13, color: theme.textMuted, maxWidth: 460 }}>
+              {dragTargetKind === "peer"
+                ? "Starts an encrypted LAN transfer immediately to the hovered device"
+                : dragTargetKind === "webshare"
+                ? "Exposes dropped items on your local Browser Web Share portal"
+                : "Added privately to your LAN Transfer Queue — never exposed on Web Share unless dropped onto a Web Share dropzone"}
             </div>
           </div>
         </div>
@@ -1332,54 +1705,8 @@ export function NexSendDesktopApp() {
         </div>
       )}
 
-      {/* Pre-transfer SAS Pairing Prompt */}
-      {sasQueue.length > 0 && (
-        <SasPairingVerificationModal
-          theme={theme}
-          prompt={sasQueue[0]}
-          onRespond={handleSasResponse}
-        />
-      )}
-
-      {/* Incoming Consent + SAS Prompt */}
-      {incomingQueue.length > 0 && (
-        <IncomingConsentModal
-          theme={theme}
-          prompt={incomingQueue[0]}
-          onRespond={handleConsentResponse}
-        />
-      )}
-
-      {/* Browser Upload Approval Prompt */}
-      {browserUploadQueue.length > 0 && (
-        <BrowserUploadApprovalModal
-          theme={theme}
-          request={browserUploadQueue[0]}
-          onRespond={handleBrowserUploadResponse}
-        />
-      )}
-
-      {/* First-Time Browser Visitor Access Approval Prompt */}
-      {browserVisitorQueue.length > 0 && (
-        <BrowserVisitorApprovalModal
-          theme={theme}
-          request={browserVisitorQueue[0]}
-          onRespond={handleBrowserVisitorResponse}
-        />
-      )}
-
-      {/* Incoming Text Note */}
-      {incomingText && (
-        <IncomingTextModal
-          theme={theme}
-          data={incomingText}
-          onClose={() => setIncomingText(null)}
-          onCopy={(txt) => copyText(txt, "Note text")}
-        />
-      )}
-
-      {/* Window Close Confirmation (active transfer / Web Share live) */}
-      {closeConfirmOpen && (
+      {/* Unified Single-Backdrop Modal Presenter */}
+      {activeModalPresentation?.kind === "close_confirm" && (
         <CloseConfirmationModal
           theme={theme}
           onCancel={() => setCloseConfirmOpen(false)}
@@ -1394,105 +1721,150 @@ export function NexSendDesktopApp() {
         />
       )}
 
-      {/* Utility Modals */}
-      <UtilityModals
-        modal={modal}
-        theme={theme}
-        snapshot={snapshot}
-        qrSvg={qrSvg}
-        pairingUri={pairingUri}
-        downloads={downloads}
-        storageReport={storageReport}
-        vaultStatus={vaultStatus}
-        vaultItems={vaultItems}
-        trashItems={trashItems}
-        firewallCommand={firewallCommand}
-        diagnosticReport={diagnosticReport}
-        diagnosticLoading={diagnosticLoading}
-        onClose={() => setModal(null)}
-        onDispatch={dispatchCommand}
-        onSendText={async (targetId, text) => {
-          try {
-            const res = await desktopApi.sendTextToPeer(targetId, text);
-            notify(`Text note sent to ${res.peer_name}`);
-            void refreshSnapshot();
-            return true;
-          } catch (err) {
-            notify(err instanceof Error ? err.message : String(err));
-            return false;
-          }
-        }}
-        onVaultUnlock={async (pin) => {
-          try {
-            const items = await desktopApi.vaultUnlockOrSetup(pin);
-            setVaultItems(items);
-            setVaultStatus({ initialized: true, unlocked: true });
-            notify("Safe Vault unlocked");
-            return { ok: true };
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            return { ok: false, error: msg };
-          }
-        }}
-        onRunDiagnostics={handleRunDiagnostics}
-        onVaultLockVault={async () => {
-          try {
-            const vs = await desktopApi.vaultLockVault();
-            setVaultStatus(vs);
-            setVaultItems([]);
-            notify("Safe Vault locked");
-          } catch (err) {
-            notify(err instanceof Error ? err.message : String(err));
-          }
-        }}
-        onVaultLockPick={async () => {
-          try {
-            const picked = await desktopApi.pickPaths(false);
-            for (const path of picked) {
-              const items = await desktopApi.vaultLockFile(path);
+      {activeModalPresentation?.kind === "sas_verification" && (
+        <SasPairingVerificationModal
+          theme={theme}
+          prompt={activeModalPresentation.prompt}
+          onRespond={handleSasResponse}
+        />
+      )}
+
+      {activeModalPresentation?.kind === "incoming_consent" && (
+        <IncomingConsentModal
+          theme={theme}
+          prompt={activeModalPresentation.prompt}
+          defaultDownloadDir={snapshot.settings.save_rules.default_download_dir}
+          freeBytes={storageReport?.free_bytes}
+          onRespondCommand={handleConsentCommand}
+        />
+      )}
+
+      {activeModalPresentation?.kind === "browser_visitor" && (
+        <BrowserVisitorApprovalModal
+          theme={theme}
+          request={activeModalPresentation.request}
+          onRespond={handleBrowserVisitorResponse}
+        />
+      )}
+
+      {activeModalPresentation?.kind === "browser_upload" && (
+        <BrowserUploadApprovalModal
+          theme={theme}
+          request={activeModalPresentation.request}
+          onRespond={handleBrowserUploadResponse}
+        />
+      )}
+
+      {activeModalPresentation?.kind === "incoming_text" && (
+        <IncomingTextModal
+          theme={theme}
+          data={activeModalPresentation.data}
+          onClose={() => setIncomingText(null)}
+          onCopy={(txt) => copyText(txt, "Note text")}
+        />
+      )}
+
+      {activeModalPresentation?.kind === "utility" && (
+        <UtilityModals
+          modal={activeModalPresentation.modal}
+          theme={theme}
+          snapshot={snapshot}
+          qrSvg={qrSvg}
+          pairingQrSvg={pairingQrSvg}
+          pairingUri={pairingUri}
+          downloads={downloads}
+          storageReport={storageReport}
+          vaultStatus={vaultStatus}
+          vaultItems={vaultItems}
+          trashItems={trashItems}
+          firewallCommand={firewallCommand}
+          diagnosticReport={diagnosticReport}
+          diagnosticLoading={diagnosticLoading}
+          onClose={() => setModal(null)}
+          onDispatch={dispatchCommand}
+          onSendText={async (targetId, text) => {
+            try {
+              const res = await desktopApi.sendTextToPeer(targetId, text);
+              notify(`Text note sent to ${res.peer_name}`);
+              void refreshSnapshot();
+              return true;
+            } catch (err) {
+              notify(err instanceof Error ? err.message : String(err));
+              return false;
+            }
+          }}
+          onVaultUnlock={async (pin) => {
+            try {
+              const items = await desktopApi.vaultUnlockOrSetup(pin);
               setVaultItems(items);
+              setVaultStatus({ initialized: true, unlocked: true });
+              notify("Safe Vault unlocked");
+              return { ok: true };
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              return { ok: false, error: msg };
             }
-            if (picked.length > 0) {
+          }}
+          onRunDiagnostics={handleRunDiagnostics}
+          onVaultLockVault={async () => {
+            try {
+              const vs = await desktopApi.vaultLockVault();
+              setVaultStatus(vs);
+              setVaultItems([]);
+              notify("Safe Vault locked");
+            } catch (err) {
+              notify(err instanceof Error ? err.message : String(err));
+            }
+          }}
+          onVaultLockPick={async () => {
+            try {
+              const picked = await desktopApi.pickPaths(false);
+              for (const path of picked) {
+                const items = await desktopApi.vaultLockFile(path);
+                setVaultItems(items);
+              }
+              if (picked.length > 0) {
+                void refreshFilesAndStorage();
+                notify(`Encrypted ${picked.length} file(s) into Safe Vault`);
+              }
+            } catch (err) {
+              notify(err instanceof Error ? err.message : String(err));
+            }
+          }}
+          onVaultLockPath={handleVaultLockPath}
+          onVaultRestore={async (id) => {
+            try {
+              const items = await desktopApi.vaultRestoreFile(id);
+              setVaultItems(items);
               void refreshFilesAndStorage();
-              notify(`Encrypted ${picked.length} file(s) into Safe Vault`);
+              notify("Decrypted & restored to Downloads");
+            } catch (err) {
+              notify(err instanceof Error ? err.message : String(err));
             }
-          } catch (err) {
-            notify(err instanceof Error ? err.message : String(err));
-          }
-        }}
-        onVaultLockPath={handleVaultLockPath}
-        onVaultRestore={async (id) => {
-          try {
-            const items = await desktopApi.vaultRestoreFile(id);
-            setVaultItems(items);
-            void refreshFilesAndStorage();
-            notify("Decrypted & restored to Downloads");
-          } catch (err) {
-            notify(err instanceof Error ? err.message : String(err));
-          }
-        }}
-        onTrashRestore={async (id) => {
-          try {
-            const items = await desktopApi.trashRestoreItem(id);
-            setTrashItems(items);
-            void refreshFilesAndStorage();
-            notify("Restored from Trash");
-          } catch (err) {
-            notify(err instanceof Error ? err.message : String(err));
-          }
-        }}
-        onTrashEmpty={async () => {
-          try {
-            const items = await desktopApi.trashEmpty();
-            setTrashItems(items);
-            void refreshFilesAndStorage();
-            notify("Trash emptied");
-          } catch (err) {
-            notify(err instanceof Error ? err.message : String(err));
-          }
-        }}
-        onCopy={copyText}
-      />
+          }}
+          onTrashRestore={async (id) => {
+            try {
+              const items = await desktopApi.trashRestoreItem(id);
+              setTrashItems(items);
+              void refreshFilesAndStorage();
+              notify("Restored from Trash");
+            } catch (err) {
+              notify(err instanceof Error ? err.message : String(err));
+            }
+          }}
+          onTrashEmpty={async () => {
+            try {
+              const items = await desktopApi.trashEmpty();
+              setTrashItems(items);
+              void refreshFilesAndStorage();
+              notify("Trash emptied");
+            } catch (err) {
+              notify(err instanceof Error ? err.message : String(err));
+            }
+          }}
+          onCopy={copyText}
+        />
+      )}
     </div>
   );
 }

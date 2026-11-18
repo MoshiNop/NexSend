@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from "react";
+import jsQR from "jsqr";
 import {
   BrowserUploadRequest,
   BrowserVisitorRequest,
@@ -13,15 +14,21 @@ import {
   SasPairingPrompt,
   TrashItem,
   VaultItem,
+  desktopApi,
 } from "../bridge";
 import { DesktopTheme, formatBytes } from "../theme";
+import {
+  buildIncomingTransferResponseCommand,
+  parseQrConnectPayload,
+  resolveThumbnailDataUrl,
+} from "../utils/transferHelpers";
 import { SegmentedCodeStrip } from "./ShowcaseArtwork";
 
 export type ActiveModal =
   | null
   | { type: "manual_connect" }
   | { type: "qr_connect" }
-  | { type: "send_text"; preselectedDeviceId?: string }
+  | { type: "send_text"; preselectedDeviceId?: string; initialText?: string }
   | { type: "alias_edit"; currentAlias: string }
   | { type: "vault" }
   | { type: "trash" }
@@ -134,16 +141,25 @@ function ModalShell({
       if (e.key === "Tab" && dialogRef.current) {
         const focusables = Array.from(
           dialogRef.current.querySelectorAll<HTMLElement>(
-            'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
           ),
         );
-        if (focusables.length === 0) return;
+        if (focusables.length === 0) {
+          e.preventDefault();
+          dialogRef.current.focus();
+          return;
+        }
         const first = focusables[0];
         const last = focusables[focusables.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
+        const active = document.activeElement as HTMLElement | null;
+        const isInside = active ? dialogRef.current.contains(active) : false;
+        if (active === dialogRef.current || !isInside) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+        } else if (e.shiftKey && active === first) {
           e.preventDefault();
           last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
+        } else if (!e.shiftKey && active === last) {
           e.preventDefault();
           first.focus();
         }
@@ -361,13 +377,77 @@ export function SasPairingVerificationModal({
 export function IncomingConsentModal({
   theme,
   prompt,
+  defaultDownloadDir = "Downloads/NexSend",
+  freeBytes,
+  initialShowAllFiles = false,
+  onPickOverrideFolder,
+  onRespondCommand,
   onRespond,
 }: {
   theme: DesktopTheme;
   prompt: IncomingTransferPrompt;
-  onRespond: (transferId: string, decision: ReceiverDecisionChoice) => void;
+  defaultDownloadDir?: string;
+  freeBytes?: number;
+  initialShowAllFiles?: boolean;
+  onPickOverrideFolder?: () => Promise<string | null>;
+  onRespondCommand?: (transferId: string, cmd: CoreCommand) => void;
+  onRespond?: (transferId: string, decision: ReceiverDecisionChoice) => void;
 }) {
+  const [showAllFiles, setShowAllFiles] = useState(initialShowAllFiles);
+  const [selectedIds, setSelectedIds] = useState<string[]>(() => prompt.items.map((i) => i.file_id));
+  const [overrideSaveDir, setOverrideSaveDir] = useState<string | null>(null);
+
+  useEffect(() => {
+    setShowAllFiles(initialShowAllFiles);
+    setSelectedIds(prompt.items.map((i) => i.file_id));
+    setOverrideSaveDir(null);
+  }, [prompt.transfer_id, prompt.items, initialShowAllFiles]);
+
+  const allFileIds = prompt.items.map((i) => i.file_id);
+  const selectedSet = new Set(selectedIds);
+  const selectedBytes = prompt.items
+    .filter((i) => selectedSet.has(i.file_id))
+    .reduce((acc, i) => acc + i.size_bytes, 0);
   const hasExecutable = prompt.items.some((i) => i.is_executable_warning);
+  const visibleItems = showAllFiles ? prompt.items : prompt.items.slice(0, 15);
+  const hiddenCount = Math.max(0, prompt.items.length - 15);
+  const canAccept = prompt.items.length === 0 || selectedIds.length > 0;
+  const effectiveSaveDir = overrideSaveDir ?? defaultDownloadDir;
+
+  const toggleItemChecked = (fileId: string) => {
+    setSelectedIds((prev) =>
+      prev.includes(fileId) ? prev.filter((id) => id !== fileId) : [...prev, fileId],
+    );
+  };
+
+  const handleChooseCustomFolder = async () => {
+    try {
+      const picked = onPickOverrideFolder
+        ? await onPickOverrideFolder()
+        : ((await desktopApi.pickPaths(true))[0] ?? null);
+      if (picked && picked.trim()) {
+        setOverrideSaveDir(picked.trim());
+      }
+    } catch {
+      // User cancelled native folder dialog or unavailable outside Tauri
+    }
+  };
+
+  const dispatchDecision = (decision: ReceiverDecisionChoice) => {
+    const cmd = buildIncomingTransferResponseCommand({
+      transferId: prompt.transfer_id,
+      decision,
+      allFileIds,
+      acceptedFileIds: selectedIds,
+      overrideSaveDir,
+    });
+    if (onRespondCommand) {
+      onRespondCommand(prompt.transfer_id, cmd);
+    } else if (onRespond) {
+      onRespond(prompt.transfer_id, decision);
+    }
+  };
+
   return (
     <ModalShell
       theme={theme}
@@ -415,53 +495,229 @@ export function IncomingConsentModal({
 
       {hasExecutable && (
         <div
+          role="alert"
           style={{
             background: theme.dangerBg,
             color: theme.dangerText,
             borderRadius: 12,
             padding: "9px 12px",
             fontSize: 12,
-            fontWeight: 600,
+            fontWeight: 700,
           }}
         >
-          Security notice: one or more files look executable. Only accept from trusted peers.
+          ⚠ Security warning: one or more files look executable or installable. Only accept from trusted peers.
         </div>
       )}
 
-      <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 170, overflowY: "auto" }}>
-        {prompt.items.slice(0, 15).map((item) => (
-          <div
-            key={item.file_id}
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              background: theme.bgCardAlt,
-              borderRadius: 10,
-              padding: "8px 11px",
-              fontSize: 12,
-              gap: 8,
-            }}
-          >
-            <span style={{ fontWeight: 600, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {item.relative_path}
-            </span>
-            <span style={{ color: theme.textMuted, flexShrink: 0 }}>{formatBytes(item.size_bytes)}</span>
+      {/* Destination Folder Override Bar */}
+      <div
+        style={{
+          background: theme.bgCardAlt,
+          border: `1px solid ${theme.borderSubtle}`,
+          borderRadius: 14,
+          padding: "9px 12px",
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          gap: 10,
+          flexWrap: "wrap",
+        }}
+      >
+        <div style={{ minWidth: 0, flex: "1 1 200px" }}>
+          <div style={{ fontSize: 11, fontWeight: 700, color: theme.textMuted }}>
+            Save destination {overrideSaveDir ? "(Custom for this transfer)" : ""}
+            {freeBytes !== undefined && freeBytes > 0 ? ` • ${formatBytes(freeBytes)} free` : ""}
           </div>
-        ))}
+          <div
+            style={{
+              fontSize: 12,
+              fontWeight: 700,
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+              marginTop: 2,
+            }}
+            title={effectiveSaveDir}
+          >
+            {effectiveSaveDir}
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+          {overrideSaveDir && (
+            <button
+              type="button"
+              className="ns-modal-btn ns-pressable"
+              style={pillButtonStyle(theme, "secondary")}
+              onClick={() => setOverrideSaveDir(null)}
+            >
+              Reset
+            </button>
+          )}
+          <button
+            type="button"
+            className="ns-modal-btn ns-pressable"
+            style={pillButtonStyle(theme, "secondary")}
+            onClick={() => void handleChooseCustomFolder()}
+          >
+            Change Folder...
+          </button>
+        </div>
       </div>
 
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "flex-end", marginTop: 6 }}>
-        <button style={pillButtonStyle(theme, "danger")} onClick={() => onRespond(prompt.transfer_id, "Decline")}>
+      {prompt.items.length > 1 && (
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12 }}>
+          <span style={{ color: theme.textMuted, fontWeight: 600 }}>
+            {selectedIds.length} of {prompt.items.length} file(s) selected ({formatBytes(selectedBytes)})
+          </span>
+          <button
+            type="button"
+            className="ns-modal-btn ns-pressable"
+            style={{
+              border: "none",
+              background: "transparent",
+              color: theme.accentText,
+              fontWeight: 700,
+              fontSize: 12,
+              cursor: "pointer",
+              padding: "2px 4px",
+            }}
+            onClick={() =>
+              setSelectedIds(selectedIds.length === prompt.items.length ? [] : allFileIds)
+            }
+          >
+            {selectedIds.length === prompt.items.length ? "Deselect All" : "Select All"}
+          </button>
+        </div>
+      )}
+
+      <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 220, overflowY: "auto" }}>
+        {visibleItems.map((item) => {
+          const checked = selectedSet.has(item.file_id);
+          const thumbSrc = resolveThumbnailDataUrl(item.thumbnail_base64, item.mime_type);
+          return (
+            <label
+              key={item.file_id}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                background: theme.bgCardAlt,
+                border: item.is_executable_warning
+                  ? `1px solid ${theme.dangerText}`
+                  : `1px solid ${theme.borderSubtle}`,
+                borderRadius: 12,
+                padding: "8px 11px",
+                fontSize: 12,
+                gap: 10,
+                cursor: "pointer",
+                opacity: checked ? 1 : 0.62,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0, flex: 1 }}>
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() => toggleItemChecked(item.file_id)}
+                  aria-label={`Accept ${item.relative_path}`}
+                />
+                {thumbSrc && (
+                  <img
+                    src={thumbSrc}
+                    alt={`Preview of ${item.relative_path}`}
+                    width={38}
+                    height={38}
+                    style={{
+                      width: 38,
+                      height: 38,
+                      borderRadius: 8,
+                      objectFit: "cover",
+                      flexShrink: 0,
+                      border: `1px solid ${theme.borderSubtle}`,
+                    }}
+                  />
+                )}
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div
+                    style={{
+                      fontWeight: 650,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {item.relative_path}
+                  </div>
+                  {item.is_executable_warning && (
+                    <span
+                      style={{
+                        display: "inline-block",
+                        marginTop: 2,
+                        padding: "1px 7px",
+                        borderRadius: 999,
+                        background: theme.dangerBg,
+                        color: theme.dangerText,
+                        fontSize: 10.5,
+                        fontWeight: 800,
+                      }}
+                    >
+                      ⚠ Executable Warning
+                    </span>
+                  )}
+                </div>
+              </div>
+              <span style={{ color: theme.textMuted, flexShrink: 0 }}>{formatBytes(item.size_bytes)}</span>
+            </label>
+          );
+        })}
+      </div>
+
+      {prompt.items.length > 15 && (
+        <button
+          type="button"
+          className="ns-modal-btn ns-pressable"
+          style={pillButtonStyle(theme, "secondary")}
+          onClick={() => setShowAllFiles((v) => !v)}
+        >
+          {showAllFiles
+            ? "Collapse file list"
+            : `Show all ${prompt.items.length} files (+${hiddenCount} more)`}
+        </button>
+      )}
+
+      {!canAccept && (
+        <div style={{ fontSize: 11.5, color: theme.dangerText, fontWeight: 600 }}>
+          Select at least one file to accept, or click Decline.
+        </div>
+      )}
+
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "flex-end", marginTop: 4 }}>
+        <button
+          type="button"
+          className="ns-modal-btn ns-pressable"
+          style={pillButtonStyle(theme, "danger")}
+          onClick={() => dispatchDecision("Decline")}
+        >
           Decline
         </button>
         <button
-          style={pillButtonStyle(theme, "secondary")}
-          onClick={() => onRespond(prompt.transfer_id, "AlwaysAcceptFromDevice")}
+          type="button"
+          className="ns-modal-btn ns-pressable"
+          style={pillButtonStyle(theme, "secondary", !canAccept)}
+          disabled={!canAccept}
+          onClick={() => dispatchDecision("AlwaysAcceptFromDevice")}
         >
           Always Trust
         </button>
-        <button style={pillButtonStyle(theme, "primary")} onClick={() => onRespond(prompt.transfer_id, "Accept")}>
-          Accept
+        <button
+          type="button"
+          className="ns-modal-btn ns-pressable"
+          style={pillButtonStyle(theme, "primary", !canAccept)}
+          disabled={!canAccept}
+          onClick={() => dispatchDecision("Accept")}
+        >
+          {overrideSaveDir || selectedIds.length < prompt.items.length
+            ? `Accept (${selectedIds.length})`
+            : "Accept"}
         </button>
       </div>
     </ModalShell>
@@ -477,7 +733,6 @@ export function BrowserUploadApprovalModal({
   request: BrowserUploadRequest;
   onRespond: (requestId: string, approve: boolean, trustSession: boolean) => void;
 }) {
-  const [trustSession, setTrustSession] = useState(true);
   return (
     <ModalShell
       theme={theme}
@@ -507,27 +762,30 @@ export function BrowserUploadApprovalModal({
         ))}
       </div>
 
-      <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
-        <input
-          type="checkbox"
-          checked={trustSession}
-          onChange={(e) => setTrustSession(e.target.checked)}
-        />
-        Trust this browser visitor for 30 minutes
-      </label>
-
-      <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+      <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
         <button
+          type="button"
+          className="ns-modal-btn ns-pressable"
           style={pillButtonStyle(theme, "danger")}
           onClick={() => onRespond(request.request_id, false, false)}
         >
           Decline
         </button>
         <button
-          style={pillButtonStyle(theme, "primary")}
-          onClick={() => onRespond(request.request_id, true, trustSession)}
+          type="button"
+          className="ns-modal-btn ns-pressable"
+          style={pillButtonStyle(theme, "secondary")}
+          onClick={() => onRespond(request.request_id, true, false)}
         >
-          Allow Upload
+          Allow Once
+        </button>
+        <button
+          type="button"
+          className="ns-modal-btn ns-pressable"
+          style={pillButtonStyle(theme, "primary")}
+          onClick={() => onRespond(request.request_id, true, true)}
+        >
+          Allow & Trust
         </button>
       </div>
     </ModalShell>
@@ -543,7 +801,6 @@ export function BrowserVisitorApprovalModal({
   request: BrowserVisitorRequest;
   onRespond: (requestId: string, approve: boolean, trustSession: boolean) => void;
 }) {
-  const [trustSession, setTrustSession] = useState(true);
   return (
     <ModalShell
       theme={theme}
@@ -560,32 +817,36 @@ export function BrowserVisitorApprovalModal({
           padding: "10px 12px",
           fontSize: 13,
           color: theme.textMuted,
+          lineHeight: 1.45,
         }}
       >
-        Allowing access lets this browser view your shared files and keeps Web Share active until you explicitly stop the server.
+        Choose <b>Allow Once</b> for this page request only, or <b>Allow & Trust</b> to keep this browser session approved for 30 minutes.
       </div>
 
-      <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
-        <input
-          type="checkbox"
-          checked={trustSession}
-          onChange={(e) => setTrustSession(e.target.checked)}
-        />
-        Keep this browser session approved for 30 minutes
-      </label>
-
-      <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+      <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
         <button
+          type="button"
+          className="ns-modal-btn ns-pressable"
           style={pillButtonStyle(theme, "danger")}
           onClick={() => onRespond(request.request_id, false, false)}
         >
           Decline
         </button>
         <button
-          style={pillButtonStyle(theme, "primary")}
-          onClick={() => onRespond(request.request_id, true, trustSession)}
+          type="button"
+          className="ns-modal-btn ns-pressable"
+          style={pillButtonStyle(theme, "secondary")}
+          onClick={() => onRespond(request.request_id, true, false)}
         >
-          Allow Access
+          Allow Once
+        </button>
+        <button
+          type="button"
+          className="ns-modal-btn ns-pressable"
+          style={pillButtonStyle(theme, "primary")}
+          onClick={() => onRespond(request.request_id, true, true)}
+        >
+          Allow & Trust
         </button>
       </div>
     </ModalShell>
@@ -693,6 +954,7 @@ export interface UtilityModalsProps {
   theme: DesktopTheme;
   snapshot: CoreStateSnapshot;
   qrSvg: string;
+  pairingQrSvg: string;
   pairingUri: string;
   downloads: DesktopFileEntry[];
   storageReport: DesktopStorageReport | null;
@@ -725,7 +987,7 @@ function parsePort(raw: string, label: string): { ok: true; value: number } | { 
 }
 
 export function UtilityModals(props: UtilityModalsProps) {
-  const { modal, theme, snapshot, qrSvg, pairingUri } = props;
+  const { modal, theme, snapshot, pairingQrSvg, pairingUri } = props;
   const [manualIp, setManualIp] = useState("");
   const [manualPort, setManualPort] = useState(String(snapshot.settings.transfer_port || 53319));
   const [manualCode, setManualCode] = useState("");
@@ -750,6 +1012,7 @@ export function UtilityModals(props: UtilityModalsProps) {
   const modalType = modal?.type ?? null;
   const modalAlias = modal?.type === "alias_edit" ? modal.currentAlias : undefined;
   const modalPreselectedPeer = modal?.type === "send_text" ? modal.preselectedDeviceId : undefined;
+  const modalInitialText = modal?.type === "send_text" ? modal.initialText : undefined;
 
   useEffect(() => {
     setFormError(null);
@@ -764,6 +1027,9 @@ export function UtilityModals(props: UtilityModalsProps) {
       setManualCode("");
     } else if (modalType === "send_text") {
       setTextTargetId(modalPreselectedPeer ?? cur.nearby_devices[0]?.profile.device_id ?? "");
+      if (modalInitialText !== undefined) {
+        setTextBody(modalInitialText);
+      }
     } else if (modalType === "lan_config") {
       setMulticastAddr(cur.settings.multicast_address);
       setDiscPort(String(cur.settings.discovery_port));
@@ -775,7 +1041,7 @@ export function UtilityModals(props: UtilityModalsProps) {
       setVaultConfirmPin("");
       setShowVaultPin(false);
     }
-  }, [modalType, modalAlias, modalPreselectedPeer]);
+  }, [modalType, modalAlias, modalPreselectedPeer, modalInitialText]);
 
   if (!modal) return null;
 
@@ -842,11 +1108,13 @@ export function UtilityModals(props: UtilityModalsProps) {
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            if (!manualCode.trim()) {
+            const parsed = parseQrConnectPayload(manualCode);
+            if (parsed.kind === "empty") {
               setFormError("Enter a pairing code or ticket URI.");
               return;
             }
-            const ok = await props.onDispatch({ command: "connect_by_manual_code", code: manualCode.trim() });
+            const effectiveCode = parsed.kind === "native_pair" ? parsed.code : manualCode.trim();
+            const ok = await props.onDispatch({ command: "connect_by_manual_code", code: effectiveCode });
             if (ok) props.onClose();
           }}
           style={{ display: "flex", flexDirection: "column", gap: 8 }}
@@ -900,7 +1168,7 @@ export function UtilityModals(props: UtilityModalsProps) {
           style={{ display: "flex", flexDirection: "column", gap: 8 }}
         >
           <div style={{ fontSize: 12, fontWeight: 700, color: theme.textMuted }}>CONNECT DIRECTLY BY IP & PORT</div>
-          <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: 8 }}>
+          <div className="ns-ip-port-grid">
             <input
               className="ns-input"
               style={inputStyle(theme)}
@@ -939,105 +1207,15 @@ export function UtilityModals(props: UtilityModalsProps) {
 
   if (modal.type === "qr_connect") {
     return (
-      <ModalShell
+      <QrConnectModal
         theme={theme}
-        title="Scan QR & Local Access"
-        subtitle={`Pairing code: ${snapshot.browser_share.short_access_code}`}
+        snapshot={snapshot}
+        pairingQrSvg={pairingQrSvg}
+        pairingUri={pairingUri}
+        onDispatch={props.onDispatch}
+        onCopy={props.onCopy}
         onClose={props.onClose}
-      >
-        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
-          <div
-            style={{
-              position: "relative",
-              padding: 18,
-              borderRadius: 24,
-              background: theme.isDark ? "#0B1224" : "#FFFFFF",
-              border: theme.isDark
-                ? "1px solid rgba(56, 189, 248, 0.36)"
-                : "1px solid rgba(22, 99, 255, 0.18)",
-              boxShadow: theme.isDark
-                ? "0 18px 40px rgba(8, 14, 30, 0.40)"
-                : "0 14px 32px rgba(18, 62, 160, 0.12)",
-            }}
-          >
-            <QrSvgPreview svg={qrSvg} size={190} />
-          </div>
-          <div style={{ textAlign: "center" }}>
-            <div style={{ fontSize: 11, fontWeight: 700, color: theme.textMuted, marginBottom: 4 }}>
-              PEER PAIRING CODE (LAN)
-            </div>
-            <SegmentedCodeStrip code={snapshot.browser_share.short_access_code} dark={theme.isDark} />
-          </div>
-          <div style={{ fontSize: 12, color: theme.textMuted, textAlign: "center", wordBreak: "break-all" }}>
-            Web Share URL: {snapshot.browser_share.url}
-          </div>
-          {pairingUri && (
-            <div style={{ fontSize: 11, color: theme.textMuted, textAlign: "center", wordBreak: "break-all" }}>
-              Peer Pairing URI: {pairingUri}
-            </div>
-          )}
-        </div>
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            if (!manualCode.trim()) {
-              setFormError("Paste a QR link or pairing code first.");
-              return;
-            }
-            const ok = await props.onDispatch({ command: "connect_by_manual_code", code: manualCode.trim() });
-            if (ok) props.onClose();
-          }}
-          style={{ display: "flex", gap: 8 }}
-        >
-          <input
-            className="ns-input"
-            style={inputStyle(theme)}
-            value={manualCode}
-            onChange={(e) => {
-              setFormError(null);
-              setManualCode(e.target.value);
-            }}
-            placeholder="Paste nexsend:// URI, IP:port, or 6-digit code..."
-            aria-label="Pairing code or URI"
-          />
-          <button
-            type="submit"
-            className="ns-modal-btn ns-pressable"
-            style={pillButtonStyle(theme, "primary")}
-          >
-            Pair
-          </button>
-        </form>
-        <InlineError theme={theme} message={formError} />
-        <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-          <button
-            type="button"
-            className="ns-modal-btn ns-pressable"
-            style={pillButtonStyle(theme, "secondary")}
-            onClick={() => props.onCopy(snapshot.browser_share.url, "Browser Share URL")}
-          >
-            Copy Web URL
-          </button>
-          {pairingUri && (
-            <button
-              type="button"
-              className="ns-modal-btn ns-pressable"
-              style={pillButtonStyle(theme, "secondary")}
-              onClick={() => props.onCopy(pairingUri, "Peer Pairing URI")}
-            >
-              Copy Pairing URI
-            </button>
-          )}
-          <button
-            type="button"
-            className="ns-modal-btn ns-pressable"
-            style={pillButtonStyle(theme, "secondary")}
-            onClick={() => props.onCopy(snapshot.browser_share.short_access_code, "Access Code")}
-          >
-            Copy Access Code
-          </button>
-        </div>
-      </ModalShell>
+      />
     );
   }
 
@@ -1117,12 +1295,13 @@ export function UtilityModals(props: UtilityModalsProps) {
   if (modal.type === "vault") {
     const handleUnlockSubmit = async () => {
       const trimmed = vaultPin.trim();
-      if (trimmed.length < 4) {
-        setFormError("PIN must be at least 4 characters.");
+      const minLen = props.vaultStatus.initialized ? 4 : 6;
+      if (Array.from(trimmed).length < minLen) {
+        setFormError(`Passcode must be at least ${minLen} characters.`);
         return;
       }
       if (!props.vaultStatus.initialized && trimmed !== vaultConfirmPin.trim()) {
-        setFormError("PIN confirmation does not match.");
+        setFormError("Passcode confirmation does not match.");
         return;
       }
       const res = await props.onVaultUnlock(trimmed);
@@ -1131,7 +1310,7 @@ export function UtilityModals(props: UtilityModalsProps) {
         setVaultConfirmPin("");
         setFormError(null);
       } else {
-        setFormError(res.error || "Incorrect PIN or vault could not be unlocked.");
+        setFormError(res.error || "Incorrect passcode or vault could not be unlocked.");
       }
     };
 
@@ -1142,9 +1321,9 @@ export function UtilityModals(props: UtilityModalsProps) {
         subtitle={
           props.vaultStatus.initialized
             ? props.vaultStatus.unlocked
-              ? "Vault unlocked — PBKDF2-HMAC-SHA256 + per-file ChaCha20-Poly1305"
-              : "Enter your personal vault PIN to unlock"
-            : "Create a personal vault PIN (minimum 4 characters)"
+              ? "Vault unlocked — NXVLT3 memory-hard KDF + encrypted index & per-file ChaCha20-Poly1305"
+              : "Enter your personal vault passcode to unlock"
+            : "Create a personal vault passcode (minimum 6 characters)"
         }
         onClose={props.onClose}
       >
@@ -1166,8 +1345,8 @@ export function UtilityModals(props: UtilityModalsProps) {
                   setFormError(null);
                   setVaultPin(e.target.value);
                 }}
-                placeholder={props.vaultStatus.initialized ? "Enter vault PIN" : "Choose new PIN (4+ chars)"}
-                aria-label="Vault PIN"
+                placeholder={props.vaultStatus.initialized ? "Enter vault passcode" : "Choose new passcode (6+ chars)"}
+                aria-label="Vault passcode"
               />
               <button
                 className="ns-modal-btn ns-pressable"
@@ -1502,7 +1681,7 @@ export function UtilityModals(props: UtilityModalsProps) {
         }}
         style={{ display: "flex", flexDirection: "column", gap: 12 }}
       >
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+        <div className="ns-split-2col">
           <div>
             <div style={{ fontSize: 11, color: theme.textMuted, marginBottom: 4 }}>Multicast IPv4</div>
             <input
@@ -1595,6 +1774,384 @@ export function UtilityModals(props: UtilityModalsProps) {
           </div>
         </div>
       </form>
+    </ModalShell>
+  );
+}
+
+export function QrConnectModal({
+  theme,
+  snapshot,
+  pairingQrSvg,
+  pairingUri,
+  onDispatch,
+  onCopy,
+  onClose,
+}: {
+  theme: DesktopTheme;
+  snapshot: CoreStateSnapshot;
+  pairingQrSvg: string;
+  pairingUri: string;
+  onDispatch: (cmd: CoreCommand) => Promise<boolean>;
+  onCopy: (text: string, label: string) => void;
+  onClose: () => void;
+}) {
+  const [tab, setTab] = useState<"scan" | "show">("show");
+  const [manualCode, setManualCode] = useState("");
+  const [formError, setFormError] = useState<string | null>(null);
+  const [cameraActive, setCameraActive] = useState(false);
+  const [scanStatus, setScanStatus] = useState<string | null>(null);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const handledScanRef = useRef(false);
+
+  const processQrPayload = async (raw: string) => {
+    const parsed = parseQrConnectPayload(raw);
+    if (parsed.kind === "empty") {
+      setFormError("QR code is empty.");
+      return;
+    }
+    if (parsed.kind === "invalid") {
+      setFormError("Unsupported QR code. Scan a NexSend pairing QR, Web Link URL, or device IP.");
+      return;
+    }
+    setFormError(null);
+
+    if (parsed.kind === "external_url") {
+      setScanStatus("Opening Web Share link in default browser...");
+      try {
+        await desktopApi.openExternalUrl(parsed.url);
+        onCopy(parsed.url, "Web Share URL");
+        onClose();
+      } catch (err) {
+        handledScanRef.current = false;
+        setFormError(err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+
+    if (parsed.kind === "wifi") {
+      onCopy(parsed.payload, "Wi-Fi QR Payload");
+      setScanStatus("Wi-Fi QR detected and copied. Join that Wi-Fi network in OS Wi-Fi settings.");
+      return;
+    }
+
+    if (parsed.fromDualQrUrl) {
+      setScanStatus("Smart Web Share QR detected — pairing natively over LAN...");
+    }
+    const ok = await onDispatch({ command: "connect_by_manual_code", code: parsed.code });
+    if (ok) {
+      onClose();
+    } else {
+      handledScanRef.current = false;
+      setFormError("Could not pair with this QR code (invalid, expired, or peer offline).");
+    }
+  };
+
+  useEffect(() => {
+    if (!cameraActive || tab !== "scan") {
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+      return;
+    }
+    let cancelled = false;
+    let rafId = 0;
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+    const startCamera = async () => {
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          setFormError("Camera scanning is unavailable on this device. Use Scan QR Image below.");
+          setCameraActive(false);
+          return;
+        }
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: "environment" },
+        });
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        streamRef.current = stream;
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play();
+        }
+        setScanStatus("Scanning camera feed for QR code...");
+
+        const tick = () => {
+          if (cancelled || handledScanRef.current) return;
+          const video = videoRef.current;
+          if (video && ctx && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            const code = jsQR(imgData.data, imgData.width, imgData.height, {
+              inversionAttempts: "attemptBoth",
+            });
+            if (code?.data) {
+              handledScanRef.current = true;
+              setCameraActive(false);
+              void processQrPayload(code.data);
+              return;
+            }
+          }
+          rafId = window.requestAnimationFrame(tick);
+        };
+        rafId = window.requestAnimationFrame(tick);
+      } catch (err) {
+        if (!cancelled) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setFormError(`Camera unavailable (${msg}). Use Scan QR Image below.`);
+          setCameraActive(false);
+        }
+      }
+    };
+    void startCamera();
+
+    return () => {
+      cancelled = true;
+      if (rafId) window.cancelAnimationFrame(rafId);
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cameraActive, tab]);
+
+  const handleImageFile = (file: File) => {
+    setFormError(null);
+    setScanStatus("Decoding QR image...");
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement("canvas");
+        canvas.width = img.naturalWidth || img.width;
+        canvas.height = img.naturalHeight || img.height;
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
+        if (!ctx) {
+          setFormError("Could not read image canvas.");
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const decoded = jsQR(data.data, data.width, data.height, {
+          inversionAttempts: "attemptBoth",
+        });
+        if (!decoded?.data) {
+          setScanStatus(null);
+          setFormError("No readable QR code found in the selected image.");
+          return;
+        }
+        void processQrPayload(decoded.data);
+      };
+      img.onerror = () => {
+        setScanStatus(null);
+        setFormError("Selected file could not be loaded as an image.");
+      };
+      img.src = String(reader.result || "");
+    };
+    reader.readAsDataURL(file);
+  };
+
+  return (
+    <ModalShell
+      theme={theme}
+      title="Peer Pairing QR & Scanner"
+      subtitle="Scan this QR from another NexSend device to pair directly over encrypted LAN"
+      onClose={onClose}
+    >
+      <div style={{ display: "flex", gap: 8 }}>
+        <button
+          type="button"
+          className="ns-modal-btn ns-pressable"
+          style={pillButtonStyle(theme, tab === "show" ? "primary" : "secondary")}
+          onClick={() => {
+            setCameraActive(false);
+            setFormError(null);
+            setTab("show");
+          }}
+        >
+          Show My QR
+        </button>
+        <button
+          type="button"
+          className="ns-modal-btn ns-pressable"
+          style={pillButtonStyle(theme, tab === "scan" ? "primary" : "secondary")}
+          onClick={() => {
+            setFormError(null);
+            setTab("scan");
+          }}
+        >
+          Scan QR Code
+        </button>
+      </div>
+
+      {tab === "scan" ? (
+        <div style={{ display: "grid", gap: 12 }}>
+          <div
+            style={{
+              borderRadius: 18,
+              overflow: "hidden",
+              background: "#0B1224",
+              border: `1px solid ${theme.borderSubtle}`,
+              minHeight: cameraActive ? 220 : 120,
+              display: "grid",
+              placeItems: "center",
+              position: "relative",
+            }}
+          >
+            {cameraActive ? (
+              <video
+                ref={videoRef}
+                muted
+                playsInline
+                style={{ width: "100%", maxHeight: 240, objectFit: "cover", display: "block" }}
+              />
+            ) : (
+              <div style={{ padding: 18, textAlign: "center", color: "#CBD5E1", fontSize: 12.5 }}>
+                Start camera scanning or choose a saved QR screenshot to scan instantly.
+              </div>
+            )}
+          </div>
+
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="ns-modal-btn ns-pressable"
+              style={pillButtonStyle(theme, cameraActive ? "danger" : "primary")}
+              onClick={() => {
+                setFormError(null);
+                handledScanRef.current = false;
+                setCameraActive((v) => !v);
+              }}
+            >
+              {cameraActive ? "Stop Camera" : "Scan with Camera"}
+            </button>
+            <button
+              type="button"
+              className="ns-modal-btn ns-pressable"
+              style={pillButtonStyle(theme, "secondary")}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              Scan QR Image
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              style={{ display: "none" }}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (f) handleImageFile(f);
+              }}
+            />
+          </div>
+
+          {scanStatus && (
+            <div style={{ fontSize: 12, color: theme.accentText, fontWeight: 600 }}>{scanStatus}</div>
+          )}
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              await processQrPayload(manualCode);
+            }}
+            style={{ display: "flex", gap: 8 }}
+          >
+            <input
+              className="ns-input"
+              style={inputStyle(theme)}
+              value={manualCode}
+              onChange={(e) => {
+                setFormError(null);
+                setManualCode(e.target.value);
+              }}
+              placeholder="Or paste nexsend:// URI, https:// URL, IP:port, or 6-digit code..."
+              aria-label="Pairing code or QR payload"
+            />
+            <button
+              type="submit"
+              className="ns-modal-btn ns-pressable"
+              style={pillButtonStyle(theme, "primary")}
+            >
+              Open / Pair
+            </button>
+          </form>
+          <InlineError theme={theme} message={formError} />
+        </div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
+          <div
+            style={{
+              fontSize: 11,
+              fontWeight: 800,
+              letterSpacing: 0.4,
+              color: theme.accentText,
+              background: theme.brandBlueSoft,
+              padding: "4px 12px",
+              borderRadius: 999,
+            }}
+          >
+            NEXSEND-TO-NEXSEND PAIRING QR (LAN)
+          </div>
+          <div
+            style={{
+              position: "relative",
+              padding: 18,
+              borderRadius: 24,
+              background: theme.isDark ? "#0B1224" : "#FFFFFF",
+              border: theme.isDark
+                ? "1px solid rgba(56, 189, 248, 0.36)"
+                : "1px solid rgba(22, 99, 255, 0.18)",
+              boxShadow: theme.isDark
+                ? "0 18px 40px rgba(8, 14, 30, 0.40)"
+                : "0 14px 32px rgba(18, 62, 160, 0.12)",
+            }}
+          >
+            <QrSvgPreview svg={pairingQrSvg} size={190} />
+          </div>
+          <div style={{ textAlign: "center" }}>
+            <div style={{ fontSize: 11, fontWeight: 700, color: theme.textMuted, marginBottom: 4 }}>
+              PEER PAIRING CODE (LAN)
+            </div>
+            <SegmentedCodeStrip code={snapshot.browser_share.short_access_code} dark={theme.isDark} />
+          </div>
+          {pairingUri && (
+            <div style={{ fontSize: 11, color: theme.textMuted, textAlign: "center", wordBreak: "break-all" }}>
+              Peer Pairing URI: {pairingUri}
+            </div>
+          )}
+          <div style={{ fontSize: 11.5, color: theme.textMuted, textAlign: "center" }}>
+            Scan from NexSend on Android/Desktop to pair directly. For browser downloads without an app, use the{" "}
+            <b>Connect</b> tab Web Share QR.
+          </div>
+          <div style={{ display: "flex", justifyContent: "center", gap: 8, flexWrap: "wrap" }}>
+            {pairingUri && (
+              <button
+                type="button"
+                className="ns-modal-btn ns-pressable"
+                style={pillButtonStyle(theme, "primary")}
+                onClick={() => onCopy(pairingUri, "Peer Pairing URI")}
+              >
+                Copy Pairing URI
+              </button>
+            )}
+            <button
+              type="button"
+              className="ns-modal-btn ns-pressable"
+              style={pillButtonStyle(theme, "secondary")}
+              onClick={() => onCopy(snapshot.browser_share.short_access_code, "Access Code")}
+            >
+              Copy Access Code
+            </button>
+          </div>
+        </div>
+      )}
     </ModalShell>
   );
 }

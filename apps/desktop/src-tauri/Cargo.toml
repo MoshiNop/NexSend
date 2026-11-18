@@ -20,6 +20,12 @@ tauri-build = { version = "2", features = [] }
 nexsend-core = { path = "../../../crates/nexsend-core" }
 tauri = { version = "2", features = ["tray-icon"] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal"] }
+dirs.workspace = true
+png.workspace = true
+uuid.workspace = true
+chacha20poly1305.workspace = true
+sha2.workspace = true
+blake3.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -28,3 +34,19 @@ rand.workspace = true
 hex.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Shell",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

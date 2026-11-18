@@ -1,0 +1,814 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import type {
+  CoreStateSnapshot,
+  DesktopFileEntry,
+  DiscoveredDevice,
+  IncomingTransferPrompt,
+} from "../bridge";
+import {
+  BrowserVisitorApprovalModal,
+  IncomingConsentModal,
+  QrConnectModal,
+} from "../components/Modals";
+import { NexSendDesktopApp } from "../App";
+import {
+  BrowseScreen,
+  CrossPlatformScreen,
+  ScreenSharedProps,
+  StartScreen,
+  TransferScreen,
+  UtilitiesScreen,
+} from "../components/Screens";
+import {
+  formatBytes,
+  formatDateTime,
+  formatEta,
+  formatTransferSpeed,
+  resolveDesktopTheme,
+} from "../theme";
+import {
+  SUPPORTED_UI_LOCALES,
+  buildIncomingTransferResponseCommand,
+  buildPairedDevicesList,
+  bytesPerSecToMbpsInput,
+  computeRadarPeerPositions,
+  filterBrowseEntries,
+  generateWormholeCode,
+  getTransferStatusVisual,
+  mbpsInputToBytesPerSec,
+  parseQrConnectPayload,
+  selectActiveDesktopModal,
+  sortBrowseEntries,
+  toggleBrowsePathSelection,
+  toggleSelectAllBrowsePaths,
+} from "../utils/transferHelpers";
+
+function makeMockPeer(idx: number): DiscoveredDevice {
+  return {
+    profile: {
+      device_id: `peer-${idx}`,
+      display_name: `Device ${idx} Workstation`,
+      avatar_icon: "laptop",
+      form_factor: "Laptop",
+      platform: idx % 2 === 0 ? "Android" : "Windows",
+      public_key_hex: "aa".repeat(32),
+    },
+    trust_level: "Trusted",
+    is_favorite: idx === 1,
+    endpoints: [{ kind: "Lan", address: `192.168.1.${20 + idx}:53319`, rtt_ms: 2 }],
+    best_transport: "Lan",
+    connection_quality_label: "Fast LAN",
+    last_seen_unix_ms: 1_794_981_600_000,
+  };
+}
+
+function makeMockSnapshot(overrides: Partial<CoreStateSnapshot> = {}): CoreStateSnapshot {
+  return {
+    revision: 1,
+    local_profile: {
+      device_id: "local-desk-01",
+      display_name: "Studio PC",
+      avatar_icon: "desktop",
+      form_factor: "Desktop",
+      platform: "Windows",
+      public_key_hex: "11".repeat(32),
+    },
+    effective_visibility: "Everyone",
+    visibility_timer_remaining_secs: 540,
+    nearby_devices: [makeMockPeer(1), makeMockPeer(2)],
+    active_transfers: [],
+    browser_share: {
+      status: "Stopped",
+      local_ip: "192.168.1.10",
+      port: 53320,
+      url: "http://192.168.1.10:53320",
+      qr_payload: "http://192.168.1.10:53320",
+      short_access_code: "748291",
+      pin_code: "492817",
+      require_upload_approval: true,
+      require_visitor_approval: true,
+      shared_items: [],
+    },
+    trusted_devices: [],
+    history: [],
+    settings: {
+      device_name: "Studio PC",
+      avatar_icon: "desktop",
+      visibility_mode: "Everyone",
+      save_rules: {
+        default_download_dir: "C:/Users/Alex/Downloads",
+        route_images_to_pictures: false,
+        route_videos_to_videos: false,
+        route_documents_to_documents: false,
+        route_audio_to_music: false,
+        create_per_sender_subfolder: false,
+      },
+      ignore_virtual_vpn_interfaces: true,
+      discovery_port: 53318,
+      transfer_port: 53319,
+      multicast_address: "224.0.0.167",
+      quick_save_mode: "Off",
+      conflict_resolution_policy: "Rename",
+      send_mode: "SingleRecipient",
+      encryption_enabled: true,
+      speed_boost_enabled: true,
+      auto_close_when_done: false,
+      encrypt_files_before_send: true,
+      secure_share_aes256: true,
+      large_file_link_expiry: "24h",
+      large_file_link_password_enabled: true,
+      large_file_link_password: "492817",
+      browser_share_port: 53320,
+      max_upload_bytes_per_sec: 0,
+      max_download_bytes_per_sec: 0,
+      theme: "Dark",
+    },
+    active_hotspot: null,
+    active_room: null,
+    server_running: true,
+    local_ips: ["192.168.1.10"],
+    local_pairing_uri: "nexsend://pair?ip=192.168.1.10&port=53319&code=748291",
+    staged_send_items: [],
+    localized_bundle: {
+      locale_code: "en",
+      is_rtl: false,
+      strings: { "nav.transfers": "Transfers & History" },
+    },
+    ...overrides,
+  };
+}
+
+function makeScreenProps(
+  snapshotOverrides: Partial<CoreStateSnapshot> = {},
+  propOverrides: Partial<ScreenSharedProps> = {},
+): ScreenSharedProps {
+  const snapshot = makeMockSnapshot(snapshotOverrides);
+  const noopAsync = async () => {};
+  return {
+    theme: resolveDesktopTheme("Dark"),
+    snapshot,
+    qrSvg: "",
+    retryableTransferIds: ["tx-fail-1"],
+    searchQuery: "",
+    setSearchQuery: () => {},
+    selectedPeerId: "peer-1",
+    setSelectedPeerId: () => {},
+    selectedMultiPeerIds: ["peer-1", "peer-2"],
+    onToggleMultiPeerId: () => {},
+    onSendStagedToMultiplePeers: noopAsync,
+    downloads: [],
+    selectedCategory: "All",
+    setSelectedCategory: () => {},
+    storageReport: {
+      total_bytes: 500 * 1024 * 1024 * 1024,
+      free_bytes: 200 * 1024 * 1024 * 1024,
+      used_bytes: 300 * 1024 * 1024 * 1024,
+      downloads_bytes: 4 * 1024 * 1024 * 1024,
+      part_files_bytes: 128 * 1024 * 1024,
+      vault_bytes: 0,
+      trash_bytes: 0,
+      category_bytes: {},
+    },
+    filesLoadError: null,
+    onDispatch: async () => true,
+    onOpenModal: () => {},
+    onNavigateTab: () => {},
+    onPickAndStage: noopAsync,
+    onStagePaths: noopAsync,
+    onShareStagedToWeb: noopAsync,
+    onSendStagedToPeer: noopAsync,
+    onRetryTransfer: noopAsync,
+    onShareStagedToRoom: noopAsync,
+    onScanNetwork: noopAsync,
+    onCopy: () => {},
+    onOpenDownloads: noopAsync,
+    onOpenFile: noopAsync,
+    onRevealInFolder: noopAsync,
+    onPickDownloadFolder: noopAsync,
+    onUpdateSaveRules: noopAsync,
+    onUpdateBandwidthLimits: noopAsync,
+    onCleanTempFiles: noopAsync,
+    onRunDiagnostics: () => {},
+    onVaultLockPath: noopAsync,
+    onTrashMovePath: noopAsync,
+    onNotify: () => {},
+    ...propOverrides,
+  };
+}
+
+test("QrConnectModal defaults to Show My QR and renders pairingQrSvg (nexsend://pair) even when Web Share is Stopped", () => {
+  const snap = makeMockSnapshot();
+  const pairingSvg = '<svg xmlns="http://www.w3.org/2000/svg"><desc>PAIRING_QR_SVG_MARKER</desc></svg>';
+  const pairingUri = "nexsend://pair?ip=192.168.1.10&port=53319&code=748291";
+  const html = renderToStaticMarkup(
+    <QrConnectModal
+      theme={resolveDesktopTheme("Dark")}
+      snapshot={snap}
+      pairingQrSvg={pairingSvg}
+      pairingUri={pairingUri}
+      onDispatch={async () => true}
+      onCopy={() => {}}
+      onClose={() => {}}
+    />,
+  );
+
+  assert.match(html, /NEXSEND-TO-NEXSEND PAIRING QR \(LAN\)/);
+  assert.match(html, /PAIRING_QR_SVG_MARKER/);
+  assert.match(html, /nexsend:\/\/pair\?ip=192\.168\.1\.10/);
+  assert.doesNotMatch(html, /http:\/\/192\.168\.1\.10:53320/);
+});
+
+test("parseQrConnectPayload extracts native nexsend://pair URI from #nexsend-pair= Web Share URLs while keeping external URLs external", () => {
+  const encodedPair = encodeURIComponent("nexsend://pair?ip=192.168.1.44&port=53319&code=918273");
+  const dualUrl = `http://192.168.1.44:53320/#nexsend-pair=${encodedPair}`;
+  const parsedDual = parseQrConnectPayload(dualUrl);
+  assert.deepEqual(parsedDual, {
+    kind: "native_pair",
+    code: "nexsend://pair?ip=192.168.1.44&port=53319&code=918273",
+    fromDualQrUrl: true,
+  });
+
+  const plainHttps = parseQrConnectPayload("https://example.com/download");
+  assert.deepEqual(plainHttps, {
+    kind: "external_url",
+    url: "https://example.com/download",
+  });
+
+  const plainPortal = parseQrConnectPayload("http://192.168.1.44:53320/");
+  assert.deepEqual(plainPortal, {
+    kind: "external_url",
+    url: "http://192.168.1.44:53320/",
+  });
+
+  // Malicious javascript: inside #nexsend-pair= must NOT be treated as native_pair
+  const spoofed = parseQrConnectPayload(
+    `http://192.168.1.44:53320/#nexsend-pair=${encodeURIComponent("javascript:alert(1)")}`,
+  );
+  assert.equal(spoofed.kind, "external_url");
+});
+
+test("IncomingConsentModal renders base64 thumbnails, executable warning badges, destination path & >15 file expansion", () => {
+  const items = Array.from({ length: 18 }, (_, i) => ({
+    file_id: `f-${i + 1}`,
+    relative_path: i === 0 ? "vacation_sunset.jpg" : i === 1 ? "setup_installer.exe" : `doc_${i + 1}.pdf`,
+    size_bytes: 1024 * (i + 1),
+    mime_type: i === 0 ? "image/jpeg" : "application/octet-stream",
+    content_kind: "File" as const,
+    total_chunks: 1,
+    full_file_blake3_hex: "ab".repeat(32),
+    thumbnail_base64: i === 0 ? "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" : null,
+    is_executable_warning: i === 1,
+  }));
+
+  const prompt: IncomingTransferPrompt = {
+    transfer_id: "tx-in-99",
+    sender: makeMockPeer(1).profile,
+    items,
+    total_bytes: 256_000,
+    text_preview: null,
+    sas: null,
+  };
+
+  const collapsedHtml = renderToStaticMarkup(
+    <IncomingConsentModal
+      theme={resolveDesktopTheme("Dark")}
+      prompt={prompt}
+      defaultDownloadDir="D:/NexSendInbox"
+      freeBytes={80 * 1024 * 1024 * 1024}
+    />,
+  );
+
+  assert.match(collapsedHtml, /data:image\/jpeg;base64,iVBORw0KGgo/);
+  assert.match(collapsedHtml, /Executable Warning/);
+  assert.match(collapsedHtml, /D:\/NexSendInbox/);
+  assert.match(collapsedHtml, /Change Folder\.\.\./);
+  assert.match(collapsedHtml, /Show all 18 files \(\+3 more\)/);
+  assert.doesNotMatch(collapsedHtml, /doc_18\.pdf/);
+
+  const expandedHtml = renderToStaticMarkup(
+    <IncomingConsentModal
+      theme={resolveDesktopTheme("Dark")}
+      prompt={prompt}
+      defaultDownloadDir="D:/NexSendInbox"
+      initialShowAllFiles={true}
+    />,
+  );
+  assert.match(expandedHtml, /doc_18\.pdf/);
+  assert.match(expandedHtml, /Collapse file list/);
+});
+
+test("buildIncomingTransferResponseCommand constructs standard vs options payload accurately", () => {
+  const unchanged = buildIncomingTransferResponseCommand({
+    transferId: "tx-10",
+    decision: "Accept",
+    allFileIds: ["f1", "f2", "f3"],
+    acceptedFileIds: ["f1", "f2", "f3"],
+    overrideSaveDir: null,
+  });
+  assert.deepEqual(unchanged, {
+    command: "respond_to_incoming_transfer",
+    transfer_id: "tx-10",
+    decision: "Accept",
+  });
+
+  const customized = buildIncomingTransferResponseCommand({
+    transferId: "tx-10",
+    decision: "AlwaysAcceptFromDevice",
+    allFileIds: ["f1", "f2", "f3"],
+    acceptedFileIds: ["f3", "f1"],
+    overrideSaveDir: "E:/ExternalSSD/Drops",
+  });
+  assert.deepEqual(customized, {
+    command: "respond_to_incoming_transfer_with_options",
+    transfer_id: "tx-10",
+    decision: "AlwaysAcceptFromPeer",
+    override_save_dir: "E:/ExternalSSD/Drops",
+    accepted_file_ids: ["f1", "f3"],
+  });
+
+  const declinedWithEdits = buildIncomingTransferResponseCommand({
+    transferId: "tx-10",
+    decision: "Decline",
+    allFileIds: ["f1", "f2"],
+    acceptedFileIds: ["f1"],
+    overrideSaveDir: "E:/ExternalSSD/Drops",
+  });
+  assert.deepEqual(declinedWithEdits, {
+    command: "respond_to_incoming_transfer",
+    transfer_id: "tx-10",
+    decision: "Decline",
+  });
+});
+
+test("StartScreen Recent Transfers renders distinct icons for Completed (✓), Failed (✕), and Cancelled (⊘)", () => {
+  assert.equal(getTransferStatusVisual("Completed").icon, "✓");
+  assert.equal(getTransferStatusVisual({ Failed: { user_reason: "Connection reset" } }).icon, "✕");
+  assert.equal(getTransferStatusVisual("Cancelled").icon, "⊘");
+  assert.equal(getTransferStatusVisual("Declined").icon, "⊘");
+
+  const props = makeScreenProps({
+    history: [
+      {
+        transfer_id: "h-ok",
+        peer_device_id: "peer-1",
+        peer_display_name: "Pixel 9",
+        direction: "Receiving",
+        primary_kind: "File",
+        file_names: ["album.zip"],
+        saved_paths: ["C:/Users/Alex/Downloads/album.zip"],
+        total_bytes: 4096,
+        status: "Completed",
+        timestamp_unix_ms: 1_794_981_600_000,
+      },
+      {
+        transfer_id: "h-fail",
+        peer_device_id: "peer-1",
+        peer_display_name: "Pixel 9",
+        direction: "Sending",
+        primary_kind: "File",
+        file_names: ["broken_video.mp4"],
+        saved_paths: [],
+        total_bytes: 99_000,
+        status: { Failed: { user_reason: "Socket dropped" } },
+        timestamp_unix_ms: 1_794_981_600_000,
+      },
+      {
+        transfer_id: "h-cancel",
+        peer_device_id: "peer-2",
+        peer_display_name: "ThinkPad",
+        direction: "Sending",
+        primary_kind: "File",
+        file_names: ["draft.docx"],
+        saved_paths: [],
+        total_bytes: 12_000,
+        status: "Cancelled",
+        timestamp_unix_ms: 1_794_981_600_000,
+      },
+    ],
+  });
+
+  const html = renderToStaticMarkup(<StartScreen {...props} />);
+  assert.match(html, /aria-label="Completed"[^>]*>✓</);
+  assert.match(html, /aria-label="Failed"[^>]*>✕</);
+  assert.match(html, /aria-label="Cancelled"[^>]*>⊘</);
+});
+
+test("Radar positions up to 8 peers without overlapping YOU or each other, and MultipleRecipients mode exposes checkboxes", () => {
+  const pts = computeRadarPeerPositions(8);
+  assert.equal(pts.length, 8);
+  for (let i = 0; i < pts.length; i += 1) {
+    const distFromCenter = Math.hypot(pts[i].x, pts[i].y);
+    assert.ok(distFromCenter >= 80, `peer ${i} too close to center YOU badge: ${distFromCenter}`);
+    for (let j = i + 1; j < pts.length; j += 1) {
+      const pairDist = Math.hypot(pts[i].x - pts[j].x, pts[i].y - pts[j].y);
+      assert.ok(pairDist >= 65, `peers ${i} and ${j} collide on radar: ${pairDist}`);
+    }
+  }
+
+  const base = makeMockSnapshot();
+  const multiProps = makeScreenProps({
+    nearby_devices: Array.from({ length: 8 }, (_, idx) => makeMockPeer(idx + 1)),
+    settings: { ...base.settings, send_mode: "MultipleRecipients" },
+  });
+  const html = renderToStaticMarkup(<StartScreen {...multiProps} />);
+  assert.match(html, /Multiple Devices Mode: 2 peer\(s\) selected/);
+  assert.match(html, /aria-label="Select Device 1 Workstation"/);
+});
+
+test("TransferScreen renders Transfer History directly, Queued Prioritize button, and Retry", () => {
+  const props = makeScreenProps({
+    active_transfers: [
+      {
+        transfer_id: "tx-queued-1",
+        peer_device_id: "peer-1",
+        peer_display_name: "Pixel 9",
+        direction: "Sending",
+        status: "Queued",
+        active_transport: "Lan",
+        transport_status_text: "Queued behind active transfer",
+        bytes_transferred: 0,
+        total_bytes: 50_000,
+        smoothed_bytes_per_sec: 0,
+        estimated_remaining_secs: null,
+        files_completed: 0,
+        total_files: 1,
+      },
+    ],
+    history: [
+      {
+        transfer_id: "tx-fail-1",
+        peer_device_id: "peer-1",
+        peer_display_name: "Pixel 9",
+        direction: "Sending",
+        primary_kind: "File",
+        file_names: ["archive_part1.zst"],
+        saved_paths: [],
+        total_bytes: 1_048_576,
+        status: { Failed: { user_reason: "Network unreachable" } },
+        timestamp_unix_ms: 1_794_981_600_000,
+      },
+      {
+        transfer_id: "tx-multi-rx",
+        peer_device_id: "peer-2",
+        peer_display_name: "MacBook Pro",
+        direction: "Receiving",
+        primary_kind: "File",
+        file_names: ["one.png", "two.png"],
+        saved_paths: ["C:/Downloads/one.png", "C:/Downloads/two.png"],
+        total_bytes: 2048,
+        status: "Completed",
+        timestamp_unix_ms: 1_794_981_600_000,
+      },
+    ],
+  });
+
+  const html = renderToStaticMarkup(<TransferScreen {...props} />);
+  assert.match(html, /Transfers &amp; History/);
+  assert.match(html, /Transfer History \(2\)/);
+  assert.match(html, /Prioritize/);
+  assert.match(html, /Retry/);
+  assert.match(html, /Files \(2\)/);
+  assert.match(html, /Delete history entry tx-multi-rx/);
+});
+
+test("UtilitiesScreen omits Phone Clone and exposes accurate Speed Boost, Bandwidth Limits & Temp Cleaner", () => {
+  const html = renderToStaticMarkup(<UtilitiesScreen {...makeScreenProps()} />);
+  assert.doesNotMatch(html, /Phone Clone/i);
+  assert.match(html, /1 MiB pipelined chunks vs 64 KiB conservative mode/);
+  assert.match(html, /Max Upload \(MB\/s\)/);
+  assert.match(html, /Max Download \(MB\/s\)/);
+  assert.match(html, /Clean Incomplete \/ Temp Files/);
+});
+
+test("CrossPlatformScreen masks Web Share PIN input and wires Share Staged to Room", () => {
+  const props = makeScreenProps({
+    active_room: {
+      room_code: "TEAM42",
+      members: {
+        "local-desk-01": makeMockSnapshot().local_profile,
+        "peer-1": makeMockPeer(1).profile,
+      },
+      dropped_items: [],
+    },
+    staged_send_items: [
+      {
+        file_id: "st-1",
+        relative_path: "slides.pptx",
+        size_bytes: 4096,
+        mime_type: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        content_kind: "File",
+        total_chunks: 1,
+        full_file_blake3_hex: "cc".repeat(32),
+        thumbnail_base64: null,
+        is_executable_warning: false,
+      },
+    ],
+  });
+
+  const html = renderToStaticMarkup(<CrossPlatformScreen {...props} />);
+  assert.match(html, /type="password"[^>]*aria-label="Web share PIN"/);
+  assert.match(html, /Share Staged to Room \(1\)/);
+  assert.match(html, /data-webshare-dropzone="true"/);
+});
+
+test("BrowseScreen renders Sort controls, Show in Folder, YYYY-MM-DD HH:MM timestamps & Archives category", () => {
+  const sampleFiles: DesktopFileEntry[] = [
+    {
+      name: "canon_raw.CR2",
+      path: "C:/Users/Alex/Downloads/canon_raw.CR2",
+      size_bytes: 24_000_000,
+      category: "Photos",
+      modified_ms: 1_794_981_600_000,
+      modified_display: "2026-11-18 06:00",
+    },
+    {
+      name: "backup_bundle.tar.zst",
+      path: "C:/Users/Alex/Downloads/backup_bundle.tar.zst",
+      size_bytes: 8_500_000,
+      category: "Archives",
+      modified_ms: 1_794_900_000_000,
+      modified_display: "2026-11-17 07:20",
+    },
+  ];
+
+  const html = renderToStaticMarkup(
+    <BrowseScreen {...makeScreenProps({}, { downloads: sampleFiles })} />,
+  );
+  assert.match(html, /aria-label="Sort downloaded files"/);
+  assert.match(html, /Show in Folder/);
+  assert.match(html, /2026-11-18 06:00/);
+  assert.match(html, /Archives/);
+  assert.match(html, /Select All/);
+});
+
+test("Browse sorting, category filtering, and multi-select batch state helpers work deterministically", () => {
+  const entries: DesktopFileEntry[] = [
+    { name: "zeta.pdf", path: "/dl/zeta.pdf", size_bytes: 500, category: "Documents", modified_ms: 2000 },
+    { name: "alpha.xlsx", path: "/dl/alpha.xlsx", size_bytes: 9000, category: "Documents", modified_ms: 1000 },
+    { name: "old_bundle.rar", path: "/dl/old_bundle.rar", size_bytes: 3000, category: "Archived", modified_ms: 3000 },
+  ];
+
+  assert.deepEqual(
+    sortBrowseEntries(entries, "name_asc").map((e) => e.name),
+    ["alpha.xlsx", "old_bundle.rar", "zeta.pdf"],
+  );
+  assert.deepEqual(
+    sortBrowseEntries(entries, "size_desc").map((e) => e.name),
+    ["alpha.xlsx", "old_bundle.rar", "zeta.pdf"],
+  );
+  assert.deepEqual(
+    sortBrowseEntries(entries, "date_desc").map((e) => e.name),
+    ["old_bundle.rar", "zeta.pdf", "alpha.xlsx"],
+  );
+
+  // Legacy "Archived" normalizes into "Archives" filter seamlessly
+  const archivesOnly = filterBrowseEntries(entries, "Archives", "");
+  assert.equal(archivesOnly.length, 1);
+  assert.equal(archivesOnly[0].name, "old_bundle.rar");
+
+  let selected: string[] = [];
+  selected = toggleBrowsePathSelection(selected, "/dl/zeta.pdf");
+  assert.deepEqual(selected, ["/dl/zeta.pdf"]);
+  selected = toggleSelectAllBrowsePaths(selected, entries);
+  assert.equal(selected.length, 3);
+  selected = toggleSelectAllBrowsePaths(selected, entries);
+  assert.equal(selected.length, 0);
+});
+
+test("BrowserVisitorApprovalModal renders Decline, Allow Once, and Allow & Trust", () => {
+  const html = renderToStaticMarkup(
+    <BrowserVisitorApprovalModal
+      theme={resolveDesktopTheme("Light")}
+      request={{
+        request_id: "vis-1",
+        visitor_label: "Safari on iPhone (192.168.1.77)",
+        session_id: "sess-1",
+        approved: null,
+      }}
+      onRespond={() => {}}
+    />,
+  );
+  assert.match(html, />Decline</);
+  assert.match(html, />Allow Once</);
+  assert.match(html, />Allow &amp; Trust</);
+});
+
+test("selectActiveDesktopModal enforces single active modal priority so backdrops never stack", () => {
+  const active = selectActiveDesktopModal({
+    closeConfirmOpen: false,
+    sasQueue: [
+      {
+        peer_profile: makeMockPeer(1).profile,
+        sas: { digits: "123 456", emojis: ["🔐", "🚀", "🌊", "⚡"] },
+      },
+    ],
+    incomingQueue: [
+      {
+        transfer_id: "tx-1",
+        sender: makeMockPeer(1).profile,
+        items: [],
+        total_bytes: 100,
+        text_preview: null,
+        sas: null,
+      },
+    ],
+    browserVisitorQueue: [],
+    browserUploadQueue: [],
+    incomingText: { senderName: "Bob", textContent: "Hi", savedPath: null },
+    utilityModal: { type: "qr_connect" },
+  });
+  assert.equal(active?.kind, "sas_verification");
+
+  const nextAfterSas = selectActiveDesktopModal({
+    closeConfirmOpen: false,
+    sasQueue: [],
+    incomingQueue: [
+      {
+        transfer_id: "tx-1",
+        sender: makeMockPeer(1).profile,
+        items: [],
+        total_bytes: 100,
+        text_preview: null,
+        sas: null,
+      },
+    ],
+    browserVisitorQueue: [],
+    browserUploadQueue: [],
+    incomingText: { senderName: "Bob", textContent: "Hi", savedPath: null },
+    utilityModal: { type: "qr_connect" },
+  });
+  assert.equal(nextAfterSas?.kind, "incoming_consent");
+});
+
+test("Speed, ETA, full timestamp, and Bandwidth MB/s conversion helpers format values accurately", () => {
+  assert.equal(formatTransferSpeed(0), "0.0 MB/s");
+  assert.equal(formatTransferSpeed(512 * 1024), "512 KB/s");
+  assert.equal(formatTransferSpeed(12.5 * 1024 * 1024), "12.5 MB/s");
+  assert.equal(formatEta(null, true), "paused");
+  assert.equal(formatEta(42, false), "42s remaining");
+  assert.equal(formatEta(125, false), "2m 5s remaining");
+  assert.equal(formatBytes(1536), "1.5 KB");
+  assert.match(formatDateTime(1_794_981_600_000), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+  assert.equal(mbpsInputToBytesPerSec("25"), 25 * 1024 * 1024);
+  assert.equal(mbpsInputToBytesPerSec(""), 0);
+  assert.equal(bytesPerSecToMbpsInput(25 * 1024 * 1024), "25");
+  assert.equal(bytesPerSecToMbpsInput(0), "");
+});
+
+test("My & Paired Devices renders MyDevice badge, Online/Offline status, Queue Staged for When Online, and Sync Folder (Delta)", () => {
+  const relayPeer: DiscoveredDevice = {
+    profile: {
+      device_id: "peer-relay-phone",
+      display_name: "Pixel 9 Pro",
+      avatar_icon: "phone",
+      form_factor: "Phone",
+      platform: "Android",
+      public_key_hex: "dd".repeat(32),
+    },
+    trust_level: "MyDevice",
+    is_favorite: true,
+    endpoints: [{ kind: "Relay", address: "127.0.0.1:53325", rtt_ms: 18 }],
+    best_transport: "Relay",
+    connection_quality_label: "Encrypted Relay",
+    last_seen_unix_ms: 1_794_981_700_000,
+  };
+
+  const props = makeScreenProps({
+    nearby_devices: [makeMockPeer(1), relayPeer],
+    trusted_devices: [
+      {
+        profile: relayPeer.profile,
+        trust_level: "MyDevice",
+        is_favorite: true,
+        auto_accept_max_bytes: null,
+        first_seen_unix_ms: 1_794_900_000_000,
+        last_seen_unix_ms: 1_794_981_700_000,
+      },
+      {
+        profile: {
+          device_id: "peer-offline-laptop",
+          display_name: "Home Linux Ultrabook",
+          avatar_icon: "laptop",
+          form_factor: "Laptop",
+          platform: "Linux",
+          public_key_hex: "ee".repeat(32),
+        },
+        trust_level: "Trusted",
+        is_favorite: false,
+        auto_accept_max_bytes: null,
+        first_seen_unix_ms: 1_794_800_000_000,
+        last_seen_unix_ms: 1_794_950_000_000,
+      },
+    ],
+  });
+
+  const pairedList = buildPairedDevicesList(props.snapshot);
+  assert.equal(pairedList.length, 2);
+  assert.equal(pairedList[0].trustLevel, "MyDevice");
+  assert.equal(pairedList[0].statusLabel, "Online • Relay");
+  assert.equal(pairedList[1].trustLevel, "Trusted");
+  assert.equal(pairedList[1].statusLabel, "Offline");
+
+  const html = renderToStaticMarkup(<StartScreen {...props} />);
+  assert.match(html, /My &amp; Paired Devices \(2\)/);
+  assert.match(html, />MyDevice</);
+  assert.match(html, /Online • Relay/);
+  assert.match(html, />Offline</);
+  assert.match(html, /Queue Staged for When Online/);
+  assert.match(html, /Sync Folder \(Delta\)/);
+  assert.match(html, /Mark as My Device/);
+});
+
+test("CrossPlatformScreen renders Cross-Network Wormhole panel and share_url_with_slug Copy Expiring Capability Link", () => {
+  const base = makeMockSnapshot();
+  const props = makeScreenProps({
+    browser_share: {
+      ...base.browser_share,
+      status: "Running",
+      share_url_with_slug: "http://192.168.1.10:53320/s/k9x4m2p7q8n3",
+    },
+    settings: {
+      ...base.settings,
+      enable_internet_relay_opt_in: true,
+      relay_server_url: "127.0.0.1:53325",
+    },
+  });
+
+  const html = renderToStaticMarkup(<CrossPlatformScreen {...props} />);
+  assert.match(html, /http:\/\/192\.168\.1\.10:53320\/s\/k9x4m2p7q8n3/);
+  assert.match(html, /Copy Expiring Capability Link/);
+  assert.match(html, /Cross-Network Wormhole &amp; E2EE Relay/);
+  assert.match(html, /Relay Enabled \(127\.0\.0\.1:53325\)/);
+  assert.match(html, /Send Staged via Wormhole/);
+  assert.match(html, /Receive via Wormhole/);
+
+  const wormhole = generateWormholeCode();
+  assert.match(wormhole, /^\d{3}-[a-z]+-[a-z]+$/);
+});
+
+test("UtilitiesScreen renders Clipboard Sync, LocalSend v2 (:53317) toggle, Relay config, and 9-locale Language selector", () => {
+  assert.equal(SUPPORTED_UI_LOCALES.length, 9);
+  const base = makeMockSnapshot();
+  const props = makeScreenProps({
+    settings: {
+      ...base.settings,
+      enable_clipboard_sync: true,
+      enable_localsend_compat: true,
+      enable_internet_relay_opt_in: true,
+      relay_server_url: "127.0.0.1:53325",
+      locale_code: "ar",
+    },
+    localized_bundle: {
+      locale_code: "ar",
+      is_rtl: true,
+      strings: {
+        "nav.settings": "الإعدادات",
+        "settings.language": "اللغة",
+      },
+    },
+  });
+
+  const html = renderToStaticMarkup(<UtilitiesScreen {...props} />);
+  assert.match(html, /Real-Time Clipboard Sync \(My Devices Only\)/);
+  assert.match(html, /Push Clipboard Now/);
+  assert.match(html, /LocalSend v2 Compatibility \(:53317\)/);
+  assert.match(html, /Enable E2EE Internet Relay \(Opt-In\)/);
+  assert.match(html, /aria-label="Relay server URL"[^>]*value="127\.0\.0\.1:53325"/);
+  assert.match(html, /aria-label="Language"/);
+  assert.match(html, /English \(en\)/);
+  assert.match(html, /Español \(es\)/);
+  assert.match(html, /বাংলা \(bn\)/);
+  assert.match(html, /العربية \(ar\)/);
+  assert.match(html, /हिन्दी \(hi\)/);
+  assert.match(html, /日本語 \(ja\)/);
+  assert.match(html, /中文 \(zh\)/);
+});
+
+test("NexSendDesktopApp sets dir=rtl on .ns-shell and binds localized_bundle strings when is_rtl is true", () => {
+  const rtlSnapshot = makeMockSnapshot({
+    localized_bundle: {
+      locale_code: "ar",
+      is_rtl: true,
+      strings: {
+        "app.tagline": "مشاركة ملفات سريعة ومشفرة",
+        "nav.nearby": "الأجهزة القريبة",
+        "nav.files": "الملفات",
+        "nav.transfers": "التحويلات والسجل",
+        "nav.browser_share": "مشاركة المتصفح",
+        "nav.settings": "الإعدادات",
+      },
+    },
+  });
+
+  const html = renderToStaticMarkup(<NexSendDesktopApp initialSnapshot={rtlSnapshot} />);
+  assert.match(html, /dir="rtl"[^>]*class="ns-shell"|class="ns-shell"[^>]*dir="rtl"/);
+  assert.match(html, /الأجهزة القريبة/);
+  assert.match(html, /مشاركة ملفات سريعة ومشفرة/);
+
+  const ltrSnapshot = makeMockSnapshot();
+  const ltrHtml = renderToStaticMarkup(<NexSendDesktopApp initialSnapshot={ltrSnapshot} />);
+  assert.match(ltrHtml, /dir="ltr"[^>]*class="ns-shell"|class="ns-shell"[^>]*dir="ltr"/);
+});

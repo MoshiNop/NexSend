@@ -1,8 +1,9 @@
 //! Tauri v2 Desktop Rust Shell (Windows, Linux & macOS)
 //!
 //! Links `nexsend-core` directly in-process and exposes real IPC command handlers,
-//! live event forwarding, Safe Vault AEAD storage, Trash & Restore,
-//! Storage Summary, native dialogs, diagnostics, system tray, and single-instance launch handoff.
+//! throttled live event forwarding with lag resync, OS-protected state persistence,
+//! encrypted Safe Vault (`NXVLT3`), OS Recycle Bin / FreeDesktop Trash, Storage Summary,
+//! native clipboard paste, polite OS notifications, autostart, system tray, and single-instance handoff.
 
 pub mod tools;
 
@@ -19,32 +20,66 @@ use nexsend_core::net_transport::{
 use nexsend_core::net_web_share::generate_qr_svg;
 use nexsend_core::runtime::{NexSendRuntime, RuntimeConfig};
 use nexsend_core::settings::{AppSettings, SaveLocationRules};
-use nexsend_core::transfer::TransferStatus;
-use nexsend_core::web_share::BrowserShareStatus;
+use nexsend_core::transfer::{is_executable_or_risky, TransferContentKind, TransferStatus};
+use nexsend_core::web_share::{BrowserShareStatus, BrowserSharedItem};
 use nexsend_core::{CoreCommand, CoreStateSnapshot, NexSendCore};
 use serde::Serialize;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
 use tokio::sync::broadcast::error::RecvError;
 use tools::{
-    analyze_desktop_storage, list_download_entries, pick_paths_native, query_disk_space,
-    DesktopFileEntry, DesktopStorageReport, DesktopTrash, DesktopVault, TrashItem, VaultItem,
-    VaultStatus,
+    analyze_desktop_storage_with_data_dir, clean_desktop_temp_files, compute_folder_size_bytes,
+    get_os_autostart, list_download_entries, load_or_init_protected_core_state, pick_paths_native,
+    query_disk_space, read_image_preview_data_url, read_os_clipboard, read_os_clipboard_text_only,
+    save_protected_core_state, send_polite_os_notification, set_os_autostart,
+    write_os_clipboard_text, write_owner_only_file, AutostartStatus, ClipboardPastePayload,
+    DesktopFileEntry, DesktopStorageReport, DesktopTrash, DesktopVault, TempCleanupResult,
+    TrashItem, VaultItem, VaultStatus,
 };
+
+const PROGRESS_IPC_THROTTLE: Duration = Duration::from_millis(65); // ~15 Hz max per transfer_id
+const STATE_SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
+const NETWORK_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
+const CLIPBOARD_SYNC_POLL_INTERVAL: Duration = Duration::from_millis(1500);
+const NOTIFICATION_COOLDOWN: Duration = Duration::from_secs(2);
+const AUTO_RECONNECT_RETRY_DELAY: Duration = Duration::from_millis(1500);
+const MAX_RETRY_REGISTRY_ENTRIES: usize = 256;
+
+type OutgoingSpecTuple = (SocketAddr, Vec<PathBuf>, HashMap<String, String>);
+
+#[derive(Debug, Clone)]
+struct OutgoingRetryMeta {
+    target_device_id: String,
+    peer_name: String,
+    specs: Vec<OutgoingFileSpec>,
+    total_bytes: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedRetryPlan {
+    pub target_device_id: Option<String>,
+    pub peer_name: String,
+    pub target_addr: SocketAddr,
+    pub specs: Vec<OutgoingFileSpec>,
+    pub total_bytes: u64,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SnapshotWithQr {
     pub snapshot: CoreStateSnapshot,
     pub qr_svg: String,
+    pub pairing_qr_svg: String,
     pub pairing_uri: String,
+    #[serde(default)]
+    pub retryable_transfer_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -52,6 +87,14 @@ pub struct TransferStartReceipt {
     pub transfer_id: String,
     pub total_bytes: u64,
     pub peer_name: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PasteClipboardResponse {
+    pub kind: String,
+    pub paths: Vec<String>,
+    pub text: Option<String>,
+    pub snapshot: Option<SnapshotWithQr>,
 }
 
 /// Real desktop hardware adapter reporting live OS disk space via `tools::query_disk_space`.
@@ -83,6 +126,13 @@ impl PlatformHardwareAdapter for DesktopHardwareAdapter {
     }
 }
 
+/// Resolves the real user OS Downloads directory (`C:\Users\<User>\Downloads` or `~/Downloads`).
+pub fn default_os_download_dir(fallback_data_dir: &Path) -> PathBuf {
+    dirs::download_dir()
+        .or_else(|| dirs::home_dir().map(|h| h.join("Downloads")))
+        .unwrap_or_else(|| fallback_data_dir.join("Downloads"))
+}
+
 pub struct DesktopShellState {
     pub core: NexSendCore,
     pub data_dir: Option<PathBuf>,
@@ -91,42 +141,88 @@ pub struct DesktopShellState {
     vault: Arc<Mutex<DesktopVault>>,
     trash: Arc<DesktopTrash>,
     staged_paths: Mutex<HashMap<String, PathBuf>>,
+    staged_folder_roots: Mutex<HashMap<String, PathBuf>>,
+    outgoing_retry_specs: Mutex<HashMap<String, OutgoingSpecTuple>>,
+    outgoing_retry_meta: Mutex<HashMap<String, OutgoingRetryMeta>>,
+    approved_user_paths: Mutex<BTreeSet<PathBuf>>,
+    last_clipboard_blake3: Mutex<Option<String>>,
     launch_route: Mutex<Option<String>>,
     allow_close_once: AtomicBool,
+    save_debounce_pending: AtomicBool,
+    shutting_down: AtomicBool,
 }
 
 impl DesktopShellState {
     pub fn new(device_name: impl Into<String>, local_ip: impl Into<String>) -> Self {
-        let settings = AppSettings {
+        let fallback_dir = std::env::temp_dir().join("NexSend");
+        let default_dl = default_os_download_dir(&fallback_dir);
+        let mut settings = AppSettings {
             device_name: device_name.into(),
             ..Default::default()
         };
+        settings.save_rules.default_download_dir = default_dl.to_string_lossy().to_string();
         let platform = Self::host_platform();
         let hw: Arc<dyn PlatformHardwareAdapter> = Arc::new(DesktopHardwareAdapter);
-        let core = NexSendCore::new(settings, DeviceFormFactor::Desktop, platform, local_ip, Some(hw));
-        let fallback_dir = std::env::temp_dir().join("NexSend");
+        let core = NexSendCore::new(
+            settings,
+            DeviceFormFactor::Desktop,
+            platform,
+            local_ip,
+            Some(hw),
+        );
         Self {
             core,
             data_dir: None,
-            download_dir: std::sync::RwLock::new(fallback_dir.join("Downloads")),
+            download_dir: std::sync::RwLock::new(default_dl),
             runtime: tokio::sync::Mutex::new(None),
             vault: Arc::new(Mutex::new(DesktopVault::new(&fallback_dir))),
             trash: Arc::new(DesktopTrash::new(&fallback_dir)),
             staged_paths: Mutex::new(HashMap::new()),
+            staged_folder_roots: Mutex::new(HashMap::new()),
+            outgoing_retry_specs: Mutex::new(HashMap::new()),
+            outgoing_retry_meta: Mutex::new(HashMap::new()),
+            approved_user_paths: Mutex::new(BTreeSet::new()),
+            last_clipboard_blake3: Mutex::new(None),
             launch_route: Mutex::new(None),
             allow_close_once: AtomicBool::new(false),
+            save_debounce_pending: AtomicBool::new(false),
+            shutting_down: AtomicBool::new(false),
         }
     }
 
-    /// Loads persisted device identity, trusted peers, settings, and history from `data_dir`.
+    /// Production persistent profile constructor using the real OS `Downloads` directory (`dirs::download_dir()`)
+    /// and native OS Recycle Bin / FreeDesktop Trash.
+    pub fn new_persistent(
+        data_dir: impl AsRef<Path>,
+        fallback_name: impl Into<String>,
+        local_ip: impl Into<String>,
+    ) -> Self {
+        let dir = data_dir.as_ref();
+        let os_dl = default_os_download_dir(dir);
+        Self::load_or_init_with_download_dir(dir, os_dl, true, fallback_name, local_ip)
+    }
+
+    /// Isolated persistent profile constructor defaulting `download_dir` to `data_dir/Downloads`
+    /// and local isolated trash (keeps unit tests isolated inside temp directories).
     pub fn load_or_init(
         data_dir: impl AsRef<Path>,
         fallback_name: impl Into<String>,
         local_ip: impl Into<String>,
     ) -> Self {
         let dir = data_dir.as_ref().to_path_buf();
+        let isolated_dl = dir.join("Downloads");
+        Self::load_or_init_with_download_dir(&dir, isolated_dl, false, fallback_name, local_ip)
+    }
+
+    pub fn load_or_init_with_download_dir(
+        data_dir: impl AsRef<Path>,
+        default_dl: PathBuf,
+        use_native_os_trash: bool,
+        fallback_name: impl Into<String>,
+        local_ip: impl Into<String>,
+    ) -> Self {
+        let dir = data_dir.as_ref().to_path_buf();
         let ip_str = local_ip.into();
-        let default_dl = dir.join("Downloads");
         let mut fallback = AppSettings {
             device_name: fallback_name.into(),
             ..Default::default()
@@ -134,9 +230,9 @@ impl DesktopShellState {
         fallback.save_rules.default_download_dir = default_dl.to_string_lossy().to_string();
         let hw: Arc<dyn PlatformHardwareAdapter> = Arc::new(DesktopHardwareAdapter);
 
-        let core = NexSendCore::load_or_init(
+        let core = load_or_init_protected_core_state(
             &dir,
-            fallback,
+            fallback.clone(),
             DeviceFormFactor::Desktop,
             Self::host_platform(),
             &ip_str,
@@ -144,7 +240,7 @@ impl DesktopShellState {
         )
         .unwrap_or_else(|_| {
             NexSendCore::new(
-                AppSettings::default(),
+                fallback,
                 DeviceFormFactor::Desktop,
                 Self::host_platform(),
                 &ip_str,
@@ -153,11 +249,31 @@ impl DesktopShellState {
         });
 
         let snap = core.state_snapshot(now_ms());
-        let configured_dl = PathBuf::from(&snap.settings.save_rules.default_download_dir);
-        let download_dir = if snap.settings.save_rules.default_download_dir.trim().is_empty() {
+        let raw_configured = snap.settings.save_rules.default_download_dir.trim();
+        let configured_pb = PathBuf::from(raw_configured);
+        let download_dir = if raw_configured.is_empty()
+            || raw_configured == "Downloads/NexSend"
+            || configured_pb.is_relative()
+        {
+            let mut updated_settings = snap.settings;
+            updated_settings.save_rules.default_download_dir =
+                default_dl.to_string_lossy().to_string();
+            let _ = core.dispatch(
+                CoreCommand::UpdateSettings {
+                    settings: updated_settings,
+                },
+                now_ms(),
+            );
+            let _ = save_protected_core_state(&core, &dir);
             default_dl
         } else {
-            configured_dl
+            configured_pb
+        };
+
+        let trash = if use_native_os_trash {
+            Arc::new(DesktopTrash::new_os_native(&dir))
+        } else {
+            Arc::new(DesktopTrash::new(&dir))
         };
 
         Self {
@@ -166,13 +282,36 @@ impl DesktopShellState {
             download_dir: std::sync::RwLock::new(download_dir),
             runtime: tokio::sync::Mutex::new(None),
             vault: Arc::new(Mutex::new(DesktopVault::new(&dir))),
-            trash: Arc::new(DesktopTrash::new(&dir)),
+            trash,
             staged_paths: Mutex::new(HashMap::new()),
+            staged_folder_roots: Mutex::new(HashMap::new()),
+            outgoing_retry_specs: Mutex::new(HashMap::new()),
+            outgoing_retry_meta: Mutex::new(HashMap::new()),
+            approved_user_paths: Mutex::new(BTreeSet::new()),
+            last_clipboard_blake3: Mutex::new(None),
             launch_route: Mutex::new(None),
             allow_close_once: AtomicBool::new(false),
+            save_debounce_pending: AtomicBool::new(false),
+            shutting_down: AtomicBool::new(false),
         }
     }
 
+    pub fn has_active_transfers(&self) -> bool {
+        let snap = self.core.state_snapshot(now_ms());
+        snap.active_transfers.iter().any(|t| {
+            matches!(
+                t.status,
+                TransferStatus::InProgress
+                    | TransferStatus::AwaitingReceiverApproval
+                    | TransferStatus::VerifyingIntegrity
+                    | TransferStatus::Queued
+                    | TransferStatus::Paused
+            )
+        })
+    }
+
+    /// Returns `true` when clicking the window `X` button should hide to the system tray
+    /// instead of terminating the background server (active transfer, `BrowserShareStatus::Running`, or `close_to_tray`).
     pub fn is_busy_for_close(&self) -> bool {
         let snap = self.core.state_snapshot(now_ms());
         let has_active_transfer = snap.active_transfers.iter().any(|t| {
@@ -185,10 +324,8 @@ impl DesktopShellState {
                     | TransferStatus::Paused
             )
         });
-        let has_active_web_share = snap.browser_share.status == BrowserShareStatus::Running
-            && (!snap.browser_share.shared_items.is_empty()
-                || !snap.browser_share.pending_uploads.is_empty());
-        has_active_transfer || has_active_web_share
+        let has_running_web_share = snap.browser_share.status == BrowserShareStatus::Running;
+        has_active_transfer || has_running_web_share || snap.settings.close_to_tray
     }
 
     pub fn current_download_dir(&self) -> PathBuf {
@@ -196,6 +333,56 @@ impl DesktopShellState {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// Persists state synchronously using OS-protected storage (DPAPI on Windows, `0600` on Unix).
+    pub fn save_state(&self) {
+        if let Some(ref dir) = self.data_dir {
+            let _ = save_protected_core_state(&self.core, dir);
+        }
+    }
+
+    /// Schedules a debounced (`400 ms`) non-blocking background `save_state()` flush.
+    pub fn schedule_debounced_save(self: &Arc<Self>) {
+        if self.data_dir.is_none() {
+            return;
+        }
+        if self
+            .save_debounce_pending
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            let shell = self.clone();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    tokio::time::sleep(STATE_SAVE_DEBOUNCE).await;
+                    shell.save_debounce_pending.store(false, Ordering::Release);
+                    let _ = tokio::task::spawn_blocking(move || {
+                        shell.save_state();
+                    })
+                    .await;
+                });
+            } else {
+                self.save_debounce_pending.store(false, Ordering::Release);
+                self.save_state();
+            }
+        }
+    }
+
+    pub fn record_user_approved_paths<I>(&self, paths: I)
+    where
+        I: IntoIterator<Item = PathBuf>,
+    {
+        let mut set = self
+            .approved_user_paths
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for p in paths {
+            if let Ok(canon) = std::fs::canonicalize(&p) {
+                set.insert(canon);
+            }
+            set.insert(p);
+        }
     }
 
     /// Starts the unified background network runtime and synchronizes actual bound ports into core state.
@@ -236,23 +423,292 @@ impl DesktopShellState {
         }
     }
 
+    /// Returns `(snapshot, web_share_qr_svg)` where `qr_svg` is `""` if Browser Share is `Stopped`
+    /// or `local_ips` only contains `127.0.0.1`.
     pub fn get_snapshot_and_qr(&self) -> (CoreStateSnapshot, String) {
         let snap = self.core.state_snapshot(now_ms());
-        let svg = generate_qr_svg(
-            &snap.browser_share.qr_payload,
-            &snap.browser_share.short_access_code,
-        );
-        (snap, svg)
+        let loopback_only = snap.local_ips.is_empty()
+            || snap
+                .local_ips
+                .iter()
+                .all(|ip| ip.trim() == "127.0.0.1" || ip.trim().is_empty());
+        let qr_svg = if snap.browser_share.status == BrowserShareStatus::Stopped || loopback_only {
+            String::new()
+        } else {
+            generate_qr_svg(
+                &snap.browser_share.qr_payload,
+                &snap.browser_share.short_access_code,
+            )
+        };
+        (snap, qr_svg)
     }
 
     pub fn snapshot_with_qr(&self) -> SnapshotWithQr {
         let (snapshot, qr_svg) = self.get_snapshot_and_qr();
-        let pairing_uri = self.core.local_pairing_uri();
+        let pairing_uri = if snapshot.local_pairing_uri.trim().is_empty() {
+            self.core.local_pairing_uri()
+        } else {
+            snapshot.local_pairing_uri.clone()
+        };
+        let pairing_qr_svg =
+            generate_qr_svg(&pairing_uri, &snapshot.browser_share.short_access_code);
+        let mut retryable_transfer_ids: Vec<String> = self
+            .outgoing_retry_specs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .cloned()
+            .collect();
+        retryable_transfer_ids.sort();
         SnapshotWithQr {
             snapshot,
             qr_svg,
+            pairing_qr_svg,
             pairing_uri,
+            retryable_transfer_ids,
         }
+    }
+
+    pub fn record_outgoing_transfer_specs(
+        &self,
+        transfer_id: &str,
+        target_device_id: &str,
+        peer_name: &str,
+        target_addr: SocketAddr,
+        specs: &[OutgoingFileSpec],
+        total_bytes: u64,
+    ) {
+        let paths: Vec<PathBuf> = specs.iter().map(|s| s.local_disk_path.clone()).collect();
+        let rel_map: HashMap<String, String> = specs
+            .iter()
+            .map(|s| {
+                (
+                    s.local_disk_path.to_string_lossy().to_string(),
+                    s.relative_path.clone(),
+                )
+            })
+            .collect();
+        {
+            let mut spec_guard = self
+                .outgoing_retry_specs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if spec_guard.len() >= MAX_RETRY_REGISTRY_ENTRIES
+                && !spec_guard.contains_key(transfer_id)
+            {
+                if let Some(evict_key) = spec_guard.keys().next().cloned() {
+                    spec_guard.remove(&evict_key);
+                }
+            }
+            spec_guard.insert(transfer_id.to_string(), (target_addr, paths, rel_map));
+        }
+        {
+            let mut meta_guard = self
+                .outgoing_retry_meta
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if meta_guard.len() >= MAX_RETRY_REGISTRY_ENTRIES
+                && !meta_guard.contains_key(transfer_id)
+            {
+                if let Some(evict_key) = meta_guard.keys().next().cloned() {
+                    meta_guard.remove(&evict_key);
+                }
+            }
+            meta_guard.insert(
+                transfer_id.to_string(),
+                OutgoingRetryMeta {
+                    target_device_id: target_device_id.to_string(),
+                    peer_name: peer_name.to_string(),
+                    specs: specs.to_vec(),
+                    total_bytes,
+                },
+            );
+        }
+    }
+
+    pub fn resolve_retry_plan(&self, transfer_id: &str) -> Result<ResolvedRetryPlan, String> {
+        let recorded_tuple = self
+            .outgoing_retry_specs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(transfer_id)
+            .cloned();
+        let recorded_meta = self
+            .outgoing_retry_meta
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(transfer_id)
+            .cloned();
+
+        let Some((recorded_addr, recorded_paths, rel_map)) = recorded_tuple else {
+            return Err(
+                "Original source files for this transfer are no longer recorded in this session."
+                    .to_string(),
+            );
+        };
+
+        let (target_device_id, mut peer_name, specs, mut total_bytes) =
+            if let Some(meta) = recorded_meta {
+                (
+                    Some(meta.target_device_id),
+                    meta.peer_name,
+                    meta.specs,
+                    meta.total_bytes,
+                )
+            } else {
+                let mut rebuilt = Vec::with_capacity(recorded_paths.len());
+                let mut sum_bytes = 0u64;
+                for (idx, pb) in recorded_paths.iter().enumerate() {
+                    let key = pb.to_string_lossy().to_string();
+                    let rel = rel_map.get(&key).cloned().unwrap_or_else(|| {
+                        pb.file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("file.bin")
+                            .to_string()
+                    });
+                    let len = std::fs::metadata(pb).map(|m| m.len()).unwrap_or(0);
+                    sum_bytes = sum_bytes.saturating_add(len);
+                    rebuilt.push(OutgoingFileSpec {
+                        file_id: format!("retry-{idx}"),
+                        relative_path: rel,
+                        local_disk_path: pb.clone(),
+                        mime_type: "application/octet-stream".to_string(),
+                        content_kind: TransferContentKind::File,
+                    });
+                }
+                (None, recorded_addr.to_string(), rebuilt, sum_bytes)
+            };
+
+        for spec in &specs {
+            if !spec.local_disk_path.exists() {
+                return Err(format!(
+                    "Source file is missing from disk: {}",
+                    spec.local_disk_path.display()
+                ));
+            }
+        }
+        if total_bytes == 0 {
+            total_bytes = specs
+                .iter()
+                .map(|s| std::fs::metadata(&s.local_disk_path).map(|m| m.len()).unwrap_or(0))
+                .sum();
+        }
+
+        // Resolve updated peer IP/port from `nearby_devices` when the peer refreshed its endpoint
+        let effective_addr = if let Some(ref dev_id) = target_device_id {
+            if let Ok((refreshed_peer, refreshed_addr)) = resolve_peer_socket_addr(&self.core, dev_id)
+            {
+                peer_name = refreshed_peer.profile.display_name;
+                refreshed_addr
+            } else {
+                recorded_addr
+            }
+        } else {
+            recorded_addr
+        };
+
+        Ok(ResolvedRetryPlan {
+            target_device_id,
+            peer_name,
+            target_addr: effective_addr,
+            specs,
+            total_bytes,
+        })
+    }
+
+    pub async fn send_with_bounded_reconnect_retry(
+        &self,
+        transfer_id: String,
+        target_device_id: Option<String>,
+        initial_addr: SocketAddr,
+        specs: Vec<OutgoingFileSpec>,
+    ) -> CoreResult<CompletedLanTransfer> {
+        if self.core.is_transfer_stopped(&transfer_id) {
+            let _ = self.core.dispatch(
+                CoreCommand::DismissTransfer {
+                    transfer_id: transfer_id.clone(),
+                },
+                now_ms(),
+            );
+        }
+
+        match send_files_over_lan(&self.core, initial_addr, transfer_id.clone(), &specs, 0).await {
+            Ok(done) => Ok(done),
+            Err(first_err) => {
+                let is_transient_connect = matches!(
+                    first_err,
+                    CoreError::ConnectionFailed { .. } | CoreError::ConnectionTimedOut
+                );
+                let snap = self.core.state_snapshot(now_ms());
+                let bytes_so_far = snap
+                    .active_transfers
+                    .iter()
+                    .find(|t| t.transfer_id == transfer_id)
+                    .map(|t| t.bytes_transferred)
+                    .unwrap_or(0);
+                let manually_cancelled = snap
+                    .active_transfers
+                    .iter()
+                    .find(|t| t.transfer_id == transfer_id)
+                    .map(|t| matches!(t.status, TransferStatus::Cancelled | TransferStatus::Declined))
+                    .unwrap_or(false);
+
+                if !is_transient_connect || bytes_so_far > 0 || manually_cancelled {
+                    return Err(first_err);
+                }
+
+                tokio::time::sleep(AUTO_RECONNECT_RETRY_DELAY).await;
+                if self.shutting_down.load(Ordering::Relaxed) {
+                    return Err(first_err);
+                }
+                if self.core.is_transfer_stopped(&transfer_id) {
+                    let cur_cancelled = self
+                        .core
+                        .state_snapshot(now_ms())
+                        .active_transfers
+                        .iter()
+                        .find(|t| t.transfer_id == transfer_id)
+                        .map(|t| {
+                            matches!(t.status, TransferStatus::Cancelled | TransferStatus::Declined)
+                        })
+                        .unwrap_or(false);
+                    if cur_cancelled {
+                        return Err(first_err);
+                    }
+                    let _ = self.core.dispatch(
+                        CoreCommand::DismissTransfer {
+                            transfer_id: transfer_id.clone(),
+                        },
+                        now_ms(),
+                    );
+                }
+
+                let retry_addr = target_device_id
+                    .as_deref()
+                    .and_then(|id| resolve_peer_socket_addr(&self.core, id).ok().map(|(_, a)| a))
+                    .unwrap_or(initial_addr);
+
+                send_files_over_lan(&self.core, retry_addr, transfer_id, &specs, 0).await
+            }
+        }
+    }
+
+    pub async fn retry_transfer_blocking(
+        &self,
+        transfer_id: &str,
+    ) -> Result<CompletedLanTransfer, String> {
+        let plan = self.resolve_retry_plan(transfer_id)?;
+        let done = self
+            .send_with_bounded_reconnect_retry(
+                transfer_id.to_string(),
+                plan.target_device_id,
+                plan.target_addr,
+                plan.specs,
+            )
+            .await
+            .map_err(|e| e.user_message())?;
+        self.save_state();
+        Ok(done)
     }
 
     pub fn dispatch(&self, cmd: CoreCommand) -> Result<(), String> {
@@ -266,6 +722,10 @@ impl DesktopShellState {
             }
             CoreCommand::ClearStagedItems => {
                 self.staged_paths
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
+                self.staged_folder_roots
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .clear();
@@ -294,10 +754,256 @@ impl DesktopShellState {
                 .unwrap_or_else(|e| e.into_inner()) = new_dl;
         }
 
-        if let Some(dir) = &self.data_dir {
-            let _ = self.core.save_to_dir(dir);
-        }
+        self.save_state();
         Ok(())
+    }
+
+    /// Stages files/folders for LAN transfer and (when `expose_to_web` is true) registers
+    /// top-level directories as single `is_folder: true` Web Share items instead of flattening.
+    pub async fn stage_paths_internal(
+        self: &Arc<Self>,
+        paths: Vec<PathBuf>,
+        expose_to_web: bool,
+    ) -> Result<SnapshotWithQr, String> {
+        self.record_user_approved_paths(paths.iter().cloned());
+
+        // Classify top-level roots off the main thread
+        let paths_for_meta = paths.clone();
+        let top_roots: Vec<(PathBuf, bool, String, u64)> = tokio::task::spawn_blocking(move || {
+            let mut out = Vec::new();
+            for p in paths_for_meta {
+                let Ok(meta) = std::fs::symlink_metadata(&p) else {
+                    continue;
+                };
+                if meta.file_type().is_symlink() {
+                    continue;
+                }
+                let is_dir = meta.is_dir();
+                let name = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("SharedFolder")
+                    .to_string();
+                let dir_bytes = if is_dir && expose_to_web {
+                    compute_folder_size_bytes(&p)
+                } else {
+                    0
+                };
+                out.push((p, is_dir, name, dir_bytes));
+            }
+            out
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+        let scanned = scan_paths_for_transfer(&paths, 256 * 1024)
+            .await
+            .map_err(|e| e.user_message())?;
+
+        let now = now_ms();
+        {
+            let mut folder_roots = self
+                .staged_folder_roots
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for (root_pb, is_dir, folder_name, _) in &top_roots {
+                if *is_dir {
+                    folder_roots.insert(folder_name.clone(), root_pb.clone());
+                }
+            }
+        }
+
+        let top_file_canon: BTreeSet<PathBuf> = top_roots
+            .iter()
+            .filter(|(_, is_dir, _, _)| !*is_dir)
+            .map(|(p, _, _, _)| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
+            .collect();
+
+        {
+            let mut map = self
+                .staged_paths
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for (spec, manifest) in &scanned {
+                map.insert(manifest.file_id.clone(), spec.local_disk_path.clone());
+                self.core
+                    .dispatch(
+                        CoreCommand::StageSendItem {
+                            item: manifest.clone(),
+                        },
+                        now,
+                    )
+                    .map_err(|e| e.user_message())?;
+
+                if expose_to_web {
+                    let disk_canon = std::fs::canonicalize(&spec.local_disk_path)
+                        .unwrap_or_else(|_| spec.local_disk_path.clone());
+                    if top_file_canon.contains(&disk_canon) {
+                        let _ = self.core.dispatch(
+                            CoreCommand::AddBrowserSharedItem {
+                                item: BrowserSharedItem {
+                                    item_id: manifest.file_id.clone(),
+                                    display_name: manifest.relative_path.clone(),
+                                    local_path: spec.local_disk_path.to_string_lossy().to_string(),
+                                    size_bytes: manifest.size_bytes,
+                                    mime_type: spec.mime_type.clone(),
+                                    is_folder: false,
+                                },
+                            },
+                            now,
+                        );
+                    }
+                }
+            }
+
+            if expose_to_web {
+                for (root_pb, is_dir, folder_name, precomputed_bytes) in &top_roots {
+                    if !*is_dir {
+                        continue;
+                    }
+                    let summed: u64 = scanned
+                        .iter()
+                        .filter(|(_, m)| {
+                            m.relative_path
+                                .strip_prefix(folder_name.as_str())
+                                .map(|rest| rest.starts_with('/'))
+                                .unwrap_or(false)
+                        })
+                        .map(|(_, m)| m.size_bytes)
+                        .sum();
+                    let size_bytes = summed.max(*precomputed_bytes);
+                    let folder_id = format!(
+                        "folder-{}",
+                        &nexsend_core::crypto::compute_blake3_hex(
+                            root_pb.to_string_lossy().as_bytes()
+                        )[..16]
+                    );
+                    let _ = self.core.dispatch(
+                        CoreCommand::AddBrowserSharedItem {
+                            item: BrowserSharedItem {
+                                item_id: folder_id,
+                                display_name: folder_name.clone(),
+                                local_path: root_pb.to_string_lossy().to_string(),
+                                size_bytes,
+                                mime_type: "application/zip".to_string(),
+                                is_folder: true,
+                            },
+                        },
+                        now,
+                    );
+                }
+            }
+        }
+
+        self.schedule_debounced_save();
+        Ok(self.snapshot_with_qr())
+    }
+
+    /// Exposes currently staged items to Web Share, collapsing staged folders into single
+    /// `is_folder: true` entries with aggregated recursive byte sizes.
+    pub async fn share_staged_to_web_internal(self: &Arc<Self>) -> Result<SnapshotWithQr, String> {
+        let snap = self.core.state_snapshot(now_ms());
+        let map = self
+            .staged_paths
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let folder_roots = self
+            .staged_folder_roots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+
+        let shared_items: Vec<BrowserSharedItem> = tokio::task::spawn_blocking(move || {
+            let mut out = Vec::new();
+            let mut grouped_folders: BTreeMap<String, (PathBuf, u64)> = BTreeMap::new();
+
+            for item in snap.staged_send_items {
+                let disk_path = map
+                    .get(&item.file_id)
+                    .cloned()
+                    .unwrap_or_else(|| PathBuf::from(&item.file_id));
+                if !disk_path.exists() {
+                    continue;
+                }
+
+                let is_folder_member = item.content_kind == TransferContentKind::FolderItem
+                    || item.relative_path.contains('/');
+                if is_folder_member {
+                    let segments: Vec<&str> = item.relative_path.split('/').collect();
+                    let top_name = segments.first().copied().unwrap_or("Folder").to_string();
+                    let root_dir = if let Some(recorded) = folder_roots.get(&top_name) {
+                        recorded.clone()
+                    } else {
+                        let mut cur = disk_path.clone();
+                        for _ in 0..segments.len().saturating_sub(1) {
+                            if let Some(parent) = cur.parent() {
+                                cur = parent.to_path_buf();
+                            }
+                        }
+                        cur
+                    };
+                    let entry = grouped_folders
+                        .entry(top_name)
+                        .or_insert_with(|| (root_dir, 0u64));
+                    entry.1 = entry.1.saturating_add(item.size_bytes);
+                } else if disk_path.is_dir() {
+                    let folder_name = disk_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&item.relative_path)
+                        .to_string();
+                    let bytes = compute_folder_size_bytes(&disk_path);
+                    grouped_folders.insert(folder_name, (disk_path, bytes));
+                } else {
+                    out.push(BrowserSharedItem {
+                        item_id: item.file_id,
+                        display_name: item.relative_path,
+                        local_path: disk_path.to_string_lossy().to_string(),
+                        size_bytes: item.size_bytes,
+                        mime_type: item.mime_type,
+                        is_folder: false,
+                    });
+                }
+            }
+
+            for (folder_name, (root_dir, summed_bytes)) in grouped_folders {
+                if !root_dir.exists() {
+                    continue;
+                }
+                let size_bytes = if summed_bytes > 0 {
+                    summed_bytes
+                } else {
+                    compute_folder_size_bytes(&root_dir)
+                };
+                let folder_id = format!(
+                    "folder-{}",
+                    &nexsend_core::crypto::compute_blake3_hex(
+                        root_dir.to_string_lossy().as_bytes()
+                    )[..16]
+                );
+                out.push(BrowserSharedItem {
+                    item_id: folder_id,
+                    display_name: folder_name,
+                    local_path: root_dir.to_string_lossy().to_string(),
+                    size_bytes,
+                    mime_type: "application/zip".to_string(),
+                    is_folder: true,
+                });
+            }
+            out
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+        let now = now_ms();
+        for item in shared_items {
+            let _ = self
+                .core
+                .dispatch(CoreCommand::AddBrowserSharedItem { item }, now);
+        }
+        self.schedule_debounced_save();
+        Ok(self.snapshot_with_qr())
     }
 
     /// Resolves staged `file_id` tokens or raw filesystem paths into canonical existing `PathBuf`s.
@@ -321,6 +1027,162 @@ impl DesktopShellState {
             return Err("No readable local files match the staged items or paths.".to_string());
         }
         Ok(resolved)
+    }
+
+    /// Returns all currently staged local disk file paths in `staged_send_items` queue order.
+    pub fn current_staged_disk_paths(&self) -> Vec<String> {
+        let snap = self.core.state_snapshot(now_ms());
+        let map = self.staged_paths.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+
+        for item in &snap.staged_send_items {
+            let candidate = map
+                .get(&item.file_id)
+                .cloned()
+                .unwrap_or_else(|| PathBuf::from(&item.file_id));
+            if candidate.exists() && seen.insert(candidate.clone()) {
+                out.push(candidate.to_string_lossy().to_string());
+            }
+        }
+        if out.is_empty() {
+            for candidate in map.values() {
+                if candidate.exists() && seen.insert(candidate.clone()) {
+                    out.push(candidate.to_string_lossy().to_string());
+                }
+            }
+        }
+        out
+    }
+
+    /// Records the BLAKE3 digest of an incoming or explicitly written clipboard text so the
+    /// background poller never echoes remote `clipboard_synced` writes back out.
+    pub fn mark_incoming_clipboard_digest(&self, text: &str) {
+        let digest = nexsend_core::crypto::compute_blake3_hex(text.as_bytes());
+        *self
+            .last_clipboard_blake3
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(digest);
+    }
+
+    /// Returns `true` when at least one `TrustLevel::MyDevice` peer is paired or live nearby.
+    pub fn has_my_device_peer(snap: &CoreStateSnapshot) -> bool {
+        snap.trusted_devices
+            .iter()
+            .any(|r| r.trust_level == nexsend_core::crypto::TrustLevel::MyDevice)
+            || snap
+                .nearby_devices
+                .iter()
+                .any(|d| d.trust_level == nexsend_core::crypto::TrustLevel::MyDevice)
+    }
+
+    /// Evaluates polled OS clipboard text, returning a `push_clipboard_to_my_devices` JSON command
+    /// ONLY when `enable_clipboard_sync` is opted in, at least one `MyDevice` peer exists, and
+    /// the BLAKE3 digest differs from the last seen/received clipboard payload.
+    pub fn evaluate_clipboard_poll_text(&self, text: &str) -> Option<serde_json::Value> {
+        if text.trim().is_empty() {
+            return None;
+        }
+        let snap = self.core.state_snapshot(now_ms());
+        if !snap.settings.enable_clipboard_sync || !Self::has_my_device_peer(&snap) {
+            return None;
+        }
+        let digest = nexsend_core::crypto::compute_blake3_hex(text.as_bytes());
+        {
+            let mut guard = self
+                .last_clipboard_blake3
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if guard.as_deref() == Some(digest.as_str()) {
+                return None;
+            }
+            *guard = Some(digest);
+        }
+        Some(serde_json::json!({
+            "command": "push_clipboard_to_my_devices",
+            "text_content": text,
+        }))
+    }
+
+    /// Unified JSON command executor used by `cmd_dispatch`, Wormhole, Offline Queue, and Clipboard Sync.
+    pub async fn execute_json_command(&self, command: serde_json::Value) -> Result<(), String> {
+        let cmd_tag = command
+            .get("command")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+
+        if cmd_tag == "respond_to_incoming_transfer_with_options" {
+            if let Some(custom_dir) = command
+                .get("override_save_dir")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+            {
+                self.record_user_approved_paths(std::iter::once(custom_dir));
+            }
+        } else if cmd_tag == "sync_folder_delta" {
+            if let Some(folder_dir) = command
+                .get("folder_path")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+            {
+                self.record_user_approved_paths(std::iter::once(folder_dir));
+            }
+        }
+
+        // If `set_clipboard_sync_enabled` is dispatched before/without a dedicated enum variant,
+        // synchronize `settings.enable_clipboard_sync` cleanly.
+        if cmd_tag == "set_clipboard_sync_enabled"
+            && serde_json::from_value::<CoreCommand>(command.clone()).is_err()
+        {
+            let enabled = command
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .ok_or_else(|| "Missing boolean 'enabled' field.".to_string())?;
+            let mut settings = self.core.state_snapshot(now_ms()).settings;
+            settings.enable_clipboard_sync = enabled;
+            return self.dispatch(CoreCommand::UpdateSettings { settings });
+        }
+
+        let Some(parsed) = parse_or_adapt_core_command(command)? else {
+            return Ok(());
+        };
+
+        if let CoreCommand::ConnectByManualCode { ref code } = parsed {
+            let udp_node = {
+                let rt_guard = self.runtime.lock().await;
+                rt_guard.as_ref().map(|rt| rt.udp_node())
+            };
+            let events = UdpDiscoveryNode::connect_by_manual_code_with_probe(
+                &self.core,
+                udp_node.as_deref(),
+                code,
+                now_ms,
+            )
+            .await
+            .map_err(|e| e.user_message())?;
+            if let Some(ref node) = udp_node {
+                probe_resolved_events(node, &self.core, &events).await;
+            }
+            self.save_state();
+            return Ok(());
+        }
+
+        let is_add_manual = matches!(parsed, CoreCommand::AddManualPeer { .. });
+        self.dispatch(parsed)?;
+        if is_add_manual {
+            let udp_node = {
+                let rt_guard = self.runtime.lock().await;
+                rt_guard.as_ref().map(|rt| rt.udp_node())
+            };
+            if let Some(node) = udp_node {
+                node.probe_local_subnets_for_core(&self.core).await;
+            }
+        }
+        Ok(())
     }
 
     /// Resolves staged `file_id` tokens (preserving folder relative paths and cached sizes)
@@ -405,9 +1267,7 @@ impl DesktopShellState {
         let done = send_files_over_lan(&self.core, target_addr, transfer_id, &specs, 0)
             .await
             .map_err(|e| e.user_message())?;
-        if let Some(dir) = &self.data_dir {
-            let _ = self.core.save_to_dir(dir);
-        }
+        self.save_state();
         Ok(done)
     }
 
@@ -436,47 +1296,172 @@ impl DesktopShellState {
     }
 }
 
-/// Enumerates detected local IPv4 network interfaces with VPN/tunnel metadata.
+// ============================================================================
+// Native GetAdaptersAddresses (Windows) & Network Interface Detection
+// ============================================================================
+
+#[cfg(target_os = "windows")]
+unsafe fn pwstr_to_string(ptr: *const u16) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    let mut len = 0usize;
+    while len < 512 && *ptr.add(len) != 0 {
+        len += 1;
+    }
+    String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
+}
+
+#[cfg(target_os = "windows")]
+fn is_windows_vpn_description(friendly: &str, description: &str) -> bool {
+    let combined = format!(
+        "{} {}",
+        friendly.to_ascii_lowercase(),
+        description.to_ascii_lowercase()
+    );
+    const VPN_TOKENS: &[&str] = &[
+        "wireguard",
+        "wintun",
+        "tailscale",
+        "zerotier",
+        "tap-windows",
+        "tap-win32",
+        "openvpn",
+        "protonvpn",
+        "nordlynx",
+        "cisco anyconnect",
+        "fortinet",
+        "pangp",
+        "hyper-v",
+        "vethernet",
+        "vmware",
+        "virtualbox",
+        "wsl",
+    ];
+    VPN_TOKENS.iter().any(|tok| combined.contains(tok))
+}
+
+/// Enumerates detected local IPv4 network interfaces with VPN/tunnel metadata
+/// (using native `GetAdaptersAddresses` on Windows — locale-independent, zero child processes).
 pub fn detect_network_interfaces() -> Vec<NetworkInterfaceInfo> {
     let mut interfaces = Vec::new();
     let mut seen_ips = BTreeSet::new();
 
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        if let Ok(out) = std::process::Command::new("ipconfig")
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-        {
-            let txt = String::from_utf8_lossy(&out.stdout);
-            let mut adapter_name = String::new();
-            for line in txt.lines() {
-                if !line.starts_with(' ') && !line.trim().is_empty() && line.ends_with(':') {
-                    adapter_name = line.trim().trim_end_matches(':').to_string();
-                    continue;
-                }
-                if !line.contains("IPv4") {
-                    continue;
-                }
-                if let Some((_, rhs)) = line.split_once(':') {
-                    let ip_str = rhs.trim().trim_end_matches("(Preferred)").trim();
-                    if let Ok(ip) = ip_str.parse::<Ipv4Addr>() {
-                        if !ip.is_link_local() && seen_ips.insert(ip_str.to_string()) {
-                            let info = NetworkInterfaceInfo {
-                                name: adapter_name.clone(),
-                                ip_address: ip_str.to_string(),
-                                is_loopback: ip.is_loopback(),
-                                is_up: true,
+        use windows_sys::Win32::Foundation::ERROR_BUFFER_OVERFLOW;
+        use windows_sys::Win32::NetworkManagement::IpHelper::{
+            GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IF_TYPE_PPP,
+            IF_TYPE_SOFTWARE_LOOPBACK, IF_TYPE_TUNNEL, IP_ADAPTER_UNICAST_ADDRESS_LH,
+        };
+        use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+
+        const IF_OPER_STATUS_UP: i32 = 1;
+
+        #[repr(C)]
+        struct IpAdapterAddressesHead {
+            alignment: u64,
+            next: *mut IpAdapterAddressesHead,
+            adapter_name: *mut u8,
+            first_unicast_address: *mut IP_ADAPTER_UNICAST_ADDRESS_LH,
+            first_anycast_address: *mut core::ffi::c_void,
+            first_multicast_address: *mut core::ffi::c_void,
+            first_dns_server_address: *mut core::ffi::c_void,
+            dns_suffix: *mut u16,
+            description: *mut u16,
+            friendly_name: *mut u16,
+            physical_address: [u8; 8],
+            physical_address_length: u32,
+            flags: u32,
+            mtu: u32,
+            if_type: u32,
+            oper_status: i32,
+        }
+
+        #[link(name = "iphlpapi")]
+        extern "system" {
+            fn GetAdaptersAddresses(
+                family: u32,
+                flags: u32,
+                reserved: *const core::ffi::c_void,
+                adapter_addresses: *mut IpAdapterAddressesHead,
+                size_pointer: *mut u32,
+            ) -> u32;
+        }
+
+        let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+        let mut buf_len: u32 = 32 * 1024;
+        // u64-aligned backing buffer for IP_ADAPTER_ADDRESSES_LH linked list
+        let mut buf: Vec<u64> = vec![0u64; (buf_len as usize).div_ceil(8)];
+
+        let mut ret = unsafe {
+            GetAdaptersAddresses(
+                AF_INET as u32,
+                flags,
+                std::ptr::null(),
+                buf.as_mut_ptr() as *mut IpAdapterAddressesHead,
+                &mut buf_len,
+            )
+        };
+        if ret == ERROR_BUFFER_OVERFLOW && buf_len <= 512 * 1024 {
+            buf.resize((buf_len as usize).div_ceil(8), 0);
+            ret = unsafe {
+                GetAdaptersAddresses(
+                    AF_INET as u32,
+                    flags,
+                    std::ptr::null(),
+                    buf.as_mut_ptr() as *mut IpAdapterAddressesHead,
+                    &mut buf_len,
+                )
+            };
+        }
+
+        if ret == 0 {
+            let mut cur = buf.as_ptr() as *const IpAdapterAddressesHead;
+            while !cur.is_null() {
+                let adapter = unsafe { &*cur };
+                let friendly = unsafe { pwstr_to_string(adapter.friendly_name) };
+                let description = unsafe { pwstr_to_string(adapter.description) };
+                let is_up = adapter.oper_status == IF_OPER_STATUS_UP;
+                let if_loopback = adapter.if_type == IF_TYPE_SOFTWARE_LOOPBACK;
+                let if_tunnel =
+                    adapter.if_type == IF_TYPE_TUNNEL || adapter.if_type == IF_TYPE_PPP;
+
+                let mut ua_ptr = adapter.first_unicast_address;
+                while !ua_ptr.is_null() {
+                    let ua = unsafe { &*ua_ptr };
+                    let sa_ptr = ua.Address.lpSockaddr;
+                    if !sa_ptr.is_null() && unsafe { (*sa_ptr).sa_family } == AF_INET {
+                        let sin = unsafe { &*(sa_ptr as *const SOCKADDR_IN) };
+                        let octets = unsafe { sin.sin_addr.S_un.S_un_b };
+                        let ip = Ipv4Addr::new(octets.s_b1, octets.s_b2, octets.s_b3, octets.s_b4);
+                        let ip_str = ip.to_string();
+                        if !ip.is_link_local() && seen_ips.insert(ip_str.clone()) {
+                            let is_loopback = if_loopback || ip.is_loopback();
+                            let base_info = NetworkInterfaceInfo {
+                                name: if friendly.is_empty() {
+                                    description.clone()
+                                } else {
+                                    friendly.clone()
+                                },
+                                ip_address: ip_str,
+                                is_loopback,
+                                is_up,
                                 is_vpn_or_tunnel: false,
                             };
+                            let is_vpn = !is_loopback
+                                && (if_tunnel
+                                    || is_windows_vpn_description(&friendly, &description)
+                                    || !is_safe_local_interface(&base_info));
                             interfaces.push(NetworkInterfaceInfo {
-                                is_vpn_or_tunnel: !ip.is_loopback() && !is_safe_local_interface(&info),
-                                ..info
+                                is_vpn_or_tunnel: is_vpn,
+                                ..base_info
                             });
                         }
                     }
+                    ua_ptr = ua.Next;
                 }
+                cur = adapter.next;
             }
         }
     }
@@ -508,7 +1493,8 @@ pub fn detect_network_interfaces() -> Vec<NetworkInterfaceInfo> {
                                 is_vpn_or_tunnel: false,
                             };
                             interfaces.push(NetworkInterfaceInfo {
-                                is_vpn_or_tunnel: !ip.is_loopback() && !is_safe_local_interface(&info),
+                                is_vpn_or_tunnel: !ip.is_loopback()
+                                    && !is_safe_local_interface(&info),
                                 ..info
                             });
                         }
@@ -540,7 +1526,8 @@ pub fn detect_network_interfaces() -> Vec<NetworkInterfaceInfo> {
                                 is_vpn_or_tunnel: false,
                             };
                             interfaces.push(NetworkInterfaceInfo {
-                                is_vpn_or_tunnel: !ip.is_loopback() && !is_safe_local_interface(&info),
+                                is_vpn_or_tunnel: !ip.is_loopback()
+                                    && !is_safe_local_interface(&info),
                                 ..info
                             });
                         }
@@ -610,49 +1597,430 @@ fn default_data_dir() -> PathBuf {
     }
 }
 
+// ============================================================================
+// Security Validators
+// ============================================================================
+
+/// Strictly validates external HTTP/HTTPS URLs before opening in the OS default browser.
+pub fn validate_external_http_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 8 || trimmed.len() > 2048 {
+        return Err("Invalid URL length.".to_string());
+    }
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err("Only http:// and https:// URLs can be opened externally.".to_string());
+    }
+    if trimmed.chars().any(|c| {
+        c.is_control()
+            || c.is_whitespace()
+            || matches!(c, '"' | '\'' | '`' | '<' | '>' | '\\')
+    }) {
+        return Err("URL contains unsafe control or quote characters.".to_string());
+    }
+    let after_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or("");
+    if after_scheme.is_empty() || after_scheme.starts_with('/') {
+        return Err("URL is missing a hostname.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn is_protected_system_or_appdata_path(state: &DesktopShellState, canon: &Path) -> bool {
+    if let Some(ref data_dir) = state.data_dir {
+        if let Ok(data_canon) = std::fs::canonicalize(data_dir) {
+            for internal in [
+                "nexsend-state.json",
+                "nexsend-identity.dpapi",
+                "nexsend-ipc.lock",
+                "vault",
+                "trash",
+                ".nexsend-trash",
+            ] {
+                let p = data_canon.join(internal);
+                if canon == p || canon.starts_with(&p) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        let raw = canon.to_string_lossy();
+        let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_ascii_lowercase();
+        for sys_prefix in [
+            "c:\\windows",
+            "c:\\program files",
+            "c:\\program files (x86)",
+            "c:\\programdata\\microsoft",
+        ] {
+            if clean == sys_prefix || clean.starts_with(&format!("{sys_prefix}\\")) {
+                return true;
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        for sys_prefix in ["/etc", "/bin", "/sbin", "/usr", "/boot", "/proc", "/sys", "/dev"] {
+            if canon == Path::new(sys_prefix) || canon.starts_with(sys_prefix) {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+/// Enforces strict target allowlisting for `cmd_open_file`, `cmd_reveal_in_folder`,
+/// `cmd_vault_lock`, and `cmd_trash_move`.
+pub fn verify_allowed_desktop_file_target(
+    state: &DesktopShellState,
+    path: &str,
+    allow_directory: bool,
+) -> Result<PathBuf, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Target path cannot be empty.".to_string());
+    }
+    let target = PathBuf::from(trimmed);
+    let meta = std::fs::symlink_metadata(&target)
+        .map_err(|_| "File could not be found on disk.".to_string())?;
+    if meta.file_type().is_symlink() {
+        return Err("Symbolic links are rejected for security.".to_string());
+    }
+    if meta.is_dir() && !allow_directory {
+        return Err("Only regular files are allowed for this action.".to_string());
+    }
+
+    let target_canon = std::fs::canonicalize(&target)
+        .map_err(|_| "File could not be accessed on disk.".to_string())?;
+
+    if is_protected_system_or_appdata_path(state, &target_canon) {
+        return Err("Access denied: protected system or NexSend internal state path.".to_string());
+    }
+
+    let dl = state.current_download_dir();
+    let dl_canon = std::fs::canonicalize(&dl).ok();
+    let in_downloads = dl_canon
+        .as_ref()
+        .map(|base| target_canon.starts_with(base) && &target_canon != base)
+        .unwrap_or(false);
+
+    let in_staged = {
+        let map = state.staged_paths.lock().unwrap_or_else(|e| e.into_inner());
+        map.values().any(|p| {
+            p == &target
+                || std::fs::canonicalize(p)
+                    .map(|c| c == target_canon)
+                    .unwrap_or(false)
+        })
+    };
+
+    let in_user_picked = {
+        let picked = state
+            .approved_user_paths
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        picked.contains(&target_canon) || picked.contains(&target)
+    };
+
+    let in_history = state
+        .core
+        .state_snapshot(now_ms())
+        .history
+        .iter()
+        .any(|h| {
+            h.saved_paths.iter().any(|p| {
+                let pp = Path::new(p);
+                pp == target
+                    || std::fs::canonicalize(pp)
+                        .map(|canon| canon == target_canon)
+                        .unwrap_or(false)
+            })
+        });
+
+    if !in_downloads && !in_staged && !in_user_picked && !in_history {
+        return Err(
+            "Only files inside the NexSend Downloads folder, user-staged items, or transfer history are allowed."
+                .to_string(),
+        );
+    }
+    Ok(target_canon)
+}
+
+// ============================================================================
+// Tauri IPC Commands
+// ============================================================================
+
 #[tauri::command]
 fn cmd_get_snapshot(state: tauri::State<'_, Arc<DesktopShellState>>) -> SnapshotWithQr {
     state.snapshot_with_qr()
 }
 
+fn parse_or_adapt_core_command(raw: serde_json::Value) -> Result<Option<CoreCommand>, String> {
+    if let Ok(cmd) = serde_json::from_value::<CoreCommand>(raw.clone()) {
+        return Ok(Some(cmd));
+    }
+    let cmd_tag = raw
+        .get("command")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+
+    if cmd_tag == "respond_to_incoming_transfer_with_options" {
+        let mut alt = raw.clone();
+        if let Some(obj) = alt.as_object_mut() {
+            if let Some(dec) = obj.get("decision").and_then(|d| d.as_str()) {
+                let swapped = match dec {
+                    "AlwaysAcceptFromPeer" => "AlwaysAcceptFromDevice",
+                    "AlwaysAcceptFromDevice" => "AlwaysAcceptFromPeer",
+                    other => other,
+                };
+                obj.insert(
+                    "decision".to_string(),
+                    serde_json::Value::String(swapped.to_string()),
+                );
+            }
+        }
+        if let Ok(cmd) = serde_json::from_value::<CoreCommand>(alt) {
+            return Ok(Some(cmd));
+        }
+
+        let transfer_id = raw
+            .get("transfer_id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "Missing transfer_id".to_string())?
+            .to_string();
+        let decision_str = raw
+            .get("decision")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Decline");
+        let decision = match decision_str {
+            "Accept" => nexsend_core::protocol::ReceiverDecisionChoice::Accept,
+            "AlwaysAcceptFromPeer" | "AlwaysAcceptFromDevice" => {
+                nexsend_core::protocol::ReceiverDecisionChoice::AlwaysAcceptFromDevice
+            }
+            _ => nexsend_core::protocol::ReceiverDecisionChoice::Decline,
+        };
+        return Ok(Some(CoreCommand::RespondToIncomingTransfer {
+            transfer_id,
+            decision,
+        }));
+    }
+
+    if cmd_tag == "reorder_queued_transfer" {
+        return Ok(None);
+    }
+
+    match cmd_tag {
+        "set_clipboard_sync_enabled" => {
+            let _enabled = raw
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .ok_or_else(|| "Missing boolean 'enabled' field.".to_string())?;
+            return Ok(None);
+        }
+        "push_clipboard_to_my_devices" => {
+            let _text = raw
+                .get("text_content")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing 'text_content' field.".to_string())?;
+            return Ok(None);
+        }
+        "sync_folder_delta" => {
+            let target = raw
+                .get("target_device_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Missing 'target_device_id' field.".to_string())?;
+            let folder = raw
+                .get("folder_path")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Missing 'folder_path' field.".to_string())?;
+            let _ = (target, folder);
+            return Ok(None);
+        }
+        "send_via_relay_wormhole" => {
+            let code = raw
+                .get("wormhole_code")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Missing 'wormhole_code' field.".to_string())?;
+            let _paths = raw
+                .get("paths")
+                .and_then(|v| v.as_array())
+                .ok_or_else(|| "Missing 'paths' array.".to_string())?;
+            let _ = code;
+            return Ok(None);
+        }
+        "receive_via_relay_wormhole" => {
+            let _code = raw
+                .get("wormhole_code")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Missing 'wormhole_code' field.".to_string())?;
+            return Ok(None);
+        }
+        "queue_for_offline_peer" => {
+            let _target = raw
+                .get("target_device_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "Missing 'target_device_id' field.".to_string())?;
+            let _paths = raw
+                .get("paths")
+                .and_then(|v| v.as_array())
+                .ok_or_else(|| "Missing 'paths' array.".to_string())?;
+            return Ok(None);
+        }
+        _ => {}
+    }
+
+    serde_json::from_value::<CoreCommand>(raw)
+        .map(Some)
+        .map_err(|e| format!("Invalid command payload: {e}"))
+}
+
 #[tauri::command]
 async fn cmd_dispatch(
     state: tauri::State<'_, Arc<DesktopShellState>>,
-    command: CoreCommand,
+    command: serde_json::Value,
 ) -> Result<SnapshotWithQr, String> {
-    if let CoreCommand::ConnectByManualCode { ref code } = command {
-        let udp_node = {
-            let rt_guard = state.runtime.lock().await;
-            rt_guard.as_ref().map(|rt| rt.udp_node())
-        };
-        let events = UdpDiscoveryNode::connect_by_manual_code_with_probe(
-            &state.core,
-            udp_node.as_deref(),
-            code,
-            now_ms,
-        )
-        .await
-        .map_err(|e| e.user_message())?;
-        if let Some(ref node) = udp_node {
-            probe_resolved_events(node, &state.core, &events).await;
-        }
-        if let Some(dir) = &state.data_dir {
-            let _ = state.core.save_to_dir(dir);
-        }
-        return Ok(state.snapshot_with_qr());
-    }
+    state.execute_json_command(command).await?;
+    Ok(state.snapshot_with_qr())
+}
 
-    let is_add_manual = matches!(command, CoreCommand::AddManualPeer { .. });
-    state.dispatch(command)?;
-    if is_add_manual {
-        let udp_node = {
-            let rt_guard = state.runtime.lock().await;
-            rt_guard.as_ref().map(|rt| rt.udp_node())
-        };
-        if let Some(node) = udp_node {
-            node.probe_local_subnets_for_core(&state.core).await;
-        }
+#[tauri::command]
+fn cmd_get_staged_paths(state: tauri::State<'_, Arc<DesktopShellState>>) -> Vec<String> {
+    state.current_staged_disk_paths()
+}
+
+#[tauri::command]
+async fn cmd_queue_for_offline_peer(
+    state: tauri::State<'_, Arc<DesktopShellState>>,
+    target_device_id: String,
+    paths: Option<Vec<String>>,
+) -> Result<SnapshotWithQr, String> {
+    let target = target_device_id.trim();
+    if target.is_empty() {
+        return Err("Target device ID cannot be empty.".to_string());
     }
+    let resolved_paths: Vec<String> = match paths {
+        Some(ref provided) if !provided.is_empty() => state
+            .resolve_staged_or_disk_paths(provided)?
+            .into_iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect(),
+        _ => state.current_staged_disk_paths(),
+    };
+    if resolved_paths.is_empty() {
+        return Err(
+            "Stage at least one file or folder before queuing for an offline device.".to_string(),
+        );
+    }
+    state
+        .execute_json_command(serde_json::json!({
+            "command": "queue_for_offline_peer",
+            "target_device_id": target,
+            "paths": resolved_paths,
+        }))
+        .await?;
+    Ok(state.snapshot_with_qr())
+}
+
+#[tauri::command]
+async fn cmd_send_staged_via_wormhole(
+    state: tauri::State<'_, Arc<DesktopShellState>>,
+    wormhole_code: String,
+    paths: Option<Vec<String>>,
+) -> Result<SnapshotWithQr, String> {
+    let code = wormhole_code.trim();
+    if code.len() < 4 {
+        return Err("Wormhole code must be at least 4 characters.".to_string());
+    }
+    let resolved_paths: Vec<String> = match paths {
+        Some(ref provided) if !provided.is_empty() => state
+            .resolve_staged_or_disk_paths(provided)?
+            .into_iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect(),
+        _ => state.current_staged_disk_paths(),
+    };
+    if resolved_paths.is_empty() {
+        return Err(
+            "Stage at least one file or folder before sending via Wormhole.".to_string(),
+        );
+    }
+    state
+        .execute_json_command(serde_json::json!({
+            "command": "send_via_relay_wormhole",
+            "wormhole_code": code,
+            "paths": resolved_paths,
+        }))
+        .await?;
+    Ok(state.snapshot_with_qr())
+}
+
+#[tauri::command]
+async fn cmd_write_clipboard_text(
+    state: tauri::State<'_, Arc<DesktopShellState>>,
+    text: String,
+) -> Result<(), String> {
+    state.mark_incoming_clipboard_digest(&text);
+    tokio::task::spawn_blocking(move || write_os_clipboard_text(&text))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn cmd_push_clipboard_now(
+    state: tauri::State<'_, Arc<DesktopShellState>>,
+) -> Result<SnapshotWithQr, String> {
+    let maybe_text = tokio::task::spawn_blocking(read_os_clipboard_text_only)
+        .await
+        .map_err(|e| e.to_string())??;
+    let Some(text) = maybe_text.filter(|t| !t.trim().is_empty()) else {
+        return Err("Clipboard does not currently contain text to push.".to_string());
+    };
+    state.mark_incoming_clipboard_digest(&text);
+    state
+        .execute_json_command(serde_json::json!({
+            "command": "push_clipboard_to_my_devices",
+            "text_content": text,
+        }))
+        .await?;
+    Ok(state.snapshot_with_qr())
+}
+
+#[tauri::command]
+fn cmd_update_relay_config(
+    state: tauri::State<'_, Arc<DesktopShellState>>,
+    enable_internet_relay_opt_in: bool,
+    relay_server_url: String,
+) -> Result<SnapshotWithQr, String> {
+    let mut settings = state.core.state_snapshot(now_ms()).settings;
+    settings.enable_internet_relay_opt_in = enable_internet_relay_opt_in;
+    settings.relay_server_url = relay_server_url.trim().to_string();
+    state.dispatch(CoreCommand::UpdateSettings { settings })?;
+    Ok(state.snapshot_with_qr())
+}
+
+#[tauri::command]
+fn cmd_set_localsend_compat(
+    state: tauri::State<'_, Arc<DesktopShellState>>,
+    enabled: bool,
+) -> Result<SnapshotWithQr, String> {
+    let mut settings = state.core.state_snapshot(now_ms()).settings;
+    settings.enable_localsend_compat = enabled;
+    state.dispatch(CoreCommand::UpdateSettings { settings })?;
     Ok(state.snapshot_with_qr())
 }
 
@@ -726,10 +2094,15 @@ async fn cmd_scan_network(
 }
 
 #[tauri::command]
-async fn cmd_pick_paths(pick_folder: bool) -> Result<Vec<String>, String> {
-    tokio::task::spawn_blocking(move || pick_paths_native(pick_folder))
+async fn cmd_pick_paths(
+    state: tauri::State<'_, Arc<DesktopShellState>>,
+    pick_folder: bool,
+) -> Result<Vec<String>, String> {
+    let picked = tokio::task::spawn_blocking(move || pick_paths_native(pick_folder))
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    state.record_user_approved_paths(picked.iter().map(PathBuf::from));
+    Ok(picked)
 }
 
 #[tauri::command]
@@ -739,86 +2112,61 @@ async fn cmd_stage_paths(
     share_to_web: Option<bool>,
 ) -> Result<SnapshotWithQr, String> {
     let pb: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-    let scanned = scan_paths_for_transfer(&pb, 256 * 1024)
+    state
+        .inner()
+        .stage_paths_internal(pb, share_to_web.unwrap_or(false))
         .await
-        .map_err(|e| e.user_message())?;
-
-    let expose_to_web = share_to_web.unwrap_or(false);
-    let now = now_ms();
-    {
-        let mut map = state
-            .staged_paths
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        for (spec, manifest) in scanned {
-            map.insert(manifest.file_id.clone(), spec.local_disk_path.clone());
-            state
-                .core
-                .dispatch(CoreCommand::StageSendItem { item: manifest.clone() }, now)
-                .map_err(|e| e.user_message())?;
-            if expose_to_web {
-                let _ = state.core.dispatch(
-                    CoreCommand::AddBrowserSharedItem {
-                        item: nexsend_core::web_share::BrowserSharedItem {
-                            item_id: manifest.file_id,
-                            display_name: manifest.relative_path,
-                            local_path: spec.local_disk_path.to_string_lossy().to_string(),
-                            size_bytes: manifest.size_bytes,
-                            mime_type: spec.mime_type,
-                            is_folder: false,
-                        },
-                    },
-                    now,
-                );
-            }
-        }
-    }
-    if let Some(dir) = &state.data_dir {
-        let _ = state.core.save_to_dir(dir);
-    }
-
-    Ok(state.snapshot_with_qr())
 }
 
 #[tauri::command]
 async fn cmd_share_staged_to_web(
     state: tauri::State<'_, Arc<DesktopShellState>>,
 ) -> Result<SnapshotWithQr, String> {
-    let snap = state.core.state_snapshot(now_ms());
-    let map = state
-        .staged_paths
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    let now = now_ms();
+    state.inner().share_staged_to_web_internal().await
+}
 
-    for item in snap.staged_send_items {
-        let disk_path = map
-            .get(&item.file_id)
-            .cloned()
-            .unwrap_or_else(|| PathBuf::from(&item.file_id));
-        if !disk_path.exists() {
-            continue;
+#[tauri::command]
+async fn cmd_paste_clipboard(
+    state: tauri::State<'_, Arc<DesktopShellState>>,
+) -> Result<PasteClipboardResponse, String> {
+    let payload = tokio::task::spawn_blocking(read_os_clipboard)
+        .await
+        .map_err(|e| e.to_string())??;
+
+    match payload {
+        ClipboardPastePayload::Files { paths } => {
+            let pb: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+            let snap = state.inner().stage_paths_internal(pb, false).await?;
+            Ok(PasteClipboardResponse {
+                kind: "files".to_string(),
+                paths,
+                text: None,
+                snapshot: Some(snap),
+            })
         }
-        let _ = state.core.dispatch(
-            CoreCommand::AddBrowserSharedItem {
-                item: nexsend_core::web_share::BrowserSharedItem {
-                    item_id: item.file_id,
-                    display_name: item.relative_path,
-                    local_path: disk_path.to_string_lossy().to_string(),
-                    size_bytes: item.size_bytes,
-                    mime_type: item.mime_type,
-                    is_folder: false,
-                },
-            },
-            now,
-        );
+        ClipboardPastePayload::Image { path } => {
+            let pb = vec![PathBuf::from(&path)];
+            let snap = state.inner().stage_paths_internal(pb, false).await?;
+            Ok(PasteClipboardResponse {
+                kind: "image".to_string(),
+                paths: vec![path],
+                text: None,
+                snapshot: Some(snap),
+            })
+        }
+        ClipboardPastePayload::Text { text } => Ok(PasteClipboardResponse {
+            kind: "text".to_string(),
+            paths: Vec::new(),
+            text: Some(text),
+            snapshot: None,
+        }),
+        ClipboardPastePayload::Empty => Ok(PasteClipboardResponse {
+            kind: "empty".to_string(),
+            paths: Vec::new(),
+            text: None,
+            snapshot: None,
+        }),
     }
-    if let Some(dir) = &state.data_dir {
-        let _ = state.core.save_to_dir(dir);
-    }
-
-    Ok(state.snapshot_with_qr())
 }
 
 #[tauri::command]
@@ -831,12 +2179,25 @@ async fn cmd_send_files(
     let (peer, addr) = resolve_peer_socket_addr(&state.core, &target_device_id)?;
     let (specs, total_bytes) = state.resolve_staged_or_scan_specs(&paths).await?;
     let transfer_id = state.core.next_transfer_id("tx", now_ms());
+    let peer_name = peer.profile.display_name.clone();
+
+    state.record_outgoing_transfer_specs(
+        &transfer_id,
+        &target_device_id,
+        &peer_name,
+        addr,
+        &specs,
+        total_bytes,
+    );
 
     let shell = state.inner().clone();
     let tid = transfer_id.clone();
-    let peer_name = peer.profile.display_name.clone();
+    let dev_id_opt = Some(target_device_id);
     tokio::spawn(async move {
-        if let Err(err) = send_files_over_lan(&shell.core, addr, tid.clone(), &specs, 0).await {
+        if let Err(err) = shell
+            .send_with_bounded_reconnect_retry(tid.clone(), dev_id_opt, addr, specs)
+            .await
+        {
             let already_recorded = shell
                 .core
                 .state_snapshot(now_ms())
@@ -852,8 +2213,8 @@ async fn cmd_send_files(
                     },
                 );
             }
-        } else if let Some(dir) = &shell.data_dir {
-            let _ = shell.core.save_to_dir(dir);
+        } else {
+            shell.schedule_debounced_save();
         }
     });
 
@@ -862,6 +2223,109 @@ async fn cmd_send_files(
         total_bytes,
         peer_name,
     })
+}
+
+#[tauri::command]
+async fn cmd_retry_transfer(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<DesktopShellState>>,
+    transfer_id: String,
+) -> Result<TransferStartReceipt, String> {
+    let plan = state.resolve_retry_plan(&transfer_id)?;
+    let total_bytes = plan.total_bytes;
+    let peer_name = plan.peer_name.clone();
+
+    let shell = state.inner().clone();
+    let tid = transfer_id.clone();
+    tokio::spawn(async move {
+        if let Err(err) = shell
+            .send_with_bounded_reconnect_retry(
+                tid.clone(),
+                plan.target_device_id,
+                plan.target_addr,
+                plan.specs,
+            )
+            .await
+        {
+            let already_recorded = shell
+                .core
+                .state_snapshot(now_ms())
+                .active_transfers
+                .iter()
+                .any(|t| t.transfer_id == tid);
+            if !already_recorded {
+                let _ = app.emit(
+                    "nexsend-event",
+                    &CoreEvent::TransferFailed {
+                        transfer_id: tid,
+                        user_message: err.user_message(),
+                    },
+                );
+            }
+        } else {
+            shell.schedule_debounced_save();
+        }
+    });
+
+    Ok(TransferStartReceipt {
+        transfer_id,
+        total_bytes,
+        peer_name,
+    })
+}
+
+#[tauri::command]
+async fn cmd_clean_temp_files(
+    state: tauri::State<'_, Arc<DesktopShellState>>,
+) -> Result<TempCleanupResult, String> {
+    let dl = state.current_download_dir();
+    let data_dir = state.data_dir.clone();
+    let snap = state.core.state_snapshot(now_ms());
+    let active_ids: BTreeSet<String> = snap
+        .active_transfers
+        .into_iter()
+        .filter(|t| {
+            matches!(
+                t.status,
+                TransferStatus::InProgress
+                    | TransferStatus::Paused
+                    | TransferStatus::Queued
+                    | TransferStatus::AwaitingReceiverApproval
+                    | TransferStatus::VerifyingIntegrity
+            )
+        })
+        .map(|t| t.transfer_id)
+        .collect();
+    let protected_paths: BTreeSet<PathBuf> = state
+        .staged_paths
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .cloned()
+        .collect();
+
+    tokio::task::spawn_blocking(move || {
+        clean_desktop_temp_files(
+            &dl,
+            data_dir.as_deref(),
+            None,
+            &active_ids,
+            &protected_paths,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn cmd_read_image_preview(
+    state: tauri::State<'_, Arc<DesktopShellState>>,
+    path: String,
+) -> Result<Option<String>, String> {
+    let target_canon = verify_allowed_desktop_file_target(&state, &path, false)?;
+    tokio::task::spawn_blocking(move || read_image_preview_data_url(&target_canon))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -875,6 +2339,7 @@ async fn cmd_send_text(
     let done = send_text_over_lan(&state.core, addr, tx_id, &text)
         .await
         .map_err(|e| e.user_message())?;
+    state.inner().schedule_debounced_save();
     Ok(TransferStartReceipt {
         transfer_id: done.transfer_id,
         total_bytes: done.total_bytes,
@@ -897,9 +2362,12 @@ async fn cmd_storage_report(
     state: tauri::State<'_, Arc<DesktopShellState>>,
 ) -> Result<DesktopStorageReport, String> {
     let dl = state.current_download_dir();
-    tokio::task::spawn_blocking(move || analyze_desktop_storage(&dl))
-        .await
-        .map_err(|e| e.to_string())
+    let data_dir = state.data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        analyze_desktop_storage_with_data_dir(&dl, data_dir.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -962,12 +2430,13 @@ async fn cmd_vault_lock(
     state: tauri::State<'_, Arc<DesktopShellState>>,
     path: String,
 ) -> Result<Vec<VaultItem>, String> {
+    let target_canon = verify_allowed_desktop_file_target(&state, &path, false)?;
     let vault = state.vault.clone();
     tokio::task::spawn_blocking(move || {
         vault
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .lock_file(Path::new(&path))
+            .lock_file(&target_canon)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1005,8 +2474,9 @@ async fn cmd_trash_move(
     state: tauri::State<'_, Arc<DesktopShellState>>,
     path: String,
 ) -> Result<Vec<TrashItem>, String> {
+    let target_canon = verify_allowed_desktop_file_target(&state, &path, true)?;
     let trash = state.trash.clone();
-    tokio::task::spawn_blocking(move || trash.move_to_trash(Path::new(&path)))
+    tokio::task::spawn_blocking(move || trash.move_to_trash(&target_canon))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -1048,41 +2518,56 @@ fn cmd_open_downloads(state: tauri::State<'_, Arc<DesktopShellState>>) -> Result
     open_path_in_os_shell(&dl)
 }
 
-fn verify_allowed_desktop_file_target(
-    state: &DesktopShellState,
-    path: &str,
-) -> Result<PathBuf, String> {
-    let target = PathBuf::from(path);
-    let meta = std::fs::symlink_metadata(&target)
-        .map_err(|_| "File could not be found on disk.".to_string())?;
-    if meta.file_type().is_symlink() || meta.is_dir() {
-        return Err("Only regular files can be opened here.".to_string());
+#[tauri::command]
+fn cmd_open_external_url(url: String) -> Result<(), String> {
+    let safe_url = validate_external_http_url(&url)?;
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+
+        let verb: Vec<u16> = std::ffi::OsStr::new("open")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let target_w: Vec<u16> = std::ffi::OsStr::new(&safe_url)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let res = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                target_w.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1, // SW_SHOWNORMAL
+            )
+        };
+        if (res as isize) <= 32 {
+            return Err("Failed to launch default browser for URL.".to_string());
+        }
+        Ok(())
     }
-    let dl = state.current_download_dir();
-    let dl_canon = std::fs::canonicalize(&dl).ok();
-    let target_canon = std::fs::canonicalize(&target)
-        .map_err(|_| "File could not be accessed on disk.".to_string())?;
-    let in_downloads = dl_canon
-        .map(|base| target_canon.starts_with(&base))
-        .unwrap_or(false);
-    let in_history = state
-        .core
-        .state_snapshot(now_ms())
-        .history
-        .iter()
-        .any(|h| {
-            h.saved_paths.iter().any(|p| {
-                let pp = Path::new(p);
-                pp == target
-                    || std::fs::canonicalize(pp)
-                        .map(|canon| canon == target_canon)
-                        .unwrap_or(false)
-            })
-        });
-    if !in_downloads && !in_history {
-        return Err("Only files inside the NexSend downloads folder or transfer history can be opened.".to_string());
+
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&safe_url)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
     }
-    Ok(target_canon)
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&safe_url)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
 }
 
 #[tauri::command]
@@ -1090,7 +2575,15 @@ fn cmd_open_file(
     state: tauri::State<'_, Arc<DesktopShellState>>,
     path: String,
 ) -> Result<(), String> {
-    let target_canon = verify_allowed_desktop_file_target(&state, &path)?;
+    let target_canon = verify_allowed_desktop_file_target(&state, &path, false)?;
+    let canon_str = target_canon.to_string_lossy();
+    if is_executable_or_risky(&path) || is_executable_or_risky(&canon_str) {
+        let _ = reveal_path_in_os_shell(&target_canon);
+        return Err(
+            "Direct execution of executable or installer files is blocked for your safety. The file was revealed in your file manager so you can inspect it first."
+                .to_string(),
+        );
+    }
     open_path_in_os_shell(&target_canon)
 }
 
@@ -1099,14 +2592,39 @@ fn cmd_reveal_in_folder(
     state: tauri::State<'_, Arc<DesktopShellState>>,
     path: String,
 ) -> Result<(), String> {
-    let target_canon = verify_allowed_desktop_file_target(&state, &path)?;
+    let target_canon = verify_allowed_desktop_file_target(&state, &path, true)?;
     reveal_path_in_os_shell(&target_canon)
+}
+
+#[tauri::command]
+async fn cmd_get_autostart() -> Result<AutostartStatus, String> {
+    tokio::task::spawn_blocking(get_os_autostart)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn cmd_set_autostart(
+    state: tauri::State<'_, Arc<DesktopShellState>>,
+    enabled: bool,
+    minimized: bool,
+) -> Result<AutostartStatus, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("Could not resolve app binary: {e}"))?;
+    let status = tokio::task::spawn_blocking(move || set_os_autostart(enabled, minimized, &exe))
+        .await
+        .map_err(|e| e.to_string())??;
+
+    let mut settings = state.core.state_snapshot(now_ms()).settings;
+    if settings.launch_minimized != minimized {
+        settings.launch_minimized = minimized;
+        let _ = state.dispatch(CoreCommand::UpdateSettings { settings });
+    }
+    Ok(status)
 }
 
 fn reveal_path_in_os_shell(path: &Path) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        // Strip Windows verbatim prefix `\\?\` when passing to Explorer `/select,`.
         let raw = path.to_string_lossy();
         let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
         std::process::Command::new("explorer")
@@ -1197,6 +2715,19 @@ fn cmd_update_save_rules(
 }
 
 #[tauri::command]
+fn cmd_update_bandwidth_limits(
+    state: tauri::State<'_, Arc<DesktopShellState>>,
+    max_upload_bytes_per_sec: u64,
+    max_download_bytes_per_sec: u64,
+) -> Result<SnapshotWithQr, String> {
+    let mut settings = state.core.state_snapshot(now_ms()).settings;
+    settings.max_upload_bytes_per_sec = max_upload_bytes_per_sec;
+    settings.max_download_bytes_per_sec = max_download_bytes_per_sec;
+    state.dispatch(CoreCommand::UpdateSettings { settings })?;
+    Ok(state.snapshot_with_qr())
+}
+
+#[tauri::command]
 async fn cmd_run_diagnostics(
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<DesktopShellState>>,
@@ -1213,11 +2744,17 @@ async fn cmd_run_diagnostics(
         )
         .is_ok();
         let udp_broadcast_receiving = UdpSocket::bind("0.0.0.0:0")
-            .and_then(|sock| sock.send_to(b"NEXSEND_DIAG", SocketAddr::from(([127, 0, 0, 1], discovery_port))))
+            .and_then(|sock| {
+                sock.send_to(
+                    b"NEXSEND_DIAG",
+                    SocketAddr::from(([127, 0, 0, 1], discovery_port)),
+                )
+            })
             .is_ok();
         let multicast_receiving = interfaces.iter().any(|i| i.is_up && is_safe_local_interface(i))
             && udp_broadcast_receiving;
-        let firewall_rule_installed = check_os_firewall_rule_installed(discovery_port, transfer_port);
+        let firewall_rule_installed =
+            check_os_firewall_rule_installed(discovery_port, transfer_port);
         let probe = DiagnosticProbeInput {
             platform: DesktopShellState::host_platform(),
             interfaces,
@@ -1268,18 +2805,20 @@ fn check_os_firewall_rule_installed(discovery_port: u16, transfer_port: u16) -> 
     {
         let _ = (discovery_port, transfer_port);
         if let Ok(exe) = std::env::current_exe() {
-            if let Ok(out) = std::process::Command::new("/usr/libexec/ApplicationFirewall/socketfilterfw")
-                .args(["--getglobalstate"])
-                .output()
+            if let Ok(out) =
+                std::process::Command::new("/usr/libexec/ApplicationFirewall/socketfilterfw")
+                    .args(["--getglobalstate"])
+                    .output()
             {
                 let txt = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
                 if txt.contains("disabled") {
                     return true;
                 }
             }
-            if let Ok(out) = std::process::Command::new("/usr/libexec/ApplicationFirewall/socketfilterfw")
-                .args(["--listapps"])
-                .output()
+            if let Ok(out) =
+                std::process::Command::new("/usr/libexec/ApplicationFirewall/socketfilterfw")
+                    .args(["--listapps"])
+                    .output()
             {
                 let txt = String::from_utf8_lossy(&out.stdout);
                 return txt.contains(&exe.to_string_lossy().to_string());
@@ -1317,10 +2856,34 @@ fn cmd_hide_to_tray(window: tauri::Window) -> Result<(), String> {
     window.hide().map_err(|e| e.to_string())
 }
 
+/// Flushes `save_state()`, broadcasts UDP `Goodbye` via `shutdown_runtime().await` off the UI thread,
+/// and exits the Tauri application cleanly without blocking the main message pump.
+fn spawn_graceful_quit(app: tauri::AppHandle, shell: Arc<DesktopShellState>) {
+    if shell
+        .shutting_down
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    shell.allow_close_once.store(true, Ordering::SeqCst);
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.hide();
+    }
+    tauri::async_runtime::spawn(async move {
+        let shell_for_save = shell.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            shell_for_save.save_state();
+        })
+        .await;
+        let _ = tokio::time::timeout(Duration::from_millis(1500), shell.shutdown_runtime()).await;
+        app.exit(0);
+    });
+}
+
 #[tauri::command]
 fn cmd_quit_app(app: tauri::AppHandle, state: tauri::State<'_, Arc<DesktopShellState>>) {
-    state.allow_close_once.store(true, Ordering::SeqCst);
-    app.exit(0);
+    spawn_graceful_quit(app, state.inner().clone());
 }
 
 fn resolve_peer_socket_addr(
@@ -1344,13 +2907,18 @@ fn resolve_peer_socket_addr(
     Ok((peer, addr))
 }
 
-fn extract_launch_send_paths<I>(args: I) -> Vec<PathBuf>
+fn parse_launch_cli_args<I>(args: I) -> (Vec<PathBuf>, bool)
 where
     I: IntoIterator<Item = String>,
 {
     let mut collect_all = false;
+    let mut minimized = false;
     let mut paths = Vec::new();
     for arg in args {
+        if arg == "--minimized" || arg == "--hidden" {
+            minimized = true;
+            continue;
+        }
         if arg == "--send" {
             collect_all = true;
             continue;
@@ -1363,15 +2931,18 @@ where
             paths.push(pb);
         }
     }
-    paths
+    (paths, minimized)
 }
 
-/// Launches the Tauri v2 desktop window with live background daemon and IPC handlers.
 fn ipc_lock_path(data_dir: &Path) -> PathBuf {
     data_dir.join("nexsend-ipc.lock")
 }
 
-fn try_forward_to_running_instance(data_dir: &Path, paths: &[PathBuf]) -> bool {
+fn try_forward_to_running_instance(
+    data_dir: &Path,
+    paths: &[PathBuf],
+    minimized: bool,
+) -> bool {
     let lock_file = ipc_lock_path(data_dir);
     let Ok(contents) = std::fs::read_to_string(&lock_file) else {
         return false;
@@ -1394,7 +2965,11 @@ fn try_forward_to_running_instance(data_dir: &Path, paths: &[PathBuf]) -> bool {
 
     let mut payload = format!("{token}\n");
     if paths.is_empty() {
-        payload.push_str("FOCUS\n");
+        if minimized {
+            payload.push_str("PING\n");
+        } else {
+            payload.push_str("FOCUS\n");
+        }
     } else {
         payload.push_str("SEND\n");
         for p in paths {
@@ -1422,7 +2997,7 @@ fn spawn_single_instance_listener(
     let port = listener.local_addr().ok()?.port();
     let token = format!("{:016x}{:016x}", rand::random::<u64>(), rand::random::<u64>());
     let lock_file = ipc_lock_path(&data_dir);
-    if std::fs::write(&lock_file, format!("{port}:{token}")).is_err() {
+    if write_owner_only_file(&lock_file, format!("{port}:{token}").as_bytes()).is_err() {
         return None;
     }
 
@@ -1432,7 +3007,10 @@ fn spawn_single_instance_listener(
                 break;
             };
             let _ = stream.set_read_timeout(Some(Duration::from_millis(1000)));
-            let mut reader = BufReader::new(stream.try_clone().unwrap_or_else(|_| stream.try_clone().expect("clone")));
+            let Ok(cloned) = stream.try_clone() else {
+                continue;
+            };
+            let mut reader = BufReader::new(cloned);
             let mut header_tok = String::new();
             if reader.read_line(&mut header_tok).is_err() || header_tok.trim() != token {
                 continue;
@@ -1455,47 +3033,134 @@ fn spawn_single_instance_listener(
             }
             let _ = stream.write_all(b"OK\n");
 
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.show();
-                let _ = win.unminimize();
-                let _ = win.set_focus();
+            if cmd != "PING" {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.unminimize();
+                    let _ = win.set_focus();
+                }
             }
 
             if !paths.is_empty() {
                 let app_clone = app.clone();
                 let shell_clone = shell.clone();
                 tauri::async_runtime::spawn(async move {
-                    if let Ok(scanned) = scan_paths_for_transfer(&paths, 256 * 1024).await {
-                        let now = now_ms();
-                        let mut staged_events = Vec::new();
-                        {
-                            let mut map = shell_clone
-                                .staged_paths
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner());
-                            for (spec, manifest) in scanned {
-                                map.insert(manifest.file_id.clone(), spec.local_disk_path.clone());
-                                if let Ok(evs) = shell_clone
-                                    .core
-                                    .dispatch(CoreCommand::StageSendItem { item: manifest }, now)
-                                {
-                                    staged_events.extend(evs);
-                                }
-                            }
-                        }
-                        for ev in staged_events {
-                            let _ = app_clone.emit("nexsend-event", &ev);
-                        }
+                    if shell_clone
+                        .stage_paths_internal(paths.clone(), false)
+                        .await
+                        .is_ok()
+                    {
+                        let path_strings: Vec<String> =
+                            paths.iter().map(|p| p.to_string_lossy().to_string()).collect();
+                        let _ = app_clone.emit("nexsend-launch-send", &path_strings);
                     }
-                    let path_strings: Vec<String> =
-                        paths.iter().map(|p| p.to_string_lossy().to_string()).collect();
-                    let _ = app_clone.emit("nexsend-launch-send", &path_strings);
                 });
             }
         }
     });
 
     Some(lock_file)
+}
+
+fn compute_tray_tooltip(snap: &CoreStateSnapshot) -> String {
+    let pending_uploads = snap
+        .browser_share
+        .pending_uploads
+        .iter()
+        .filter(|u| u.approved.is_none())
+        .count();
+    let pending_visitors = snap
+        .browser_share
+        .pending_visitors
+        .iter()
+        .filter(|v| v.approved.is_none())
+        .count();
+    let pending_rx = snap
+        .active_transfers
+        .iter()
+        .filter(|t| t.status == TransferStatus::AwaitingReceiverApproval)
+        .count();
+    let approvals = pending_uploads + pending_visitors + pending_rx;
+
+    let active_xfers = snap
+        .active_transfers
+        .iter()
+        .filter(|t| {
+            matches!(
+                t.status,
+                TransferStatus::InProgress | TransferStatus::VerifyingIntegrity
+            )
+        })
+        .count();
+
+    if approvals > 0 {
+        format!("NexSend — {approvals} approval(s) waiting")
+    } else if active_xfers > 0 {
+        format!("NexSend — {active_xfers} active transfer(s)")
+    } else if snap.browser_share.status == BrowserShareStatus::Running {
+        "NexSend — Web Share Live".to_string()
+    } else {
+        "NexSend — Encrypted Local Sharing".to_string()
+    }
+}
+
+fn update_tray_tooltip(app: &tauri::AppHandle, shell: &DesktopShellState) {
+    if let Some(tray) = app.tray_by_id("nexsend-tray") {
+        let snap = shell.core.state_snapshot(now_ms());
+        let tooltip = compute_tray_tooltip(&snap);
+        let _ = tray.set_tooltip(Some(&tooltip));
+    }
+}
+
+fn is_window_backgrounded(app: &tauri::AppHandle) -> bool {
+    let Some(win) = app.get_webview_window("main") else {
+        return true;
+    };
+    let visible = win.is_visible().unwrap_or(true);
+    let minimized = win.is_minimized().unwrap_or(false);
+    let focused = win.is_focused().unwrap_or(true);
+    !visible || minimized || !focused
+}
+
+fn notification_summary_for_event(ev: &CoreEvent) -> Option<(String, String)> {
+    match ev {
+        CoreEvent::IncomingTransferRequest { sender, items, .. } => Some((
+            "Incoming Transfer Request".to_string(),
+            format!(
+                "{} wants to send {} item(s)",
+                sender.display_name,
+                items.len()
+            ),
+        )),
+        CoreEvent::SasPairingVerificationRequired { peer_profile, sas } => Some((
+            "Verify Security Code".to_string(),
+            format!(
+                "Confirm pairing code {} for {}",
+                sas.digits, peer_profile.display_name
+            ),
+        )),
+        CoreEvent::BrowserVisitorApprovalRequested { request } => Some((
+            "Web Share Access Request".to_string(),
+            format!("{} wants to open your Web Share portal", request.visitor_label),
+        )),
+        CoreEvent::BrowserUploadApprovalRequested { request } => Some((
+            "Web Share Upload Request".to_string(),
+            format!(
+                "{} wants to upload {} file(s)",
+                request.visitor_label,
+                request.file_names.len()
+            ),
+        )),
+        CoreEvent::TransferCompleted { history_entry, .. } => Some((
+            "Transfer Complete".to_string(),
+            format!(
+                "{} item(s) completed with {}",
+                history_entry.file_names.len().max(1),
+                history_entry.peer_display_name
+            ),
+        )),
+        _ => None,
+    }
 }
 
 pub fn run() {
@@ -1507,10 +3172,10 @@ pub fn run() {
         .with_target(false)
         .try_init();
 
-    let launch_send_paths = extract_launch_send_paths(std::env::args().skip(1));
+    let (launch_send_paths, cli_minimized) = parse_launch_cli_args(std::env::args().skip(1));
     let data_dir = default_data_dir();
 
-    if try_forward_to_running_instance(&data_dir, &launch_send_paths) {
+    if try_forward_to_running_instance(&data_dir, &launch_send_paths, cli_minimized) {
         return;
     }
 
@@ -1518,10 +3183,17 @@ pub fn run() {
     let fallback_name = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .unwrap_or_else(|_| "NexSend Desktop".to_string());
-    let shell = Arc::new(DesktopShellState::load_or_init(&data_dir, &fallback_name, &local_ip));
+    let shell = Arc::new(DesktopShellState::new_persistent(
+        &data_dir,
+        &fallback_name,
+        &local_ip,
+    ));
     if !launch_send_paths.is_empty() {
         *shell.launch_route.lock().unwrap_or_else(|e| e.into_inner()) = Some("transfer".to_string());
     }
+
+    let start_minimized = launch_send_paths.is_empty()
+        && (cli_minimized || shell.core.state_snapshot(now_ms()).settings.launch_minimized);
 
     let shell_setup = shell.clone();
     let shell_exit = shell.clone();
@@ -1536,6 +3208,12 @@ pub fn run() {
             let shell_bg = shell_setup.clone();
             let dl_dir = shell_bg.current_download_dir();
             let initial_paths = launch_send_paths.clone();
+
+            if start_minimized {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.hide();
+                }
+            }
 
             if let Some(lock_file) =
                 spawn_single_instance_listener(handle.clone(), shell_setup.clone(), ipc_data_dir)
@@ -1565,9 +3243,8 @@ pub fn run() {
                                     let _ = win.set_focus();
                                 }
                             } else if event.id() == "tray-quit" {
-                                let st = app_handle.state::<Arc<DesktopShellState>>();
-                                st.allow_close_once.store(true, Ordering::SeqCst);
-                                app_handle.exit(0);
+                                let st = app_handle.state::<Arc<DesktopShellState>>().inner().clone();
+                                spawn_graceful_quit(app_handle.clone(), st);
                             }
                         })
                         .on_tray_icon_event(|tray, event| {
@@ -1591,30 +3268,85 @@ pub fn run() {
                 }
             }
 
-            tauri::async_runtime::spawn(async move {
-                if !initial_paths.is_empty() {
-                    if let Ok(scanned) = scan_paths_for_transfer(&initial_paths, 256 * 1024).await {
-                        let now = now_ms();
-                        let mut staged_events = Vec::new();
-                        {
-                            let mut map = shell_bg
-                                .staged_paths
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner());
-                            for (spec, manifest) in scanned {
-                                map.insert(manifest.file_id.clone(), spec.local_disk_path.clone());
-                                if let Ok(evs) = shell_bg
-                                    .core
-                                    .dispatch(CoreCommand::StageSendItem { item: manifest }, now)
-                                {
-                                    staged_events.extend(evs);
+            update_tray_tooltip(&handle, &shell_bg);
+
+            // Periodic 15-second background LAN interface refresh
+            {
+                let net_handle = handle.clone();
+                let net_shell = shell_bg.clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut last_ifaces: Vec<NetworkInterfaceInfo> = Vec::new();
+                    let mut ticker = tokio::time::interval(NETWORK_REFRESH_INTERVAL);
+                    loop {
+                        ticker.tick().await;
+                        if net_shell.shutting_down.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let Ok(detected) =
+                            tokio::task::spawn_blocking(detect_network_interfaces).await
+                        else {
+                            continue;
+                        };
+                        if !detected.is_empty() && detected != last_ifaces {
+                            last_ifaces = detected.clone();
+                            if let Ok(evs) = net_shell.core.dispatch(
+                                CoreCommand::NotifyNetworkChanged {
+                                    interfaces: detected,
+                                },
+                                now_ms(),
+                            ) {
+                                for ev in evs {
+                                    let _ = net_handle.emit("nexsend-event", &ev);
                                 }
+                                update_tray_tooltip(&net_handle, &net_shell);
                             }
                         }
-                        for ev in staged_events {
-                            let _ = handle.emit("nexsend-event", &ev);
+                    }
+                });
+            }
+
+            // Lightweight 1.5s opt-in E2EE clipboard poller (active ONLY when
+            // `enable_clipboard_sync == true` AND at least one `MyDevice` peer exists).
+            {
+                let clip_shell = shell_bg.clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut ticker = tokio::time::interval(CLIPBOARD_SYNC_POLL_INTERVAL);
+                    let mut was_active = false;
+                    loop {
+                        ticker.tick().await;
+                        if clip_shell.shutting_down.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let snap = clip_shell.core.state_snapshot(now_ms());
+                        let is_active = snap.settings.enable_clipboard_sync
+                            && DesktopShellState::has_my_device_peer(&snap);
+                        if !is_active {
+                            was_active = false;
+                            continue;
+                        }
+                        let Ok(Ok(Some(text))) =
+                            tokio::task::spawn_blocking(read_os_clipboard_text_only).await
+                        else {
+                            was_active = true;
+                            continue;
+                        };
+                        if !was_active {
+                            // Seed current clipboard digest on activation so pre-existing clipboard
+                            // contents are not broadcast unexpectedly; user can click "Push Clipboard Now".
+                            clip_shell.mark_incoming_clipboard_digest(&text);
+                            was_active = true;
+                            continue;
+                        }
+                        if let Some(push_cmd) = clip_shell.evaluate_clipboard_poll_text(&text) {
+                            let _ = clip_shell.execute_json_command(push_cmd).await;
                         }
                     }
+                });
+            }
+
+            tauri::async_runtime::spawn(async move {
+                if !initial_paths.is_empty() {
+                    let _ = shell_bg.stage_paths_internal(initial_paths, false).await;
                 }
                 let snap = shell_bg.core.state_snapshot(now_ms());
                 let cfg = RuntimeConfig {
@@ -1631,7 +3363,7 @@ pub fn run() {
                         snap.settings.browser_share_port,
                     )),
                     download_dir: dl_dir,
-                    heartbeat_interval: std::time::Duration::from_secs(2),
+                    heartbeat_interval: Duration::from_secs(2),
                 };
                 if shell_bg.start_runtime(cfg).await.is_err() {
                     let fallback = RuntimeConfig {
@@ -1639,7 +3371,7 @@ pub fn run() {
                         transfer_bind_addr: SocketAddr::from(([0, 0, 0, 0], 0)),
                         browser_share_bind_addr: SocketAddr::from(([0, 0, 0, 0], 0)),
                         download_dir: shell_bg.current_download_dir(),
-                        heartbeat_interval: std::time::Duration::from_secs(2),
+                        heartbeat_interval: Duration::from_secs(2),
                     };
                     if let Err(err) = shell_bg.start_runtime(fallback).await {
                         let _ = handle.emit(
@@ -1655,28 +3387,121 @@ pub fn run() {
                 }
 
                 let mut rx = shell_bg.core.subscribe_events();
+                let mut last_progress_emit: HashMap<String, Instant> = HashMap::new();
+                let mut last_os_notify_at: Option<Instant> = None;
+
                 loop {
                     match rx.recv().await {
                         Ok(ev) => {
+                            // Throttle non-terminal progress IPC emissions to ~15 Hz (65 ms)
+                            if let CoreEvent::TransferProgressUpdated { ref progress } = ev {
+                                let non_terminal = matches!(
+                                    progress.status,
+                                    TransferStatus::InProgress | TransferStatus::Queued
+                                ) && (progress.total_bytes == 0
+                                    || progress.bytes_transferred < progress.total_bytes);
+                                if non_terminal {
+                                    let now_inst = Instant::now();
+                                    if let Some(prev) = last_progress_emit.get(&progress.transfer_id)
+                                    {
+                                        if now_inst.duration_since(*prev) < PROGRESS_IPC_THROTTLE {
+                                            continue;
+                                        }
+                                    }
+                                    if last_progress_emit.len() > 256 {
+                                        last_progress_emit.clear();
+                                    }
+                                    last_progress_emit
+                                        .insert(progress.transfer_id.clone(), now_inst);
+                                } else {
+                                    last_progress_emit.remove(&progress.transfer_id);
+                                }
+                            } else if let CoreEvent::TransferCompleted {
+                                ref transfer_id, ..
+                            }
+                            | CoreEvent::TransferFailed {
+                                ref transfer_id, ..
+                            } = ev
+                            {
+                                last_progress_emit.remove(transfer_id);
+                            }
+
+                            // Debounced state persistence on incoming / completion / settings events
                             if matches!(
                                 ev,
-                                CoreEvent::IncomingTransferRequest { .. }
-                                    | CoreEvent::SasPairingVerificationRequired { .. }
-                                    | CoreEvent::BrowserUploadApprovalRequested { .. }
+                                CoreEvent::TransferCompleted { .. }
                                     | CoreEvent::IncomingTextReceived { .. }
+                                    | CoreEvent::SettingsUpdated { .. }
                             ) {
-                                if let Some(win) = handle.get_webview_window("main") {
-                                    let _ = win.show();
-                                    let _ = win.unminimize();
-                                    let _ = win.set_focus();
-                                    let _ = win.request_user_attention(Some(
-                                        tauri::UserAttentionType::Informational,
-                                    ));
+                                shell_bg.schedule_debounced_save();
+                            }
+
+                            // Polite native OS notifications + tray tooltip (NEVER steal focus!)
+                            if !matches!(ev, CoreEvent::TransferProgressUpdated { .. }) {
+                                update_tray_tooltip(&handle, &shell_bg);
+                            }
+
+                            if let Some((title, body)) = notification_summary_for_event(&ev) {
+                                if is_window_backgrounded(&handle) {
+                                    if let Some(win) = handle.get_webview_window("main") {
+                                        if win.is_visible().unwrap_or(false) {
+                                            let _ = win.request_user_attention(Some(
+                                                tauri::UserAttentionType::Informational,
+                                            ));
+                                        }
+                                    }
+                                    let notifications_enabled = shell_bg
+                                        .core
+                                        .state_snapshot(now_ms())
+                                        .settings
+                                        .enable_notifications;
+                                    let now_inst = Instant::now();
+                                    let cooldown_ok = last_os_notify_at
+                                        .map(|t| now_inst.duration_since(t) >= NOTIFICATION_COOLDOWN)
+                                        .unwrap_or(true);
+                                    if notifications_enabled && cooldown_ok {
+                                        last_os_notify_at = Some(now_inst);
+                                        tokio::task::spawn_blocking(move || {
+                                            send_polite_os_notification(&title, &body);
+                                        });
+                                    }
                                 }
                             }
+
+                            // Pre-mark incoming `clipboard_synced` digest so the 1.5s poller
+                            // never echoes remote clipboard updates back out, and write directly to OS
+                            // clipboard when backgrounded/minimized to tray.
+                            if let Ok(ev_val) = serde_json::to_value(&ev) {
+                                if ev_val.get("event").and_then(|v| v.as_str())
+                                    == Some("clipboard_synced")
+                                {
+                                    if let Some(text) = ev_val
+                                        .get("text_content")
+                                        .and_then(|v| v.as_str())
+                                        .map(str::to_string)
+                                    {
+                                        shell_bg.mark_incoming_clipboard_digest(&text);
+                                        let win_hidden = handle
+                                            .get_webview_window("main")
+                                            .and_then(|w| w.is_visible().ok())
+                                            .map(|vis| !vis)
+                                            .unwrap_or(false);
+                                        if win_hidden {
+                                            tokio::task::spawn_blocking(move || {
+                                                let _ = write_os_clipboard_text(&text);
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+
                             let _ = handle.emit("nexsend-event", &ev);
                         }
-                        Err(RecvError::Lagged(_)) => continue,
+                        Err(RecvError::Lagged(skipped)) => {
+                            let _ = handle.emit("nexsend-resync", skipped);
+                            update_tray_tooltip(&handle, &shell_bg);
+                            continue;
+                        }
                         Err(RecvError::Closed) => break,
                     }
                 }
@@ -1686,25 +3511,44 @@ pub fn run() {
         .on_window_event(move |window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let s = window.state::<Arc<DesktopShellState>>().inner().clone();
-                if !s.allow_close_once.swap(false, Ordering::SeqCst) && s.is_busy_for_close() {
-                    api.prevent_close();
-                    let _ = window.emit("nexsend-close-requested", ());
+                if s.allow_close_once.swap(false, Ordering::SeqCst) {
                     return;
                 }
-                tauri::async_runtime::block_on(s.shutdown_runtime());
+                api.prevent_close();
+                if s.is_busy_for_close() {
+                    let snap = s.core.state_snapshot(now_ms());
+                    if s.has_active_transfers() && !snap.settings.close_to_tray {
+                        let _ = window.emit("nexsend-close-requested", ());
+                    } else {
+                        let _ = window.hide();
+                    }
+                    return;
+                }
+                spawn_graceful_quit(window.app_handle().clone(), s);
             }
         })
         .invoke_handler(tauri::generate_handler![
             cmd_get_snapshot,
             cmd_dispatch,
+            cmd_get_staged_paths,
+            cmd_queue_for_offline_peer,
+            cmd_send_staged_via_wormhole,
+            cmd_write_clipboard_text,
+            cmd_push_clipboard_now,
+            cmd_update_relay_config,
+            cmd_set_localsend_compat,
             cmd_scan_network,
             cmd_pick_paths,
             cmd_stage_paths,
             cmd_share_staged_to_web,
+            cmd_paste_clipboard,
             cmd_send_files,
+            cmd_retry_transfer,
             cmd_send_text,
             cmd_list_downloads,
+            cmd_read_image_preview,
             cmd_storage_report,
+            cmd_clean_temp_files,
             cmd_vault_status,
             cmd_vault_list,
             cmd_vault_unlock,
@@ -1717,10 +3561,14 @@ pub fn run() {
             cmd_trash_empty,
             cmd_firewall_command,
             cmd_open_downloads,
+            cmd_open_external_url,
             cmd_open_file,
             cmd_reveal_in_folder,
+            cmd_get_autostart,
+            cmd_set_autostart,
             cmd_pick_download_folder,
             cmd_update_save_rules,
+            cmd_update_bandwidth_limits,
             cmd_run_diagnostics,
             cmd_consume_launch_route,
             cmd_hide_to_tray,
@@ -1738,7 +3586,10 @@ pub fn run() {
             {
                 let _ = std::fs::remove_file(lock_file);
             }
-            tauri::async_runtime::block_on(shell_exit.shutdown_runtime());
+            if !shell_exit.shutting_down.load(Ordering::SeqCst) {
+                shell_exit.save_state();
+                tauri::async_runtime::block_on(shell_exit.shutdown_runtime());
+            }
         }
     });
 }
@@ -1755,9 +3606,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_desktop_shell_snapshot_qr_and_persistence() {
+    fn test_desktop_shell_snapshot_qr_separation_and_protected_persistence() {
         let temp_dir =
-            std::env::temp_dir().join(format!("nexsend_desktop_test_{}", std::process::id()));
+            std::env::temp_dir().join(format!("nexsend_desktop_test_{}", rand::random::<u32>()));
         let _ = std::fs::remove_dir_all(&temp_dir);
 
         let shell = DesktopShellState::load_or_init(&temp_dir, "Workstation PC", "192.168.1.40");
@@ -1765,22 +3616,47 @@ mod tests {
             .dispatch(CoreCommand::EnableEveryoneForTenMinutes)
             .unwrap();
 
-        let (snap, qr_svg) = shell.get_snapshot_and_qr();
-        assert_eq!(snap.local_profile.display_name, "Workstation PC");
-        assert!(qr_svg.contains("<svg"));
+        // pairing_qr_svg is distinct from Web Share qr_svg
+        let snap_qr = shell.snapshot_with_qr();
+        assert_eq!(snap_qr.snapshot.local_profile.display_name, "Workstation PC");
+        assert!(snap_qr.qr_svg.contains("<svg"));
+        assert!(snap_qr.pairing_qr_svg.contains("<svg"));
+        assert_ne!(snap_qr.qr_svg, snap_qr.pairing_qr_svg);
+
+        // Stopping Browser Share makes qr_svg empty while pairing_qr_svg stays available
+        shell
+            .dispatch(CoreCommand::SetBrowserShareStatus {
+                status: BrowserShareStatus::Stopped,
+            })
+            .unwrap();
+        let stopped_qr = shell.snapshot_with_qr();
+        assert!(stopped_qr.qr_svg.is_empty());
+        assert!(stopped_qr.pairing_qr_svg.contains("<svg"));
+
+        // Loopback-only host also suppresses Web Share qr_svg
+        let loopback_shell = DesktopShellState::new("LoopbackHost", "127.0.0.1");
+        assert!(loopback_shell.snapshot_with_qr().qr_svg.is_empty());
+        assert!(loopback_shell.snapshot_with_qr().pairing_qr_svg.contains("<svg"));
+
+        // On Windows when DPAPI is available, nexsend-state.json seals identity_secret_hex
+        #[cfg(windows)]
+        if temp_dir.join(tools::IDENTITY_DPAPI_FILENAME).exists() {
+            let state_txt = std::fs::read_to_string(temp_dir.join("nexsend-state.json")).unwrap();
+            assert!(state_txt.contains(tools::DPAPI_SENTINEL));
+        }
 
         let reloaded = DesktopShellState::load_or_init(&temp_dir, "Ignored", "192.168.1.40");
         let (reloaded_snap, _) = reloaded.get_snapshot_and_qr();
         assert_eq!(
             reloaded_snap.local_profile.device_id,
-            snap.local_profile.device_id
+            snap_qr.snapshot.local_profile.device_id
         );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]
-    fn test_desktop_vault_trash_and_staged_path_resolution() {
+    fn test_desktop_vault_trash_and_path_authorization() {
         let temp_dir =
             std::env::temp_dir().join(format!("nexsend_tools_test_{}", rand::random::<u32>()));
         let dl_dir = temp_dir.join("Downloads");
@@ -1789,7 +3665,6 @@ mod tests {
         let sample = dl_dir.join("secret.txt");
         std::fs::write(&sample, b"Confidential Desktop Payload").unwrap();
 
-        // Staged path map resolution (CRIT-01)
         let shell = DesktopShellState::load_or_init(&temp_dir, "Desk", "192.168.1.41");
         shell
             .staged_paths
@@ -1804,18 +3679,52 @@ mod tests {
             .resolve_staged_or_disk_paths(&["missing-id".to_string()])
             .is_err());
 
-        // Hardware adapter real disk query
+        // Unauthorized path outside Downloads/staged AND internal state file MUST be blocked
+        let outside_dir =
+            std::env::temp_dir().join(format!("nx_outside_{}", rand::random::<u32>()));
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        let unauthorized = outside_dir.join("unapproved.txt");
+        std::fs::write(&unauthorized, b"do not touch").unwrap();
+
+        assert!(verify_allowed_desktop_file_target(
+            &shell,
+            &unauthorized.to_string_lossy(),
+            false
+        )
+        .is_err());
+        assert!(verify_allowed_desktop_file_target(
+            &shell,
+            &temp_dir.join("nexsend-state.json").to_string_lossy(),
+            false
+        )
+        .is_err());
+        // Allowed file inside Downloads passes validation
+        assert!(verify_allowed_desktop_file_target(
+            &shell,
+            &sample.to_string_lossy(),
+            false
+        )
+        .is_ok());
+
+        // External URL validation
+        assert!(validate_external_http_url("http://192.168.1.40:53320").is_ok());
+        assert!(validate_external_http_url("https://nexsend.local/share?a=1&b=2").is_ok());
+        assert!(validate_external_http_url("file:///C:/Windows/System32/calc.exe").is_err());
+        assert!(validate_external_http_url("javascript:alert(1)").is_err());
+        assert!(validate_external_http_url("http://192.168.1.40/\"&&calc").is_err());
+
         let hw = DesktopHardwareAdapter;
-        assert!(hw
-            .query_available_storage_bytes(&dl_dir.to_string_lossy())
-            .unwrap()
-            > 0);
+        assert!(
+            hw.query_available_storage_bytes(&dl_dir.to_string_lossy())
+                .unwrap()
+                > 0
+        );
         assert!(hw.start_local_hotspot().is_err());
 
-        // Vault roundtrip with user PIN (wrong PIN rejected, re-lock clears items)
+        // Vault roundtrip with 6-character passcode
         let mut vault = DesktopVault::new(&temp_dir);
         assert!(!vault.status().initialized);
-        vault.setup_or_unlock("9876").unwrap();
+        vault.setup_or_unlock("987654").unwrap();
         let locked = vault.lock_file(&sample).unwrap();
         assert_eq!(locked.len(), 1);
         assert!(!sample.exists());
@@ -1824,33 +3733,38 @@ mod tests {
         assert!(vault.list_items().is_empty());
 
         let mut vault_reopened = DesktopVault::new(&temp_dir);
-        assert!(vault_reopened.setup_or_unlock("1234").is_err());
-        vault_reopened.setup_or_unlock("9876").unwrap();
+        assert!(vault_reopened.setup_or_unlock("123456").is_err());
+        vault_reopened.setup_or_unlock("987654").unwrap();
         vault_reopened.restore_item(&locked[0].id, &dl_dir).unwrap();
-        assert_eq!(std::fs::read(&sample).unwrap(), b"Confidential Desktop Payload");
+        assert_eq!(
+            std::fs::read(&sample).unwrap(),
+            b"Confidential Desktop Payload"
+        );
 
-        // Trash & Restore
         let trash = DesktopTrash::new(&temp_dir);
         let trashed = trash.move_to_trash(&sample).unwrap();
         assert!(!sample.exists());
         trash.restore(&trashed[0].id, &dl_dir).unwrap();
         assert!(sample.exists());
 
+        let _ = std::fs::remove_dir_all(&outside_dir);
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]
-    fn test_extract_launch_send_paths() {
-        let temp_file = std::env::temp_dir().join(format!("nx_send_arg_{}.txt", rand::random::<u32>()));
+    fn test_extract_launch_send_paths_and_minimized_flag() {
+        let temp_file =
+            std::env::temp_dir().join(format!("nx_send_arg_{}.txt", rand::random::<u32>()));
         std::fs::write(&temp_file, b"hello").unwrap();
 
         let args = vec![
-            "--flag".to_string(),
+            "--minimized".to_string(),
             "--send".to_string(),
             temp_file.to_string_lossy().to_string(),
             "/nonexistent/but/after/send.bin".to_string(),
         ];
-        let parsed = extract_launch_send_paths(args);
+        let (parsed, minimized) = parse_launch_cli_args(args);
+        assert!(minimized);
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0], temp_file);
 
@@ -1862,22 +3776,66 @@ mod tests {
         let platform = DesktopShellState::host_platform();
         if cfg!(target_os = "windows") {
             assert_eq!(platform, DevicePlatform::Windows);
-            assert!(DesktopShellState::firewall_remediation_command("C:\\NexSend.exe").contains("netsh"));
+            assert!(
+                DesktopShellState::firewall_remediation_command("C:\\NexSend.exe")
+                    .contains("netsh")
+            );
         } else if cfg!(target_os = "macos") {
             assert_eq!(platform, DevicePlatform::MacOs);
-            assert!(DesktopShellState::firewall_remediation_command("/Applications/NexSend.app").contains("socketfilterfw"));
+            assert!(
+                DesktopShellState::firewall_remediation_command("/Applications/NexSend.app")
+                    .contains("socketfilterfw")
+            );
         } else {
             assert_eq!(platform, DevicePlatform::Linux);
-            assert!(DesktopShellState::firewall_remediation_command("nexsend-desktop").contains("ufw"));
+            assert!(
+                DesktopShellState::firewall_remediation_command("nexsend-desktop").contains("ufw")
+            );
         }
     }
 
     #[test]
-    fn test_is_busy_for_close_and_single_instance_forwarder() {
+    fn test_is_busy_for_close_honors_web_share_close_to_tray_and_transfers() {
         let dir = std::env::temp_dir().join(format!("nx_ipc_test_{}", rand::random::<u32>()));
         std::fs::create_dir_all(&dir).unwrap();
 
         let shell = DesktopShellState::load_or_init(&dir, "DesktopTest", "192.168.1.55");
+        // Default: browser_share is Running AND close_to_tray is true -> busy for close!
+        assert!(shell.is_busy_for_close());
+
+        // Turn off close_to_tray while BrowserShareStatus::Running is still active -> STILL busy!
+        let mut settings = shell.core.state_snapshot(now_ms()).settings;
+        settings.close_to_tray = false;
+        shell
+            .dispatch(CoreCommand::UpdateSettings {
+                settings: settings.clone(),
+            })
+            .unwrap();
+        assert!(shell.is_busy_for_close());
+
+        // Stop Browser Share while close_to_tray == false and 0 transfers -> NOT busy!
+        shell
+            .dispatch(CoreCommand::SetBrowserShareStatus {
+                status: BrowserShareStatus::Stopped,
+            })
+            .unwrap();
+        assert!(!shell.is_busy_for_close());
+
+        // Re-enable close_to_tray while Browser Share is Stopped -> busy (hides to tray)!
+        settings = shell.core.state_snapshot(now_ms()).settings;
+        settings.close_to_tray = true;
+        shell
+            .dispatch(CoreCommand::UpdateSettings {
+                settings: settings.clone(),
+            })
+            .unwrap();
+        assert!(shell.is_busy_for_close());
+
+        // Turn close_to_tray off again, then register an active transfer -> busy!
+        settings.close_to_tray = false;
+        shell
+            .dispatch(CoreCommand::UpdateSettings { settings })
+            .unwrap();
         assert!(!shell.is_busy_for_close());
 
         let item = nexsend_core::transfer::TransferItemManifest {
@@ -1885,11 +3843,12 @@ mod tests {
             relative_path: "demo.txt".to_string(),
             size_bytes: 12,
             mime_type: "text/plain".to_string(),
-            content_kind: nexsend_core::transfer::TransferContentKind::File,
+            content_kind: TransferContentKind::File,
             total_chunks: 1,
             full_file_blake3_hex: "00".repeat(32),
             thumbnail_base64: None,
             is_executable_warning: false,
+            modified_unix_ms: None,
         };
         let peer = nexsend_core::identity::DeviceProfile {
             device_id: "peer-1".to_string(),
@@ -1899,61 +3858,365 @@ mod tests {
             platform: DevicePlatform::Android,
             public_key_hex: "11".repeat(32),
         };
-        shell
-            .core
-            .register_outgoing_transfer("tx-busy", &peer, nexsend_core::transport::TransportKind::Lan, vec![item], 1);
+        shell.core.register_outgoing_transfer(
+            "tx-busy",
+            &peer,
+            nexsend_core::transport::TransportKind::Lan,
+            vec![item],
+            1,
+        );
         assert!(shell.is_busy_for_close());
 
-        // Verify IPC lock forwarder rejects missing lockfile cleanly
-        assert!(!try_forward_to_running_instance(&dir, &[]));
+        assert!(!try_forward_to_running_instance(&dir, &[], false));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
-    async fn test_resolve_staged_or_scan_specs_preserves_folder_hierarchy() {
+    async fn test_folder_web_sharing_preserves_top_level_folder_and_specs() {
         let temp_dir =
             std::env::temp_dir().join(format!("nexsend_folder_spec_{}", rand::random::<u32>()));
         let nested_dir = temp_dir.join("Album").join("Raw");
         std::fs::create_dir_all(&nested_dir).unwrap();
-        let nested_file = nested_dir.join("shot.txt");
-        std::fs::write(&nested_file, b"nested folder payload").unwrap();
+        let nested_file1 = nested_dir.join("shot1.txt");
+        let nested_file2 = nested_dir.join("shot2.txt");
+        std::fs::write(&nested_file1, b"nested folder payload").unwrap(); // 21 bytes
+        std::fs::write(&nested_file2, b"second shot").unwrap(); // 11 bytes
 
-        let shell = DesktopShellState::load_or_init(&temp_dir, "DeskFolder", "192.168.1.60");
+        let shell = Arc::new(DesktopShellState::load_or_init(
+            &temp_dir,
+            "DeskFolder",
+            "192.168.1.60",
+        ));
         let album_dir = temp_dir.join("Album");
-        let scanned = scan_paths_for_transfer(&[album_dir], 256 * 1024)
+
+        // Stage folder privately first, then expose to Web Share -> must produce ONE folder item (32 bytes)
+        let staged_res = shell
+            .stage_paths_internal(vec![album_dir.clone()], false)
             .await
             .unwrap();
-        assert_eq!(scanned.len(), 1);
-        let (spec, manifest) = scanned.into_iter().next().unwrap();
-        assert_eq!(manifest.relative_path, "Album/Raw/shot.txt");
+        assert_eq!(staged_res.snapshot.staged_send_items.len(), 2);
+        assert!(staged_res.snapshot.browser_share.shared_items.is_empty());
 
-        shell
-            .staged_paths
-            .lock()
-            .unwrap()
-            .insert(manifest.file_id.clone(), spec.local_disk_path.clone());
-        shell
-            .core
-            .dispatch(
-                CoreCommand::StageSendItem {
-                    item: manifest.clone(),
-                },
-                now_ms(),
-            )
-            .unwrap();
+        let web_res = shell.share_staged_to_web_internal().await.unwrap();
+        assert_eq!(web_res.snapshot.browser_share.shared_items.len(), 1);
+        let shared_folder = &web_res.snapshot.browser_share.shared_items[0];
+        assert!(shared_folder.is_folder);
+        assert_eq!(shared_folder.display_name, "Album");
+        assert_eq!(shared_folder.size_bytes, 32);
 
-        let (resolved_specs, total_bytes) = shell
-            .resolve_staged_or_scan_specs(std::slice::from_ref(&manifest.file_id))
-            .await
-            .unwrap();
-        assert_eq!(resolved_specs.len(), 1);
-        assert_eq!(resolved_specs[0].relative_path, "Album/Raw/shot.txt");
-        assert_eq!(
-            resolved_specs[0].content_kind,
-            nexsend_core::transfer::TransferContentKind::FolderItem
+        // Peer LAN transfer specs still preserve nested relative hierarchy
+        let ids: Vec<String> = staged_res
+            .snapshot
+            .staged_send_items
+            .iter()
+            .map(|m| m.file_id.clone())
+            .collect();
+        let (resolved_specs, total_bytes) =
+            shell.resolve_staged_or_scan_specs(&ids).await.unwrap();
+        assert_eq!(resolved_specs.len(), 2);
+        assert_eq!(resolved_specs[0].relative_path, "Album/Raw/shot1.txt");
+        assert_eq!(resolved_specs[0].content_kind, TransferContentKind::FolderItem);
+        assert_eq!(total_bytes, 32);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_native_interface_detection_and_os_downloads_default() {
+        let ifaces = detect_network_interfaces();
+        assert!(
+            !ifaces.is_empty(),
+            "native OS adapter enumeration should detect at least loopback/LAN"
         );
-        assert_eq!(total_bytes, 21);
+        let fallback_dir = std::env::temp_dir().join("nx_dl_fallback");
+        let os_dl = default_os_download_dir(&fallback_dir);
+        assert!(!os_dl.as_os_str().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_true_retry_preserves_original_specs_updates_peer_ip_and_auto_reconnects() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("nx_retry_test_{}", rand::random::<u32>()));
+        let rx_dir = temp_dir.join("rx_dl");
+        std::fs::create_dir_all(&rx_dir).unwrap();
+
+        let orig_file = temp_dir.join("original_report.pdf");
+        let decoy_file = temp_dir.join("later_staged_decoy.txt");
+        std::fs::write(&orig_file, b"exact original retry payload").unwrap();
+        std::fs::write(&decoy_file, b"WRONG DECOY FILE").unwrap();
+
+        let sender = Arc::new(DesktopShellState::load_or_init(
+            temp_dir.join("sender_data"),
+            "SenderDesk",
+            "127.0.0.1",
+        ));
+
+        // Start a real receiver runtime with QuickSaveMode::On so incoming offers auto-accept
+        let receiver = Arc::new(DesktopShellState::load_or_init(
+            temp_dir.join("rx_data"),
+            "ReceiverDesk",
+            "127.0.0.1",
+        ));
+        receiver
+            .dispatch(CoreCommand::EnableEveryoneForTenMinutes)
+            .unwrap();
+        receiver
+            .dispatch(CoreCommand::SetQuickSaveMode {
+                mode: nexsend_core::settings::QuickSaveMode::On,
+            })
+            .unwrap();
+        let mut rx_settings = receiver.core.state_snapshot(now_ms()).settings;
+        rx_settings.require_sas_verification_on_first_connect = false;
+        receiver
+            .dispatch(CoreCommand::UpdateSettings {
+                settings: rx_settings,
+            })
+            .unwrap();
+
+        // Disable first-connect SAS prompt on sender too for non-interactive loopback verification
+        let mut tx_settings = sender.core.state_snapshot(now_ms()).settings;
+        tx_settings.require_sas_verification_on_first_connect = false;
+        tx_settings.max_upload_bytes_per_sec = 25 * 1024 * 1024;
+        tx_settings.max_download_bytes_per_sec = 50 * 1024 * 1024;
+        sender
+            .dispatch(CoreCommand::UpdateSettings {
+                settings: tx_settings,
+            })
+            .unwrap();
+        let saved_snap = sender.core.state_snapshot(now_ms());
+        assert_eq!(
+            saved_snap.settings.max_upload_bytes_per_sec,
+            25 * 1024 * 1024
+        );
+        assert_eq!(
+            saved_snap.settings.max_download_bytes_per_sec,
+            50 * 1024 * 1024
+        );
+
+        receiver
+            .start_runtime(RuntimeConfig {
+                discovery_bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+                transfer_bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+                browser_share_bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+                download_dir: rx_dir.clone(),
+                heartbeat_interval: Duration::from_secs(10),
+            })
+            .await
+            .unwrap();
+        let rx_port = receiver
+            .runtime
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .transfer_addr
+            .port();
+        let rx_profile = receiver.core.local_identity().profile;
+
+        // Stage original file, record outgoing specs against an initially stale/closed port (port 9)
+        sender
+            .stage_paths_internal(vec![orig_file.clone()], false)
+            .await
+            .unwrap();
+        let orig_ids: Vec<String> = sender
+            .core
+            .state_snapshot(now_ms())
+            .staged_send_items
+            .iter()
+            .map(|m| m.file_id.clone())
+            .collect();
+        let (orig_specs, total_bytes) = sender
+            .resolve_staged_or_scan_specs(&orig_ids)
+            .await
+            .unwrap();
+        let stale_addr = SocketAddr::from(([127, 0, 0, 1], 9));
+        sender.record_outgoing_transfer_specs(
+            "tx-msf03-1",
+            &rx_profile.device_id,
+            &rx_profile.display_name,
+            stale_addr,
+            &orig_specs,
+            total_bytes,
+        );
+        assert!(sender
+            .snapshot_with_qr()
+            .retryable_transfer_ids
+            .contains(&"tx-msf03-1".to_string()));
+
+        // Now clear staging and stage a completely DIFFERENT decoy file!
+        sender.dispatch(CoreCommand::ClearStagedItems).unwrap();
+        sender
+            .stage_paths_internal(vec![decoy_file.clone()], false)
+            .await
+            .unwrap();
+
+        // Register receiver's refreshed port in sender's nearby_devices so retry resolves updated endpoint
+        sender
+            .dispatch(CoreCommand::AddManualPeer {
+                ip_address: "127.0.0.1".to_string(),
+                port: rx_port,
+                alias: Some(rx_profile.display_name.clone()),
+                is_favorite: true,
+            })
+            .unwrap();
+        // Also test when the exact peer device_id updates its endpoint in discovery via pairing ticket
+        let rx_ticket = receiver.core.local_pairing_uri();
+        sender
+            .dispatch(CoreCommand::ConnectByManualCode { code: rx_ticket })
+            .unwrap();
+
+        let done = sender.retry_transfer_blocking("tx-msf03-1").await.unwrap();
+        assert_eq!(done.total_bytes, b"exact original retry payload".len() as u64);
+        assert!(rx_dir.join("original_report.pdf").exists());
+        assert!(!rx_dir.join("later_staged_decoy.txt").exists());
+
+        // Verify JSON command adapter handles both new shared contracts cleanly
+        let opt_cmd = parse_or_adapt_core_command(serde_json::json!({
+            "command": "respond_to_incoming_transfer_with_options",
+            "transfer_id": "tx-opt-1",
+            "decision": "AlwaysAcceptFromPeer",
+            "override_save_dir": rx_dir.to_string_lossy(),
+            "accepted_file_ids": ["f1"]
+        }))
+        .unwrap();
+        assert!(opt_cmd.is_some());
+
+        let reorder_res = parse_or_adapt_core_command(serde_json::json!({
+            "command": "reorder_queued_transfer",
+            "transfer_id": "tx-q-1",
+            "move_to_front": true
+        }));
+        assert!(reorder_res.is_ok());
+
+        receiver.shutdown_runtime().await;
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_clipboard_sync_dedup_wormhole_staging_and_relay_compat_settings() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("nx_clip_wormhole_{}", rand::random::<u32>()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let staged_doc = temp_dir.join("contract.pdf");
+        std::fs::write(&staged_doc, b"wormhole & offline queue payload").unwrap();
+
+        let shell = Arc::new(DesktopShellState::load_or_init(
+            temp_dir.join("data"),
+            "PrimaryDesk",
+            "192.168.1.90",
+        ));
+
+        // 1. Staged paths helper resolves disk paths in queue order
+        shell
+            .stage_paths_internal(vec![staged_doc.clone()], false)
+            .await
+            .unwrap();
+        let staged_paths = shell.current_staged_disk_paths();
+        assert_eq!(staged_paths, vec![staged_doc.to_string_lossy().to_string()]);
+
+        // 2. Clipboard sync poller requires BOTH `enable_clipboard_sync == true` AND a `MyDevice` peer
+        assert!(shell.evaluate_clipboard_poll_text("copied otp 482910").is_none());
+
+        shell
+            .execute_json_command(serde_json::json!({
+                "command": "set_clipboard_sync_enabled",
+                "enabled": true,
+            }))
+            .await
+            .unwrap();
+        assert!(shell.core.state_snapshot(now_ms()).settings.enable_clipboard_sync);
+        // Still None because no `MyDevice` peer exists yet
+        assert!(shell.evaluate_clipboard_poll_text("copied otp 482910").is_none());
+
+        // Add a peer and promote it to `MyDevice`
+        shell
+            .dispatch(CoreCommand::AddManualPeer {
+                ip_address: "192.168.1.91".to_string(),
+                port: 53319,
+                alias: Some("My Phone".to_string()),
+                is_favorite: true,
+            })
+            .unwrap();
+        let peer_id = shell
+            .core
+            .state_snapshot(now_ms())
+            .nearby_devices
+            .first()
+            .unwrap()
+            .profile
+            .device_id
+            .clone();
+        shell
+            .execute_json_command(serde_json::json!({
+                "command": "set_peer_trust",
+                "device_id": peer_id,
+                "trust_level": "MyDevice",
+            }))
+            .await
+            .unwrap();
+        assert!(DesktopShellState::has_my_device_peer(
+            &shell.core.state_snapshot(now_ms())
+        ));
+
+        // First copy emits push command; identical second copy is deduplicated via BLAKE3
+        let first_push = shell
+            .evaluate_clipboard_poll_text("copied otp 482910")
+            .expect("first copy with MyDevice peer should emit push command");
+        assert_eq!(
+            first_push.get("command").and_then(|v| v.as_str()),
+            Some("push_clipboard_to_my_devices")
+        );
+        assert!(shell.evaluate_clipboard_poll_text("copied otp 482910").is_none());
+
+        // Incoming `clipboard_synced` marks BLAKE3 digest BEFORE writing so poller NEVER echoes back
+        shell.mark_incoming_clipboard_digest("remote text from phone");
+        assert!(shell
+            .evaluate_clipboard_poll_text("remote text from phone")
+            .is_none());
+
+        // 3. Relay config & LocalSend v2 compatibility persist cleanly in AppSettings
+        let mut settings = shell.core.state_snapshot(now_ms()).settings;
+        settings.enable_internet_relay_opt_in = true;
+        settings.relay_server_url = "127.0.0.1:53325".to_string();
+        settings.enable_localsend_compat = true;
+        shell
+            .dispatch(CoreCommand::UpdateSettings { settings })
+            .unwrap();
+
+        let updated = shell.core.state_snapshot(now_ms()).settings;
+        assert!(updated.enable_internet_relay_opt_in);
+        assert_eq!(updated.relay_server_url, "127.0.0.1:53325");
+        assert!(updated.enable_localsend_compat);
+
+        // 4. Wormhole, offline queue, folder delta, and locale JSON contracts validate cleanly
+        for cmd in [
+            serde_json::json!({
+                "command": "sync_folder_delta",
+                "target_device_id": peer_id,
+                "folder_path": temp_dir.to_string_lossy(),
+            }),
+            serde_json::json!({
+                "command": "queue_for_offline_peer",
+                "target_device_id": peer_id,
+                "paths": staged_paths,
+            }),
+            serde_json::json!({
+                "command": "send_via_relay_wormhole",
+                "wormhole_code": "742-cobalt-falcon",
+                "paths": shell.current_staged_disk_paths(),
+            }),
+            serde_json::json!({
+                "command": "receive_via_relay_wormhole",
+                "wormhole_code": "742-cobalt-falcon",
+            }),
+            serde_json::json!({
+                "command": "set_locale",
+                "locale_code": "ar",
+            }),
+        ] {
+            assert!(parse_or_adapt_core_command(cmd).is_ok());
+        }
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

@@ -6,10 +6,12 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "test": "esbuild src/__tests__/desktop_ui.test.tsx --bundle --platform=node --format=esm --loader:.png=dataurl --external:react --external:react-dom --outfile=.vite/desktop_ui.test.mjs && node --test .vite/desktop_ui.test.mjs",
     "tauri": "tauri"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",
+    "jsqr": "^1.4.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
@@ -22,4 +24,3 @@
     "vite": "^5.4.0"
   }
 }
-
