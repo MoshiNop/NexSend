@@ -14,6 +14,7 @@ import {
 } from "../bridge";
 import type { TabId } from "../App";
 import {
+  Candy,
   DesktopTheme,
   formatBytes,
   formatDateTime,
@@ -21,6 +22,24 @@ import {
   formatTimer,
   formatTransferSpeed,
 } from "../theme";
+import {
+  LucideCompass,
+  LucideFileArchive,
+  LucideFileText,
+  LucideFilm,
+  LucideFolderPlus,
+  LucideGlobe,
+  LucideHash,
+  LucideHeadphones,
+  LucideImage,
+  LucideLayoutGrid,
+  LucideLock,
+  LucideQrCode,
+  LucideSlidersHorizontal,
+  LucideSparkles,
+  LucideTrash2,
+  LucideZap,
+} from "./LucideIcons";
 import {
   BrowseSortMode,
   HistoryFilterMode,
@@ -100,11 +119,13 @@ export interface ScreenSharedProps {
 
 function cardStyle(theme: DesktopTheme, bg?: string): React.CSSProperties {
   return {
-    background: bg ?? theme.glassBg,
-    border: `1px solid ${theme.borderSubtle}`,
-    borderRadius: 24,
+    background: bg ?? theme.glassFrost,
+    border: `1px solid ${theme.glassRim}`,
+    borderRadius: 26,
     padding: 18,
     color: theme.textPrimary,
+    backdropFilter: "blur(24px) saturate(165%)",
+    WebkitBackdropFilter: "blur(24px) saturate(165%)",
     boxShadow: `${theme.shadowCard}, inset 0 1px 0 ${theme.glassRim}`,
   };
 }
@@ -118,35 +139,44 @@ function btnStyle(
     primary: {
       bg: `linear-gradient(135deg, ${theme.brandBlue}, ${theme.brandBlueEnd})`,
       fg: "#FFFFFF",
-      border: "transparent",
+      border: "rgba(255, 255, 255, 0.24)",
+      shadow: "0 8px 20px rgba(10, 132, 255, 0.24), inset 0 1px 0 rgba(255,255,255,0.28)",
     },
     neutral: {
       bg: theme.bgCardAlt,
       fg: theme.textPrimary,
       border: theme.borderSubtle,
+      shadow: `inset 0 1px 0 ${theme.glassRim}`,
     },
     danger: {
       bg: theme.dangerBg,
       fg: theme.dangerText,
-      border: "rgba(239, 68, 68, 0.22)",
+      border: "rgba(243, 66, 70, 0.24)",
+      shadow: "none",
     },
     soft: {
       bg: theme.brandBlueSoft,
       fg: theme.accentText,
-      border: "rgba(59, 130, 246, 0.24)",
+      border: "rgba(10, 132, 255, 0.24)",
+      shadow: `inset 0 1px 0 ${theme.glassRim}`,
     },
   }[tone];
   return {
     border: `1px solid ${map.border}`,
-    borderRadius: 14,
-    padding: "8px 14px",
+    borderRadius: 999,
+    padding: "8px 15px",
     fontSize: 12.5,
     fontWeight: 700,
     background: map.bg,
     color: map.fg,
+    boxShadow: map.shadow,
     cursor: disabled ? "not-allowed" : "pointer",
     opacity: disabled ? 0.5 : 1,
     whiteSpace: "nowrap",
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
   };
 }
 
@@ -170,10 +200,11 @@ function SwitchToggle({
         justifyContent: "space-between",
         alignItems: "center",
         gap: 12,
-        padding: "10px 12px",
-        borderRadius: 16,
+        padding: "11px 14px",
+        borderRadius: 18,
         background: theme.bgCardAlt,
         border: `1px solid ${theme.borderSubtle}`,
+        boxShadow: `inset 0 1px 0 ${theme.glassRim}`,
         cursor: "pointer",
       }}
     >
@@ -190,8 +221,8 @@ function SwitchToggle({
           style={{
             position: "absolute",
             opacity: 0,
-            width: 44,
-            height: 24,
+            width: 48,
+            height: 28,
             margin: 0,
             cursor: "pointer",
           }}
@@ -199,11 +230,17 @@ function SwitchToggle({
         <div
           className="ns-switch-track"
           style={{
-            width: 44,
-            height: 24,
+            width: 48,
+            height: 28,
             borderRadius: 999,
-            background: checked ? theme.brandBlue : theme.bgPill,
-            transition: "background-color 220ms cubic-bezier(0.32, 0.72, 0, 1)",
+            background: checked
+              ? `linear-gradient(135deg, ${theme.brandBlue}, ${theme.brandBlueEnd})`
+              : theme.bgPill,
+            border: `1px solid ${checked ? "rgba(255,255,255,0.22)" : theme.borderSubtle}`,
+            boxShadow: checked
+              ? "0 4px 12px rgba(10, 132, 255, 0.25), inset 0 1px 0 rgba(255,255,255,0.28)"
+              : "inset 0 1px 2px rgba(15, 27, 51, 0.08)",
+            transition: "background 220ms cubic-bezier(0.32, 0.72, 0, 1), box-shadow 220ms ease",
             padding: 3,
             boxSizing: "border-box",
             display: "flex",
@@ -213,11 +250,11 @@ function SwitchToggle({
         >
           <div
             style={{
-              width: 18,
-              height: 18,
+              width: 20,
+              height: 20,
               borderRadius: "50%",
               background: "#FFFFFF",
-              boxShadow: "0 2px 6px rgba(15, 27, 51, 0.25)",
+              boxShadow: "0 2px 7px rgba(15, 27, 51, 0.28)",
             }}
           />
         </div>
@@ -326,7 +363,8 @@ export function StartScreen(p: ScreenSharedProps) {
               letterSpacing: 0.2,
             }}
           >
-            <span>⚡ Encrypted LAN & Browser Share</span>
+            <span><LucideZap size={13} color={Candy.Lemon} /></span>
+            <span>Encrypted LAN & Browser Share</span>
             {snapshot.staged_send_items.length > 0 && (
               <span>• {snapshot.staged_send_items.length} staged</span>
             )}
@@ -334,10 +372,10 @@ export function StartScreen(p: ScreenSharedProps) {
           <h1
             style={{
               margin: 0,
-              fontSize: 28,
+              fontSize: 30,
               fontWeight: 800,
-              letterSpacing: -0.7,
-              lineHeight: 1.12,
+              letterSpacing: -0.9,
+              lineHeight: 1.08,
             }}
           >
             Share Files Anywhere
@@ -360,10 +398,10 @@ export function StartScreen(p: ScreenSharedProps) {
               onClick={() => void handlePrimaryHeroAction()}
               style={{
                 border: "none",
-                borderRadius: 16,
+                borderRadius: 999,
                 background: "#FFFFFF",
-                color: "#1554D9",
-                padding: "11px 20px",
+                color: Candy.InkBlue,
+                padding: "11px 22px",
                 fontSize: 13.5,
                 fontWeight: 800,
                 cursor: "pointer",
@@ -385,7 +423,7 @@ export function StartScreen(p: ScreenSharedProps) {
               onClick={() => p.onDispatch({ command: "enable_everyone_for_ten_minutes" })}
               style={{
                 border: "1px solid rgba(255, 255, 255, 0.36)",
-                borderRadius: 16,
+                borderRadius: 999,
                 background: "rgba(8, 28, 86, 0.32)",
                 color: "#FFFFFF",
                 padding: "11px 18px",
@@ -406,10 +444,10 @@ export function StartScreen(p: ScreenSharedProps) {
               onClick={() => p.onPickAndStage(true, !isWebLinkMode, isWebLinkMode)}
               style={{
                 border: "1px solid rgba(255, 255, 255, 0.30)",
-                borderRadius: 16,
+                borderRadius: 999,
                 background: "rgba(8, 28, 86, 0.24)",
                 color: "#FFFFFF",
-                padding: "11px 16px",
+                padding: "11px 18px",
                 fontSize: 13,
                 fontWeight: 700,
                 cursor: "pointer",
@@ -430,57 +468,41 @@ export function StartScreen(p: ScreenSharedProps) {
         {[
           {
             id: "folder",
-            glyph: "📁",
+            icon: <LucideFolderPlus size={18} />,
+            watermark: <LucideFolderPlus size={56} />,
             title: "Send Folder",
             subtitle: "Stage an entire folder cleanly",
-            fg: theme.tilePhotosFg,
-            bg: theme.isAmoled
-              ? "linear-gradient(180deg, rgba(16,16,20,0.96), rgba(10,10,12,0.94))"
-              : theme.isDark
-              ? "linear-gradient(180deg, rgba(25,43,82,0.92), rgba(18,31,60,0.88))"
-              : "linear-gradient(180deg, #E8F1FF, #D6E7FF)",
+            tone: theme.tones.blue,
             active: snapshot.staged_send_items.length > 0,
             onClick: () => void p.onPickAndStage(true),
           },
           {
             id: "code",
-            glyph: "#",
+            icon: <LucideHash size={18} />,
+            watermark: <LucideHash size={56} />,
             title: "Manual / Code",
             subtitle: "Pair via IP:Port or short code",
-            fg: theme.tileVideosFg,
-            bg: theme.isAmoled
-              ? "linear-gradient(180deg, rgba(16,16,20,0.96), rgba(10,10,12,0.94))"
-              : theme.isDark
-              ? "linear-gradient(180deg, rgba(33,36,77,0.92), rgba(23,26,56,0.88))"
-              : "linear-gradient(180deg, #EFEAFF, #E1D8FF)",
+            tone: theme.tones.lavender,
             active: false,
             onClick: () => p.onOpenModal({ type: "manual_connect" }),
           },
           {
             id: "qr",
-            glyph: "⊞",
+            icon: <LucideQrCode size={18} />,
+            watermark: <LucideQrCode size={56} />,
             title: "Scan / Show QR",
             subtitle: `Access code ${snapshot.browser_share.short_access_code}`,
-            fg: theme.tileAudioFg,
-            bg: theme.isAmoled
-              ? "linear-gradient(180deg, rgba(16,16,20,0.96), rgba(10,10,12,0.94))"
-              : theme.isDark
-              ? "linear-gradient(180deg, rgba(19,51,58,0.92), rgba(14,38,43,0.88))"
-              : "linear-gradient(180deg, #E2F8F5, #CDF0EC)",
+            tone: theme.tones.ice,
             active: false,
             onClick: () => p.onOpenModal({ type: "qr_connect" }),
           },
           {
             id: "web",
-            glyph: "↗",
+            icon: <LucideGlobe size={18} />,
+            watermark: <LucideGlobe size={56} />,
             title: "Web Link",
             subtitle: `${snapshot.browser_share.status} • Open Web Share`,
-            fg: theme.tileAppsFg,
-            bg: theme.isAmoled
-              ? "linear-gradient(180deg, rgba(16,16,20,0.96), rgba(10,10,12,0.94))"
-              : theme.isDark
-              ? "linear-gradient(180deg, rgba(51,38,32,0.92), rgba(38,28,23,0.88))"
-              : "linear-gradient(180deg, #FFF0E6, #FFE2CF)",
+            tone: theme.tones.peach,
             active: snapshot.browser_share.status === "Running",
             onClick: () => p.onNavigateTab("connect"),
           },
@@ -490,13 +512,11 @@ export function StartScreen(p: ScreenSharedProps) {
             className="ns-bento-tile ns-pressable"
             onClick={tile.onClick}
             style={{
-              background: tile.bg,
-              border: `1px solid ${
-                theme.isDark ? "rgba(255,255,255,0.16)" : "rgba(255,255,255,0.82)"
-              }`,
+              background: tile.tone.bg,
+              border: `1px solid ${tile.tone.edge}`,
               boxShadow: theme.isDark
-                ? "0 10px 26px rgba(0,0,0,0.32), inset 0 1px 0 rgba(255,255,255,0.14)"
-                : "0 10px 26px rgba(18,62,160,0.08), inset 0 1px 0 rgba(255,255,255,0.9)",
+                ? `0 12px 26px rgba(0,0,0,0.34), inset 0 1px 0 ${tile.tone.edge}`
+                : `0 10px 26px rgba(15,27,51,0.07), inset 0 1px 0 ${tile.tone.edge}`,
               padding: 16,
               textAlign: "start",
               cursor: "pointer",
@@ -511,16 +531,14 @@ export function StartScreen(p: ScreenSharedProps) {
                 position: "absolute",
                 insetInlineEnd: -6,
                 top: -10,
-                fontSize: 56,
-                fontWeight: 900,
-                color: tile.fg,
-                opacity: theme.isDark ? 0.2 : 0.13,
+                color: tile.tone.fg,
+                opacity: theme.isDark ? 0.16 : 0.10,
                 transform: "rotate(-12deg)",
                 pointerEvents: "none",
                 lineHeight: 1,
               }}
             >
-              {tile.glyph}
+              {tile.watermark}
             </span>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", zIndex: 1 }}>
               <div
@@ -528,28 +546,25 @@ export function StartScreen(p: ScreenSharedProps) {
                   width: 36,
                   height: 36,
                   borderRadius: 12,
-                  background: theme.isDark ? "rgba(255,255,255,0.10)" : "rgba(255,255,255,0.82)",
-                  border: `1px solid ${
-                    theme.isDark ? "rgba(255,255,255,0.18)" : "rgba(255,255,255,0.95)"
-                  }`,
-                  color: tile.fg,
+                  background: theme.isDark ? "rgba(255,255,255,0.10)" : "rgba(255,255,255,0.86)",
+                  border: `1px solid ${tile.tone.edge}`,
+                  color: tile.tone.fg,
                   display: "grid",
                   placeItems: "center",
                   fontWeight: 800,
-                  fontSize: 16,
                 }}
               >
-                {tile.glyph}
+                {tile.icon}
               </div>
               {tile.active && (
                 <span
                   style={{
                     fontSize: 10,
                     fontWeight: 800,
-                    padding: "2px 7px",
+                    padding: "2px 8px",
                     borderRadius: 999,
-                    background: theme.isDark ? "rgba(255,255,255,0.14)" : "rgba(255,255,255,0.88)",
-                    color: tile.fg,
+                    background: Candy.Chip,
+                    color: Candy.InkBlue,
                   }}
                 >
                   Active
@@ -1390,66 +1405,52 @@ export function BrowseScreen(p: ScreenSharedProps) {
   const categories = [
     {
       name: "Photos",
-      glyph: "◫",
+      icon: <LucideImage size={17} />,
+      watermark: <LucideImage size={52} />,
       subtitle: "Images & RAW",
-      bg: theme.isDark
-        ? "linear-gradient(180deg, rgba(25,43,82,0.92), rgba(18,31,60,0.88))"
-        : "linear-gradient(180deg, #E8F1FF, #D6E7FF)",
-      fg: theme.tilePhotosFg,
+      tone: theme.tones.blue,
     },
     {
       name: "Videos",
-      glyph: "▶",
+      icon: <LucideFilm size={17} />,
+      watermark: <LucideFilm size={52} />,
       subtitle: "Clips & movies",
-      bg: theme.isDark
-        ? "linear-gradient(180deg, rgba(33,36,77,0.92), rgba(23,26,56,0.88))"
-        : "linear-gradient(180deg, #EFEAFF, #E1D8FF)",
-      fg: theme.tileVideosFg,
+      tone: theme.tones.lavender,
     },
     {
       name: "Audio",
-      glyph: "♫",
+      icon: <LucideHeadphones size={17} />,
+      watermark: <LucideHeadphones size={52} />,
       subtitle: "Music & voice",
-      bg: theme.isDark
-        ? "linear-gradient(180deg, rgba(19,51,58,0.92), rgba(14,38,43,0.88))"
-        : "linear-gradient(180deg, #E2F8F5, #CDF0EC)",
-      fg: theme.tileAudioFg,
+      tone: theme.tones.ice,
     },
     {
       name: "Documents",
-      glyph: "▤",
+      icon: <LucideFileText size={17} />,
+      watermark: <LucideFileText size={52} />,
       subtitle: "PDF & office",
-      bg: theme.isDark
-        ? "linear-gradient(180deg, rgba(51,45,27,0.92), rgba(36,31,18,0.88))"
-        : "linear-gradient(180deg, #FFF6DC, #FFECC2)",
-      fg: theme.tileDocsFg,
+      tone: theme.tones.honey,
     },
     {
       name: "Apps",
-      glyph: "❖",
+      icon: <LucideLayoutGrid size={17} />,
+      watermark: <LucideLayoutGrid size={52} />,
       subtitle: "Installers",
-      bg: theme.isDark
-        ? "linear-gradient(180deg, rgba(51,38,32,0.92), rgba(38,28,23,0.88))"
-        : "linear-gradient(180deg, #FFF0E6, #FFE2CF)",
-      fg: theme.tileAppsFg,
+      tone: theme.tones.peach,
     },
     {
       name: "Archives",
-      glyph: "▣",
+      icon: <LucideFileArchive size={17} />,
+      watermark: <LucideFileArchive size={52} />,
       subtitle: "ZIP, RAR & ZST",
-      bg: theme.isDark
-        ? "linear-gradient(180deg, rgba(54,31,49,0.92), rgba(40,22,36,0.88))"
-        : "linear-gradient(180deg, #FDEAF6, #FAD7EE)",
-      fg: theme.tileArchivedFg,
+      tone: theme.tones.blush,
     },
     {
       name: "Other",
-      glyph: "✦",
+      icon: <LucideSparkles size={17} />,
+      watermark: <LucideSparkles size={52} />,
       subtitle: "Misc files",
-      bg: theme.isDark
-        ? "linear-gradient(180deg, rgba(28,36,56,0.92), rgba(20,27,44,0.88))"
-        : "linear-gradient(180deg, #F1F5FF, #E4ECFF)",
-      fg: theme.textPrimary,
+      tone: theme.tones.sage,
     },
   ];
 
@@ -1591,17 +1592,15 @@ export function BrowseScreen(p: ScreenSharedProps) {
               className="ns-bento-tile ns-pressable"
               onClick={() => p.setSelectedCategory(active ? "All" : cat.name)}
               style={{
-                background: theme.isAmoled
-                  ? "linear-gradient(180deg, rgba(16,16,20,0.96), rgba(10,10,12,0.94))"
-                  : cat.bg,
+                background: cat.tone.bg,
                 border: active
-                  ? `2px solid ${cat.fg}`
-                  : `1px solid ${theme.isDark ? "rgba(255,255,255,0.16)" : "rgba(255,255,255,0.82)"}`,
+                  ? `2px solid ${cat.tone.fg}`
+                  : `1px solid ${cat.tone.edge}`,
                 boxShadow: active
-                  ? "0 12px 28px rgba(22, 99, 255, 0.18)"
+                  ? `0 12px 28px rgba(10, 132, 255, 0.22), inset 0 1px 0 ${cat.tone.edge}`
                   : theme.isDark
-                  ? "0 10px 24px rgba(0,0,0,0.30), inset 0 1px 0 rgba(255,255,255,0.14)"
-                  : "0 10px 24px rgba(18,62,160,0.08), inset 0 1px 0 rgba(255,255,255,0.92)",
+                  ? `0 10px 24px rgba(0,0,0,0.32), inset 0 1px 0 ${cat.tone.edge}`
+                  : `0 10px 24px rgba(15,27,51,0.07), inset 0 1px 0 ${cat.tone.edge}`,
                 color: theme.textPrimary,
                 padding: 15,
                 textAlign: "start",
@@ -1616,16 +1615,14 @@ export function BrowseScreen(p: ScreenSharedProps) {
                   position: "absolute",
                   insetInlineEnd: -5,
                   top: -9,
-                  fontSize: 52,
-                  fontWeight: 900,
-                  color: cat.fg,
-                  opacity: theme.isDark ? 0.2 : 0.13,
+                  color: cat.tone.fg,
+                  opacity: theme.isDark ? 0.16 : 0.10,
                   transform: "rotate(-12deg)",
                   pointerEvents: "none",
                   lineHeight: 1,
                 }}
               >
-                {cat.glyph}
+                {cat.watermark}
               </span>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", zIndex: 1 }}>
                 <div
@@ -1633,18 +1630,15 @@ export function BrowseScreen(p: ScreenSharedProps) {
                     width: 34,
                     height: 34,
                     borderRadius: 11,
-                    background: theme.isDark ? "rgba(255,255,255,0.10)" : "rgba(255,255,255,0.82)",
-                    border: `1px solid ${
-                      theme.isDark ? "rgba(255,255,255,0.18)" : "rgba(255,255,255,0.95)"
-                    }`,
-                    color: cat.fg,
+                    background: theme.isDark ? "rgba(255,255,255,0.10)" : "rgba(255,255,255,0.86)",
+                    border: `1px solid ${cat.tone.edge}`,
+                    color: cat.tone.fg,
                     display: "grid",
                     placeItems: "center",
                     fontWeight: 800,
-                    fontSize: 15,
                   }}
                 >
-                  {cat.glyph}
+                  {cat.icon}
                 </div>
                 {active && (
                   <span
@@ -1652,8 +1646,8 @@ export function BrowseScreen(p: ScreenSharedProps) {
                       width: 8,
                       height: 8,
                       borderRadius: "50%",
-                      background: cat.fg,
-                      boxShadow: `0 0 0 2px ${theme.isDark ? "#0B1224" : "#FFFFFF"}`,
+                      background: cat.tone.fg,
+                      boxShadow: `0 0 0 2px ${theme.isDark ? "#0A0B1E" : "#FFFFFF"}`,
                     }}
                   />
                 )}
@@ -1673,32 +1667,76 @@ export function BrowseScreen(p: ScreenSharedProps) {
       <div className="ns-grid-2col">
         <div className="ns-split-2col">
           <button
-            className="ns-glass-card ns-pressable"
+            className="ns-bento-tile ns-pressable"
             onClick={() => p.onOpenModal({ type: "vault" })}
             style={{
-              ...cardStyle(theme),
+              background: theme.tones.lavender.bg,
+              border: `1px solid ${theme.tones.lavender.edge}`,
+              boxShadow: `${theme.shadowCard}, inset 0 1px 0 ${theme.tones.lavender.edge}`,
+              padding: 18,
+              color: theme.textPrimary,
               textAlign: "start",
               cursor: "pointer",
+              display: "grid",
+              gap: 8,
             }}
           >
-            <div style={{ fontSize: 15, fontWeight: 800 }}>Safe Vault</div>
-            <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4, lineHeight: 1.4 }}>
-              PIN-protected ChaCha20-Poly1305 encrypted file storage
+            <div
+              style={{
+                width: 36,
+                height: 36,
+                borderRadius: 12,
+                background: theme.isDark ? "rgba(255,255,255,0.10)" : "rgba(255,255,255,0.86)",
+                border: `1px solid ${theme.tones.lavender.edge}`,
+                color: theme.tones.lavender.fg,
+                display: "grid",
+                placeItems: "center",
+              }}
+            >
+              <LucideLock size={17} />
+            </div>
+            <div>
+              <div style={{ fontSize: 15, fontWeight: 800 }}>Safe Vault</div>
+              <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4, lineHeight: 1.4 }}>
+                PIN-protected ChaCha20-Poly1305 encrypted file storage
+              </div>
             </div>
           </button>
 
           <button
-            className="ns-glass-card ns-pressable"
+            className="ns-bento-tile ns-pressable"
             onClick={() => p.onOpenModal({ type: "trash" })}
             style={{
-              ...cardStyle(theme),
+              background: theme.tones.blush.bg,
+              border: `1px solid ${theme.tones.blush.edge}`,
+              boxShadow: `${theme.shadowCard}, inset 0 1px 0 ${theme.tones.blush.edge}`,
+              padding: 18,
+              color: theme.textPrimary,
               textAlign: "start",
               cursor: "pointer",
+              display: "grid",
+              gap: 8,
             }}
           >
-            <div style={{ fontSize: 15, fontWeight: 800 }}>Trash & Restore</div>
-            <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4, lineHeight: 1.4 }}>
-              Recover moved downloads or empty permanently
+            <div
+              style={{
+                width: 36,
+                height: 36,
+                borderRadius: 12,
+                background: theme.isDark ? "rgba(255,255,255,0.10)" : "rgba(255,255,255,0.86)",
+                border: `1px solid ${theme.tones.blush.edge}`,
+                color: theme.tones.blush.fg,
+                display: "grid",
+                placeItems: "center",
+              }}
+            >
+              <LucideTrash2 size={17} />
+            </div>
+            <div>
+              <div style={{ fontSize: 15, fontWeight: 800 }}>Trash & Restore</div>
+              <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4, lineHeight: 1.4 }}>
+                Recover moved downloads or empty permanently
+              </div>
             </div>
           </button>
         </div>
@@ -3928,7 +3966,6 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
     setRelayUrlInput(snapshot.settings.relay_server_url ?? "");
   }, [snapshot.settings.relay_server_url]);
 
-  const isAmoled = theme.isAmoled;
   const saveRules = snapshot.settings.save_rules;
   const q = p.searchQuery.trim().toLowerCase();
   const locStrings = snapshot.localized_bundle?.strings ?? {};
@@ -3937,18 +3974,6 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
   const nearbyById = new Map(
     snapshot.nearby_devices.map((d) => [d.profile.device_id, d]),
   );
-
-  const tileStyle = (lightBg: string, darkBg: string): React.CSSProperties => ({
-    background: isAmoled ? "linear-gradient(180deg, #15151A, #0E0E12)" : theme.isDark ? darkBg : lightBg,
-    border: `1px solid ${theme.isDark ? "rgba(255,255,255,0.14)" : "rgba(255,255,255,0.82)"}`,
-    boxShadow: theme.isDark
-      ? "0 10px 26px rgba(0,0,0,0.32), inset 0 1px 0 rgba(255,255,255,0.10)"
-      : "0 10px 26px rgba(18,62,160,0.08), inset 0 1px 0 rgba(255,255,255,0.9)",
-    color: theme.textPrimary,
-    padding: 18,
-    textAlign: "start",
-    cursor: "pointer",
-  });
 
   const filteredPeers = (snapshot.trusted_devices ?? []).filter((rec) => {
     if (!q) return true;
@@ -3977,45 +4002,114 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
         <button
           className="ns-bento-tile ns-pressable"
           onClick={() => p.onOpenModal({ type: "lan_config" })}
-          style={tileStyle(
-            "linear-gradient(180deg, #E2F8F5, #CDF0EC)",
-            "linear-gradient(180deg, rgba(19,51,58,0.92), rgba(14,38,43,0.88))",
-          )}
+          style={{
+            background: theme.tones.ice.bg,
+            border: `1px solid ${theme.tones.ice.edge}`,
+            boxShadow: `${theme.shadowCard}, inset 0 1px 0 ${theme.tones.ice.edge}`,
+            color: theme.textPrimary,
+            padding: 18,
+            textAlign: "start",
+            cursor: "pointer",
+            display: "grid",
+            gap: 10,
+          }}
         >
-          <div style={{ fontSize: 15.5, fontWeight: 800 }}>LAN Share & Ports</div>
-          <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
-            Ports {snapshot.settings.discovery_port}/{snapshot.settings.transfer_port} • Firewall helper
+          <div
+            style={{
+              width: 36,
+              height: 36,
+              borderRadius: 12,
+              background: theme.isDark ? "rgba(255,255,255,0.10)" : "rgba(255,255,255,0.86)",
+              border: `1px solid ${theme.tones.ice.edge}`,
+              color: theme.tones.ice.fg,
+              display: "grid",
+              placeItems: "center",
+            }}
+          >
+            <LucideSlidersHorizontal size={17} />
+          </div>
+          <div>
+            <div style={{ fontSize: 15.5, fontWeight: 800 }}>LAN Share & Ports</div>
+            <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
+              Ports {snapshot.settings.discovery_port}/{snapshot.settings.transfer_port} • Firewall helper
+            </div>
           </div>
         </button>
 
         <button
           className="ns-bento-tile ns-pressable"
           onClick={p.onRunDiagnostics}
-          style={tileStyle(
-            "linear-gradient(180deg, #F3EDFF, #E6DCFF)",
-            "linear-gradient(180deg, rgba(39,30,68,0.92), rgba(27,21,49,0.88))",
-          )}
+          style={{
+            background: theme.tones.lavender.bg,
+            border: `1px solid ${theme.tones.lavender.edge}`,
+            boxShadow: `${theme.shadowCard}, inset 0 1px 0 ${theme.tones.lavender.edge}`,
+            color: theme.textPrimary,
+            padding: 18,
+            textAlign: "start",
+            cursor: "pointer",
+            display: "grid",
+            gap: 10,
+          }}
         >
-          <div style={{ fontSize: 15.5, fontWeight: 800 }}>Network Diagnostics</div>
-          <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
-            Check TCP/UDP sockets, firewall rule & LAN health
+          <div
+            style={{
+              width: 36,
+              height: 36,
+              borderRadius: 12,
+              background: theme.isDark ? "rgba(255,255,255,0.10)" : "rgba(255,255,255,0.86)",
+              border: `1px solid ${theme.tones.lavender.edge}`,
+              color: theme.tones.lavender.fg,
+              display: "grid",
+              placeItems: "center",
+            }}
+          >
+            <LucideCompass size={17} />
+          </div>
+          <div>
+            <div style={{ fontSize: 15.5, fontWeight: 800 }}>Network Diagnostics</div>
+            <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
+              Check TCP/UDP sockets, firewall rule & LAN health
+            </div>
           </div>
         </button>
 
         <button
           className="ns-bento-tile ns-pressable"
           onClick={() => void p.onCleanTempFiles()}
-          style={tileStyle(
-            "linear-gradient(180deg, #E8F1FF, #D6E7FF)",
-            "linear-gradient(180deg, rgba(25,43,82,0.92), rgba(18,31,60,0.88))",
-          )}
+          style={{
+            background: theme.tones.blue.bg,
+            border: `1px solid ${theme.tones.blue.edge}`,
+            boxShadow: `${theme.shadowCard}, inset 0 1px 0 ${theme.tones.blue.edge}`,
+            color: theme.textPrimary,
+            padding: 18,
+            textAlign: "start",
+            cursor: "pointer",
+            display: "grid",
+            gap: 10,
+          }}
         >
-          <div style={{ fontSize: 15.5, fontWeight: 800 }}>Clean Incomplete / Temp Files</div>
-          <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
-            Sweep orphaned .part chunks, resume journals & paste cache
-            {p.storageReport?.part_files_bytes
-              ? ` (${formatBytes(p.storageReport.part_files_bytes)} detected)`
-              : ""}
+          <div
+            style={{
+              width: 36,
+              height: 36,
+              borderRadius: 12,
+              background: theme.isDark ? "rgba(255,255,255,0.10)" : "rgba(255,255,255,0.86)",
+              border: `1px solid ${theme.tones.blue.edge}`,
+              color: theme.tones.blue.fg,
+              display: "grid",
+              placeItems: "center",
+            }}
+          >
+            <LucideSparkles size={17} />
+          </div>
+          <div>
+            <div style={{ fontSize: 15.5, fontWeight: 800 }}>Clean Incomplete / Temp Files</div>
+            <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
+              Sweep orphaned .part chunks, resume journals & paste cache
+              {p.storageReport?.part_files_bytes
+                ? ` (${formatBytes(p.storageReport.part_files_bytes)} detected)`
+                : ""}
+            </div>
           </div>
         </button>
       </div>

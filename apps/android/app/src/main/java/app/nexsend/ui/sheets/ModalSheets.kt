@@ -23,6 +23,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -43,10 +45,6 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -55,18 +53,14 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -79,6 +73,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -91,6 +86,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
@@ -104,12 +100,25 @@ import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.PeerUiModel
 import app.nexsend.bridge.SasPairingPromptUiModel
 import app.nexsend.ui.components.AccessibleSwitchRow
+import app.nexsend.ui.components.LucideIcons
 import app.nexsend.ui.components.NexSendIcons
 import app.nexsend.ui.components.RealQrCodeView
 import app.nexsend.ui.design.LocalNexSendSnackbarHostState
+import app.nexsend.ui.design.NexSendBrandMark
 import app.nexsend.ui.design.NexSendSnackbarHost
 import app.nexsend.ui.design.SegmentedCodeStrip
+import app.nexsend.ui.glass.GlassChip
+import app.nexsend.ui.glass.GlassDialog
+import app.nexsend.ui.glass.GlassLoader
+import app.nexsend.ui.glass.GlassPill
+import app.nexsend.ui.glass.GlassSheet
+import app.nexsend.ui.glass.GlassTextField
+import app.nexsend.ui.glass.SheetHeader
+import app.nexsend.ui.glass.WashPanel
+import app.nexsend.ui.theme.Candy
+import app.nexsend.ui.theme.ClearType
 import app.nexsend.ui.theme.LocalNexSendColors
+import app.nexsend.ui.theme.clear
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -122,66 +131,12 @@ private fun NexSendSheetContainer(
     subtitle: String? = null,
     scrollable: Boolean = true,
     onDismiss: () -> Unit,
-    content: @Composable () -> Unit
+    footer: (@Composable ColumnScope.() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
 ) {
-    val scheme = MaterialTheme.colorScheme
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = scheme.surfaceContainerLow,
-        contentColor = scheme.onSurface,
-        scrimColor = scheme.scrim.copy(alpha = 0.52f)
-    ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            val baseModifier = Modifier
-                .fillMaxWidth()
-                .let { mod -> if (scrollable) mod.verticalScroll(rememberScrollState()) else mod }
-                .imePadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp)
-
-            Column(
-                modifier = baseModifier,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 8.dp)
-                    ) {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleLarge,
-                            color = scheme.onSurface,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (!subtitle.isNullOrBlank()) {
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = scheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    ) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close $title")
-                    }
-                }
-                content()
-            }
-
-            // Render snackbars inside sheet dialog window so toasts never hide behind sheet scrim.
+    GlassSheet(
+        onDismiss = onDismiss,
+        footerOverlay = {
             LocalNexSendSnackbarHostState.current?.let { hostState ->
                 Box(
                     modifier = Modifier
@@ -190,6 +145,32 @@ private fun NexSendSheetContainer(
                 ) {
                     NexSendSnackbarHost(hostState = hostState)
                 }
+            }
+        }
+    ) {
+        SheetHeader(title = title, subtitle = subtitle, onClose = onDismiss)
+        val baseModifier = Modifier
+            .weight(1f, fill = false)
+            .fillMaxWidth()
+            .let { mod -> if (scrollable) mod.verticalScroll(rememberScrollState()) else mod }
+            .padding(horizontal = 20.dp)
+            .padding(top = 6.dp, bottom = if (footer == null) 20.dp else 10.dp)
+
+        Column(
+            modifier = baseModifier,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            content()
+        }
+        if (footer != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 6.dp, bottom = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                footer()
             }
         }
     }
@@ -222,80 +203,67 @@ fun SendPickerSheet(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            FilledTonalButton(
+            GlassPill(
+                label = "Any Files",
                 onClick = { onDismissForPicker(); onPickFiles() },
-                modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = 48.dp)
-            ) {
-                Icon(NexSendIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.size(8.dp))
-                Text("Any Files", maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            FilledTonalButton(
+                leading = { Icon(NexSendIcons.Folder, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                horizontalPadding = 12.dp,
+                maxLines = 2,
+                modifier = Modifier.weight(1f),
+            )
+            GlassPill(
+                label = "Folder",
                 onClick = { onDismissForPicker(); onPickFolder() },
-                modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = 48.dp)
-            ) {
-                Icon(NexSendIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.size(8.dp))
-                Text("Folder", maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
+                leading = { Icon(NexSendIcons.Folder, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                horizontalPadding = 12.dp,
+                maxLines = 2,
+                modifier = Modifier.weight(1f),
+            )
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            FilledTonalButton(
+            GlassPill(
+                label = "Photos",
                 onClick = { onDismissForPicker(); onPickPhotos() },
-                modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = 48.dp)
-            ) {
-                Icon(NexSendIcons.Photo, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.size(8.dp))
-                Text("Photos", maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            FilledTonalButton(
+                leading = { Icon(NexSendIcons.Photo, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                horizontalPadding = 12.dp,
+                maxLines = 2,
+                modifier = Modifier.weight(1f),
+            )
+            GlassPill(
+                label = "Videos",
                 onClick = { onDismissForPicker(); onPickVideos() },
-                modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = 48.dp)
-            ) {
-                Icon(NexSendIcons.Video, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.size(8.dp))
-                Text("Videos", maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
+                leading = { Icon(NexSendIcons.Video, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                horizontalPadding = 12.dp,
+                maxLines = 2,
+                modifier = Modifier.weight(1f),
+            )
         }
-        OutlinedButton(
+        GlassPill(
+            label = "Paste Clipboard",
             onClick = { onDismissForPicker(); onPasteClipboard() },
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp)
-        ) {
-            Icon(NexSendIcons.Paste, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.size(8.dp))
-            Text("Paste Clipboard", maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+            leading = { Icon(NexSendIcons.Paste, contentDescription = null, modifier = Modifier.size(17.dp)) },
+            maxLines = 2,
+            modifier = Modifier.fillMaxWidth(),
+        )
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-        Text("Quick Text Note", style = MaterialTheme.typography.titleSmall)
-        OutlinedTextField(
+        Text("Quick Text Note", style = ClearType.item, color = clear.ink)
+        GlassTextField(
             value = quickNote,
             onValueChange = { quickNote = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = {
-                Text(
-                    if (!targetPeerName.isNullOrBlank()) "Message or link for $targetPeerName"
-                    else "Message or link to stage"
-                )
-            },
-            minLines = 2,
-            maxLines = 5
+            placeholder = if (!targetPeerName.isNullOrBlank()) "Message or link for $targetPeerName"
+            else "Message or link to stage",
+            singleLine = false,
+            maxLines = 5,
         )
-        Button(
+        GlassPill(
+            label = if (!targetPeerName.isNullOrBlank()) "Send Text Note" else "Stage Text Note",
+            accent = Candy.Sky,
+            enabled = quickNote.isNotBlank(),
             onClick = {
                 val trimmed = quickNote.trim()
                 if (trimmed.isNotEmpty()) {
@@ -303,17 +271,8 @@ fun SendPickerSheet(
                     onDismissForPicker()
                 }
             },
-            enabled = quickNote.isNotBlank(),
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp)
-        ) {
-            Text(
-                if (!targetPeerName.isNullOrBlank()) "Send Text Note" else "Stage Text Note",
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -374,19 +333,17 @@ fun ReceiveRadarSheet(
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                         color = scheme.onSurfaceVariant
                     )
-                    OutlinedButton(
+                    GlassPill(
+                        label = "Copy Code",
                         onClick = { bridge.copyTextToClipboard("Pairing Code", state.browserShareCode) },
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Icon(NexSendIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Copy Code", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                        leading = { Icon(NexSendIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        horizontalPadding = 12.dp,
+                    )
                 }
             }
         }
 
-        Text("Discovery Visibility", style = MaterialTheme.typography.titleSmall)
+        Text("Discovery Visibility", style = ClearType.item, color = clear.ink)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -398,7 +355,8 @@ fun ReceiveRadarSheet(
                 "ContactsOnly" to "Trusted Only",
                 "Hidden" to "Hidden"
             ).forEach { (modeValue, modeLabel) ->
-                FilterChip(
+                GlassChip(
+                    label = modeLabel,
                     selected = state.visibilityMode.equals(modeValue, ignoreCase = true),
                     onClick = {
                         bridge.dispatchCommand(
@@ -409,26 +367,24 @@ fun ReceiveRadarSheet(
                             "Visibility: $modeLabel"
                         )
                     },
-                    label = { Text(modeLabel) },
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    accent = Candy.Lime,
                 )
             }
         }
 
-        Button(
+        val timerSuffix = state.timerRemainingSecs?.let { " (${it}s left)" } ?: ""
+        GlassPill(
+            label = "Enable 10-Min Visible Mode$timerSuffix",
+            accent = Candy.Grape,
+            maxLines = 2,
             onClick = {
                 bridge.dispatchCommand(
                     JSONObject().put("command", "enable_everyone_for_ten_minutes").toString(),
                     "Visible to nearby devices for 10 minutes"
                 )
             },
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp)
-        ) {
-            val suffix = state.timerRemainingSecs?.let { " (${it}s left)" } ?: ""
-            Text("Enable 10-Min Visible Mode$suffix", maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -539,29 +495,25 @@ fun HotspotAndBluetoothSheet(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OutlinedButton(
+                        GlassPill(
+                            label = "Copy SSID",
                             onClick = { bridge.copyTextToClipboard("Hotspot SSID", state.hotspotSsid) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Icon(NexSendIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Copy SSID", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                            leading = { Icon(NexSendIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            horizontalPadding = 12.dp,
+                            maxLines = 2,
+                            modifier = Modifier.weight(1f),
+                        )
                         if (state.hotspotPass.isNotBlank()) {
-                            OutlinedButton(
+                            GlassPill(
+                                label = "Copy Key",
                                 onClick = {
                                     bridge.copyTextToClipboard("Hotspot Password", state.hotspotPass, isSensitive = true)
                                 },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .defaultMinSize(minHeight = 48.dp)
-                            ) {
-                                Icon(NexSendIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Copy Key", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
+                                leading = { Icon(NexSendIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                horizontalPadding = 12.dp,
+                                maxLines = 2,
+                                modifier = Modifier.weight(1f),
+                            )
                         }
                     }
                 } else {
@@ -576,7 +528,24 @@ fun HotspotAndBluetoothSheet(
                     )
                 }
 
-                Button(
+                GlassPill(
+                    label = when {
+                        state.isStartingHotspot -> "Starting Hotspot..."
+                        state.hotspotActive -> "Stop Hotspot"
+                        else -> "Start Hotspot"
+                    },
+                    accent = if (state.hotspotActive) Candy.Tomato else Candy.Sky,
+                    enabled = !state.isStartingHotspot,
+                    leading = if (state.isStartingHotspot) {
+                        {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = Color.White,
+                            )
+                        }
+                    } else null,
+                    maxLines = 2,
                     onClick = {
                         if (state.hotspotActive) {
                             bridge.stopGuidedHotspot()
@@ -593,23 +562,8 @@ fun HotspotAndBluetoothSheet(
                             }
                         }
                     },
-                    enabled = !state.isStartingHotspot,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
-                ) {
-                    if (state.isStartingHotspot) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = scheme.onPrimary
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Starting Hotspot...", maxLines = 1)
-                    } else {
-                        Text(if (state.hotspotActive) "Stop Hotspot" else "Start Hotspot", maxLines = 1)
-                    }
-                }
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
 
@@ -676,24 +630,22 @@ fun HotspotAndBluetoothSheet(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OutlinedButton(
+                        GlassPill(
+                            label = "Copy SSID",
                             onClick = { bridge.copyTextToClipboard("Wi-Fi Direct SSID", state.wifiDirectSsid) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text("Copy SSID", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        OutlinedButton(
+                            horizontalPadding = 12.dp,
+                            maxLines = 2,
+                            modifier = Modifier.weight(1f),
+                        )
+                        GlassPill(
+                            label = "Copy Key",
                             onClick = {
                                 bridge.copyTextToClipboard("Wi-Fi Direct Key", state.wifiDirectPass, isSensitive = true)
                             },
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text("Copy Key", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                            horizontalPadding = 12.dp,
+                            maxLines = 2,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 } else {
                     Text(
@@ -703,7 +655,18 @@ fun HotspotAndBluetoothSheet(
                     )
                 }
 
-                FilledTonalButton(
+                GlassPill(
+                    label = when {
+                        state.isStartingWifiDirect -> "Starting Wi-Fi Direct..."
+                        state.wifiDirectActive -> "Stop Wi-Fi Direct"
+                        else -> "Start 5 GHz Wi-Fi Direct"
+                    },
+                    accent = if (state.wifiDirectActive) Candy.Tomato else Candy.Sky,
+                    enabled = !state.isStartingWifiDirect,
+                    leading = if (state.isStartingWifiDirect) {
+                        { CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White) }
+                    } else null,
+                    maxLines = 2,
                     onClick = {
                         if (state.wifiDirectActive) {
                             bridge.stopWifiDirectGroup()
@@ -720,22 +683,8 @@ fun HotspotAndBluetoothSheet(
                             }
                         }
                     },
-                    enabled = !state.isStartingWifiDirect,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
-                ) {
-                    if (state.isStartingWifiDirect) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Starting Wi-Fi Direct...", maxLines = 1)
-                    } else {
-                        Text(
-                            if (state.wifiDirectActive) "Stop Wi-Fi Direct" else "Start 5 GHz Wi-Fi Direct",
-                            maxLines = 1
-                        )
-                    }
-                }
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
 
@@ -788,26 +737,22 @@ fun HotspotAndBluetoothSheet(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            FilledTonalButton(
+            GlassPill(
+                label = "Wi-Fi Settings",
                 onClick = { bridge.openAndroidWifiSettings() },
-                modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = 48.dp)
-            ) {
-                Icon(NexSendIcons.WifiDirect, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Wi-Fi Settings", maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            FilledTonalButton(
+                leading = { Icon(NexSendIcons.WifiDirect, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                horizontalPadding = 10.dp,
+                maxLines = 2,
+                modifier = Modifier.weight(1f),
+            )
+            GlassPill(
+                label = "Bluetooth",
                 onClick = { bridge.openAndroidBluetoothSettings() },
-                modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = 48.dp)
-            ) {
-                Icon(NexSendIcons.Bluetooth, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Bluetooth", maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
+                leading = { Icon(NexSendIcons.Bluetooth, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                horizontalPadding = 10.dp,
+                maxLines = 2,
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }
@@ -850,42 +795,40 @@ fun SafeVaultSheet(
                 style = MaterialTheme.typography.bodyMedium,
                 color = scheme.onSurfaceVariant
             )
-            OutlinedTextField(
+            GlassTextField(
                 value = pinInput,
                 onValueChange = {
                     pinInput = it.take(32)
                     pinFeedback = null
                 },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("New Vault Passcode (6+ chars)") },
+                placeholder = "New Vault Passcode (6+ chars)",
                 visualTransformation = if (showPasscode) VisualTransformation.None else PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                trailingIcon = {
-                    TextButton(
+                trailing = {
+                    GlassChip(
+                        label = if (showPasscode) "Hide" else "Show",
+                        selected = showPasscode,
                         onClick = { showPasscode = !showPasscode },
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text(if (showPasscode) "Hide" else "Show")
-                    }
+                    )
                 },
-                singleLine = true
             )
-            OutlinedTextField(
+            GlassTextField(
                 value = confirmPinInput,
                 onValueChange = {
                     confirmPinInput = it.take(32)
                     pinFeedback = null
                 },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Confirm Vault Passcode") },
+                placeholder = "Confirm Vault Passcode",
                 visualTransformation = if (showPasscode) VisualTransformation.None else PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                singleLine = true
             )
             if (!pinFeedback.isNullOrBlank()) {
-                Text(pinFeedback!!, style = MaterialTheme.typography.bodySmall, color = scheme.error)
+                Text(pinFeedback!!, style = ClearType.sub, color = Candy.Tomato)
             }
-            Button(
+            GlassPill(
+                label = if (isBusy) "Deriving Vault Key..." else "Create & Unlock Vault",
+                accent = Candy.Grape,
+                enabled = !isBusy && pinInput.length >= 6 && confirmPinInput.isNotEmpty(),
                 onClick = {
                     when {
                         pinInput.length < 6 -> pinFeedback = "Passcode must be at least 6 characters."
@@ -906,53 +849,38 @@ fun SafeVaultSheet(
                         }
                     }
                 },
-                enabled = !isBusy && pinInput.length >= 6 && confirmPinInput.isNotEmpty(),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 48.dp)
-            ) {
-                if (isBusy) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = scheme.onPrimary
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("Deriving Vault Key...")
-                } else {
-                    Text("Create & Unlock Vault")
-                }
-            }
+                modifier = Modifier.fillMaxWidth(),
+            )
         } else if (!state.vaultUnlocked) {
             Text(
                 text = "Enter your Safe Vault passcode to decrypt and manage locked files.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = scheme.onSurfaceVariant
+                style = ClearType.body,
+                color = clear.muted
             )
-            OutlinedTextField(
+            GlassTextField(
                 value = pinInput,
                 onValueChange = {
                     pinInput = it.take(32)
                     pinFeedback = null
                 },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Vault Passcode") },
+                placeholder = "Vault Passcode",
                 visualTransformation = if (showPasscode) VisualTransformation.None else PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                trailingIcon = {
-                    TextButton(
+                trailing = {
+                    GlassChip(
+                        label = if (showPasscode) "Hide" else "Show",
+                        selected = showPasscode,
                         onClick = { showPasscode = !showPasscode },
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text(if (showPasscode) "Hide" else "Show")
-                    }
+                    )
                 },
-                singleLine = true
             )
             if (!pinFeedback.isNullOrBlank()) {
-                Text(pinFeedback!!, style = MaterialTheme.typography.bodySmall, color = scheme.error)
+                Text(pinFeedback!!, style = ClearType.sub, color = Candy.Tomato)
             }
-            Button(
+            GlassPill(
+                label = if (isBusy) "Unlocking Vault..." else "Unlock Safe Vault",
+                accent = Candy.Grape,
+                enabled = !isBusy && pinInput.length >= 4,
                 onClick = {
                     isBusy = true
                     bridge.setupOrUnlockSafeVaultAsync(pinInput) { ok ->
@@ -961,42 +889,27 @@ fun SafeVaultSheet(
                         if (ok) pinInput = ""
                     }
                 },
-                enabled = !isBusy && pinInput.length >= 4,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 48.dp)
-            ) {
-                if (isBusy) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = scheme.onPrimary
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("Unlocking Vault...")
-                } else {
-                    Text("Unlock Safe Vault")
-                }
-            }
+                modifier = Modifier.fillMaxWidth(),
+            )
         } else {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Button(
+                GlassPill(
+                    label = "Pick File to Encrypt",
+                    accent = Candy.Grape,
+                    horizontalPadding = 12.dp,
+                    maxLines = 2,
                     onClick = onPickFilesForVault,
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 48.dp)
-                ) {
-                    Text("Pick File to Encrypt", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                OutlinedButton(
+                    modifier = Modifier.weight(1f),
+                )
+                GlassPill(
+                    label = "Lock Vault",
+                    horizontalPadding = 12.dp,
+                    maxLines = 2,
                     onClick = { bridge.lockSafeVaultSession() },
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                ) {
-                    Text("Lock Vault", maxLines = 1)
-                }
+                )
             }
 
             if (state.vaultItems.isEmpty()) {
@@ -1037,52 +950,45 @@ fun SafeVaultSheet(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            TextButton(
+                            GlassChip(
+                                label = "Export",
+                                selected = false,
+                                horizontalPadding = 10.dp,
                                 onClick = { bridge.unlockFromSafeVault(item, null) },
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                            ) {
-                                Text("Export")
-                            }
-                            TextButton(
+                            )
+                            GlassChip(
+                                label = "Delete",
+                                selected = false,
+                                accent = Candy.Tomato,
+                                horizontalPadding = 10.dp,
                                 onClick = { confirmDeleteVaultItem = item },
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                            ) {
-                                Text("Delete", color = scheme.error)
-                            }
+                            )
                         }
                     }
                 }
                 confirmDeleteVaultItem?.let { itemToDelete ->
-                    AlertDialog(
-                        onDismissRequest = { confirmDeleteVaultItem = null },
-                        title = { Text("Delete from Safe Vault?", fontWeight = FontWeight.Bold) },
-                        text = {
-                            Text("Permanently remove encrypted file \"${itemToDelete.name}\"? This cannot be undone.")
-                        },
-                        confirmButton = {
-                            Button(
+                    GlassDialog(onDismiss = { confirmDeleteVaultItem = null }) {
+                        Text("Delete from Safe Vault?", style = ClearType.heading.copy(fontSize = 20.sp), color = clear.ink)
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Permanently remove encrypted file \"${itemToDelete.name}\"? This cannot be undone.",
+                            style = ClearType.body,
+                            color = clear.muted,
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            GlassPill(label = "Cancel", onClick = { confirmDeleteVaultItem = null }, modifier = Modifier.weight(1f))
+                            GlassPill(
+                                label = "Delete Permanently",
+                                accent = Candy.Tomato,
                                 onClick = {
                                     bridge.deleteFromSafeVault(itemToDelete)
                                     confirmDeleteVaultItem = null
                                 },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = scheme.error,
-                                    contentColor = scheme.onError
-                                ),
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                            ) {
-                                Text("Delete Permanently")
-                            }
-                        },
-                        dismissButton = {
-                            TextButton(
-                                onClick = { confirmDeleteVaultItem = null },
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                            ) {
-                                Text("Cancel")
-                            }
+                                modifier = Modifier.weight(1f),
+                            )
                         }
-                    )
+                    }
                 }
             }
         }
@@ -1138,50 +1044,43 @@ fun TrashRestoreSheet(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        FilledTonalButton(
+                        GlassPill(
+                            label = "Restore",
+                            accent = Candy.Sky,
+                            horizontalPadding = 12.dp,
                             onClick = { bridge.restoreFromTrash(item) },
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text("Restore")
-                        }
+                        )
                     }
                 }
             }
 
             if (!confirmEmpty) {
-                OutlinedButton(
+                GlassPill(
+                    label = "Empty Trash",
+                    accent = Candy.Tomato,
                     onClick = { confirmEmpty = true },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
-                ) {
-                    Text("Empty Trash", color = scheme.error)
-                }
+                    modifier = Modifier.fillMaxWidth(),
+                )
             } else {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedButton(
+                    GlassPill(
+                        label = "Cancel",
                         onClick = { confirmEmpty = false },
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text("Cancel")
-                    }
-                    Button(
+                        modifier = Modifier.weight(1f),
+                    )
+                    GlassPill(
+                        label = "Confirm Empty",
+                        accent = Candy.Tomato,
+                        maxLines = 2,
                         onClick = {
                             confirmEmpty = false
                             bridge.emptyTrash()
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = scheme.error),
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text("Confirm Empty", color = scheme.onError)
-                    }
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }
@@ -1211,25 +1110,66 @@ fun AppsPickerSheet(
         title = "Installed Apps (${state.installedApps.size})",
         subtitle = "Select one or multiple user-installed apps to stage APK / Split-APK bundles.",
         scrollable = false,
-        onDismiss = onDismiss
+        onDismiss = onDismiss,
+        footer = if (filtered.isNotEmpty()) {
+            {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (selectedPackages.isNotEmpty()) {
+                        GlassPill(
+                            label = "Clear",
+                            enabled = !state.isStagingFiles,
+                            horizontalPadding = 12.dp,
+                            onClick = { selectedPackages = emptySet() },
+                        )
+                    }
+                    GlassPill(
+                        label = when {
+                            state.isStagingFiles -> "Packaging APK(s)..."
+                            selectedPackages.isEmpty() -> "Select App(s) Above"
+                            else -> "Stage Selected (${selectedPackages.size})"
+                        },
+                        accent = Candy.Sky,
+                        enabled = selectedPackages.isNotEmpty() && !state.isStagingFiles,
+                        leading = if (state.isStagingFiles) {
+                            {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color.White,
+                                )
+                            }
+                        } else null,
+                        horizontalPadding = 12.dp,
+                        maxLines = 2,
+                        onClick = {
+                            val chosen = state.installedApps.filter { it.packageName in selectedPackages }
+                            bridge.stageInstalledAppsBatch(chosen) {
+                                onStagedApp()
+                                onDismiss()
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        } else null,
     ) {
-        OutlinedTextField(
+        GlassTextField(
             value = filter,
             onValueChange = { filter = it },
-            modifier = Modifier.fillMaxWidth(),
-            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-            trailingIcon = {
-                if (filter.isNotEmpty()) {
-                    IconButton(
-                        onClick = { filter = "" },
-                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    ) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Clear filter")
+            placeholder = "Filter ${state.installedApps.size} installed apps...",
+            leading = { Icon(LucideIcons.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            trailing = if (filter.isNotEmpty()) {
+                {
+                    app.nexsend.ui.glass.GlassCircle(onClick = { filter = "" }, size = 34.dp) {
+                        Icon(LucideIcons.Close, contentDescription = "Clear filter", modifier = Modifier.size(15.dp))
                     }
                 }
-            },
-            placeholder = { Text("Filter ${state.installedApps.size} installed apps...") },
-            singleLine = true
+            } else null,
         )
 
         if (filtered.isEmpty()) {
@@ -1242,7 +1182,7 @@ fun AppsPickerSheet(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 380.dp),
+                    .weight(1f, fill = false),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(filtered, key = { it.packageName }) { app ->
@@ -1295,52 +1235,6 @@ fun AppsPickerSheet(
                                 )
                             }
                         }
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (selectedPackages.isNotEmpty()) {
-                    TextButton(
-                        onClick = { selectedPackages = emptySet() },
-                        enabled = !state.isStagingFiles,
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text("Clear")
-                    }
-                }
-                Button(
-                    onClick = {
-                        val chosen = state.installedApps.filter { it.packageName in selectedPackages }
-                        bridge.stageInstalledAppsBatch(chosen) {
-                            onStagedApp()
-                            onDismiss()
-                        }
-                    },
-                    enabled = selectedPackages.isNotEmpty() && !state.isStagingFiles,
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 48.dp)
-                ) {
-                    if (state.isStagingFiles) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = scheme.onPrimary
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Packaging APK(s)...", maxLines = 1)
-                    } else {
-                        val label = if (selectedPackages.isEmpty()) {
-                            "Select App(s) Above"
-                        } else {
-                            "Stage Selected (${selectedPackages.size})"
-                        }
-                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -1408,13 +1302,57 @@ fun PhoneCloneSheet(
     val targetPeerObj = remember(state.nearbyPeers, selectedTargetPeerId) {
         state.nearbyPeers.firstOrNull { it.deviceId == selectedTargetPeerId }
     }
+    val hasAnySelection = includeContacts || includePhotos || includeVideos ||
+        includeAudio || includeDocs || (includeApps && selectedAppPackages.isNotEmpty()) || includeVault
 
     NexSendSheetContainer(
         title = "Streaming Device Migration",
         subtitle = "Streams Contacts (.vcf), full MediaStore libraries, and selected user APKs directly to your target peer without double-zipping gigabytes onto internal storage.",
         onDismiss = {
             if (!state.isBuildingCloneBundle) onDismiss()
-        }
+        },
+        footer = {
+            GlassPill(
+                label = when {
+                    state.isBuildingCloneBundle -> "Preparing Direct Stream..."
+                    targetPeerObj != null -> "Stream Migration to ${targetPeerObj.displayName}"
+                    else -> "Stage Selected Items for Migration"
+                },
+                accent = Candy.Sky,
+                enabled = !state.isBuildingCloneBundle && hasAnySelection,
+                leading = if (state.isBuildingCloneBundle) {
+                    {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White,
+                        )
+                    }
+                } else null,
+                horizontalPadding = 12.dp,
+                maxLines = 2,
+                onClick = {
+                    bridge.startPhoneCloneMigration(
+                        includeContacts = includeContacts,
+                        includePhotos = includePhotos,
+                        includeVideos = includeVideos,
+                        includeAudio = includeAudio,
+                        includeDocs = includeDocs,
+                        includeApps = includeApps && selectedAppPackages.isNotEmpty(),
+                        selectedAppPackages = selectedAppPackages,
+                        includeVault = includeVault,
+                        targetPeer = targetPeerObj,
+                        onFinished = { succeeded ->
+                            if (succeeded) {
+                                onBundleCreated()
+                                onDismiss()
+                            }
+                        }
+                    )
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
     ) {
         if (!hasMediaPerm) {
             Surface(
@@ -1431,7 +1369,10 @@ fun PhoneCloneSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSecondaryContainer
                     )
-                    FilledTonalButton(
+                    GlassPill(
+                        label = "Grant Media Access",
+                        accent = Candy.Sky,
+                        maxLines = 2,
                         onClick = {
                             val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 arrayOf(
@@ -1444,10 +1385,7 @@ fun PhoneCloneSheet(
                             }
                             mediaPermLauncher.launch(perms)
                         },
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text("Grant Media Access", maxLines = 1)
-                    }
+                    )
                 }
             }
         }
@@ -1465,18 +1403,18 @@ fun PhoneCloneSheet(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             state.nearbyPeers.forEach { peer ->
-                FilterChip(
+                GlassChip(
+                    label = "Stream to ${peer.displayName}",
                     selected = selectedTargetPeerId == peer.deviceId,
                     onClick = { selectedTargetPeerId = peer.deviceId },
-                    label = { Text("Stream to ${peer.displayName}") },
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    accent = Candy.Sky,
                 )
             }
-            FilterChip(
+            GlassChip(
+                label = "Stage in Transfer Queue",
                 selected = selectedTargetPeerId.isBlank() || targetPeerObj == null,
                 onClick = { selectedTargetPeerId = "" },
-                label = { Text("Stage in Transfer Queue") },
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                accent = Candy.Grape,
             )
         }
 
@@ -1538,30 +1476,34 @@ fun PhoneCloneSheet(
         )
 
         if (includeApps && state.installedApps.isNotEmpty()) {
-            Row(
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                TextButton(
+                GlassChip(
+                    label = if (showAppPickerList) "Hide App Checklist" else "Choose Specific Apps (${selectedAppPackages.size})",
+                    selected = showAppPickerList,
+                    accent = Candy.Sky,
+                    horizontalPadding = 12.dp,
                     onClick = { showAppPickerList = !showAppPickerList },
-                    modifier = Modifier.defaultMinSize(minHeight = 44.dp)
-                ) {
-                    Text(if (showAppPickerList) "Hide App Checklist" else "Choose Specific Apps (${selectedAppPackages.size})")
-                }
+                )
                 if (showAppPickerList) {
-                    Row {
-                        TextButton(
-                            onClick = {
-                                selectedAppPackages = state.installedApps.map { it.packageName }.toSet()
-                            }
-                        ) {
-                            Text("All")
-                        }
-                        TextButton(onClick = { selectedAppPackages = emptySet() }) {
-                            Text("None")
-                        }
-                    }
+                    GlassChip(
+                        label = "All",
+                        selected = false,
+                        horizontalPadding = 12.dp,
+                        onClick = {
+                            selectedAppPackages = state.installedApps.map { it.packageName }.toSet()
+                        },
+                    )
+                    GlassChip(
+                        label = "None",
+                        selected = false,
+                        horizontalPadding = 12.dp,
+                        onClick = { selectedAppPackages = emptySet() },
+                    )
                 }
             }
             if (showAppPickerList) {
@@ -1646,55 +1588,6 @@ fun PhoneCloneSheet(
                 fontWeight = FontWeight.SemiBold
             )
         }
-
-        val hasAnySelection = includeContacts || includePhotos || includeVideos ||
-            includeAudio || includeDocs || (includeApps && selectedAppPackages.isNotEmpty()) || includeVault
-
-        Button(
-            onClick = {
-                bridge.startPhoneCloneMigration(
-                    includeContacts = includeContacts,
-                    includePhotos = includePhotos,
-                    includeVideos = includeVideos,
-                    includeAudio = includeAudio,
-                    includeDocs = includeDocs,
-                    includeApps = includeApps && selectedAppPackages.isNotEmpty(),
-                    selectedAppPackages = selectedAppPackages,
-                    includeVault = includeVault,
-                    targetPeer = targetPeerObj,
-                    onFinished = { succeeded ->
-                        if (succeeded) {
-                            onBundleCreated()
-                            onDismiss()
-                        }
-                    }
-                )
-            },
-            enabled = !state.isBuildingCloneBundle && hasAnySelection,
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp)
-        ) {
-            if (state.isBuildingCloneBundle) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                    color = scheme.onPrimary
-                )
-                Spacer(Modifier.width(8.dp))
-                Text("Preparing Direct Stream...", maxLines = 1)
-            } else {
-                Text(
-                    text = if (targetPeerObj != null) {
-                        "Stream Migration to ${targetPeerObj.displayName}"
-                    } else {
-                        "Stage Selected Items for Migration"
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
     }
 }
 
@@ -1719,65 +1612,68 @@ fun LanConfigSheet(
         subtitle = "Configure device identity, multicast discovery, or dial an IP directly.",
         onDismiss = onDismiss
     ) {
-        OutlinedTextField(
+        Text("Device Alias", style = ClearType.label, color = clear.muted)
+        GlassTextField(
             value = alias,
             onValueChange = { alias = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Device Alias") },
-            singleLine = true
+            placeholder = "Device Alias",
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            OutlinedTextField(
-                value = discoveryPort,
-                onValueChange = {
-                    discoveryPort = it.filter(Char::isDigit).take(5)
-                    configError = null
-                },
-                modifier = Modifier.weight(1f),
-                label = { Text("Discovery UDP") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                singleLine = true
-            )
-            OutlinedTextField(
-                value = transferPort,
-                onValueChange = {
-                    transferPort = it.filter(Char::isDigit).take(5)
-                    configError = null
-                },
-                modifier = Modifier.weight(1f),
-                label = { Text("Transfer TCP") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                singleLine = true
-            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Discovery UDP", style = ClearType.hint, color = clear.muted)
+                GlassTextField(
+                    value = discoveryPort,
+                    onValueChange = {
+                        discoveryPort = it.filter(Char::isDigit).take(5)
+                        configError = null
+                    },
+                    placeholder = "53318",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Transfer TCP", style = ClearType.hint, color = clear.muted)
+                GlassTextField(
+                    value = transferPort,
+                    onValueChange = {
+                        transferPort = it.filter(Char::isDigit).take(5)
+                        configError = null
+                    },
+                    placeholder = "53319",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+            }
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            OutlinedTextField(
-                value = webPort,
-                onValueChange = {
-                    webPort = it.filter(Char::isDigit).take(5)
-                    configError = null
-                },
-                modifier = Modifier.weight(1f),
-                label = { Text("Web Share Port") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                singleLine = true
-            )
-            OutlinedTextField(
-                value = multicast,
-                onValueChange = {
-                    multicast = it
-                    configError = null
-                },
-                modifier = Modifier.weight(1.35f),
-                label = { Text("Multicast IPv4") },
-                singleLine = true
-            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Web Share Port", style = ClearType.hint, color = clear.muted)
+                GlassTextField(
+                    value = webPort,
+                    onValueChange = {
+                        webPort = it.filter(Char::isDigit).take(5)
+                        configError = null
+                    },
+                    placeholder = "53320",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+            }
+            Column(Modifier.weight(1.35f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Multicast IPv4", style = ClearType.hint, color = clear.muted)
+                GlassTextField(
+                    value = multicast,
+                    onValueChange = {
+                        multicast = it
+                        configError = null
+                    },
+                    placeholder = "239.255.77.88",
+                )
+            }
         }
 
         configError?.let { err ->
@@ -1795,7 +1691,10 @@ fun LanConfigSheet(
             }
         }
 
-        Button(
+        GlassPill(
+            label = "Apply & Rebind Sockets",
+            accent = Candy.Sky,
+            maxLines = 2,
             onClick = {
                 val validationErr = NexSendAndroidBridge.validateLanConfig(
                     discoveryPortStr = discoveryPort,
@@ -1805,7 +1704,7 @@ fun LanConfigSheet(
                 )
                 if (validationErr != null) {
                     configError = validationErr
-                    return@Button
+                    return@GlassPill
                 }
                 configError = null
                 val trimmedAlias = alias.trim()
@@ -1828,30 +1727,27 @@ fun LanConfigSheet(
                 bridge.dispatchCommand(netPayload.toString(), "LAN settings applied")
                 onDismiss()
             },
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp)
-        ) {
-            Text("Apply & Rebind Sockets", maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+            modifier = Modifier.fillMaxWidth(),
+        )
 
         HorizontalDivider(color = scheme.outlineVariant)
 
-        Text("Add Manual Peer (Direct LAN / VPN)", style = MaterialTheme.typography.titleSmall)
-        OutlinedTextField(
+        Text("Add Manual Peer (Direct LAN / VPN)", style = ClearType.item, color = clear.ink)
+        GlassTextField(
             value = manualEndpoint,
             onValueChange = {
                 manualEndpoint = it
                 manualError = null
             },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Peer IPv4 / IPv6 or nexsend:// link") },
-            placeholder = { Text("192.168.1.42:53319") },
-            isError = manualError != null,
-            supportingText = manualError?.let { err -> { Text(err) } },
-            singleLine = true
+            placeholder = "192.168.1.42:53319 or nexsend:// link",
         )
-        FilledTonalButton(
+        manualError?.let { err ->
+            Text(err, style = ClearType.hint, color = Candy.Tomato)
+        }
+        GlassPill(
+            label = "Add Manual Peer",
+            accent = Candy.Sky,
+            enabled = manualEndpoint.isNotBlank(),
             onClick = {
                 val err = bridge.addManualPeerChecked(manualEndpoint, null, favorite = true)
                 if (err == null) {
@@ -1861,13 +1757,8 @@ fun LanConfigSheet(
                     manualError = err
                 }
             },
-            enabled = manualEndpoint.isNotBlank(),
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 48.dp)
-        ) {
-            Text("Add Manual Peer", maxLines = 1)
-        }
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -1936,59 +1827,51 @@ fun GroupRoomSheet(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Button(
+                        GlassPill(
+                            label = "Copy Code",
+                            accent = Candy.Sky,
+                            leading = { Icon(NexSendIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            horizontalPadding = 12.dp,
+                            maxLines = 2,
                             onClick = { bridge.copyTextToClipboard("Room Code", state.activeRoomCode) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Icon(NexSendIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Copy Code", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                        )
+                        GlassPill(
+                            label = "Leave Room",
+                            horizontalPadding = 12.dp,
+                            maxLines = 2,
                             onClick = {
                                 bridge.dispatchCommand(
                                     JSONObject().put("command", "leave_room").toString(),
                                     "Left group room"
                                 )
                             },
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text("Leave Room", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }
 
             // Real Multi-Peer Room File Transfer
             if (state.stagedItems.isNotEmpty()) {
-                Button(
+                GlassPill(
+                    label = if (roomTargetPeers.isNotEmpty()) {
+                        "Send Queued (${state.stagedItems.size}) to ${roomTargetPeers.size} Room Peer(s)"
+                    } else {
+                        "Waiting for Room Peers to Join..."
+                    },
+                    accent = Candy.Sky,
+                    enabled = roomTargetPeers.isNotEmpty(),
+                    leading = { Icon(NexSendIcons.Send, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                    maxLines = 2,
                     onClick = {
                         bridge.sendStagedToPeers(roomTargetPeers)
                         val summary = "${state.stagedItems.size} file(s) sent to room"
                         bridge.dropRoomItem(summary, state.stagedItems.sumOf { it.sizeBytes })
                         onDismiss()
                     },
-                    enabled = roomTargetPeers.isNotEmpty(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
-                ) {
-                    Icon(NexSendIcons.Send, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = if (roomTargetPeers.isNotEmpty()) {
-                            "Send Queued (${state.stagedItems.size}) to ${roomTargetPeers.size} Room Peer(s)"
-                        } else {
-                            "Waiting for Room Peers to Join..."
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 if (roomTargetPeers.isEmpty()) {
                     Text(
                         text = "Share room code ${state.activeRoomCode} with another NexSend device on this Wi-Fi to enable group file transfers.",
@@ -2005,14 +1888,16 @@ fun GroupRoomSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedTextField(
+                GlassTextField(
                     value = dropTitle,
                     onValueChange = { dropTitle = it },
-                    label = { Text("Note for room feed") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
+                    placeholder = "Note for room feed",
+                    modifier = Modifier.weight(1f),
                 )
-                FilledTonalButton(
+                GlassPill(
+                    label = "Send Note",
+                    accent = Candy.Grape,
+                    enabled = dropTitle.isNotBlank(),
                     onClick = {
                         val clean = dropTitle.trim()
                         if (clean.isNotEmpty()) {
@@ -2023,37 +1908,32 @@ fun GroupRoomSheet(
                             dropTitle = ""
                         }
                     },
-                    enabled = dropTitle.isNotBlank(),
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                ) {
-                    Text("Send Note")
-                }
+                )
             }
             if (state.roomDroppedItems.isNotEmpty()) {
-                Text("Room Activity (${state.roomDroppedItems.size})", style = MaterialTheme.typography.titleSmall)
+                Text("Room Activity (${state.roomDroppedItems.size})", style = ClearType.item, color = clear.ink)
                 state.roomDroppedItems.forEach { dropped ->
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = scheme.surfaceContainerHigh),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
+                    WashPanel(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Text(dropped.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Text(dropped.title, style = ClearType.item.copy(fontSize = 14.5.sp), color = clear.ink)
                             Text(
                                 "From ${dropped.senderName} • ${NexSendAndroidBridge.formatShortSize(dropped.sizeBytes)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = scheme.onSurfaceVariant
+                                style = ClearType.hint,
+                                color = clear.muted
                             )
                         }
                     }
                 }
             }
         } else {
-            Button(
+            GlassPill(
+                label = "Create New Group Room",
+                accent = Candy.Grape,
                 onClick = {
                     val generatedCode = "NX" + ((1000..9999).random())
                     bridge.dispatchCommand(
@@ -2064,23 +1944,20 @@ fun GroupRoomSheet(
                         "Created room $generatedCode"
                     )
                 },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 48.dp)
-            ) {
-                Text("Create New Group Room")
-            }
+                modifier = Modifier.fillMaxWidth(),
+            )
 
-            HorizontalDivider(color = scheme.outlineVariant)
+            HorizontalDivider(color = clear.hair)
 
-            OutlinedTextField(
+            GlassTextField(
                 value = joinCode,
                 onValueChange = { joinCode = it.uppercase().take(12) },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Enter Room Code to Join") },
-                singleLine = true
+                placeholder = "Enter Room Code to Join",
             )
-            FilledTonalButton(
+            GlassPill(
+                label = "Join Room",
+                accent = Candy.Sky,
+                enabled = joinCode.isNotBlank(),
                 onClick = {
                     val code = joinCode.trim().uppercase()
                     if (code.length >= 4) {
@@ -2096,13 +1973,8 @@ fun GroupRoomSheet(
                         bridge.showToast("Room code must be at least 4 characters")
                     }
                 },
-                enabled = joinCode.isNotBlank(),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 48.dp)
-            ) {
-                Text("Join Room")
-            }
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
@@ -2122,18 +1994,21 @@ fun ProfileSheet(
         subtitle = state.deviceModel,
         onDismiss = onDismiss
     ) {
-        OutlinedTextField(
+        GlassTextField(
             value = aliasDraft,
             onValueChange = { aliasDraft = it.take(40) },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Device Display Name") },
-            singleLine = true
+            placeholder = "Device Display Name",
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Button(
+            GlassPill(
+                label = "Save Name",
+                accent = Candy.Sky,
+                enabled = aliasDraft.trim().isNotEmpty() && aliasDraft.trim() != state.alias,
+                horizontalPadding = 12.dp,
+                maxLines = 2,
                 onClick = {
                     val clean = aliasDraft.trim()
                     if (clean.isNotEmpty()) {
@@ -2146,24 +2021,19 @@ fun ProfileSheet(
                         )
                     }
                 },
-                enabled = aliasDraft.trim().isNotEmpty() && aliasDraft.trim() != state.alias,
-                modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = 48.dp)
-            ) {
-                Text("Save Name", maxLines = 1)
-            }
-            OutlinedButton(
+                modifier = Modifier.weight(1f),
+            )
+            GlassPill(
+                label = "Randomize",
+                horizontalPadding = 12.dp,
+                maxLines = 2,
                 onClick = {
                     bridge.dispatchCommand(
                         JSONObject().put("command", "generate_random_alias").toString(),
                         "Generated new device alias"
                     )
                 },
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-            ) {
-                Text("Randomize", maxLines = 1)
-            }
+            )
         }
 
         Surface(
@@ -2201,26 +2071,22 @@ fun ProfileSheet(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilledTonalButton(
+            GlassPill(
+                label = "Receive Folder",
+                leading = { Icon(NexSendIcons.Folder, contentDescription = null, modifier = Modifier.size(17.dp)) },
+                horizontalPadding = 10.dp,
+                maxLines = 2,
                 onClick = onPickCustomDownloadFolder,
-                modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = 48.dp)
-            ) {
-                Icon(NexSendIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Receive Folder", maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            OutlinedButton(
+                modifier = Modifier.weight(1f),
+            )
+            GlassPill(
+                label = "Fingerprint",
+                leading = { Icon(NexSendIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                horizontalPadding = 10.dp,
+                maxLines = 2,
                 onClick = { bridge.copyTextToClipboard("Device Fingerprint", state.fingerprintHex) },
-                modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = 48.dp)
-            ) {
-                Icon(NexSendIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Fingerprint", maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }
@@ -2335,25 +2201,19 @@ fun GlobalSearchSheet(
         scrollable = false,
         onDismiss = onDismiss
     ) {
-        OutlinedTextField(
+        GlassTextField(
             value = query,
             onValueChange = { query = it },
-            modifier = Modifier
-                .fillMaxWidth()
-                .focusRequester(focusRequester),
-            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-            trailingIcon = {
-                if (query.isNotEmpty()) {
-                    IconButton(
-                        onClick = { query = "" },
-                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    ) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+            placeholder = "Type peer name, filename, or app...",
+            leading = { Icon(LucideIcons.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            trailing = if (query.isNotEmpty()) {
+                {
+                    app.nexsend.ui.glass.GlassCircle(onClick = { query = "" }, size = 34.dp) {
+                        Icon(LucideIcons.Close, contentDescription = "Clear search", modifier = Modifier.size(15.dp))
                     }
                 }
-            },
-            placeholder = { Text("Type peer name, filename, or app...") },
-            singleLine = true
+            } else null,
+            focusRequester = focusRequester,
         )
 
         if (allEmpty) {
@@ -2366,7 +2226,7 @@ fun GlobalSearchSheet(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 380.dp),
+                    .weight(1f, fill = false),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(peers, key = { "peer-${it.deviceId}" }) { peer ->
@@ -2590,89 +2450,101 @@ fun IncomingTransferConsentDialog(
         onDecision(decision, overrideTreeUri, overrideLabel, acceptedIds, acceptedPaths)
     }
 
-    Dialog(
-        onDismissRequest = { /* Require explicit Accept / Decline */ },
-        properties = DialogProperties(
-            dismissOnBackPress = false,
-            dismissOnClickOutside = false,
-            usePlatformDefaultWidth = false
-        )
-    ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 16.dp)
-                .widthIn(max = 460.dp),
-            shape = RoundedCornerShape(28.dp),
-            color = scheme.surfaceContainerHigh,
-            tonalElevation = 8.dp
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+    GlassDialog(
+        onDismiss = { /* Require explicit Accept / Decline */ },
+        width = 460.dp,
+        dismissible = false,
+        footer = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = "Incoming from ${prompt.senderName}",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
+                GlassPill(
+                    label = "Decline",
+                    accent = Candy.Tomato,
+                    horizontalPadding = 8.dp,
+                    maxLines = 2,
+                    onClick = { submitDecision("Decline") },
+                    modifier = Modifier.weight(1f),
                 )
-                Text(
-                    text = "${selectedFileIds.size.coerceAtLeast(if (offerItems.isEmpty()) prompt.itemCount else 0)} of ${prompt.itemCount} item(s) • ${NexSendAndroidBridge.formatShortSize(selectedSizeBytes)}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = scheme.primary
+                GlassPill(
+                    label = "Always",
+                    enabled = canAccept,
+                    horizontalPadding = 8.dp,
+                    maxLines = 2,
+                    onClick = { submitDecision("AlwaysAcceptFromDevice") },
+                    modifier = Modifier.weight(1f),
                 )
+                GlassPill(
+                    label = "Accept",
+                    enabled = canAccept,
+                    accent = Candy.Sky,
+                    horizontalPadding = 8.dp,
+                    maxLines = 2,
+                    onClick = { submitDecision("Accept") },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        },
+    ) {
+        val c = clear
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Incoming from ${prompt.senderName}",
+                style = ClearType.heading.copy(fontSize = 20.sp),
+                color = c.ink,
+            )
+            Text(
+                text = "${selectedFileIds.size.coerceAtLeast(if (offerItems.isEmpty()) prompt.itemCount else 0)} of ${prompt.itemCount} item(s) • ${NexSendAndroidBridge.formatShortSize(selectedSizeBytes)}",
+                style = ClearType.item.copy(fontWeight = FontWeight.SemiBold),
+                color = Candy.Sky,
+            )
 
-                if (hasRiskyFile) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = scheme.errorContainer,
-                        border = BorderStroke(1.dp, scheme.error)
-                    ) {
-                        Text(
-                            text = "Security Warning: Includes an executable or Android package (.apk / script). Only accept if you trust ${prompt.senderName}.",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = scheme.onErrorContainer,
-                            modifier = Modifier.padding(12.dp)
-                        )
-                    }
+            if (hasRiskyFile) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Candy.Tomato.copy(alpha = if (c.isDark) 0.24f else 0.14f))
+                        .border(1.dp, Candy.Tomato.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        text = "Security Warning: Includes an executable or Android package (.apk / script). Only accept if you trust ${prompt.senderName}.",
+                        style = ClearType.sub.copy(fontWeight = FontWeight.SemiBold),
+                        color = Candy.Tomato,
+                    )
                 }
+            }
 
-                if (!prompt.textPreview.isNullOrBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = scheme.surfaceContainer
-                    ) {
-                        Text(
-                            text = prompt.textPreview,
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(12.dp)
-                        )
-                    }
+            if (!prompt.textPreview.isNullOrBlank()) {
+                WashPanel(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = prompt.textPreview,
+                        style = ClearType.sub,
+                        color = c.ink,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(12.dp)
+                    )
                 }
+            }
 
-                // File Selection & Sender Thumbnail Previews
-                if (offerItems.isNotEmpty()) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = scheme.surfaceContainerLow
+            if (offerItems.isNotEmpty()) {
+                WashPanel(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            visibleItems.forEach { item ->
-                                val isChecked = item.fileId in selectedFileIds
-                                Row(
-                                    modifier = Modifier
+                        visibleItems.forEach { item ->
+                            val isChecked = item.fileId in selectedFileIds
+                            Row(
+                                modifier = Modifier
                                         .fillMaxWidth()
                                         .defaultMinSize(minHeight = 48.dp)
                                         .clip(RoundedCornerShape(10.dp))
@@ -2712,15 +2584,13 @@ fun IncomingTransferConsentDialog(
                                 }
                             }
                             if (offerItems.size > 4) {
-                                TextButton(
+                                GlassChip(
+                                    label = if (showAllFiles) "Collapse file list" else "Show all ${offerItems.size} files",
+                                    selected = showAllFiles,
+                                    accent = Candy.Sky,
+                                    horizontalPadding = 12.dp,
                                     onClick = { showAllFiles = !showAllFiles },
-                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                ) {
-                                    Text(
-                                        if (showAllFiles) "Collapse file list"
-                                        else "Show all ${offerItems.size} files"
-                                    )
-                                }
+                                )
                             }
                         }
                     }
@@ -2786,42 +2656,14 @@ fun IncomingTransferConsentDialog(
                                 color = if (storageFreeGb <= 1) ext.warningFg else scheme.onSurfaceVariant
                             )
                         }
-                        OutlinedButton(
+                        GlassPill(
+                            label = "Save to...",
+                            horizontalPadding = 10.dp,
+                            maxLines = 1,
                             onClick = { customDestLauncher.launch(overrideTreeUri) },
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text("Save to...", maxLines = 1)
-                        }
+                        )
                     }
                 }
-
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { submitDecision("Decline") },
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text("Decline", maxLines = 1, softWrap = false)
-                    }
-                    FilledTonalButton(
-                        onClick = { submitDecision("AlwaysAcceptFromDevice") },
-                        enabled = canAccept,
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text("Always", maxLines = 1, softWrap = false)
-                    }
-                    Button(
-                        onClick = { submitDecision("Accept") },
-                        enabled = canAccept,
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text("Accept", maxLines = 1, softWrap = false)
-                    }
-                }
-            }
         }
     }
 }
@@ -2853,70 +2695,65 @@ fun SasPairingVerificationDialog(
     prompt: SasPairingPromptUiModel,
     onDecision: (confirmed: Boolean, trustDevice: Boolean) -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = { /* Require explicit verification */ },
-        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
-        title = { Text("Verify Security Code") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    "Confirm the 6-digit code and emojis below match ${prompt.peerName} before trusting this connection.",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            "One-time SAS Code",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        if (prompt.sasDigits.isNotBlank()) {
-                            SegmentedCodeStrip(code = prompt.sasDigits)
-                        }
-                        if (prompt.sasEmojis.isNotEmpty()) {
-                            Text(
-                                prompt.sasEmojis.joinToString("  "),
-                                style = MaterialTheme.typography.titleLarge
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(
-                    onClick = { onDecision(true, false) },
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                ) {
-                    Text("Once", maxLines = 1, softWrap = false)
-                }
-                Button(
-                    onClick = { onDecision(true, true) },
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                ) {
-                    Text("Trust", maxLines = 1, softWrap = false)
-                }
-            }
-        },
-        dismissButton = {
-            OutlinedButton(
-                onClick = { onDecision(false, false) },
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+    val c = clear
+    GlassDialog(
+        onDismiss = { /* Require explicit verification */ },
+        dismissible = false,
+    ) {
+        Text("Verify Security Code", style = ClearType.heading.copy(fontSize = 20.sp), color = c.ink)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Confirm the 6-digit code and emojis below match ${prompt.peerName} before trusting this connection.",
+            style = ClearType.body,
+            color = c.muted,
+        )
+        Spacer(Modifier.height(12.dp))
+        WashPanel(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("Mismatch", maxLines = 1, softWrap = false)
+                Text("One-time SAS Code", style = ClearType.label, color = c.muted)
+                if (prompt.sasDigits.isNotBlank()) {
+                    SegmentedCodeStrip(code = prompt.sasDigits)
+                }
+                if (prompt.sasEmojis.isNotEmpty()) {
+                    Text(
+                        prompt.sasEmojis.joinToString("  "),
+                        style = ClearType.heading,
+                    )
+                }
             }
         }
-    )
+        Spacer(Modifier.height(16.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            GlassPill(
+                label = "Mismatch",
+                accent = Candy.Tomato,
+                horizontalPadding = 8.dp,
+                maxLines = 2,
+                onClick = { onDecision(false, false) },
+                modifier = Modifier.weight(1f),
+            )
+            GlassPill(
+                label = "Once",
+                horizontalPadding = 8.dp,
+                maxLines = 2,
+                onClick = { onDecision(true, false) },
+                modifier = Modifier.weight(1f),
+            )
+            GlassPill(
+                label = "Trust",
+                accent = Candy.Lime,
+                horizontalPadding = 8.dp,
+                maxLines = 2,
+                onClick = { onDecision(true, true) },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
 }
 
 @Composable
@@ -2924,96 +2761,60 @@ fun BrowserVisitorApprovalDialog(
     approval: BrowserVisitorApprovalUiModel,
     onDecision: (allow: Boolean, trustSession: Boolean) -> Unit
 ) {
-    Dialog(
-        onDismissRequest = { /* Require explicit decision */ },
-        properties = DialogProperties(
-            dismissOnBackPress = false,
-            dismissOnClickOutside = false,
-            usePlatformDefaultWidth = false
-        )
+    val c = clear
+    GlassDialog(
+        onDismiss = { /* Require explicit decision */ },
+        dismissible = false,
+        width = 400.dp,
     ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp)
-                .widthIn(max = 400.dp),
-            shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 8.dp
-        ) {
+        Text("Allow Browser Access?", style = ClearType.heading.copy(fontSize = 20.sp), color = c.ink)
+        Spacer(Modifier.height(10.dp))
+        WashPanel(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
             Column(
-                modifier = Modifier.padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = "Allow Browser Access?",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
+                    text = approval.visitorLabel,
+                    style = ClearType.item.copy(fontWeight = FontWeight.Bold),
+                    color = c.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = approval.visitorLabel,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "Wants to open your Web Share portal on this Wi-Fi.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
                 Text(
-                    text = "Choose Allow Once for a single visit, or Allow & Keep Active to remember this browser session until you stop Web Share.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = "Wants to open your Web Share portal on this Wi-Fi.",
+                    style = ClearType.sub,
+                    color = c.muted,
                 )
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = { onDecision(true, true) },
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text("Allow & Keep Active", maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
-                    }
-                    FilledTonalButton(
-                        onClick = { onDecision(true, false) },
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text("Allow Once", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    OutlinedButton(
-                        onClick = { onDecision(false, false) },
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text("Decline Visit", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
             }
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = "Choose Allow Once for a single visit, or Allow & Keep Active to remember this browser session until you stop Web Share.",
+            style = ClearType.sub,
+            color = c.muted,
+        )
+        Spacer(Modifier.height(16.dp))
+        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            GlassPill(
+                label = "Allow & Keep Active",
+                accent = Candy.Sky,
+                onClick = { onDecision(true, true) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            GlassPill(
+                label = "Allow Once",
+                onClick = { onDecision(true, false) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            GlassPill(
+                label = "Decline Visit",
+                accent = Candy.Tomato,
+                onClick = { onDecision(false, false) },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
@@ -3052,187 +2853,110 @@ fun PeerTrustDialog(
         else -> scheme.onSurfaceVariant
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            dismissOnBackPress = true,
-            dismissOnClickOutside = true,
-            usePlatformDefaultWidth = false
-        )
+    val c = clear
+    val statusTint = when {
+        isMyDevice -> Candy.Lime
+        isTrusted -> Candy.Sky
+        isBlocked -> Candy.Tomato
+        else -> Candy.InkBlue
+    }
+
+    GlassDialog(
+        onDismiss = onDismiss,
+        width = 400.dp,
+        dismissible = true,
     ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp)
-                .widthIn(max = 400.dp),
-            shape = RoundedCornerShape(28.dp),
-            color = scheme.surfaceContainerHigh,
-            tonalElevation = 8.dp
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            Text(
+                text = displayName,
+                style = ClearType.heading.copy(fontSize = 20.sp),
+                color = c.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = statusLabel,
+                style = ClearType.label,
+                color = statusTint,
+                maxLines = 1,
+                modifier = Modifier
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(statusTint.copy(alpha = if (c.isDark) 0.22f else 0.14f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        WashPanel(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
             Column(
-                modifier = Modifier.padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = displayName,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = statusBg
-                    ) {
-                        Text(
-                            text = statusLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = statusFg,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = scheme.surfaceContainerLow
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "Platform: $platform",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "Device ID: ${deviceId.take(16)}${if (deviceId.length > 16) "…" else ""}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = scheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
+                Text("Platform: $platform", style = ClearType.item.copy(fontSize = 14.sp), color = c.ink)
                 Text(
-                    text = when {
-                        isBlocked -> "This device is blocked from discovering or sending files to you."
-                        isMyDevice -> "Marked as one of your own personal devices for seamless transfers."
-                        isTrusted -> "Trusted peers appear as Paired and can auto-save when Quick Save is set to Trusted."
-                        else -> "Mark this device as Trusted, My Device, or Block it."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant
+                    text = "Device ID: ${deviceId.take(16)}${if (deviceId.length > 16) "…" else ""}",
+                    style = ClearType.hint,
+                    color = c.muted,
                 )
-
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (isBlocked) {
-                        Button(
-                            onClick = {
-                                onSetTrust("Unknown")
-                                onDismiss()
-                            },
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text("Unblock Device", maxLines = 1, softWrap = false, fontWeight = FontWeight.Bold)
-                        }
-                    } else {
-                        Button(
-                            onClick = {
-                                onSetTrust(if (isTrusted || isMyDevice) "Unknown" else "Trusted")
-                                onDismiss()
-                            },
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text(
-                                text = if (isTrusted || isMyDevice) "Remove Trust" else "Trust Device",
-                                maxLines = 1,
-                                softWrap = false,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        if (!isMyDevice) {
-                            FilledTonalButton(
-                                onClick = {
-                                    onSetTrust("MyDevice")
-                                    onDismiss()
-                                },
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 48.dp)
-                            ) {
-                                Text("Mark as My Device", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                onSetTrust("Blocked")
-                                onDismiss()
-                            },
-                            shape = RoundedCornerShape(16.dp),
-                            border = BorderStroke(1.dp, scheme.error.copy(alpha = 0.6f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.error),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text("Block Device", maxLines = 1, softWrap = false)
-                        }
-                    }
-
-                    if (onForget != null) {
-                        TextButton(
-                            onClick = {
-                                onForget()
-                                onDismiss()
-                            },
-                            shape = RoundedCornerShape(16.dp),
-                            colors = ButtonDefaults.textButtonColors(contentColor = scheme.error),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text("Forget Saved Device", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-
-                    TextButton(
-                        onClick = onDismiss,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text("Close", maxLines = 1, softWrap = false)
-                    }
-                }
             }
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = when {
+                isBlocked -> "This device is blocked from discovering or sending files to you."
+                isMyDevice -> "Marked as one of your own personal devices for seamless transfers."
+                isTrusted -> "Trusted peers appear as Paired and can auto-save when Quick Save is set to Trusted."
+                else -> "Mark this device as Trusted, My Device, or Block it."
+            },
+            style = ClearType.sub,
+            color = c.muted,
+        )
+        Spacer(Modifier.height(14.dp))
+        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (isBlocked) {
+                GlassPill(
+                    label = "Unblock Device",
+                    accent = Candy.Sky,
+                    onClick = { onSetTrust("Unknown"); onDismiss() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                GlassPill(
+                    label = if (isTrusted || isMyDevice) "Remove Trust" else "Trust Device",
+                    accent = Candy.Sky,
+                    onClick = { onSetTrust(if (isTrusted || isMyDevice) "Unknown" else "Trusted"); onDismiss() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (!isMyDevice) {
+                    GlassPill(
+                        label = "Mark as My Device",
+                        accent = Candy.Lime,
+                        onClick = { onSetTrust("MyDevice"); onDismiss() },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                GlassPill(
+                    label = "Block Device",
+                    accent = Candy.Tomato,
+                    onClick = { onSetTrust("Blocked"); onDismiss() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (onForget != null) {
+                GlassPill(
+                    label = "Forget Saved Device",
+                    accent = Candy.Tomato,
+                    onClick = { onForget(); onDismiss() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            GlassPill(label = "Close", onClick = onDismiss, modifier = Modifier.fillMaxWidth())
         }
     }
 }
@@ -3242,65 +2966,53 @@ fun BrowserUploadApprovalDialog(
     approval: BrowserUploadApprovalUiModel,
     onDecision: (Boolean) -> Unit
 ) {
+    val c = clear
     var showAll by rememberSaveable(approval.requestId) { mutableStateOf(false) }
 
-    AlertDialog(
-        onDismissRequest = { /* Require explicit decision */ },
-        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
-        title = { Text("Browser Upload Request") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "Client: ${approval.clientLabel}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    "${approval.fileNames.size} file(s) • ${NexSendAndroidBridge.formatShortSize(approval.totalBytes)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (approval.fileNames.isNotEmpty()) {
-                    val displayed = if (showAll || approval.fileNames.size <= 5) {
-                        approval.fileNames
-                    } else {
-                        approval.fileNames.take(5)
-                    }
-                    Text(
-                        displayed.joinToString("\n") { "• $it" },
-                        style = MaterialTheme.typography.bodySmall
-                    )
+    GlassDialog(
+        onDismiss = { /* Require explicit decision */ },
+        dismissible = false,
+    ) {
+        Text("Browser Upload Request", style = ClearType.heading.copy(fontSize = 20.sp), color = c.ink)
+        Spacer(Modifier.height(8.dp))
+        Text("Client: ${approval.clientLabel}", style = ClearType.item, color = c.ink)
+        Text(
+            "${approval.fileNames.size} file(s) • ${NexSendAndroidBridge.formatShortSize(approval.totalBytes)}",
+            style = ClearType.sub,
+            color = c.muted,
+        )
+        if (approval.fileNames.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            val displayed = if (showAll || approval.fileNames.size <= 5) approval.fileNames else approval.fileNames.take(5)
+            WashPanel(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(displayed.joinToString("\n") { "• $it" }, style = ClearType.sub, color = c.ink)
                     if (approval.fileNames.size > 5) {
-                        TextButton(
+                        GlassChip(
+                            label = if (showAll) "Collapse list" else "Show all ${approval.fileNames.size} files",
+                            selected = showAll,
                             onClick = { showAll = !showAll },
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text(
-                                if (showAll) "Collapse list"
-                                else "Show all ${approval.fileNames.size} files"
-                            )
-                        }
+                        )
                     }
                 }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onDecision(true) },
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-            ) {
-                Text("Allow Upload", maxLines = 1, softWrap = false)
-            }
-        },
-        dismissButton = {
-            OutlinedButton(
-                onClick = { onDecision(false) },
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-            ) {
-                Text("Reject", maxLines = 1, softWrap = false)
-            }
         }
-    )
+        Spacer(Modifier.height(16.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            GlassPill(
+                label = "Reject",
+                accent = Candy.Tomato,
+                onClick = { onDecision(false) },
+                modifier = Modifier.weight(1f),
+            )
+            GlassPill(
+                label = "Allow Upload",
+                accent = Candy.Sky,
+                onClick = { onDecision(true) },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
 }
 
 @Composable
@@ -3309,43 +3021,35 @@ fun IncomingTextDialog(
     onCopy: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Message from ${alert.senderName}") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(alert.textContent, style = MaterialTheme.typography.bodyMedium)
+    val c = clear
+    GlassDialog(onDismiss = onDismiss, dismissible = true) {
+        Text("Message from ${alert.senderName}", style = ClearType.heading.copy(fontSize = 20.sp), color = c.ink)
+        Spacer(Modifier.height(10.dp))
+        WashPanel(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(alert.textContent, style = ClearType.body, color = c.ink)
                 if (!alert.savedPath.isNullOrBlank()) {
                     Text(
                         "Saved copy: ${alert.savedPath}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = ClearType.hint,
+                        color = c.muted,
                         maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    onCopy()
-                    onDismiss()
-                },
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-            ) {
-                Text("Copy Text", maxLines = 1, softWrap = false)
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-            ) {
-                Text("Close", maxLines = 1, softWrap = false)
-            }
         }
-    )
+        Spacer(Modifier.height(16.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            GlassPill(label = "Close", onClick = onDismiss, modifier = Modifier.weight(1f))
+            GlassPill(
+                label = "Copy Text",
+                accent = Candy.Sky,
+                onClick = { onCopy(); onDismiss() },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
 }
 
 @Composable
@@ -3363,53 +3067,153 @@ fun AddManualPeerSheet(
         subtitle = "Connect directly via 6-digit pairing code, LAN/VPN IP, or nexsend:// link.",
         onDismiss = onDismiss
     ) {
-        OutlinedTextField(
+        GlassTextField(
             value = endpoint,
             onValueChange = {
                 endpoint = it
                 errorMessage = null
             },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("6-digit code, IP[:port], or nexsend:// link") },
-            placeholder = { Text("482-910 or 192.168.1.42:${state.transferPort}") },
-            isError = errorMessage != null,
-            supportingText = errorMessage?.let { msg -> { Text(msg) } },
-            singleLine = true
+            placeholder = "482-910 or 192.168.1.42:${state.transferPort}",
         )
-        OutlinedTextField(
+        errorMessage?.let { msg ->
+            Text(msg, style = ClearType.hint, color = Candy.Tomato)
+        }
+        GlassTextField(
             value = aliasInput,
             onValueChange = { aliasInput = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Optional device nickname") },
-            singleLine = true
+            placeholder = "Optional device nickname",
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = 48.dp)
-            ) {
-                Text("Cancel")
-            }
-            Button(
+            GlassPill(label = "Cancel", onClick = onDismiss, modifier = Modifier.weight(1f))
+            GlassPill(
+                label = "Connect",
+                accent = Candy.Sky,
+                enabled = endpoint.isNotBlank(),
                 onClick = {
                     val err = bridge.addManualPeerChecked(endpoint, aliasInput, favorite = true)
-                    if (err == null) {
-                        onDismiss()
-                    } else {
-                        errorMessage = err
-                    }
+                    if (err == null) onDismiss() else errorMessage = err
                 },
-                enabled = endpoint.isNotBlank(),
-                modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = 48.dp)
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+fun AppInfoDialog(
+    state: AndroidUiState,
+    bridge: NexSendAndroidBridge,
+    onEditDeviceProfile: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = clear
+    GlassDialog(
+        onDismiss = onDismiss,
+        width = 420.dp,
+        dismissible = true,
+        footer = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("Connect")
+                GlassPill(
+                    label = "Device Settings",
+                    horizontalPadding = 12.dp,
+                    maxLines = 2,
+                    onClick = {
+                        onDismiss()
+                        onEditDeviceProfile()
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                GlassPill(
+                    label = "Close",
+                    accent = Candy.Sky,
+                    horizontalPadding = 12.dp,
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        },
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            NexSendBrandMark(size = 44.dp)
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "NexSend",
+                    style = ClearType.heading.copy(fontSize = 21.sp),
+                    color = c.ink,
+                )
+                Text(
+                    text = "Version 0.1.0 • Encrypted LAN & Web Share",
+                    style = ClearType.sub,
+                    color = c.muted,
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        WashPanel(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("Security & Protocol", style = ClearType.item, color = c.ink)
+                Text(
+                    text = "End-to-end encrypted peer transfers using X25519 key agreement, ChaCha20-Poly1305 AEAD, Ed25519 identity verification, and SHA-256 integrity checks.",
+                    style = ClearType.sub,
+                    color = c.muted,
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        WashPanel(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("Local Node", style = ClearType.item, color = c.ink)
+                Text("Device Alias: ${state.alias}", style = ClearType.sub, color = c.ink)
+                Text(
+                    text = "LAN IP: ${state.localIps.joinToString(", ").ifBlank { "Offline / Loopback" }}",
+                    style = ClearType.hint.copy(fontFamily = FontFamily.Monospace),
+                    color = c.muted,
+                )
+                Text(
+                    text = "Ports: UDP ${state.discoveryPort} • TCP ${state.transferPort} • Web ${state.browserSharePort}",
+                    style = ClearType.hint.copy(fontFamily = FontFamily.Monospace),
+                    color = c.muted,
+                )
+                Text(
+                    text = "Fingerprint: ${state.fingerprintHex.take(24)}…",
+                    style = ClearType.hint.copy(fontFamily = FontFamily.Monospace),
+                    color = c.muted,
+                )
+                Text(
+                    text = "Receive Folder: ${state.downloadDir}",
+                    style = ClearType.hint,
+                    color = c.muted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(4.dp))
+                GlassChip(
+                    label = "Copy Ed25519 Fingerprint",
+                    selected = false,
+                    leading = { Icon(NexSendIcons.Copy, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                    horizontalPadding = 12.dp,
+                    onClick = { bridge.copyTextToClipboard("Device Fingerprint", state.fingerprintHex) },
+                )
             }
         }
     }

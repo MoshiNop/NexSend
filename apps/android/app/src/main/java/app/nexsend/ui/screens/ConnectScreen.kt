@@ -7,7 +7,6 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -19,34 +18,20 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,29 +44,40 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import app.nexsend.bridge.AndroidUiState
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.PeerUiModel
 import app.nexsend.bridge.TrustedDeviceUiModel
 import app.nexsend.service.RealAndroidHardwareAdapter
-import app.nexsend.ui.components.AccessibleSwitchRow
-import app.nexsend.ui.components.NexSendIcons
+import app.nexsend.ui.components.LucideIcons
 import app.nexsend.ui.components.RealQrCodeView
-import app.nexsend.ui.design.GlassPanel
-import app.nexsend.ui.design.WashCard
-import app.nexsend.ui.design.nexSendPressable
-import app.nexsend.ui.design.rememberConnectedTileShape
+import app.nexsend.ui.glass.EmptyHero
+import app.nexsend.ui.glass.GlassChip
+import app.nexsend.ui.glass.GlassCircle
+import app.nexsend.ui.glass.GlassDialog
+import app.nexsend.ui.glass.GlassIcon
+import app.nexsend.ui.glass.GlassPanel
+import app.nexsend.ui.glass.GlassPill
+import app.nexsend.ui.glass.GlassTextField
+import app.nexsend.ui.glass.Section
+import app.nexsend.ui.glass.ToggleRow
+import app.nexsend.ui.glass.WashPanel
+import app.nexsend.ui.glass.cardPaint
+import app.nexsend.ui.glass.pressable
+import app.nexsend.ui.glass.riseIn
 import app.nexsend.ui.sheets.PeerTrustDialog
-import app.nexsend.ui.theme.LocalNexSendColors
+import app.nexsend.ui.theme.Candy
+import app.nexsend.ui.theme.CardTone
+import app.nexsend.ui.theme.ClearType
+import app.nexsend.ui.theme.clear
 import org.json.JSONObject
 import java.security.SecureRandom
 
@@ -94,18 +90,17 @@ fun ConnectScreen(
     onOpenLanConfig: () -> Unit,
     onOpenGroupSheet: () -> Unit,
     onManageSharedFiles: () -> Unit,
-    onSendToPeer: (PeerUiModel) -> Unit
+    onSendToPeer: (PeerUiModel) -> Unit,
 ) {
     val context = LocalContext.current
-    val ext = LocalNexSendColors.current
-    val scheme = MaterialTheme.colorScheme
+    val c = clear
 
     var pinInput by remember { mutableStateOf(state.largeFileLinkPassword) }
     var pinVisible by rememberSaveable { mutableStateOf(false) }
     var showOfflineSaved by rememberSaveable { mutableStateOf(true) }
     var wormholeCodeInput by rememberSaveable {
         mutableStateOf(
-            state.activeWormholeCode.ifBlank { NexSendAndroidBridge.generateWormholeCode() }
+            state.activeWormholeCode.ifBlank { NexSendAndroidBridge.generateWormholeCode() },
         )
     }
     var noteTargetPeer by remember { mutableStateOf<PeerUiModel?>(null) }
@@ -113,7 +108,7 @@ fun ConnectScreen(
     var trustTargetDevice by remember { mutableStateOf<TrustedDeviceUiModel?>(null) }
 
     val hotspotPermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
+        ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) {
             bridge.startGuidedHotspot()
@@ -131,7 +126,7 @@ fun ConnectScreen(
         "one-time" to "One-Time",
         "1h" to "1 Hour",
         "24h" to "24 Hours",
-        "7d" to "7 Days"
+        "7d" to "7 Days",
     )
     val currentExpiry = when (state.largeFileLinkExpiry.lowercase()) {
         "never", "all moments" -> "unlimited"
@@ -153,7 +148,7 @@ fun ConnectScreen(
     val sortedNearbyPeers = remember(state.nearbyPeers) {
         state.nearbyPeers.sortedWith(
             compareByDescending<PeerUiModel> { it.trustLevel.equals("MyDevice", ignoreCase = true) }
-                .thenByDescending { it.isFavorite }
+                .thenByDescending { it.isFavorite },
         )
     }
     val offlineSavedPeers = remember(state.trustedDevices, onlineIds) {
@@ -174,173 +169,97 @@ fun ConnectScreen(
 
     val canRenderWebQr = NexSendAndroidBridge.isWebShareQrRenderable(
         browserShareRunning = state.browserShareRunning,
-        browserShareUrl = state.browserShareUrl
+        browserShareUrl = state.browserShareUrl,
     )
     val smartWebQrPayload = remember(state.browserShareUrl, effectivePairUri) {
         NexSendAndroidBridge.buildSmartWebShareQrPayload(state.browserShareUrl, effectivePairUri)
     }
 
+    val chromeInsets = app.nexsend.ui.glass.LocalScreenChromeInsets.current
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = chromeInsets.top, bottom = chromeInsets.bottom),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        // 0. Prominent Persistent "My Devices" Section
+        // 0. My Devices
         if (onlineMyDevices.isNotEmpty() || offlineMyDevices.isNotEmpty()) {
             item(key = "myDevicesTop") {
-                WashCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                Section(title = "My Devices (${onlineMyDevices.size + offlineMyDevices.size})") {
+                    WashPanel(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "My Devices (${onlineMyDevices.size + offlineMyDevices.size})",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    modifier = Modifier.semantics { heading() }
-                                )
-                                Text(
-                                    text = "Persistent personal devices • Direct LAN or offline auto-queue",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = scheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        onlineMyDevices.forEach { myPeer ->
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = scheme.surfaceContainerHigh,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .nexSendPressable(onClick = { onSendToPeer(myPeer) })
-                            ) {
+                            Text(
+                                text = "Persistent personal devices • Direct LAN or offline auto-queue",
+                                style = ClearType.sub,
+                                color = c.muted,
+                            )
+                            onlineMyDevices.forEach { myPeer ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(if (c.isDark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.56f))
+                                        .pressable(onClick = { onSendToPeer(myPeer) }, role = Role.Button)
                                         .padding(12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(9.dp)
-                                            .clip(CircleShape)
-                                            .background(ext.successFg)
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Text(
-                                                text = myPeer.displayName,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false)
-                                            )
-                                            Surface(
-                                                shape = RoundedCornerShape(999.dp),
-                                                color = scheme.primaryContainer
-                                            ) {
-                                                Text(
-                                                    text = "My Device",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = scheme.onPrimaryContainer,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                                )
-                                            }
-                                        }
-                                        Text(
-                                            text = "${myPeer.platform} • ${myPeer.ipPort}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = scheme.onSurfaceVariant
-                                        )
+                                    GlassIcon(tint = Candy.Lime, size = 38.dp) {
+                                        Icon(LucideIcons.TabletSmartphone, null, modifier = Modifier.size(18.dp))
                                     }
-                                    Button(
+                                    Column(Modifier.weight(1f)) {
+                                        Text(myPeer.displayName, style = ClearType.item, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${myPeer.platform} • Online • ${myPeer.transportLabel}", style = ClearType.hint, color = Candy.Lime)
+                                    }
+                                    GlassPill(
+                                        label = if (state.stagedItems.isNotEmpty()) "Send (${state.stagedItems.size})" else "Select",
+                                        accent = Candy.Sky,
                                         onClick = { onSendToPeer(myPeer) },
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                    ) {
-                                        Text(
-                                            if (state.stagedItems.isEmpty()) "Select" else "Send (${state.stagedItems.size})",
-                                            maxLines = 1
-                                        )
-                                    }
+                                    )
                                 }
                             }
-                        }
-
-                        offlineMyDevices.forEach { rec ->
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = scheme.surfaceContainer,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
+                            offlineMyDevices.forEach { dev ->
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(if (c.isDark) Color.White.copy(alpha = 0.04f) else Color.White.copy(alpha = 0.42f))
                                         .padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     Row(
+                                        modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
-                                        Text(
-                                            text = rec.displayName,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Surface(
-                                            shape = RoundedCornerShape(999.dp),
-                                            color = scheme.primaryContainer
-                                        ) {
-                                            Text(
-                                                text = "My Device",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = scheme.onPrimaryContainer,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                            )
+                                        GlassIcon(tint = Candy.InkBlue, size = 38.dp) {
+                                            Icon(LucideIcons.Monitor, null, modifier = Modifier.size(18.dp))
+                                        }
+                                        Column(Modifier.weight(1f)) {
+                                            Text(dev.displayName, style = ClearType.item, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("${dev.platform} • Offline", style = ClearType.hint, color = c.muted)
                                         }
                                     }
-                                    Text(
-                                        text = "${rec.platform} • Currently offline",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = scheme.onSurfaceVariant
-                                    )
-                                    Row(
+                                    FlowRow(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        FilledTonalButton(
-                                            onClick = { bridge.queueForOfflinePeer(rec.deviceId, rec.displayName) },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .defaultMinSize(minHeight = 48.dp)
-                                        ) {
-                                            Text("Queue for When Online", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                        OutlinedButton(
-                                            onClick = { trustTargetDevice = rec },
-                                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                        ) {
-                                            Text("Manage", maxLines = 1)
-                                        }
+                                        GlassChip(
+                                            label = "Queue When Online",
+                                            selected = false,
+                                            onClick = { bridge.queueForOfflinePeer(dev.deviceId, dev.displayName) },
+                                        )
+                                        GlassChip(
+                                            label = "Manage",
+                                            selected = false,
+                                            onClick = { trustTargetDevice = dev },
+                                        )
                                     }
                                 }
                             }
@@ -350,372 +269,292 @@ fun ConnectScreen(
             }
         }
 
-        // 1. Smart Dual-Purpose Web Share Portal
-        item(key = "qrPortal") {
-            val portalAwake = state.browserShareRunning && state.browserShareHasApprovedVisitor
-            val portalStatusLabel = when {
+        // 1. Live Web Share Portal + Dual QR
+        item(key = "webSharePortal") {
+            val portalTint = when {
+                !state.browserShareRunning -> Candy.InkBlue
+                !canRenderWebQr -> Candy.Tangerine
+                else -> Candy.Lime
+            }
+            val portalLabel = when {
                 !state.browserShareRunning -> "Stopped"
                 !canRenderWebQr -> "Offline (Loopback)"
-                portalAwake -> "Active • Awake"
+                state.browserShareHasApprovedVisitor -> "Active • Awake"
                 else -> "Live"
             }
-            val portalStatusBg = when {
-                !canRenderWebQr -> scheme.surfaceContainerHighest
-                portalAwake -> ext.successBg
-                else -> scheme.primaryContainer
-            }
-            val portalStatusFg = when {
-                !canRenderWebQr -> scheme.onSurfaceVariant
-                portalAwake -> ext.successFg
-                else -> scheme.onPrimaryContainer
-            }
 
-            GlassPanel(
-                shape = RoundedCornerShape(24.dp),
-                containerColor = if (ext.isAmoled) scheme.surfaceContainer else scheme.surfaceContainerHigh,
-                elevation = 4.dp,
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            GlassPanel(shape = RoundedCornerShape(30.dp), modifier = Modifier.fillMaxWidth().riseIn(0, "webPortal")) {
                 Column(
-                    modifier = Modifier.padding(18.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text(
-                                text = "Web Share Link",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Text("Web Share Link", style = ClearType.card, color = c.ink)
                             Text(
                                 text = if (canRenderWebQr) state.browserShareUrl else "Not serving on LAN",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = if (canRenderWebQr) scheme.primary else scheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = portalStatusBg
-                        ) {
-                            Text(
-                                text = portalStatusLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = portalStatusFg,
+                                style = ClearType.hint,
+                                color = if (canRenderWebQr) Candy.Sky else c.muted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
+                        Text(
+                            text = portalLabel,
+                            style = ClearType.label,
+                            color = portalTint,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(portalTint.copy(alpha = if (c.isDark) 0.22f else 0.14f))
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                        )
                     }
 
                     if (canRenderWebQr) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(Color(0xFF0B1224))
-                                .border(1.5.dp, Color(0xFF38BDF8).copy(alpha = 0.45f), RoundedCornerShape(22.dp))
-                                .padding(14.dp)
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(Color.White)
+                                .border(1.5.dp, Candy.Sky.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
+                                .padding(14.dp),
                         ) {
-                            RealQrCodeView(
-                                payload = smartWebQrPayload,
-                                modifier = Modifier.size(168.dp)
-                            )
+                            RealQrCodeView(payload = smartWebQrPayload, modifier = Modifier.size(168.dp))
                         }
                         Text(
                             text = "Smart Dual QR: phone cameras open the Web Portal; NexSend's scanner pairs natively app-to-app.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = scheme.onSurfaceVariant
+                            style = ClearType.sub,
+                            color = c.muted,
                         )
                     } else {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = scheme.surfaceContainerLow,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+                        WashPanel(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                             Text(
                                 text = if (!state.browserShareRunning) {
                                     "Web Share server is stopped. Start the server below to generate a live QR code."
                                 } else {
                                     "No active Wi-Fi or Hotspot IPv4 detected (127.0.0.1). Connect to Wi-Fi or start Guided Hotspot below."
                                 },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = scheme.onSurfaceVariant,
-                                modifier = Modifier.padding(14.dp)
+                                style = ClearType.sub,
+                                color = c.muted,
+                                modifier = Modifier.padding(16.dp),
                             )
                         }
                     }
 
-                    // Shared files summary + Manage Shared Files
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = scheme.surfaceContainerLow,
-                        modifier = Modifier.fillMaxWidth()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(if (c.isDark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.54f))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "${state.stagedItems.size} file(s) shared on portal",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(
-                                onClick = onManageSharedFiles,
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                            ) {
-                                Text("Manage Shared Files", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
+                        Text(
+                            text = "${state.stagedItems.size} file(s) shared on portal",
+                            style = ClearType.sub.copy(fontWeight = FontWeight.SemiBold),
+                            color = c.ink,
+                            modifier = Modifier.weight(1f),
+                        )
+                        GlassChip(
+                            label = "Manage Shared Files",
+                            selected = true,
+                            accent = Candy.Sky,
+                            onClick = onManageSharedFiles,
+                        )
                     }
 
                     if (state.browserLinkExpired) {
                         Text(
                             text = "Browser link expired or one-time download consumed. Update expiry below to refresh.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = scheme.error
+                            style = ClearType.sub,
+                            color = Candy.Tomato,
                         )
                     }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Button(
+                        GlassPill(
+                            label = "Copy URL",
+                            enabled = canRenderWebQr,
+                            accent = Candy.Sky,
+                            leading = { Icon(LucideIcons.Copy, null, modifier = Modifier.size(15.dp)) },
                             onClick = { bridge.copyTextToClipboard("NexSend Web Portal", state.browserShareUrl) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        GlassPill(
+                            label = "Open Link",
                             enabled = canRenderWebQr,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Icon(NexSendIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Copy URL", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        FilledTonalButton(
+                            leading = { Icon(LucideIcons.Globe, null, modifier = Modifier.size(15.dp)) },
                             onClick = { bridge.openUrlInBrowser(state.browserShareUrl) },
-                            enabled = canRenderWebQr,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text("Open Link", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                            modifier = Modifier.weight(1f),
+                        )
                     }
 
                     if (canRenderWebQr && state.browserShareSlugUrl.isNotBlank()) {
-                        OutlinedButton(
+                        GlassPill(
+                            label = "Copy Secret /s/ Capability Link",
+                            leading = { Icon(LucideIcons.Link2, null, modifier = Modifier.size(15.dp)) },
                             onClick = {
                                 bridge.copyTextToClipboard(
                                     label = "Capability Share Link",
                                     text = state.browserShareSlugUrl,
-                                    isSensitive = true
+                                    isSensitive = true,
                                 )
                             },
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Icon(NexSendIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Copy Secret /s/ Capability Link", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-
-                    OutlinedButton(
-                        onClick = { bridge.setBrowserShareStatus(!state.browserShareRunning) },
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (state.browserShareRunning) scheme.error.copy(alpha = 0.6f)
-                            else scheme.primary.copy(alpha = 0.6f)
-                        ),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = if (state.browserShareRunning) scheme.error else scheme.primary
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text(
-                            text = if (state.browserShareRunning) "Stop Web Server" else "Start Web Server",
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
+
+                    GlassPill(
+                        label = if (state.browserShareRunning) "Stop Web Server" else "Start Web Server",
+                        accent = if (state.browserShareRunning) Candy.Tomato else Candy.Lime,
+                        onClick = { bridge.setBrowserShareStatus(!state.browserShareRunning) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
         }
 
-        // 2. Link Expiry, Host Approval & Masked PIN Security
+        // 2. Link Expiry, Host Approval & PIN
         item(key = "linkSecurity") {
             val savedPin = state.browserSharePin.ifBlank { state.largeFileLinkPassword }
             val hasUnsavedPin = state.largeFileLinkPasswordEnabled && pinInput.trim() != savedPin
 
-            WashCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "Web Access & Link Security",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    Row(
+            Section(title = "Web Access & Link Security") {
+                WashPanel(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        expiryChoices.forEach { (value, label) ->
-                            FilterChip(
-                                selected = currentExpiry.equals(value, ignoreCase = true),
-                                onClick = {
-                                    val cmd = JSONObject().apply {
-                                        put("command", "set_large_file_link_options")
-                                        put("expiry", value)
-                                        put("password_enabled", state.largeFileLinkPasswordEnabled)
-                                        put("password", pinInput.trim())
-                                    }
-                                    bridge.dispatchCommand(cmd.toString(), "Web link expiry set to $label")
-                                },
-                                label = { Text(label) },
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                            )
-                        }
-                    }
-
-                    AccessibleSwitchRow(
-                        label = "Require host approval on first browser open",
-                        subtitle = "Keeps server running and device awake once approved until stopped",
-                        checked = state.browserShareRequireVisitorApproval,
-                        onCheckedChange = { require ->
-                            bridge.setBrowserShareRequireVisitorApproval(require)
-                        }
-                    )
-
-                    AccessibleSwitchRow(
-                        label = "Require host approval for uploads",
-                        checked = state.browserShareRequireApproval,
-                        onCheckedChange = { require ->
-                            val cmd = JSONObject().apply {
-                                put("command", "set_browser_share_require_approval")
-                                put("require_approval", require)
-                            }
-                            bridge.dispatchCommand(
-                                cmd.toString(),
-                                if (require) "Browser upload approval enabled" else "Browser uploads auto-accepted"
-                            )
-                        }
-                    )
-
-                    AccessibleSwitchRow(
-                        label = "Protect Web Share with PIN",
-                        checked = state.largeFileLinkPasswordEnabled,
-                        onCheckedChange = { enabled ->
-                            val effectivePin = if (enabled) {
-                                pinInput.trim().takeIf { it.length >= 4 }
-                                    ?: (100000 + SecureRandom().nextInt(900000)).toString()
-                            } else {
-                                ""
-                            }
-                            pinInput = effectivePin
-                            val cmd = JSONObject().apply {
-                                put("command", "set_large_file_link_options")
-                                put("expiry", currentExpiry)
-                                put("password_enabled", enabled)
-                                put("password", effectivePin)
-                            }
-                            bridge.dispatchCommand(
-                                cmd.toString(),
-                                if (enabled) "Browser Share PIN enabled" else "Browser Share PIN disabled"
-                            )
-                        }
-                    )
-
-                    if (state.largeFileLinkPasswordEnabled) {
-                        OutlinedTextField(
-                            value = pinInput,
-                            onValueChange = { pinInput = it.take(32) },
-                            label = { Text("Web Share PIN (4+ chars)") },
-                            visualTransformation = if (pinVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                            trailingIcon = {
-                                TextButton(
-                                    onClick = { pinVisible = !pinVisible },
-                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                ) {
-                                    Text(if (pinVisible) "Hide" else "Show")
-                                }
-                            },
-                            supportingText = if (hasUnsavedPin) {
-                                {
-                                    Text(
-                                        text = "Unsaved changes — tap Apply PIN to activate",
-                                        color = ext.warningFg,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            } else null,
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Button(
-                                onClick = {
-                                    if (pinInput.trim().length < 4) {
-                                        bridge.showToast("PIN must be at least 4 characters")
-                                    } else {
+                            expiryChoices.forEach { (value, label) ->
+                                GlassChip(
+                                    label = label,
+                                    selected = currentExpiry.equals(value, ignoreCase = true),
+                                    onClick = {
                                         val cmd = JSONObject().apply {
                                             put("command", "set_large_file_link_options")
-                                            put("expiry", currentExpiry)
-                                            put("password_enabled", true)
+                                            put("expiry", value)
+                                            put("password_enabled", state.largeFileLinkPasswordEnabled)
                                             put("password", pinInput.trim())
                                         }
-                                        bridge.dispatchCommand(cmd.toString(), "Updated Web Share PIN")
-                                    }
-                                },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .defaultMinSize(minHeight = 48.dp)
-                            ) {
-                                Text(if (hasUnsavedPin) "Apply PIN *" else "Apply PIN", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            if (savedPin.isNotBlank()) {
-                                OutlinedButton(
-                                    onClick = {
-                                        bridge.copyTextToClipboard("Web Share PIN", savedPin, isSensitive = true)
+                                        bridge.dispatchCommand(cmd.toString(), "Web link expiry set to $label")
                                     },
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                ) {
-                                    Icon(NexSendIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Copy PIN", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    accent = Candy.Sky,
+                                )
+                            }
+                        }
+
+                        ToggleRow(
+                            icon = LucideIcons.ShieldCheck,
+                            iconTint = Candy.Sky,
+                            title = "Require host approval on first browser open",
+                            subtitle = "Keeps server running and device awake once approved until stopped",
+                            checked = state.browserShareRequireVisitorApproval,
+                            onCheckedChange = { bridge.setBrowserShareRequireVisitorApproval(it) },
+                        )
+                        ToggleRow(
+                            icon = LucideIcons.Upload,
+                            iconTint = Candy.Mint,
+                            title = "Require host approval for uploads",
+                            checked = state.browserShareRequireApproval,
+                            onCheckedChange = { require ->
+                                val cmd = JSONObject().apply {
+                                    put("command", "set_browser_share_require_approval")
+                                    put("require_approval", require)
+                                }
+                                bridge.dispatchCommand(
+                                    cmd.toString(),
+                                    if (require) "Browser upload approval enabled" else "Browser uploads auto-accepted",
+                                )
+                            },
+                        )
+                        ToggleRow(
+                            icon = LucideIcons.Lock,
+                            iconTint = Candy.Grape,
+                            title = "Protect Web Share with PIN",
+                            checked = state.largeFileLinkPasswordEnabled,
+                            onCheckedChange = { enabled ->
+                                val effectivePin = if (enabled) {
+                                    pinInput.trim().takeIf { it.length >= 4 }
+                                        ?: (100000 + SecureRandom().nextInt(900000)).toString()
+                                } else ""
+                                pinInput = effectivePin
+                                val cmd = JSONObject().apply {
+                                    put("command", "set_large_file_link_options")
+                                    put("expiry", currentExpiry)
+                                    put("password_enabled", enabled)
+                                    put("password", effectivePin)
+                                }
+                                bridge.dispatchCommand(
+                                    cmd.toString(),
+                                    if (enabled) "Browser Share PIN enabled" else "Browser Share PIN disabled",
+                                )
+                            },
+                            showDivider = false,
+                        )
+
+                        if (state.largeFileLinkPasswordEnabled) {
+                            GlassTextField(
+                                value = pinInput,
+                                onValueChange = { pinInput = it.take(32) },
+                                placeholder = "Web Share PIN (4+ chars)",
+                                visualTransformation = if (pinVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailing = {
+                                    GlassChip(
+                                        label = if (pinVisible) "Hide" else "Show",
+                                        selected = pinVisible,
+                                        onClick = { pinVisible = !pinVisible },
+                                    )
+                                },
+                            )
+                            if (hasUnsavedPin) {
+                                Text("Unsaved changes — tap Apply PIN to activate", style = ClearType.hint, color = Candy.Tangerine)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                GlassPill(
+                                    label = if (hasUnsavedPin) "Apply PIN *" else "Apply PIN",
+                                    accent = Candy.Sky,
+                                    onClick = {
+                                        if (pinInput.trim().length < 4) {
+                                            bridge.showToast("PIN must be at least 4 characters")
+                                        } else {
+                                            val cmd = JSONObject().apply {
+                                                put("command", "set_large_file_link_options")
+                                                put("expiry", currentExpiry)
+                                                put("password_enabled", true)
+                                                put("password", pinInput.trim())
+                                            }
+                                            bridge.dispatchCommand(cmd.toString(), "Updated Web Share PIN")
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (savedPin.isNotBlank()) {
+                                    GlassPill(
+                                        label = "Copy PIN",
+                                        leading = { Icon(LucideIcons.Copy, null, modifier = Modifier.size(15.dp)) },
+                                        onClick = { bridge.copyTextToClipboard("Web Share PIN", savedPin, isSensitive = true) },
+                                    )
                                 }
                             }
                         }
@@ -724,55 +563,53 @@ fun ConnectScreen(
             }
         }
 
-        // 3. Honest Guided Direct Hotspot with Spinner & Live WIFI: QR
+        // 3. Guided Direct Hotspot
         item(key = "hotspot") {
             val liveWifiQr = if (state.hotspotActive && state.hotspotSsid.isNotBlank()) {
                 state.hotspotWifiQr.ifBlank {
                     RealAndroidHardwareAdapter.formatWifiQrString(state.hotspotSsid, state.hotspotPass)
                 }
-            } else {
-                ""
-            }
+            } else ""
 
-            WashCard(modifier = Modifier.fillMaxWidth()) {
+            WashPanel(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.weight(1f).padding(end = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = NexSendIcons.WifiDirect,
-                                contentDescription = null,
-                                tint = scheme.primary
-                            )
-                            Column {
-                                Text(
-                                    text = "Guided Direct Hotspot",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = when {
-                                        state.isStartingHotspot -> "Starting Local-Only Hotspot..."
-                                        state.hotspotActive && state.hotspotSsid.isNotBlank() ->
-                                            "Active • Scan Wi-Fi QR or copy credentials below"
-                                        else -> "Direct phone-hosted Wi-Fi AP without a router"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = scheme.onSurfaceVariant
-                                )
-                            }
+                        GlassIcon(tint = Candy.Tangerine, size = 40.dp) {
+                            Icon(LucideIcons.Wifi, null, modifier = Modifier.size(20.dp))
                         }
-                        FilledTonalButton(
+                        Column(Modifier.weight(1f)) {
+                            Text("Guided Direct Hotspot", style = ClearType.item, color = c.ink)
+                            Text(
+                                text = when {
+                                    state.isStartingHotspot -> "Starting Local-Only Hotspot..."
+                                    state.hotspotActive && state.hotspotSsid.isNotBlank() ->
+                                        "Active • Scan Wi-Fi QR or copy credentials"
+                                    else -> "Direct phone-hosted Wi-Fi AP without a router"
+                                },
+                                style = ClearType.sub,
+                                color = c.muted,
+                            )
+                        }
+                        GlassPill(
+                            label = when {
+                                state.isStartingHotspot -> "Starting"
+                                state.hotspotActive -> "Stop"
+                                else -> "Start"
+                            },
+                            enabled = !state.isStartingHotspot,
+                            accent = if (state.hotspotActive) Candy.Tomato else Candy.Sky,
+                            leading = if (state.isStartingHotspot) {
+                                { CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White) }
+                            } else null,
                             onClick = {
                                 if (state.hotspotActive) {
                                     bridge.stopGuidedHotspot()
@@ -789,85 +626,41 @@ fun ConnectScreen(
                                     }
                                 }
                             },
-                            enabled = !state.isStartingHotspot,
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            if (state.isStartingHotspot) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                            } else {
-                                Text(if (state.hotspotActive) "Stop" else "Start", maxLines = 1)
-                            }
-                        }
+                        )
                     }
 
                     if (state.hotspotActive && state.hotspotSsid.isNotBlank()) {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             if (liveWifiQr.isNotBlank()) {
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(Color(0xFF0B1224))
-                                        .padding(12.dp)
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(Color.White)
+                                        .padding(12.dp),
                                 ) {
-                                    RealQrCodeView(
-                                        payload = liveWifiQr,
-                                        modifier = Modifier.size(144.dp)
-                                    )
+                                    RealQrCodeView(payload = liveWifiQr, modifier = Modifier.size(144.dp))
                                 }
                             }
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = scheme.surfaceContainerHigh,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = "SSID: ${state.hotspotSsid}",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.Bold
+                            Text("SSID: ${state.hotspotSsid}", style = ClearType.item, color = c.ink)
+                            if (state.hotspotPass.isNotBlank()) {
+                                Text("Passphrase: ${state.hotspotPass}", style = ClearType.sub, color = c.muted)
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                GlassPill(
+                                    label = "Copy SSID",
+                                    onClick = { bridge.copyTextToClipboard("Hotspot SSID", state.hotspotSsid) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (state.hotspotPass.isNotBlank()) {
+                                    GlassPill(
+                                        label = "Copy Key",
+                                        onClick = { bridge.copyTextToClipboard("Hotspot Key", state.hotspotPass, isSensitive = true) },
+                                        modifier = Modifier.weight(1f),
                                     )
-                                    if (state.hotspotPass.isNotBlank()) {
-                                        Text(
-                                            text = "Passphrase: ${state.hotspotPass}",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontFamily = FontFamily.Monospace
-                                        )
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                bridge.copyTextToClipboard("Hotspot SSID", state.hotspotSsid)
-                                            },
-                                            modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                                        ) {
-                                            Icon(NexSendIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Copy SSID", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                        if (state.hotspotPass.isNotBlank()) {
-                                            OutlinedButton(
-                                                onClick = {
-                                                    bridge.copyTextToClipboard("Hotspot Key", state.hotspotPass, isSensitive = true)
-                                                },
-                                                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                                            ) {
-                                                Icon(NexSendIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("Copy Key", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            }
-                                        }
-                                    }
                                 }
                             }
                         }
@@ -876,8 +669,8 @@ fun ConnectScreen(
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
                         Text(
                             text = "Android 8–12 requires Location permission enabled for Local-Only Hotspot.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = scheme.onSurfaceVariant
+                            style = ClearType.hint,
+                            color = c.muted,
                         )
                     }
                 }
@@ -889,57 +682,44 @@ fun ConnectScreen(
             val otherRoomPeersCount = state.nearbyPeers.count { p ->
                 p.deviceId != state.deviceId && state.roomMembers.any { m -> m.deviceId == p.deviceId }
             }
-            WashCard(modifier = Modifier.fillMaxWidth()) {
+            WashPanel(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.weight(1f).padding(end = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = NexSendIcons.Group,
-                                contentDescription = null,
-                                tint = scheme.secondary
+                        GlassIcon(tint = Candy.Grape, size = 40.dp) {
+                            Icon(LucideIcons.Users, null, modifier = Modifier.size(20.dp))
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("Multi-Peer Room Broadcast", style = ClearType.item, color = c.ink)
+                            Text(
+                                text = state.activeRoomCode?.let {
+                                    "Room #$it • $otherRoomPeersCount other online peer(s)"
+                                } ?: "Broadcast files simultaneously to room members on Wi-Fi",
+                                style = ClearType.sub,
+                                color = c.muted,
                             )
-                            Column {
-                                Text(
-                                    text = "Multi-Peer Room Broadcast",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = state.activeRoomCode?.let {
-                                        "Room #$it • $otherRoomPeersCount other online peer(s)"
-                                    } ?: "Broadcast files simultaneously to room members on Wi-Fi",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = scheme.onSurfaceVariant
-                                )
-                            }
                         }
-                        FilledTonalButton(
+                        GlassPill(
+                            label = if (state.activeRoomCode != null) "Manage" else "Open",
+                            accent = Candy.Grape,
                             onClick = onOpenGroupSheet,
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text(if (state.activeRoomCode != null) "Manage" else "Open", maxLines = 1)
-                        }
+                        )
                     }
                     state.activeRoomCode?.let { roomCode ->
-                        OutlinedButton(
+                        GlassPill(
+                            label = "Copy Room Code ($roomCode)",
+                            leading = { Icon(LucideIcons.Copy, null, modifier = Modifier.size(15.dp)) },
                             onClick = { bridge.copyTextToClipboard("NexSend Room Code", roomCode) },
-                            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Icon(NexSendIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Copy Room Code ($roomCode)", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
             }
@@ -947,179 +727,127 @@ fun ConnectScreen(
 
         // 4b. Cross-Network Wormhole / Relay
         item(key = "wormholeRelay") {
-            WashCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .cardPaint(CardTone.Lavender, radius = 26.dp)
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text(
-                                text = "Cross-Network Wormhole / Relay",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.semantics { heading() }
-                            )
-                            Text(
-                                text = "End-to-end encrypted transfer across different networks, 5G cellular, or AP-isolated Wi-Fi",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = scheme.onSurfaceVariant
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (state.enableInternetRelayOptIn) ext.successBg else scheme.surfaceContainerHighest
-                        ) {
-                            Text(
-                                text = if (state.enableInternetRelayOptIn) "Opt-In • E2EE" else "On-Demand",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (state.enableInternetRelayOptIn) ext.successFg else scheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = wormholeCodeInput,
-                        onValueChange = { wormholeCodeInput = it.take(40) },
-                        label = { Text("Wormhole Code") },
-                        placeholder = { Text("e.g. 482-nexus-91") },
-                        singleLine = true,
-                        trailingIcon = {
-                            Row {
-                                TextButton(
-                                    onClick = {
-                                        wormholeCodeInput = NexSendAndroidBridge.generateWormholeCode()
-                                    },
-                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                ) {
-                                    Text("New")
-                                }
-                                IconButton(
-                                    onClick = {
-                                        if (wormholeCodeInput.isNotBlank()) {
-                                            bridge.copyTextToClipboard("Wormhole Code", wormholeCodeInput, isSensitive = true)
-                                        }
-                                    },
-                                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                ) {
-                                    Icon(NexSendIcons.Copy, contentDescription = "Copy Wormhole Code")
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    if (state.relayServerUrl.isNotBlank()) {
+                    Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Cross-Network Wormhole / Relay", style = ClearType.card, color = c.ink)
                         Text(
-                            text = "Relay: ${state.relayServerUrl}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = scheme.primary
+                            text = "End-to-end encrypted transfer across cellular or isolated Wi-Fi",
+                            style = ClearType.sub,
+                            color = c.muted,
                         )
                     }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = { bridge.sendStagedViaWormhole(wormholeCodeInput) },
-                            enabled = wormholeCodeInput.isNotBlank(),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text(
-                                text = if (state.stagedItems.isNotEmpty()) {
-                                    "Send Staged (${state.stagedItems.size})"
-                                } else {
-                                    "Send Staged"
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                    Text(
+                        text = if (state.enableInternetRelayOptIn) "Opt-In • E2EE" else "On-Demand",
+                        style = ClearType.label,
+                        color = if (state.enableInternetRelayOptIn) Candy.Lime else c.muted,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(
+                                if (state.enableInternetRelayOptIn) Candy.Lime.copy(alpha = 0.16f)
+                                else Color.White.copy(alpha = 0.25f),
                             )
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+
+                GlassTextField(
+                    value = wormholeCodeInput,
+                    onValueChange = { wormholeCodeInput = it.take(40) },
+                    placeholder = "Wormhole Code (e.g. 482-nexus-91)",
+                    trailing = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            GlassChip(
+                                label = "New",
+                                selected = false,
+                                onClick = { wormholeCodeInput = NexSendAndroidBridge.generateWormholeCode() },
+                            )
+                            GlassCircle(
+                                onClick = {
+                                    if (wormholeCodeInput.isNotBlank()) {
+                                        bridge.copyTextToClipboard("Wormhole Code", wormholeCodeInput, isSensitive = true)
+                                    }
+                                },
+                                size = 36.dp,
+                            ) {
+                                Icon(LucideIcons.Copy, contentDescription = "Copy Wormhole Code", modifier = Modifier.size(16.dp))
+                            }
                         }
-                        FilledTonalButton(
-                            onClick = { bridge.receiveViaWormhole(wormholeCodeInput) },
-                            enabled = wormholeCodeInput.isNotBlank(),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text("Receive via Code", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
+                    },
+                )
+
+                if (state.relayServerUrl.isNotBlank()) {
+                    Text("Relay: ${state.relayServerUrl}", style = ClearType.hint, color = Candy.Sky)
+                }
+
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GlassPill(
+                        label = if (state.stagedItems.isNotEmpty()) "Send Staged (${state.stagedItems.size})" else "Send Staged",
+                        enabled = wormholeCodeInput.isNotBlank(),
+                        accent = Candy.Sky,
+                        onClick = { bridge.sendStagedViaWormhole(wormholeCodeInput) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    GlassPill(
+                        label = "Receive via Code",
+                        enabled = wormholeCodeInput.isNotBlank(),
+                        accent = Candy.Grape,
+                        onClick = { bridge.receiveViaWormhole(wormholeCodeInput) },
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }
 
-        // 5. Responsive Device Toolbar & Lazy Peer List
+        // 5. Nearby & Connected Devices
         item(key = "endpointsHeader") {
             val pairedCount = state.nearbyPeers.count {
                 it.trustLevel.equals("Trusted", ignoreCase = true) ||
                     it.trustLevel.equals("Paired", ignoreCase = true) ||
                     it.trustLevel.equals("MyDevice", ignoreCase = true)
             }
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Nearby & Connected Devices",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.semantics { heading() }
-                )
-                Text(
-                    text = "${state.nearbyPeers.size} online • $pairedCount paired",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Section(title = "Nearby & Connected Devices (${state.nearbyPeers.size} online • $pairedCount paired)") {}
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    FilledTonalButton(
+                    GlassPill(
+                        label = "Scan QR",
+                        accent = Candy.Sky,
+                        leading = { Icon(LucideIcons.QrCode, null, modifier = Modifier.size(16.dp)) },
                         onClick = onOpenQrSheet,
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Icon(NexSendIcons.QrScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Scan QR", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    OutlinedButton(
-                        onClick = { bridge.scanNetwork() },
-                        enabled = !state.isScanning,
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text(if (state.isScanning) "Scanning…" else "Rescan", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    OutlinedButton(
-                        onClick = onOpenLanConfig,
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text("+ Code / IP", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                    )
+                    GlassChip(
+                        label = if (state.isScanning) "Scanning…" else "Rescan",
+                        selected = state.isScanning,
+                        onClick = { if (!state.isScanning) bridge.scanNetwork() },
+                        accent = Candy.Sky,
+                    )
+                    GlassChip(label = "+ Code / IP", selected = false, onClick = onOpenLanConfig)
                 }
             }
         }
 
         if (state.nearbyPeers.isEmpty()) {
             item(key = "emptyEndpoints") {
-                WashCard(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "No online peers discovered right now. Tap Scan QR, Rescan, or + Code / IP.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onSurfaceVariant,
-                        modifier = Modifier.padding(16.dp)
-                    )
-                }
+                EmptyHero(
+                    icon = LucideIcons.Smartphone,
+                    title = "No online peers discovered",
+                    subtitle = "Tap Scan QR, Rescan, or + Code / IP to pair a device on this LAN.",
+                    tint = Candy.Tangerine,
+                )
             }
         } else {
             itemsIndexed(sortedNearbyPeers, key = { _, peer -> "online-${peer.deviceId}" }) { idx, peer ->
@@ -1133,297 +861,177 @@ fun ConnectScreen(
                     isBlocked -> "Blocked"
                     else -> "Unpaired"
                 }
-                val statusBg = when {
-                    isMyDevice -> scheme.primaryContainer
-                    isTrusted -> ext.successBg
-                    isBlocked -> scheme.errorContainer
-                    else -> scheme.surfaceContainerHighest
-                }
-                val statusFg = when {
-                    isMyDevice -> scheme.onPrimaryContainer
-                    isTrusted -> ext.successFg
-                    isBlocked -> scheme.onErrorContainer
-                    else -> scheme.onSurfaceVariant
+                val statusTint = when {
+                    isMyDevice -> Candy.Lime
+                    isTrusted -> Candy.Sky
+                    isBlocked -> Candy.Tomato
+                    else -> Candy.InkBlue
                 }
                 val deviceIcon = if (
                     peer.formFactor.equals("Phone", ignoreCase = true) ||
-                    peer.platform.contains("Android", ignoreCase = true) ||
-                    peer.platform.contains("iOS", ignoreCase = true)
-                ) {
-                    NexSendIcons.PhoneClone
-                } else {
-                    NexSendIcons.Devices
-                }
+                    peer.platform.contains("Android", ignoreCase = true)
+                ) LucideIcons.Smartphone else LucideIcons.Monitor
 
-                WashCard(
-                    shape = rememberConnectedTileShape(idx, sortedNearbyPeers.size),
+                WashPanel(
+                    shape = RoundedCornerShape(22.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .nexSendPressable(onClick = { onSendToPeer(peer) })
+                        .riseIn(idx.coerceAtMost(6), "connPeer-${peer.deviceId}"),
                 ) {
                     Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(scheme.primaryContainer),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = deviceIcon,
-                                    contentDescription = null,
-                                    tint = scheme.onPrimaryContainer,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                            GlassIcon(tint = statusTint, size = 40.dp) {
+                                Icon(deviceIcon, null, modifier = Modifier.size(19.dp))
                             }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(if (isBlocked) scheme.error else ext.successFg)
-                                    )
+                            Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(
                                         text = peer.displayName,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
+                                        style = ClearType.item,
+                                        color = c.ink,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
+                                        modifier = Modifier.weight(1f, fill = false),
                                     )
-                                    Surface(
-                                        shape = RoundedCornerShape(999.dp),
-                                        color = statusBg
-                                    ) {
-                                        Text(
-                                            text = statusLabel,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = statusFg,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                        )
-                                    }
+                                    Text(
+                                        text = statusLabel,
+                                        style = ClearType.hint.copy(fontWeight = FontWeight.Bold),
+                                        color = statusTint,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(statusTint.copy(alpha = if (c.isDark) 0.22f else 0.12f))
+                                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
                                 }
                                 Text(
                                     text = "${peer.platform} • ${peer.ipPort} • ${peer.transportLabel}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = scheme.onSurfaceVariant,
+                                    style = ClearType.hint,
+                                    color = c.muted,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
                                 )
+                            }
+                            GlassCircle(
+                                onClick = { bridge.setPeerFavorite(peer.deviceId, !peer.isFavorite) },
+                                size = 38.dp,
+                                tint = if (peer.isFavorite) Candy.Lemon else c.muted,
+                            ) {
+                                Icon(LucideIcons.Star, contentDescription = "Favorite ${peer.displayName}", modifier = Modifier.size(17.dp))
+                            }
+                            GlassCircle(
+                                onClick = {
+                                    noteTargetPeer = peer
+                                    noteDraft = ""
+                                },
+                                size = 38.dp,
+                            ) {
+                                Icon(LucideIcons.Pencil, contentDescription = "Send note to ${peer.displayName}", modifier = Modifier.size(17.dp))
                             }
                         }
 
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            IconButton(
-                                onClick = { bridge.setPeerFavorite(peer.deviceId, !peer.isFavorite) },
-                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Star,
-                                    contentDescription = if (peer.isFavorite) "Remove favorite" else "Pin favorite",
-                                    tint = if (peer.isFavorite) scheme.primary else scheme.onSurfaceVariant.copy(alpha = 0.45f)
+                            GlassPill(
+                                label = if (state.stagedItems.isNotEmpty()) "Send (${state.stagedItems.size})" else "Select",
+                                accent = Candy.Sky,
+                                onClick = { onSendToPeer(peer) },
+                            )
+                            if (!isMyDevice && !isBlocked) {
+                                GlassChip(
+                                    label = "Mark as My Device",
+                                    selected = false,
+                                    onClick = { bridge.setPeerTrust(peer.deviceId, "MyDevice") },
                                 )
                             }
-                            IconButton(
-                                onClick = {
-                                    noteTargetPeer = peer
-                                    noteDraft = ""
-                                },
-                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Edit,
-                                    contentDescription = "Send text note to ${peer.displayName}",
-                                    tint = scheme.onSurfaceVariant
-                                )
-                            }
-                            OutlinedButton(
+                            GlassChip(
+                                label = "Trust",
+                                selected = false,
                                 onClick = {
                                     trustTargetDevice = TrustedDeviceUiModel(
                                         deviceId = peer.deviceId,
                                         displayName = peer.displayName,
-                                        deviceModel = peer.formFactor,
+                                        deviceModel = peer.platform,
                                         platform = peer.platform,
                                         trustLevel = peer.trustLevel,
                                         isFavorite = peer.isFavorite,
-                                        lastSeenUnixMs = System.currentTimeMillis()
+                                        lastSeenUnixMs = 0L,
                                     )
                                 },
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                            ) {
-                                Text(
-                                    text = when {
-                                        isMyDevice -> "My Device"
-                                        isTrusted -> "Paired"
-                                        isBlocked -> "Blocked"
-                                        else -> "Trust"
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (!isMyDevice && !isBlocked) {
-                                TextButton(
-                                    onClick = { bridge.setPeerTrust(peer.deviceId, "MyDevice") },
-                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                ) {
-                                    Text("Mark as My Device", maxLines = 1)
-                                }
-                            }
-                            Spacer(modifier = Modifier.weight(1f))
-                            FilledTonalButton(
-                                onClick = { onSendToPeer(peer) },
-                                enabled = !isBlocked,
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                            ) {
-                                Text(
-                                    text = if (state.stagedItems.isEmpty()) "Select" else "Send (${state.stagedItems.size})",
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            )
                         }
                     }
                 }
             }
         }
 
-        // 5b. Collapsible Saved Devices (Offline) + Queue Until Online
+        // Saved Offline Peers (Collapsible)
         if (offlineSavedPeers.isNotEmpty()) {
-            item(key = "offlineSaved") {
-                WashCard(modifier = Modifier.fillMaxWidth()) {
+            item(key = "offlineSavedHeader") {
+                WashPanel(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .nexSendPressable(onClick = { showOfflineSaved = !showOfflineSaved }),
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Saved Devices — Offline (${offlineSavedPeers.size})",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "Queue staged files to deliver automatically when a saved device comes online",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = scheme.onSurfaceVariant
-                                )
-                            }
-                            TextButton(
+                            Text(
+                                text = "Saved Devices — Offline (${offlineSavedPeers.size})",
+                                style = ClearType.item,
+                                color = c.ink,
+                            )
+                            GlassChip(
+                                label = if (showOfflineSaved) "Hide" else "Show",
+                                selected = showOfflineSaved,
                                 onClick = { showOfflineSaved = !showOfflineSaved },
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                            ) {
-                                Text(if (showOfflineSaved) "Hide" else "Show")
-                            }
+                            )
                         }
                         AnimatedVisibility(visible = showOfflineSaved) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 offlineSavedPeers.forEach { rec ->
-                                    val recIsMyDevice = rec.trustLevel.equals("MyDevice", ignoreCase = true)
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = scheme.surfaceContainerHigh,
-                                        modifier = Modifier.fillMaxWidth()
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(if (c.isDark) Color.White.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.45f))
+                                            .padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(12.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        Column(Modifier.fillMaxWidth()) {
+                                            Text(rec.displayName, style = ClearType.item, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("${rec.platform} • ${rec.trustLevel}", style = ClearType.hint, color = c.muted)
+                                        }
+                                        FlowRow(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                    ) {
-                                                        Text(
-                                                            text = rec.displayName + if (rec.isFavorite) " ★" else "",
-                                                            style = MaterialTheme.typography.bodyMedium,
-                                                            fontWeight = FontWeight.Bold,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            modifier = Modifier.weight(1f, fill = false)
-                                                        )
-                                                        Surface(
-                                                            shape = RoundedCornerShape(999.dp),
-                                                            color = if (recIsMyDevice) scheme.primaryContainer else ext.successBg
-                                                        ) {
-                                                            Text(
-                                                                text = if (recIsMyDevice) "My Device" else "Paired",
-                                                                style = MaterialTheme.typography.labelSmall,
-                                                                fontWeight = FontWeight.Bold,
-                                                                color = if (recIsMyDevice) scheme.onPrimaryContainer else ext.successFg,
-                                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                                            )
-                                                        }
-                                                    }
-                                                    Text(
-                                                        text = "${rec.platform} • Offline",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = scheme.onSurfaceVariant
-                                                    )
-                                                }
-                                            }
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                FilledTonalButton(
-                                                    onClick = {
-                                                        bridge.queueForOfflinePeer(rec.deviceId, rec.displayName)
-                                                    },
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .defaultMinSize(minHeight = 48.dp)
-                                                ) {
-                                                    Text(
-                                                        text = "Queue for When Online",
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                                OutlinedButton(
-                                                    onClick = { trustTargetDevice = rec },
-                                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                                ) {
-                                                    Text("Manage", maxLines = 1)
-                                                }
-                                            }
+                                            GlassChip(
+                                                label = "Queue",
+                                                selected = false,
+                                                onClick = { bridge.queueForOfflinePeer(rec.deviceId, rec.displayName) },
+                                            )
+                                            GlassChip(
+                                                label = "Manage",
+                                                selected = false,
+                                                onClick = { trustTargetDevice = rec },
+                                            )
                                         }
                                     }
                                 }
@@ -1436,30 +1044,28 @@ fun ConnectScreen(
 
         // 6. System Share Sheet Bridge
         item(key = "shareBridge") {
-            WashCard(
+            WashPanel(
+                shape = RoundedCornerShape(24.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .nexSendPressable(onClick = { bridge.shareViaSystemOrCloud("Share Staged Files / Link") })
+                    .pressable(onClick = { bridge.shareViaSystemOrCloud("Share Staged Files / Link") }, role = Role.Button),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 56.dp)
                         .padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Icon(
-                        imageVector = NexSendIcons.Share,
-                        contentDescription = null,
-                        tint = scheme.primary
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("System Share Sheet", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    GlassIcon(tint = Candy.Sky, size = 40.dp) {
+                        Icon(LucideIcons.Share2, contentDescription = null, modifier = Modifier.size(19.dp))
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text("System Share Sheet", style = ClearType.item, color = c.ink)
                         Text(
-                            "Export staged files or web link via Android Sharesheet",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = scheme.onSurfaceVariant
+                            text = "Export staged files or web link via Android Sharesheet",
+                            style = ClearType.sub,
+                            color = c.muted,
                         )
                     }
                 }
@@ -1468,41 +1074,32 @@ fun ConnectScreen(
     }
 
     noteTargetPeer?.let { target ->
-        AlertDialog(
-            onDismissRequest = { noteTargetPeer = null },
-            title = { Text("Send Note to ${target.displayName}", fontWeight = FontWeight.Bold) },
-            text = {
-                OutlinedTextField(
-                    value = noteDraft,
-                    onValueChange = { noteDraft = it },
-                    label = { Text("Message or link") },
-                    minLines = 2,
-                    maxLines = 5,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                Button(
+        GlassDialog(onDismiss = { noteTargetPeer = null }) {
+            Text("Send Note to ${target.displayName}", style = ClearType.card, color = c.ink)
+            Spacer(Modifier.height(10.dp))
+            GlassTextField(
+                value = noteDraft,
+                onValueChange = { noteDraft = it },
+                placeholder = "Message or link",
+                singleLine = false,
+                maxLines = 5,
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                GlassPill(label = "Cancel", onClick = { noteTargetPeer = null }, modifier = Modifier.weight(1f))
+                GlassPill(
+                    label = "Send",
+                    accent = Candy.Sky,
+                    enabled = noteDraft.isNotBlank(),
                     onClick = {
                         bridge.sendTextToPeer(target, noteDraft)
                         noteTargetPeer = null
                         noteDraft = ""
                     },
-                    enabled = noteDraft.isNotBlank(),
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                ) {
-                    Text("Send")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { noteTargetPeer = null },
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                ) {
-                    Text("Cancel", maxLines = 1)
-                }
+                    modifier = Modifier.weight(1f),
+                )
             }
-        )
+        }
     }
 
     trustTargetDevice?.let { target ->
@@ -1513,7 +1110,7 @@ fun ConnectScreen(
             trustLevel = target.trustLevel,
             onSetTrust = { newLevel -> bridge.setPeerTrust(target.deviceId, newLevel) },
             onForget = { bridge.forgetPeer(target.deviceId) },
-            onDismiss = { trustTargetDevice = null }
+            onDismiss = { trustTargetDevice = null },
         )
     }
 }

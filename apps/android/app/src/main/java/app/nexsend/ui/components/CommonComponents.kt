@@ -9,6 +9,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -26,12 +27,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -40,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -49,130 +46,144 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.nexsend.bridge.PeerUiModel
-import app.nexsend.ui.design.GlassCircle
-import app.nexsend.ui.design.GlassPanel
-import app.nexsend.ui.design.GlassPill
-import app.nexsend.ui.design.LocalMotionPolicy
 import app.nexsend.ui.design.NexSendBrandMark
-import app.nexsend.ui.design.NexSendMotion
 import app.nexsend.ui.design.nexSendPressable
-import app.nexsend.ui.theme.LocalNexSendColors
+import app.nexsend.ui.glass.Feel
+import app.nexsend.ui.glass.Fluid
+import app.nexsend.ui.glass.GlassCircle
+import app.nexsend.ui.glass.GlassSettings
+import app.nexsend.ui.glass.GlassToggle
+import app.nexsend.ui.glass.LocalGlassLuminance
+import app.nexsend.ui.glass.LocalMotionPolicy
+import app.nexsend.ui.glass.glass
+import app.nexsend.ui.glass.glassTintColor
+import app.nexsend.ui.glass.pressable
+import app.nexsend.ui.glass.rimColor
+import app.nexsend.ui.glass.wash
+import app.nexsend.ui.theme.Candy
+import app.nexsend.ui.theme.CardTone
+import app.nexsend.ui.theme.ClearType
+import app.nexsend.ui.theme.clear
+import app.nexsend.ui.theme.glowing
+import app.nexsend.ui.theme.resolve
 
 @Composable
 fun HeaderAvatarBar(
     title: String,
     alias: String,
     onOpenSearch: (() -> Unit)? = null,
-    onOpenProfile: () -> Unit,
-    modifier: Modifier = Modifier
+    onOpenInfo: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
+    val c = clear
+    val lum = LocalGlassLuminance.current
+    val glassStyle = GlassSettings.style
+    val barSurface = lum.glassTintColor(c, glassStyle)
+
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val compact = maxWidth < 370.dp
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 48.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                NexSendBrandMark(size = 34.dp)
-                Text(
-                    text = title,
-                    style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.semantics { heading() }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .glass(
+                    shape = CircleShape,
+                    surface = barSurface,
+                    blur = glassStyle.blur,
+                    style = glassStyle,
+                    elevation = 12.dp,
+                    highlightColor = lum.rimColor(),
                 )
-                if (onOpenSearch != null && !compact) {
-                    GlassPill(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp)
-                            .nexSendPressable(onClick = onOpenSearch)
-                            .semantics { role = Role.Button }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Search files & peers",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                } else {
-                    Box(modifier = Modifier.weight(1f))
-                }
-                if (onOpenSearch != null && compact) {
-                    GlassCircle(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .nexSendPressable(onClick = onOpenSearch)
-                            .semantics {
-                                role = Role.Button
-                                contentDescription = "Search files, apps, and peers"
-                            }
-                    ) {
-                        Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                }
-                GlassCircle(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    borderColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.35f),
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .defaultMinSize(minHeight = 44.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            NexSendBrandMark(size = 32.dp)
+            Text(
+                text = title,
+                style = (if (compact) ClearType.group else ClearType.card.copy(fontSize = 19.sp)).glowing(c.isDark),
+                color = c.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { heading() },
+            )
+            if (onOpenSearch != null && !compact) {
+                Row(
                     modifier = Modifier
-                        .size(48.dp)
-                        .nexSendPressable(onClick = onOpenProfile)
-                        .semantics {
-                            role = Role.Button
-                            contentDescription = "Open device profile for $alias"
-                        }
-                ) {
-                    Box(
-                        modifier = Modifier.size(48.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = alias.take(1).uppercase().ifBlank { "N" },
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.onPrimary
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 40.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (c.isDark) Color.White.copy(alpha = 0.10f)
+                            else Color.White.copy(alpha = 0.44f),
+                            CircleShape,
                         )
-                    }
+                        .border(
+                            1.dp,
+                            if (c.isDark) Color.White.copy(alpha = 0.16f)
+                            else Color.White.copy(alpha = 0.64f),
+                            CircleShape,
+                        )
+                        .pressable(onClick = onOpenSearch, scale = 0.97f, role = Role.Button)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = LucideIcons.Search,
+                        contentDescription = null,
+                        tint = Candy.Sky,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "Search files & peers",
+                        style = ClearType.sub,
+                        color = c.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
+            } else {
+                Box(modifier = Modifier.weight(1f))
+            }
+            if (onOpenSearch != null && compact) {
+                GlassCircle(
+                    onClick = onOpenSearch,
+                    size = 40.dp,
+                    modifier = Modifier.semantics {
+                        role = Role.Button
+                        contentDescription = "Search files, apps, and peers"
+                    },
+                ) {
+                    Icon(
+                        imageVector = LucideIcons.Search,
+                        contentDescription = null,
+                        tint = Candy.Sky,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            GlassCircle(
+                onClick = onOpenInfo,
+                size = 40.dp,
+                tint = Candy.Sky,
+                modifier = Modifier.semantics {
+                    role = Role.Button
+                    contentDescription = "About NexSend and device information for $alias"
+                },
+            ) {
+                Icon(
+                    imageVector = LucideIcons.Info,
+                    contentDescription = null,
+                    modifier = Modifier.size(19.dp),
+                )
             }
         }
     }
 }
 
-/**
- * WCAG / TalkBack compliant Material 3 switch row:
- * merges label + optional subtitle + `Switch` into a single `Role.Switch` toggleable surface
- * with `>= 48.dp` touch target and `onCheckedChange = null` on the inner `Switch`.
- */
 @Composable
 fun AccessibleSwitchRow(
     label: String,
@@ -180,47 +191,48 @@ fun AccessibleSwitchRow(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
-    enabled: Boolean = true
+    enabled: Boolean = true,
 ) {
+    val c = clear
     Row(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .toggleable(
                 value = checked,
                 enabled = enabled,
                 role = Role.Switch,
-                onValueChange = onCheckedChange
+                onValueChange = onCheckedChange,
             )
-            .padding(vertical = 4.dp),
+            .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Column(
             modifier = Modifier
                 .weight(1f)
                 .padding(end = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
                 text = label,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                style = ClearType.item,
+                color = if (enabled) c.ink else c.muted,
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    style = ClearType.sub,
+                    color = c.muted,
                 )
             }
         }
-        Switch(
+        GlassToggle(
             checked = checked,
-            onCheckedChange = null,
-            enabled = enabled
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+            accent = Candy.Lime,
         )
     }
 }
@@ -229,63 +241,53 @@ fun AccessibleSwitchRow(
 fun StorageBreakdownBar(
     primaryFraction: Float,
     secondaryFraction: Float,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
-    val scheme = MaterialTheme.colorScheme
+    val c = clear
     val showSecondary = secondaryFraction > 0.001f
     val animP by animateFloatAsState(
         targetValue = primaryFraction.coerceIn(0.02f, if (showSecondary) 0.90f else 0.98f),
-        animationSpec = NexSendMotion.fineFloatSpring(),
-        label = "storagePrimary"
+        animationSpec = Fluid.follow(visibilityThreshold = 0.0005f),
+        label = "storagePrimary",
     )
     val animS by animateFloatAsState(
         targetValue = if (showSecondary) {
             secondaryFraction.coerceIn(0.02f, (0.95f - animP).coerceAtLeast(0.02f))
-        } else {
-            0.0f
-        },
-        animationSpec = NexSendMotion.fineFloatSpring(),
-        label = "storageSecondary"
+        } else 0.0f,
+        animationSpec = Fluid.follow(visibilityThreshold = 0.0005f),
+        label = "storageSecondary",
     )
-    val usedDesc = "${(animP * 100).toInt()} percent used"
     val rem = (1f - animP - if (showSecondary) animS else 0f).coerceAtLeast(0.02f)
+    val trackBg = if (c.isDark) Color.White.copy(alpha = 0.12f) else Color(0xFF172033).copy(alpha = 0.08f)
     Row(
         modifier = modifier
             .fillMaxWidth()
             .height(10.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .background(scheme.surfaceContainerHighest)
+            .clip(CircleShape)
+            .background(trackBg)
             .semantics {
                 contentDescription = if (showSecondary) {
                     "Storage breakdown: ${(animP * 100).toInt()} percent primary, ${(animS * 100).toInt()} percent secondary"
                 } else {
-                    "Device storage: $usedDesc"
+                    "Device storage: ${(animP * 100).toInt()} percent used"
                 }
-            }
+            },
     ) {
         Box(
             modifier = Modifier
                 .weight(animP)
                 .fillMaxHeight()
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(scheme.primary, scheme.secondary)
-                    )
-                )
+                .background(Brush.horizontalGradient(listOf(Candy.Sky, Candy.Grape))),
         )
         if (showSecondary && animS > 0.001f) {
             Box(
                 modifier = Modifier
                     .weight(animS)
                     .fillMaxHeight()
-                    .background(scheme.tertiary)
+                    .background(Candy.Mint),
             )
         }
-        Box(
-            modifier = Modifier
-                .weight(rem)
-                .fillMaxHeight()
-        )
+        Box(modifier = Modifier.weight(rem).fillMaxHeight())
     }
 }
 
@@ -294,9 +296,10 @@ fun QuickConnectRadar(
     peers: List<PeerUiModel>,
     localAlias: String,
     onPeerClick: (PeerUiModel) -> Unit,
-    isScanning: Boolean = false
+    isScanning: Boolean = false,
 ) {
-    val ext = LocalNexSendColors.current
+    val c = clear
+    val tone = CardTone.Ice.resolve(c)
     val policy = LocalMotionPolicy.current
     val sweep = if (isScanning && !policy.reduceMotion) {
         val pulseTransition = rememberInfiniteTransition(label = "radarPulse")
@@ -305,132 +308,114 @@ fun QuickConnectRadar(
             targetValue = 1.0f,
             animationSpec = infiniteRepeatable(
                 animation = tween(durationMillis = 2200, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
+                repeatMode = RepeatMode.Restart,
             ),
-            label = "sweep"
+            label = "sweep",
         )
         animated
-    } else {
-        0.62f
-    }
+    } else 0.62f
 
-    val ringColor = ext.radarRing
-    val centerColor = MaterialTheme.colorScheme.primary
+    val ringColor = Candy.Sky.copy(alpha = if (c.isDark) 0.28f else 0.22f)
+    val centerColor = Candy.Sky
+    val shape = RoundedCornerShape(26.dp)
 
-    GlassPanel(
-        shape = RoundedCornerShape(22.dp),
-        containerColor = ext.radarField,
-        elevation = 2.dp,
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 148.dp)
+            .clip(shape)
+            .background(Brush.verticalGradient(tone.fill), shape)
+            .border(1.dp, tone.edge, shape)
             .semantics {
                 contentDescription = "Nearby radar for $localAlias showing ${peers.size} discovered device(s)"
             }
+            .padding(14.dp),
     ) {
-        Box(
+        Canvas(
             modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 148.dp)
-                .padding(12.dp)
+                .matchParentSize()
+                .height(128.dp),
         ) {
-            Canvas(
-                modifier = Modifier
-                    .matchParentSize()
-                    .height(128.dp)
-            ) {
-                val center = Offset(size.width / 2f, size.height / 2f)
-                val maxR = (size.minDimension / 2f - 6f).coerceAtLeast(24f)
-                drawCircle(ringColor, maxR * 0.42f, center, style = Stroke(2f))
-                drawCircle(ringColor, maxR * 0.68f, center, style = Stroke(2f))
-                drawCircle(ringColor, maxR * 0.96f, center, style = Stroke(2f))
-                if (isScanning) {
-                    drawCircle(
-                        color = centerColor.copy(alpha = (1f - sweep) * 0.42f),
-                        radius = maxR * sweep,
-                        center = center,
-                        style = Stroke(3.dp.toPx())
-                    )
-                }
-                drawCircle(centerColor.copy(alpha = 0.16f), radius = 16.dp.toPx(), center = center)
-                drawCircle(centerColor, radius = 9.dp.toPx(), center = center)
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val maxR = (size.minDimension / 2f - 6f).coerceAtLeast(24f)
+            drawCircle(ringColor, maxR * 0.42f, center, style = Stroke(2f))
+            drawCircle(ringColor, maxR * 0.68f, center, style = Stroke(2f))
+            drawCircle(ringColor, maxR * 0.96f, center, style = Stroke(2f))
+            if (isScanning) {
+                drawCircle(
+                    color = centerColor.copy(alpha = (1f - sweep) * 0.44f),
+                    radius = maxR * sweep,
+                    center = center,
+                    style = Stroke(3.dp.toPx()),
+                )
             }
+            drawCircle(centerColor.copy(alpha = 0.16f), radius = 16.dp.toPx(), center = center)
+            drawCircle(centerColor, radius = 9.dp.toPx(), center = center)
+        }
 
-            if (peers.isEmpty()) {
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 4.dp),
-                    shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                ) {
-                    Text(
-                        text = if (isScanning) "Scanning local subnet..." else "Listening for nearby NexSend devices...",
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            } else {
-                @OptIn(ExperimentalLayoutApi::class)
-                FlowRow(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .padding(top = 64.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    peers.forEach { peer ->
-                        val trustBadge = when {
-                            peer.trustLevel.equals("Trusted", ignoreCase = true) ||
-                                peer.trustLevel.equals("MyDevice", ignoreCase = true) -> "Trusted"
-                            else -> "Online"
-                        }
-                        Surface(
-                            modifier = Modifier
-                                .widthIn(min = 128.dp, max = 210.dp)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .nexSendPressable(onClick = { onPeerClick(peer) })
-                                .semantics {
-                                    role = Role.Button
-                                    contentDescription = "Send to ${peer.displayName}, ${peer.platform}, $trustBadge"
-                                },
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            tonalElevation = 2.dp
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(9.dp)
-                                        .clip(CircleShape)
-                                        .background(ext.successFg)
-                                )
-                                Column(modifier = Modifier.weight(1f, fill = false)) {
-                                    Text(
-                                        text = peer.displayName,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${peer.platform} • $trustBadge",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+        if (peers.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 4.dp)
+                    .wash(shape = CircleShape)
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = if (isScanning) "Scanning local subnet..." else "Listening for nearby NexSend devices...",
+                    style = ClearType.label,
+                    color = c.muted,
+                )
+            }
+        } else {
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(top = 64.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                peers.forEach { peer ->
+                    val isTrusted = peer.trustLevel.equals("Trusted", ignoreCase = true) ||
+                        peer.trustLevel.equals("MyDevice", ignoreCase = true)
+                    val trustBadge = if (isTrusted) "Trusted" else "Online"
+                    Row(
+                        modifier = Modifier
+                            .widthIn(min = 128.dp, max = 210.dp)
+                            .defaultMinSize(minHeight = 46.dp)
+                            .wash(shape = RoundedCornerShape(18.dp))
+                            .nexSendPressable(onClick = { onPeerClick(peer) })
+                            .semantics {
+                                role = Role.Button
+                                contentDescription = "Send to ${peer.displayName}, ${peer.platform}, $trustBadge"
                             }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(Candy.Lime),
+                        )
+                        Column(modifier = Modifier.weight(1f, fill = false)) {
+                            Text(
+                                text = peer.displayName,
+                                style = ClearType.label.copy(fontWeight = FontWeight.Bold),
+                                color = c.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${peer.platform} • $trustBadge",
+                                style = ClearType.hint,
+                                color = c.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }

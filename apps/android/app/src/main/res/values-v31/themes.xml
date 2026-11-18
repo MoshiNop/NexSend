@@ -5,8 +5,8 @@
         <item name="android:windowActionBar">false</item>
         <item name="android:windowFullscreen">false</item>
         <item name="android:windowContentOverlay">@null</item>
-        <item name="android:windowBackground">#EEF4FF</item>
-        <item name="android:windowSplashScreenBackground">#EEF4FF</item>
+        <item name="android:windowBackground">#FFFFFFFF</item>
+        <item name="android:windowSplashScreenBackground">#FFFFFFFF</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_brand</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>

@@ -213,7 +213,7 @@ function ModalShell({
       >
         <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
           <div>
-            <h2 id={titleId} style={{ margin: 0, fontSize: 18.5, fontWeight: 800, letterSpacing: -0.3 }}>
+            <h2 id={titleId} style={{ margin: 0, fontSize: 19, fontWeight: 800, letterSpacing: -0.4 }}>
               {title}
             </h2>
             {subtitle && (
@@ -227,14 +227,15 @@ function ModalShell({
               onClick={onClose}
               aria-label="Close dialog"
               style={{
-                border: `1px solid ${theme.borderSubtle}`,
+                border: `1px solid ${theme.glassRim}`,
                 background: theme.bgCardAlt,
                 color: theme.textPrimary,
                 borderRadius: 999,
-                padding: "6px 13px",
+                padding: "6px 14px",
                 fontSize: 12,
                 fontWeight: 700,
                 cursor: "pointer",
+                boxShadow: `inset 0 1px 0 ${theme.glassRim}`,
               }}
             >
               Close
@@ -265,16 +266,24 @@ function pillButtonStyle(
       ? theme.dangerText
       : theme.textPrimary;
   return {
-    border: variant === "primary" ? "none" : `1px solid ${theme.borderSubtle}`,
-    borderRadius: 14,
-    padding: "9px 15px",
+    border:
+      variant === "primary"
+        ? "1px solid rgba(255, 255, 255, 0.24)"
+        : variant === "danger"
+        ? "1px solid rgba(243, 66, 70, 0.24)"
+        : `1px solid ${theme.borderSubtle}`,
+    borderRadius: 999,
+    padding: "9px 17px",
     fontSize: 13,
     fontWeight: 700,
     background: bg,
     color: fg,
     cursor: disabled ? "not-allowed" : "pointer",
     opacity: disabled ? 0.55 : 1,
-    boxShadow: variant === "primary" && !disabled ? "0 8px 20px rgba(22, 99, 255, 0.25)" : "none",
+    boxShadow:
+      variant === "primary" && !disabled
+        ? "0 8px 20px rgba(10, 132, 255, 0.26), inset 0 1px 0 rgba(255,255,255,0.28)"
+        : `inset 0 1px 0 ${theme.glassRim}`,
   };
 }
 
@@ -282,11 +291,11 @@ function inputStyle(theme: DesktopTheme): React.CSSProperties {
   return {
     width: "100%",
     boxSizing: "border-box",
-    borderRadius: 14,
+    borderRadius: 16,
     border: `1px solid ${theme.borderSubtle}`,
     background: theme.bgCardAlt,
     color: theme.textPrimary,
-    padding: "10px 13px",
+    padding: "10px 14px",
     fontSize: 13,
   };
 }

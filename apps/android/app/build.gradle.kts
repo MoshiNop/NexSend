@@ -294,6 +294,7 @@ configurations.configureEach {
 }
 
 dependencies {
+    implementation(project(":backdrop"))
     implementation("androidx.core:core-ktx:1.13.1")
     implementation(platform("androidx.compose:compose-bom:2024.09.00"))
     implementation("androidx.compose.ui:ui")

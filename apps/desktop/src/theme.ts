@@ -1,5 +1,27 @@
 import { ThemePreference } from "./bridge";
 
+/**
+ * Clear Glass Candy accents & tonal palette for Desktop.
+ */
+export const Candy = {
+  Tomato: "#FF5B4F",
+  Tangerine: "#FF9F0A",
+  Lemon: "#FFC21A",
+  Lime: "#34C759",
+  Mint: "#00BFB3",
+  Sky: "#0A84FF",
+  Grape: "#5E5CE6",
+  Bubblegum: "#FF4F8B",
+  Chip: "#EEF27E",
+  InkBlue: "#2C6DB5",
+} as const;
+
+export interface ClearToneStyle {
+  bg: string;
+  fg: string;
+  edge: string;
+}
+
 export interface DesktopTheme {
   isDark: boolean;
   isAmoled: boolean;
@@ -36,96 +58,123 @@ export interface DesktopTheme {
   okBg: string;
   okText: string;
   shadowCard: string;
+  tones: {
+    ice: ClearToneStyle;
+    blush: ClearToneStyle;
+    lavender: ClearToneStyle;
+    honey: ClearToneStyle;
+    sage: ClearToneStyle;
+    peach: ClearToneStyle;
+    blue: ClearToneStyle;
+  };
 }
 
 const LIGHT_THEME: DesktopTheme = {
   isDark: false,
   isAmoled: false,
-  bgPage: "#EEF4FF",
-  bgCard: "rgba(255, 255, 255, 0.78)",
-  bgCardAlt: "rgba(232, 241, 255, 0.72)",
-  bgPill: "rgba(222, 234, 255, 0.85)",
-  glassBg: "rgba(255, 255, 255, 0.72)",
-  glassFrost: "rgba(246, 250, 255, 0.90)",
-  glassRim: "rgba(255, 255, 255, 0.92)",
-  borderSubtle: "rgba(22, 99, 255, 0.13)",
-  textPrimary: "#0F1B33",
-  textMuted: "#4C5E7D",
-  brandBlue: "#1663FF",
-  brandBlueEnd: "#4A8CFF",
-  brandBlueSoft: "rgba(22, 99, 255, 0.12)",
-  accentText: "#1554D9",
-  sandBeige: "rgba(232, 241, 255, 0.88)",
-  tilePhotos: "#DDEAFF",
-  tilePhotosFg: "#1448B8",
-  tileVideos: "#EAE5FF",
-  tileVideosFg: "#5835D4",
-  tileAudio: "#D6F5EE",
-  tileAudioFg: "#0A7C64",
-  tileDocs: "#FEF1D6",
-  tileDocsFg: "#A45B08",
-  tileApps: "#DCF7E6",
-  tileAppsFg: "#117440",
-  tileArchived: "#E3EAF7",
-  tileArchivedFg: "#314873",
-  tileTextDark: "#0F1B33",
-  dangerBg: "rgba(239, 68, 68, 0.14)",
+  bgPage: "#A8BEE3",
+  bgCard: "rgba(255, 255, 255, 0.56)",
+  bgCardAlt: "rgba(255, 255, 255, 0.44)",
+  bgPill: "rgba(255, 255, 255, 0.68)",
+  glassBg: "rgba(255, 255, 255, 0.28)",
+  glassFrost: "rgba(243, 246, 252, 0.86)",
+  glassRim: "rgba(255, 255, 255, 0.78)",
+  borderSubtle: "rgba(23, 32, 51, 0.09)",
+  textPrimary: "#172033",
+  textMuted: "rgba(23, 32, 51, 0.58)",
+  brandBlue: Candy.Sky,
+  brandBlueEnd: Candy.InkBlue,
+  brandBlueSoft: "rgba(10, 132, 255, 0.14)",
+  accentText: Candy.InkBlue,
+  sandBeige: "rgba(255, 255, 255, 0.72)",
+  tilePhotos: "linear-gradient(180deg, #FADBE2 0%, #F3C5D0 100%)",
+  tilePhotosFg: "#9C3052",
+  tileVideos: "linear-gradient(180deg, #CDEEF7 0%, #ADE0EE 100%)",
+  tileVideosFg: "#147494",
+  tileAudio: "linear-gradient(180deg, #FEECC4 0%, #F9DD9E 100%)",
+  tileAudioFg: "#8C6214",
+  tileDocs: "linear-gradient(180deg, #E8DEF8 0%, #D6C9EE 100%)",
+  tileDocsFg: "#514394",
+  tileApps: "linear-gradient(180deg, #DCF2E0 0%, #C4E5CB 100%)",
+  tileAppsFg: "#237039",
+  tileArchived: "linear-gradient(180deg, #FDE0CE 0%, #F7CBB1 100%)",
+  tileArchivedFg: "#A0481E",
+  tileTextDark: "#172033",
+  dangerBg: "rgba(255, 91, 79, 0.14)",
   dangerText: "#C62828",
-  okBg: "rgba(22, 163, 74, 0.14)",
-  okText: "#15803D",
-  shadowCard: "0 12px 32px rgba(18, 62, 160, 0.08)",
+  okBg: "rgba(52, 199, 89, 0.16)",
+  okText: "#187938",
+  shadowCard: "0 14px 36px rgba(23, 32, 51, 0.09)",
+  tones: {
+    ice: { bg: "linear-gradient(180deg, #CDEEF7 0%, #ADE0EE 100%)", fg: "#147494", edge: "rgba(255,255,255,0.78)" },
+    blush: { bg: "linear-gradient(180deg, #FADBE2 0%, #F3C5D0 100%)", fg: "#9C3052", edge: "rgba(255,255,255,0.78)" },
+    lavender: { bg: "linear-gradient(180deg, #E8DEF8 0%, #D6C9EE 100%)", fg: "#514394", edge: "rgba(255,255,255,0.78)" },
+    honey: { bg: "linear-gradient(180deg, #FEECC4 0%, #F9DD9E 100%)", fg: "#8C6214", edge: "rgba(255,255,255,0.78)" },
+    sage: { bg: "linear-gradient(180deg, #DCF2E0 0%, #C4E5CB 100%)", fg: "#237039", edge: "rgba(255,255,255,0.78)" },
+    peach: { bg: "linear-gradient(180deg, #FDE0CE 0%, #F7CBB1 100%)", fg: "#A0481E", edge: "rgba(255,255,255,0.78)" },
+    blue: { bg: "linear-gradient(180deg, #3A8CF2 0%, #2166CC 100%)", fg: "#FFFFFF", edge: "rgba(255,255,255,0.36)" },
+  },
 };
 
 const DARK_THEME: DesktopTheme = {
   isDark: true,
   isAmoled: false,
-  bgPage: "#080E1E",
-  bgCard: "rgba(18, 29, 54, 0.74)",
-  bgCardAlt: "rgba(26, 40, 74, 0.72)",
-  bgPill: "rgba(33, 50, 90, 0.84)",
-  glassBg: "rgba(18, 29, 54, 0.70)",
-  glassFrost: "rgba(13, 22, 42, 0.92)",
-  glassRim: "rgba(147, 197, 253, 0.22)",
-  borderSubtle: "rgba(116, 162, 255, 0.16)",
-  textPrimary: "#EFF4FF",
-  textMuted: "#A5B9DC",
-  brandBlue: "#2563EB",
-  brandBlueEnd: "#3B82F6",
-  brandBlueSoft: "rgba(59, 130, 246, 0.22)",
-  accentText: "#60A5FA",
-  sandBeige: "rgba(30, 48, 86, 0.85)",
-  tilePhotos: "rgba(37, 99, 235, 0.24)",
-  tilePhotosFg: "#93C5FD",
-  tileVideos: "rgba(124, 58, 237, 0.24)",
-  tileVideosFg: "#C4B5FD",
-  tileAudio: "rgba(13, 148, 136, 0.24)",
-  tileAudioFg: "#5EEAD4",
-  tileDocs: "rgba(217, 119, 6, 0.24)",
-  tileDocsFg: "#FCD34D",
-  tileApps: "rgba(22, 163, 74, 0.24)",
-  tileAppsFg: "#86EFAC",
-  tileArchived: "rgba(71, 85, 105, 0.30)",
-  tileArchivedFg: "#CBD5E1",
-  tileTextDark: "#EFF4FF",
-  dangerBg: "rgba(248, 113, 113, 0.18)",
+  bgPage: "#0A0B1E",
+  bgCard: "rgba(30, 34, 68, 0.68)",
+  bgCardAlt: "rgba(255, 255, 255, 0.06)",
+  bgPill: "rgba(255, 255, 255, 0.12)",
+  glassBg: "rgba(201, 210, 255, 0.11)",
+  glassFrost: "rgba(26, 27, 60, 0.90)",
+  glassRim: "rgba(255, 255, 255, 0.24)",
+  borderSubtle: "rgba(255, 255, 255, 0.10)",
+  textPrimary: "#EEF1FF",
+  textMuted: "rgba(238, 241, 255, 0.60)",
+  brandBlue: Candy.Sky,
+  brandBlueEnd: Candy.Grape,
+  brandBlueSoft: "rgba(10, 132, 255, 0.22)",
+  accentText: "#72BAFF",
+  sandBeige: "rgba(40, 43, 84, 0.85)",
+  tilePhotos: "linear-gradient(180deg, #3C192A 0%, #280D1B 100%)",
+  tilePhotosFg: "#F49BB4",
+  tileVideos: "linear-gradient(180deg, #123244 0%, #0A202E 100%)",
+  tileVideosFg: "#72D6EE",
+  tileAudio: "linear-gradient(180deg, #3A2C0F 0%, #261C08 100%)",
+  tileAudioFg: "#F7CF68",
+  tileDocs: "linear-gradient(180deg, #291D48 0%, #1A1132 100%)",
+  tileDocsFg: "#C4B0F8",
+  tileApps: "linear-gradient(180deg, #133622 0%, #0B2214 100%)",
+  tileAppsFg: "#7CE09C",
+  tileArchived: "linear-gradient(180deg, #3F2114 0%, #2A140B 100%)",
+  tileArchivedFg: "#F8AC86",
+  tileTextDark: "#EEF1FF",
+  dangerBg: "rgba(255, 91, 79, 0.20)",
   dangerText: "#FCA5A5",
-  okBg: "rgba(52, 211, 153, 0.18)",
-  okText: "#6EE7B7",
-  shadowCard: "0 16px 38px rgba(0, 0, 0, 0.38)",
+  okBg: "rgba(52, 199, 89, 0.20)",
+  okText: "#7CE09C",
+  shadowCard: "0 18px 42px rgba(0, 0, 0, 0.40)",
+  tones: {
+    ice: { bg: "linear-gradient(180deg, #123244 0%, #0A202E 100%)", fg: "#72D6EE", edge: "rgba(56,189,248,0.24)" },
+    blush: { bg: "linear-gradient(180deg, #3C192A 0%, #280D1B 100%)", fg: "#F49BB4", edge: "rgba(244,114,182,0.22)" },
+    lavender: { bg: "linear-gradient(180deg, #291D48 0%, #1A1132 100%)", fg: "#C4B0F8", edge: "rgba(167,139,250,0.24)" },
+    honey: { bg: "linear-gradient(180deg, #3A2C0F 0%, #261C08 100%)", fg: "#F7CF68", edge: "rgba(251,191,36,0.24)" },
+    sage: { bg: "linear-gradient(180deg, #133622 0%, #0B2214 100%)", fg: "#7CE09C", edge: "rgba(52,211,153,0.22)" },
+    peach: { bg: "linear-gradient(180deg, #3F2114 0%, #2A140B 100%)", fg: "#F8AC86", edge: "rgba(251,146,60,0.22)" },
+    blue: { bg: "linear-gradient(180deg, #2465CC 0%, #174494 100%)", fg: "#FFFFFF", edge: "rgba(96,165,250,0.32)" },
+  },
 };
 
 const AMOLED_THEME: DesktopTheme = {
   ...DARK_THEME,
   isAmoled: true,
   bgPage: "#000000",
-  bgCard: "rgba(8, 8, 10, 0.94)",
-  bgCardAlt: "rgba(16, 16, 20, 0.92)",
-  bgPill: "#141418",
-  glassBg: "rgba(6, 6, 8, 0.92)",
-  glassFrost: "rgba(10, 10, 13, 0.96)",
-  glassRim: "rgba(255, 255, 255, 0.12)",
-  borderSubtle: "rgba(255, 255, 255, 0.14)",
-  sandBeige: "#101014",
+  bgCard: "rgba(16, 19, 30, 0.94)",
+  bgCardAlt: "rgba(24, 27, 42, 0.90)",
+  bgPill: "#141624",
+  glassBg: "rgba(12, 14, 24, 0.88)",
+  glassFrost: "rgba(12, 14, 24, 0.95)",
+  glassRim: "rgba(255, 255, 255, 0.18)",
+  borderSubtle: "rgba(255, 255, 255, 0.12)",
+  sandBeige: "#141624",
 };
 
 export function resolveDesktopTheme(pref: ThemePreference): DesktopTheme {

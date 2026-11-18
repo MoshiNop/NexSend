@@ -2,7 +2,6 @@ import React from "react";
 import nexsendIconUrl from "../assets/nexsend-icon.png";
 
 export function NexSendLogoMark({ size = 38 }: { size?: number }) {
-  const radius = Math.max(8, Math.round(size * 0.24));
   return (
     <img
       src={nexsendIconUrl}
@@ -13,11 +12,10 @@ export function NexSendLogoMark({ size = 38 }: { size?: number }) {
       style={{
         width: size,
         height: size,
-        borderRadius: radius,
-        objectFit: "cover",
+        objectFit: "contain",
         display: "block",
         flexShrink: 0,
-        boxShadow: "0 6px 16px rgba(18, 62, 160, 0.24)",
+        filter: "drop-shadow(0 4px 10px rgba(16, 42, 106, 0.18))",
         userSelect: "none",
       }}
     />
@@ -110,8 +108,8 @@ export function SegmentedCodeStrip({
           key={`${idx}-${ch}`}
           className="ns-code-slot"
           style={{
-            background: dark ? "rgba(30, 52, 98, 0.85)" : "rgba(255, 255, 255, 0.92)",
-            color: dark ? "#EFF6FF" : "#0F295C",
+            background: dark ? "rgba(255, 255, 255, 0.09)" : "rgba(255, 255, 255, 0.72)",
+            color: dark ? "#72BAFF" : "#2C6DB5",
           }}
         >
           {ch}
@@ -135,7 +133,7 @@ export function CircularTransferRing({
   dark: boolean;
 }) {
   const clamped = Math.max(0, Math.min(100, percent));
-  const stroke = 12;
+  const stroke = 11;
   const radius = (size - stroke) / 2;
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference * (1 - clamped / 100);
@@ -154,8 +152,9 @@ export function CircularTransferRing({
       <svg width={size} height={size} style={{ transform: "rotate(-90deg)" }}>
         <defs>
           <linearGradient id="ns-ring-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#1663FF" />
-            <stop offset="100%" stopColor="#4DA3FF" />
+            <stop offset="0%" stopColor="#0A84FF" />
+            <stop offset="55%" stopColor="#00BFB3" />
+            <stop offset="100%" stopColor="#5E5CE6" />
           </linearGradient>
         </defs>
         <circle
@@ -163,7 +162,7 @@ export function CircularTransferRing({
           cy={size / 2}
           r={radius}
           fill="none"
-          stroke={dark ? "rgba(147, 197, 253, 0.16)" : "rgba(22, 99, 255, 0.14)"}
+          stroke={dark ? "rgba(255, 255, 255, 0.12)" : "rgba(23, 32, 51, 0.09)"}
           strokeWidth={stroke}
         />
         <circle
@@ -184,16 +183,16 @@ export function CircularTransferRing({
       <div style={{ position: "absolute", textAlign: "center" }}>
         <div
           style={{
-            fontSize: 30,
+            fontSize: 28,
             fontWeight: 800,
             lineHeight: 1.05,
-            color: dark ? "#EFF4FF" : "#0F1B33",
+            color: dark ? "#EEF1FF" : "#172033",
             fontVariantNumeric: "tabular-nums",
           }}
         >
           {label}
         </div>
-        <div style={{ fontSize: 11, fontWeight: 600, opacity: 0.72, marginTop: 3 }}>
+        <div style={{ fontSize: 11, fontWeight: 600, opacity: 0.68, marginTop: 4 }}>
           {sublabel}
         </div>
       </div>
@@ -213,18 +212,18 @@ export function OceanWaveFooter({ dark }: { dark: boolean }) {
         left: 0,
         right: 0,
         width: "100%",
-        height: 52,
+        height: 54,
         display: "block",
         pointerEvents: "none",
       }}
     >
       <path
         d="M0 42 C110 10, 210 68, 330 34 C440 2, 520 56, 600 28 L600 90 L0 90 Z"
-        fill={dark ? "rgba(37, 99, 235, 0.16)" : "rgba(59, 130, 246, 0.14)"}
+        fill={dark ? "rgba(10, 132, 255, 0.16)" : "rgba(10, 132, 255, 0.10)"}
       />
       <path
         d="M0 58 C140 28, 250 80, 390 46 C490 22, 550 64, 600 44 L600 90 L0 90 Z"
-        fill={dark ? "rgba(59, 130, 246, 0.22)" : "rgba(22, 99, 255, 0.18)"}
+        fill={dark ? "rgba(0, 191, 179, 0.14)" : "rgba(0, 191, 179, 0.09)"}
       />
     </svg>
   );

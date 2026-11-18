@@ -14,4 +14,5 @@ dependencyResolutionManagement {
 }
 rootProject.name = "NexSendAndroid"
 include(":app")
+include(":backdrop")
 

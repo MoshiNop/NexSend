@@ -18,18 +18,23 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,26 +42,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -75,11 +68,11 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import app.nexsend.bridge.AndroidUiState
 import app.nexsend.bridge.FileMultiSelectState
@@ -87,15 +80,28 @@ import app.nexsend.bridge.FileSortOption
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.RecentFileUiModel
 import app.nexsend.service.ApkBundleInstaller
-import app.nexsend.ui.components.NexSendIcons
+import app.nexsend.ui.components.LucideIcons
 import app.nexsend.ui.components.StorageBreakdownBar
-import app.nexsend.ui.design.BentoActionTile
-import app.nexsend.ui.design.GlassPanel
-import app.nexsend.ui.design.LocalHapticsEnabled
-import app.nexsend.ui.design.WashCard
-import app.nexsend.ui.design.nexSendPressable
-import app.nexsend.ui.design.rememberConnectedTileShape
-import app.nexsend.ui.theme.LocalNexSendColors
+import app.nexsend.ui.glass.DeskChip
+import app.nexsend.ui.glass.EmptyHero
+import app.nexsend.ui.glass.GlassChip
+import app.nexsend.ui.glass.GlassCircle
+import app.nexsend.ui.glass.GlassIcon
+import app.nexsend.ui.glass.GlassPanel
+import app.nexsend.ui.glass.GlassPill
+import app.nexsend.ui.glass.GlassTextField
+import app.nexsend.ui.glass.LocalHapticsEnabled
+import app.nexsend.ui.glass.Section
+import app.nexsend.ui.glass.ToneBentoTile
+import app.nexsend.ui.glass.WashPanel
+import app.nexsend.ui.glass.cardPaint
+import app.nexsend.ui.glass.chipRowFade
+import app.nexsend.ui.glass.pressable
+import app.nexsend.ui.glass.riseIn
+import app.nexsend.ui.theme.Candy
+import app.nexsend.ui.theme.CardTone
+import app.nexsend.ui.theme.ClearType
+import app.nexsend.ui.theme.clear
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -103,10 +109,6 @@ import java.util.Locale
 
 private val FILE_FILTER_CATEGORIES = listOf("All", "Photos", "Videos", "Audio", "Documents", "Archives", "Apps")
 
-/**
- * Process-wide bounded thumbnail cache preventing redundant disk/MediaStore decode churn
- * when scrolling `FilesScreen` LazyColumn rows.
- */
 private val fileThumbnailCache = LruCache<String, ImageBitmap>(96)
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -131,11 +133,10 @@ fun FilesScreen(
     onMoveReceivedToTrash: (RecentFileUiModel) -> Unit,
     onRequestMediaStoreTrash: (IntentSender, List<RecentFileUiModel>) -> Unit = { _, fallback ->
         bridge.moveReceivedFilesToTrashBatch(fallback)
-    }
+    },
 ) {
     val context = LocalContext.current
-    val ext = LocalNexSendColors.current
-    val scheme = MaterialTheme.colorScheme
+    val c = clear
     val haptic = LocalHapticFeedback.current
     val hapticsAllowed = LocalHapticsEnabled.current
 
@@ -158,7 +159,7 @@ fun FilesScreen(
         mutableStateOf(checkHasMediaReadPermission(context))
     }
     val mediaPermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
+        ActivityResultContracts.RequestMultiplePermissions(),
     ) { _ ->
         hasMediaReadPerm = checkHasMediaReadPermission(context)
         if (hasMediaReadPerm) {
@@ -225,296 +226,197 @@ fun FilesScreen(
         }
     }
 
-    val tileBottomColor = if (ext.isAmoled) Color.Black else scheme.surfaceContainerLow
+    val chromeInsets = app.nexsend.ui.glass.LocalScreenChromeInsets.current
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = chromeInsets.top, bottom = chromeInsets.bottom),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item(key = "search") {
-            OutlinedTextField(
+            GlassTextField(
                 value = searchQuery,
                 onValueChange = onSearchChange,
-                placeholder = {
-                    Text(
-                        "Search received or recent files...",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = scheme.primary
-                    )
-                },
-                trailingIcon = {
-                    if (searchQuery.isNotBlank()) {
-                        IconButton(
-                            onClick = { onSearchChange("") },
-                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                        ) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                placeholder = "Search received or recent files...",
+                leading = { Icon(LucideIcons.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                trailing = if (searchQuery.isNotBlank()) {
+                    {
+                        GlassCircle(onClick = { onSearchChange("") }, size = 34.dp) {
+                            Icon(LucideIcons.Close, contentDescription = "Clear search", modifier = Modifier.size(15.dp))
                         }
                     }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(999.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = if (ext.isAmoled) scheme.surfaceContainer else scheme.surfaceContainerLow,
-                    unfocusedContainerColor = if (ext.isAmoled) scheme.surfaceContainerLow else scheme.surfaceContainerLowest
-                ),
-                modifier = Modifier.fillMaxWidth()
+                } else null,
             )
         }
 
-        // 2x3 Category Bento Tiles honoring Dynamic Color & #000000 AMOLED
+        // 2x3 Category Bento Tiles in Clear Tone Palette
         item(key = "categoriesBento") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    BentoActionTile(
-                        icon = NexSendIcons.Photo,
-                        title = "Photos",
-                        subtitle = "Photo Picker",
-                        toneTop = ext.tilePhotosBg,
-                        toneBottom = tileBottomColor,
-                        accentColor = ext.tilePhotosFg,
-                        onClick = onPickPhotos,
-                        modifier = Modifier.weight(1f)
-                    )
-                    BentoActionTile(
-                        icon = NexSendIcons.Video,
-                        title = "Videos",
-                        subtitle = "Clips & reels",
-                        toneTop = ext.tileVideosBg,
-                        toneBottom = tileBottomColor,
-                        accentColor = ext.tileVideosFg,
-                        onClick = onPickVideos,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    BentoActionTile(
-                        icon = NexSendIcons.Audio,
-                        title = "Audio",
-                        subtitle = "Music & voice",
-                        toneTop = ext.tileAudioBg,
-                        toneBottom = tileBottomColor,
-                        accentColor = ext.tileAudioFg,
-                        onClick = onPickAudio,
-                        modifier = Modifier.weight(1f)
-                    )
-                    BentoActionTile(
-                        icon = NexSendIcons.Document,
-                        title = "Documents",
-                        subtitle = "PDFs & docs",
-                        toneTop = ext.tileDocsBg,
-                        toneBottom = tileBottomColor,
-                        accentColor = ext.tileDocsFg,
-                        onClick = onPickDocuments,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    BentoActionTile(
-                        icon = NexSendIcons.Apps,
-                        title = "Apps",
-                        subtitle = "Installed APKs",
-                        toneTop = ext.tileAppsBg,
-                        toneBottom = tileBottomColor,
-                        accentColor = ext.tileAppsFg,
-                        onClick = onOpenApps,
-                        modifier = Modifier.weight(1f)
-                    )
-                    BentoActionTile(
-                        icon = NexSendIcons.Archive,
-                        title = "Archives",
-                        subtitle = "ZIP, 7z, TAR",
-                        toneTop = ext.tileArchivesBg,
-                        toneBottom = tileBottomColor,
-                        accentColor = ext.tileArchivesFg,
-                        onClick = onPickArchives,
-                        modifier = Modifier.weight(1f)
-                    )
+            Section(title = "Browse & Stage Media") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Max),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ToneBentoTile(
+                            tone = CardTone.Blush,
+                            icon = LucideIcons.Image,
+                            title = "Photos",
+                            subtitle = "Photo Picker",
+                            onClick = onPickPhotos,
+                            modifier = Modifier.weight(1f).fillMaxHeight().riseIn(0, "catPhotos"),
+                        )
+                        ToneBentoTile(
+                            tone = CardTone.Ice,
+                            icon = LucideIcons.Film,
+                            title = "Videos",
+                            subtitle = "Clips & reels",
+                            onClick = onPickVideos,
+                            modifier = Modifier.weight(1f).fillMaxHeight().riseIn(1, "catVideos"),
+                        )
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Max),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ToneBentoTile(
+                            tone = CardTone.Honey,
+                            icon = LucideIcons.Headphones,
+                            title = "Audio",
+                            subtitle = "Music & voice",
+                            onClick = onPickAudio,
+                            modifier = Modifier.weight(1f).fillMaxHeight().riseIn(2, "catAudio"),
+                        )
+                        ToneBentoTile(
+                            tone = CardTone.Lavender,
+                            icon = LucideIcons.FileText,
+                            title = "Documents",
+                            subtitle = "PDF, Docs & CSV",
+                            onClick = onPickDocuments,
+                            modifier = Modifier.weight(1f).fillMaxHeight().riseIn(3, "catDocs"),
+                        )
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Max),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ToneBentoTile(
+                            tone = CardTone.Sage,
+                            icon = LucideIcons.LayoutGrid,
+                            title = "Apps",
+                            subtitle = "${state.installedApps.size} installed",
+                            onClick = onOpenApps,
+                            modifier = Modifier.weight(1f).fillMaxHeight().riseIn(4, "catApps"),
+                        )
+                        ToneBentoTile(
+                            tone = CardTone.Peach,
+                            icon = LucideIcons.FileArchive,
+                            title = "Archives",
+                            subtitle = "ZIP, 7z & bundles",
+                            onClick = onPickArchives,
+                            modifier = Modifier.weight(1f).fillMaxHeight().riseIn(5, "catArchives"),
+                        )
+                    }
                 }
             }
         }
 
-        // Safe Vault & Trash Quick Cards
+        // Security Vault & Trash Bento Row
         item(key = "securityTools") {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Max),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                WashCard(
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 60.dp)
-                        .nexSendPressable(onClick = onOpenSafeVault)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(scheme.primaryContainer),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                NexSendIcons.Lock,
-                                contentDescription = null,
-                                tint = scheme.onPrimaryContainer,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Safe Vault",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                "${state.vaultItems.size} locked",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = scheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-
-                WashCard(
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 60.dp)
-                        .nexSendPressable(onClick = onOpenTrash)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(ext.warningBg),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                NexSendIcons.Trash,
-                                contentDescription = null,
-                                tint = ext.warningFg,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Trash",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                "${state.trashItems.size} items",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = scheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
+                ToneBentoTile(
+                    tone = CardTone.Lavender,
+                    icon = if (state.vaultUnlocked) LucideIcons.LockOpen else LucideIcons.Lock,
+                    title = "Safe Vault",
+                    subtitle = if (state.vaultUnlocked) "Unlocked" else "PIN encrypted",
+                    badge = "${state.vaultItems.size}",
+                    activeDot = state.vaultUnlocked,
+                    onClick = onOpenSafeVault,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
+                ToneBentoTile(
+                    tone = CardTone.Blush,
+                    icon = LucideIcons.Trash2,
+                    title = "Trash",
+                    subtitle = "Recover deleted",
+                    badge = "${state.trashItems.size}",
+                    onClick = onOpenTrash,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
             }
         }
 
-        // Storage Card with StorageChart Icon
+        // Storage Card
         item(key = "storageCard") {
-            WashCard(modifier = Modifier.fillMaxWidth()) {
+            WashPanel(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = NexSendIcons.StorageChart,
-                                contentDescription = null,
-                                tint = scheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
+                        GlassIcon(tint = Candy.Sky, size = 38.dp) {
+                            Icon(LucideIcons.Gauge, contentDescription = null, modifier = Modifier.size(19.dp))
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("Device Storage", style = ClearType.item, color = c.ink)
                             Text(
-                                text = "Device Storage",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
+                                text = state.downloadDir,
+                                style = ClearType.hint,
+                                color = c.muted,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         Text(
                             text = "${state.storageUsedGb} / ${state.storageTotalGb} GB",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = scheme.primary,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
+                            style = ClearType.num,
+                            color = Candy.Sky,
                         )
                     }
                     StorageBreakdownBar(
                         primaryFraction = state.storagePrimaryFraction,
-                        secondaryFraction = state.storageSecondaryFraction
+                        secondaryFraction = state.storageSecondaryFraction,
                     )
                     Text(
-                        text = "${state.storageFreeGb} GB free • Save destination: ${state.downloadDir}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = scheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        text = "${state.storageFreeGb} GB free on internal volume",
+                        style = ClearType.sub,
+                        color = c.muted,
                     )
                 }
             }
         }
 
-        // Category Filters + Sort Chips + Select Mode
+        // Filter Chips + Sort + Multi-Select
         item(key = "categoryAndSortControls") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .chipRowFade(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(vertical = 2.dp)
+                    contentPadding = PaddingValues(end = 24.dp),
                 ) {
                     items(FILE_FILTER_CATEGORIES, key = { it }) { cat ->
-                        FilterChip(
+                        DeskChip(
+                            label = cat,
                             selected = selectedCategoryFilter == cat,
                             onClick = { selectedCategoryFilter = cat },
-                            label = { Text(cat) },
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                         )
                     }
                 }
@@ -522,32 +424,31 @@ fun FilesScreen(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .chipRowFade()
+                            .horizontalScroll(rememberScrollState()),
                     ) {
                         FileSortOption.entries.forEach { opt ->
-                            FilterChip(
+                            GlassChip(
+                                label = opt.label,
                                 selected = selectedSort == opt,
                                 onClick = { selectedSortName = opt.name },
-                                label = {
-                                    Text(
-                                        opt.label,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                accent = Candy.Sky,
                             )
                         }
                     }
 
                     if (allVisibleById.isNotEmpty()) {
                         Spacer(Modifier.width(8.dp))
-                        TextButton(
+                        GlassChip(
+                            label = if (isSelectionMode) "Done" else "Select",
+                            selected = isSelectionMode,
                             onClick = {
                                 if (isSelectionMode) {
                                     selectionModeExplicit = false
@@ -556,14 +457,8 @@ fun FilesScreen(
                                     selectionModeExplicit = true
                                 }
                             },
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text(
-                                if (isSelectionMode) "Done" else "Select",
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
-                        }
+                            accent = Candy.Grape,
+                        )
                     }
                 }
             }
@@ -579,31 +474,32 @@ fun FilesScreen(
                     selectedEntries.filter { it.id in receivedIds }
                 }
                 GlassPanel(
-                    shape = RoundedCornerShape(20.dp),
-                    containerColor = scheme.secondaryContainer,
-                    borderColor = scheme.primary.copy(alpha = 0.45f),
-                    elevation = 4.dp,
-                    modifier = Modifier.fillMaxWidth()
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
                                 text = "${selectedEntries.size} selected",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = scheme.onSecondaryContainer
+                                style = ClearType.card.copy(fontFeatureSettings = "tnum"),
+                                color = c.ink,
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                TextButton(
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                GlassChip(
+                                    label = if (multiSelect.count == allVisibleById.size) "Clear All" else "Select All",
+                                    selected = false,
                                     onClick = {
                                         multiSelect = if (multiSelect.count == allVisibleById.size) {
                                             multiSelect.clear()
@@ -611,25 +507,15 @@ fun FilesScreen(
                                             multiSelect.selectAll(allVisibleById.keys)
                                         }
                                     },
-                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                ) {
-                                    Text(
-                                        if (multiSelect.count == allVisibleById.size) "Clear All" else "Select All",
-                                        maxLines = 1
-                                    )
-                                }
-                                IconButton(
+                                )
+                                GlassCircle(
                                     onClick = {
                                         selectionModeExplicit = false
                                         multiSelect = multiSelect.clear()
                                     },
-                                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    size = 38.dp,
                                 ) {
-                                    Icon(
-                                        Icons.Rounded.Close,
-                                        contentDescription = "Exit multi-select",
-                                        tint = scheme.onSecondaryContainer
-                                    )
+                                    Icon(LucideIcons.Close, contentDescription = "Exit multi-select", modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
@@ -637,36 +523,31 @@ fun FilesScreen(
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Button(
+                            GlassPill(
+                                label = "Send",
+                                enabled = selectedEntries.isNotEmpty(),
+                                accent = Candy.Sky,
+                                leading = { Icon(LucideIcons.Send, null, modifier = Modifier.size(15.dp)) },
                                 onClick = {
                                     bridge.stageRecentItemsBatch(selectedEntries)
                                     selectionModeExplicit = false
                                     multiSelect = multiSelect.clear()
                                     onBatchStaged()
                                 },
+                            )
+                            GlassPill(
+                                label = "Share",
                                 enabled = selectedEntries.isNotEmpty(),
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                            ) {
-                                Icon(NexSendIcons.Send, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Send", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-
-                            FilledTonalButton(
-                                onClick = {
-                                    bridge.shareFilesExternally(selectedEntries)
-                                },
+                                leading = { Icon(LucideIcons.Share2, null, modifier = Modifier.size(15.dp)) },
+                                onClick = { bridge.shareFilesExternally(selectedEntries) },
+                            )
+                            GlassPill(
+                                label = "Vault",
                                 enabled = selectedEntries.isNotEmpty(),
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                            ) {
-                                Icon(NexSendIcons.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Share", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-
-                            OutlinedButton(
+                                accent = Candy.Grape,
+                                leading = { Icon(LucideIcons.Lock, null, modifier = Modifier.size(15.dp)) },
                                 onClick = {
                                     if (!state.vaultUnlocked) {
                                         onOpenSafeVault()
@@ -685,70 +566,54 @@ fun FilesScreen(
                                         multiSelect = multiSelect.clear()
                                     }
                                 },
+                            )
+                            GlassPill(
+                                label = "Delete",
                                 enabled = selectedEntries.isNotEmpty(),
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                            ) {
-                                Icon(NexSendIcons.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Vault", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-
-                            OutlinedButton(
+                                accent = Candy.Tomato,
+                                leading = { Icon(LucideIcons.Trash2, null, modifier = Modifier.size(15.dp)) },
                                 onClick = {
                                     triggerDeleteEntries(selectedEntries)
                                     selectionModeExplicit = false
                                     multiSelect = multiSelect.clear()
                                 },
-                                enabled = selectedEntries.isNotEmpty(),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.error),
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                            ) {
-                                Icon(NexSendIcons.Trash, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Delete", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
+                            )
                         }
                     }
                 }
             }
         }
 
-        // Optional Recent Gallery Feed Permission Card
         if (state.recentFiles.isEmpty() && !hasMediaReadPerm && searchQuery.isBlank()) {
             item(key = "recentMediaPermPrompt") {
-                WashCard(modifier = Modifier.fillMaxWidth()) {
+                WashPanel(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        Text("Optional: Browse Recent Gallery Inline", style = ClearType.card, color = c.ink)
                         Text(
-                            text = "Optional: Browse Recent Gallery Inline",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
+                            text = "Photos & Videos tiles above work with zero permissions via Android Photo Picker. Grant optional read access to also list thumbnails inline here.",
+                            style = ClearType.sub,
+                            color = c.muted,
                         )
-                        Text(
-                            text = "The Photos & Videos tiles above work with zero permissions via the Android Photo Picker. Grant optional media read access if you also want recent gallery thumbnails listed inline here.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = scheme.onSurfaceVariant
-                        )
-                        FilledTonalButton(
+                        GlassPill(
+                            label = "Show Recent Gallery Feed",
+                            accent = Candy.Sky,
                             onClick = {
                                 val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                     arrayOf(
                                         Manifest.permission.READ_MEDIA_IMAGES,
-                                        Manifest.permission.READ_MEDIA_VIDEO
+                                        Manifest.permission.READ_MEDIA_VIDEO,
                                     )
                                 } else {
                                     arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
                                 }
                                 mediaPermLauncher.launch(perms)
                             },
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text("Show Recent Gallery Feed", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                        )
                     }
                 }
             }
@@ -756,33 +621,22 @@ fun FilesScreen(
 
         if (filteredReceived.isNotEmpty()) {
             item(key = "receivedHeader") {
-                Text(
-                    text = "Received Downloads (${filteredReceived.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier.semantics { heading() }
-                )
+                Section(title = "Received Downloads (${filteredReceived.size})") {}
             }
             itemsIndexed(filteredReceived, key = { _, r -> "recv-${r.id}" }) { idx, rec ->
                 val isAppPkg = ApkBundleInstaller.isApkOrBundleName(rec.name)
                 val isSelected = rec.id in multiSelect.selectedIds
                 FileEntryRow(
                     entry = rec,
-                    shape = rememberConnectedTileShape(idx, filteredReceived.size),
                     isSelectionMode = isSelectionMode,
                     isSelected = isSelected,
                     openLabel = if (isAppPkg) "Install APK" else "Open",
                     onTapRow = {
-                        if (isSelectionMode) {
-                            multiSelect = multiSelect.toggle(rec.id)
-                        } else {
-                            onOpenReceivedFile(rec)
-                        }
+                        if (isSelectionMode) multiSelect = multiSelect.toggle(rec.id)
+                        else onOpenReceivedFile(rec)
                     },
                     onLongPressRow = {
-                        if (hapticsAllowed) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        }
+                        if (hapticsAllowed) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         selectionModeExplicit = true
                         multiSelect = multiSelect.toggle(rec.id)
                     },
@@ -801,25 +655,20 @@ fun FilesScreen(
                         } else {
                             onMoveReceivedToTrash(rec)
                         }
-                    }
+                    },
+                    modifier = Modifier.riseIn(idx.coerceAtMost(6), "recv-${rec.id}"),
                 )
             }
         }
 
         if (filteredRecent.isNotEmpty()) {
             item(key = "recentHeader") {
-                Text(
-                    text = "Recent Media (${filteredRecent.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier.semantics { heading() }
-                )
+                Section(title = "Recent Media (${filteredRecent.size})") {}
             }
             itemsIndexed(filteredRecent, key = { _, r -> "rec-${r.id}" }) { idx, rec ->
                 val isSelected = rec.id in multiSelect.selectedIds
                 FileEntryRow(
                     entry = rec,
-                    shape = rememberConnectedTileShape(idx, filteredRecent.size),
                     isSelectionMode = isSelectionMode,
                     isSelected = isSelected,
                     openLabel = "Open",
@@ -829,14 +678,12 @@ fun FilesScreen(
                         } else {
                             bridge.openFilePath(
                                 rec.contentUriString.ifBlank { rec.localPath },
-                                displayNameHint = rec.name
+                                displayNameHint = rec.name,
                             )
                         }
                     },
                     onLongPressRow = {
-                        if (hapticsAllowed) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        }
+                        if (hapticsAllowed) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         selectionModeExplicit = true
                         multiSelect = multiSelect.toggle(rec.id)
                     },
@@ -860,37 +707,24 @@ fun FilesScreen(
                         rec.contentUriString.startsWith("content://media/")
                     ) {
                         { triggerDeleteEntries(listOf(rec)) }
-                    } else null
+                    } else null,
+                    modifier = Modifier.riseIn(idx.coerceAtMost(6), "rec-${rec.id}"),
                 )
             }
         }
 
         if (filteredReceived.isEmpty() && filteredRecent.isEmpty()) {
             item(key = "emptyFiles") {
-                WashCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = if (searchQuery.isBlank() && selectedCategoryFilter == "All") {
-                                "No downloads or recent files yet"
-                            } else {
-                                "No matching $selectedCategoryFilter files"
-                            },
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Tap any category above to pick Photos, Videos, Audio, Documents, Apps, or Archives to send.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = scheme.onSurfaceVariant
-                        )
-                    }
-                }
+                EmptyHero(
+                    icon = LucideIcons.FolderOpen,
+                    title = if (searchQuery.isBlank() && selectedCategoryFilter == "All") {
+                        "No downloads or recent files yet"
+                    } else {
+                        "No matching $selectedCategoryFilter files"
+                    },
+                    subtitle = "Tap any category above to pick Photos, Videos, Audio, Documents, Apps, or Archives to send.",
+                    tint = Candy.Grape,
+                )
             }
         }
     }
@@ -900,7 +734,6 @@ fun FilesScreen(
 @Composable
 private fun FileEntryRow(
     entry: RecentFileUiModel,
-    shape: Shape,
     isSelectionMode: Boolean,
     isSelected: Boolean,
     openLabel: String,
@@ -910,135 +743,135 @@ private fun FileEntryRow(
     onSendAction: () -> Unit,
     onShareAction: () -> Unit,
     onVaultAction: (() -> Unit)?,
-    onDeleteAction: (() -> Unit)?
+    onDeleteAction: (() -> Unit)?,
+    modifier: Modifier = Modifier,
 ) {
-    val scheme = MaterialTheme.colorScheme
+    val c = clear
     var menuExpanded by remember(entry.id) { mutableStateOf(false) }
 
-    WashCard(
-        shape = shape,
-        containerColor = if (isSelected) scheme.secondaryContainer.copy(alpha = 0.72f) else scheme.surfaceContainerLow,
-        borderColor = if (isSelected) scheme.primary else scheme.outlineVariant.copy(alpha = 0.72f),
-        modifier = Modifier
+    val rowShape = RoundedCornerShape(22.dp)
+    val rowMod = if (isSelected) {
+        modifier
             .fillMaxWidth()
-            .clip(shape)
-            .combinedClickable(
-                onClick = onTapRow,
-                onLongClick = onLongPressRow
-            )
+            .cardPaint(CardTone.Lavender, radius = 22.dp)
+            .combinedClickable(onClick = onTapRow, onLongClick = onLongPressRow)
+    } else {
+        modifier
+            .fillMaxWidth()
+            .clip(rowShape)
+            .background(if (c.isDark) Color(0xFF1E2244).copy(alpha = 0.64f) else Color.White.copy(alpha = 0.56f), rowShape)
+            .border(1.dp, c.hair, rowShape)
+            .combinedClickable(onClick = onTapRow, onLongClick = onLongPressRow)
+    }
+
+    Row(
+        modifier = rowMod
+            .defaultMinSize(minHeight = 62.dp)
+            .padding(start = 14.dp, end = 8.dp, top = 9.dp, bottom = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 60.dp)
-                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        if (isSelectionMode) {
+            Checkbox(checked = isSelected, onCheckedChange = null)
+        }
+        FileThumbnailBadge(entry = entry)
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            if (isSelectionMode) {
-                Checkbox(
-                    checked = isSelected,
-                    onCheckedChange = null
-                )
-            }
-            FileThumbnailBadge(entry = entry)
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = entry.name,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${classifyFileCategory(entry)} • ${NexSendAndroidBridge.formatShortSize(entry.sizeBytes)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (!isSelectionMode) {
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = "File options for ${entry.name}"
+            Text(
+                text = entry.name,
+                style = ClearType.item.copy(fontSize = 15.sp),
+                color = c.ink,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "${classifyFileCategory(entry)} • ${NexSendAndroidBridge.formatShortSize(entry.sizeBytes)}",
+                style = ClearType.sub.copy(fontSize = 12.sp),
+                color = c.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (!isSelectionMode) {
+            Box {
+                GlassCircle(
+                    onClick = { menuExpanded = true },
+                    size = 40.dp,
+                ) {
+                    Icon(
+                        imageVector = LucideIcons.EllipsisVertical,
+                        contentDescription = "File options for ${entry.name}",
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(openLabel) },
+                        onClick = {
+                            menuExpanded = false
+                            onTapRow()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Send via NexSend") },
+                        leadingIcon = {
+                            Icon(LucideIcons.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onSendAction()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Share...") },
+                        leadingIcon = {
+                            Icon(LucideIcons.Share2, contentDescription = null, modifier = Modifier.size(18.dp))
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onShareAction()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Select") },
+                        onClick = {
+                            menuExpanded = false
+                            onSelectFromMenu()
+                        },
+                    )
+                    onVaultAction?.let { vaultFn ->
+                        DropdownMenuItem(
+                            text = { Text("Lock in Safe Vault") },
+                            leadingIcon = {
+                                Icon(LucideIcons.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                vaultFn()
+                            },
                         )
                     }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false }
-                    ) {
+                    onDeleteAction?.let { delFn ->
                         DropdownMenuItem(
-                            text = { Text(openLabel) },
-                            onClick = {
-                                menuExpanded = false
-                                onTapRow()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Send via NexSend") },
+                            text = { Text("Delete", color = Candy.Tomato) },
                             leadingIcon = {
-                                Icon(NexSendIcons.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(
+                                    LucideIcons.Trash2,
+                                    contentDescription = null,
+                                    tint = Candy.Tomato,
+                                    modifier = Modifier.size(18.dp),
+                                )
                             },
                             onClick = {
                                 menuExpanded = false
-                                onSendAction()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Share...") },
-                            leadingIcon = {
-                                Icon(NexSendIcons.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                                delFn()
                             },
-                            onClick = {
-                                menuExpanded = false
-                                onShareAction()
-                            }
                         )
-                        DropdownMenuItem(
-                            text = { Text("Select") },
-                            onClick = {
-                                menuExpanded = false
-                                onSelectFromMenu()
-                            }
-                        )
-                        onVaultAction?.let { vaultFn ->
-                            DropdownMenuItem(
-                                text = { Text("Lock in Safe Vault") },
-                                leadingIcon = {
-                                    Icon(NexSendIcons.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    vaultFn()
-                                }
-                            )
-                        }
-                        onDeleteAction?.let { delFn ->
-                            DropdownMenuItem(
-                                text = { Text("Delete", color = scheme.error) },
-                                leadingIcon = {
-                                    Icon(
-                                        NexSendIcons.Trash,
-                                        contentDescription = null,
-                                        tint = scheme.error,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                },
-                                onClick = {
-                                    menuExpanded = false
-                                    delFn()
-                                }
-                            )
-                        }
                     }
                 }
             }
@@ -1046,8 +879,8 @@ private fun FileEntryRow(
     }
 }
 
-private fun checkHasMediaReadPermission(context: android.content.Context): Boolean {
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+private fun checkHasMediaReadPermission(context: android.content.Context): Boolean =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         val imgOk = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) ==
             PackageManager.PERMISSION_GRANTED
         val vidOk = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) ==
@@ -1060,7 +893,6 @@ private fun checkHasMediaReadPermission(context: android.content.Context): Boole
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
             PackageManager.PERMISSION_GRANTED
     }
-}
 
 private fun classifyFileCategory(entry: RecentFileUiModel): String {
     if (entry.category in setOf("Photos", "Videos", "Audio", "Documents", "Archives", "Apps")) {
@@ -1149,7 +981,7 @@ private fun FileThumbnailBadge(entry: RecentFileUiModel) {
                                             0L,
                                             MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
                                             128,
-                                            128
+                                            128,
                                         )?.asImageBitmap()
                                     } else {
                                         retriever.getFrameAtTime(0)?.asImageBitmap()
@@ -1187,37 +1019,27 @@ private fun FileThumbnailBadge(entry: RecentFileUiModel) {
         thumb = bitmap
     }
 
-    val fallbackIcon = when (resolvedCategory) {
-        "Photos" -> NexSendIcons.Photo
-        "Videos" -> NexSendIcons.Video
-        "Audio" -> NexSendIcons.Audio
-        "Archives" -> NexSendIcons.Archive
-        "Apps" -> NexSendIcons.Apps
-        else -> NexSendIcons.Document
+    val (fallbackIcon, tint) = when (resolvedCategory) {
+        "Photos" -> LucideIcons.Image to Candy.Bubblegum
+        "Videos" -> LucideIcons.Film to Candy.Sky
+        "Audio" -> LucideIcons.Headphones to Candy.Tangerine
+        "Archives" -> LucideIcons.FileArchive to Candy.Mint
+        "Apps" -> LucideIcons.LayoutGrid to Candy.Lime
+        else -> LucideIcons.FileText to Candy.Grape
     }
 
-    Box(
-        modifier = Modifier
-            .size(44.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-        contentAlignment = Alignment.Center
-    ) {
-        val loaded = thumb
-        if (loaded != null) {
-            Image(
-                bitmap = loaded,
-                contentDescription = entry.name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Icon(
-                imageVector = fallbackIcon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp)
-            )
+    if (thumb != null) {
+        Image(
+            bitmap = thumb!!,
+            contentDescription = entry.name,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(13.dp)),
+        )
+    } else {
+        GlassIcon(tint = tint, size = 44.dp, shape = RoundedCornerShape(13.dp)) {
+            Icon(fallbackIcon, contentDescription = null, modifier = Modifier.size(20.dp))
         }
     }
 }

@@ -43,17 +43,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -74,12 +65,20 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.nexsend.bridge.NexSendAndroidBridge
-import app.nexsend.ui.components.NexSendIcons
+import app.nexsend.ui.components.LucideIcons
 import app.nexsend.ui.components.RealQrCodeView
 import app.nexsend.ui.design.LocalNexSendSnackbarHostState
 import app.nexsend.ui.design.NexSendSnackbarHost
 import app.nexsend.ui.design.QrScannerReticleOverlay
 import app.nexsend.ui.design.SegmentedCodeStrip
+import app.nexsend.ui.glass.GlassChip
+import app.nexsend.ui.glass.GlassPill
+import app.nexsend.ui.glass.GlassSheet
+import app.nexsend.ui.glass.SheetHeader
+import app.nexsend.ui.glass.WashPanel
+import app.nexsend.ui.theme.Candy
+import app.nexsend.ui.theme.ClearType
+import app.nexsend.ui.theme.clear
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
@@ -89,7 +88,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
-@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CameraQrScannerSheet(
     localQrPayload: String,
@@ -99,8 +97,7 @@ fun CameraQrScannerSheet(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val scheme = MaterialTheme.colorScheme
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val c = clear
     var hasCameraPerm by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -137,7 +134,6 @@ fun CameraQrScannerSheet(
         }
     }
 
-    // Zero-permission Photo Picker for Gallery QR images
     val photoQrPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
@@ -168,349 +164,9 @@ fun CameraQrScannerSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = scheme.surfaceContainerLow,
-        contentColor = scheme.onSurface
-    ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                val isCompactLandscape = maxWidth > maxHeight || maxHeight < 460.dp
-                val previewMaxHeight = if (isCompactLandscape) 184.dp else 220.dp
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .imePadding()
-                        .padding(horizontal = 20.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = if (showMyQrTab) "My Device Pairing QR" else "Scan QR Code",
-                            style = MaterialTheme.typography.titleLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilledTonalButton(
-                            onClick = {
-                                scannerError = null
-                                showMyQrTab = !showMyQrTab
-                            },
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text(
-                                text = if (showMyQrTab) "Camera Scan" else "Show My QR",
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-
-                    if (showMyQrTab) {
-                        if (isCompactLandscape) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(22.dp))
-                                        .background(scheme.surfaceContainerHighest)
-                                        .border(1.dp, scheme.outlineVariant, RoundedCornerShape(22.dp))
-                                        .padding(12.dp)
-                                ) {
-                                    RealQrCodeView(
-                                        payload = localQrPayload,
-                                        modifier = Modifier.size(148.dp)
-                                    )
-                                }
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Text(
-                                        text = "Peer Pairing Code (App-to-App)",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = scheme.onSurfaceVariant
-                                    )
-                                    SegmentedCodeStrip(code = localShortCode)
-                                    Text(
-                                        text = localQrPayload,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = scheme.primary,
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    OutlinedButton(
-                                        onClick = onCopyUrl,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .defaultMinSize(minHeight = 48.dp)
-                                    ) {
-                                        Icon(NexSendIcons.Copy, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Copy Pairing Link", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                }
-                            }
-                        } else {
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(22.dp))
-                                        .background(scheme.surfaceContainerHighest)
-                                        .border(1.dp, scheme.outlineVariant, RoundedCornerShape(22.dp))
-                                        .padding(14.dp)
-                                ) {
-                                    RealQrCodeView(
-                                        payload = localQrPayload,
-                                        modifier = Modifier.size(192.dp)
-                                    )
-                                }
-                                Text(
-                                    text = "Peer Pairing Code (App-to-App)",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = scheme.onSurfaceVariant
-                                )
-                                SegmentedCodeStrip(code = localShortCode)
-                                Text(
-                                    text = localQrPayload,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = scheme.primary,
-                                    maxLines = 3,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                OutlinedButton(
-                                    onClick = onCopyUrl,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 48.dp)
-                                ) {
-                                    Icon(NexSendIcons.Copy, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Copy Pairing Link", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
-                    } else {
-                        val controlsBlock: @Composable () -> Unit = {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                if (hasCameraPerm) {
-                                    Text(
-                                        text = "Point camera at a NexSend Web QR, Pairing QR, or Wi-Fi Hotspot QR (tap preview to refocus).",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = scheme.onSurfaceVariant
-                                    )
-                                    val flashSupported = cameraHasFlash && !useFrontCamera
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        FilledTonalButton(
-                                            onClick = { torchEnabled = !torchEnabled },
-                                            enabled = flashSupported,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .defaultMinSize(minHeight = 48.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = NexSendIcons.Flash,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(
-                                                text = when {
-                                                    !flashSupported -> "No Flash"
-                                                    torchEnabled -> "Flash On"
-                                                    else -> "Flash"
-                                                },
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        FilledTonalButton(
-                                            onClick = {
-                                                torchEnabled = false
-                                                useFrontCamera = !useFrontCamera
-                                            },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .defaultMinSize(minHeight = 48.dp)
-                                        ) {
-                                            Text(
-                                                text = if (useFrontCamera) "Back Camera" else "Front Camera",
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
-
-                                scannerError?.let { err ->
-                                    Surface(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = scheme.errorContainer
-                                    ) {
-                                        Text(
-                                            text = err,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = scheme.onErrorContainer,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                                        )
-                                    }
-                                }
-
-                                OutlinedButton(
-                                    onClick = {
-                                        photoQrPickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minHeight = 48.dp)
-                                ) {
-                                    Icon(NexSendIcons.Photo, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Pick QR Image from Gallery", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
-
-                        if (hasCameraPerm && isCompactLandscape) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                CameraQrPreviewBox(
-                                    torchEnabled = torchEnabled,
-                                    useFrontCamera = useFrontCamera,
-                                    maxPreviewHeight = previewMaxHeight,
-                                    onFlashAvailabilityChanged = { hasFlash ->
-                                        cameraHasFlash = hasFlash
-                                        if (!hasFlash) torchEnabled = false
-                                    },
-                                    onError = { scannerError = it },
-                                    onQrDecoded = { value ->
-                                        scannerError = null
-                                        onQrDetected(value)
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Box(modifier = Modifier.weight(1f)) {
-                                    controlsBlock()
-                                }
-                            }
-                        } else {
-                            if (hasCameraPerm) {
-                                CameraQrPreviewBox(
-                                    torchEnabled = torchEnabled,
-                                    useFrontCamera = useFrontCamera,
-                                    maxPreviewHeight = previewMaxHeight,
-                                    onFlashAvailabilityChanged = { hasFlash ->
-                                        cameraHasFlash = hasFlash
-                                        if (!hasFlash) torchEnabled = false
-                                    },
-                                    onError = { scannerError = it },
-                                    onQrDecoded = { value ->
-                                        scannerError = null
-                                        onQrDetected(value)
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            } else {
-                                Surface(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = scheme.surfaceContainerHigh
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                        Icon(
-                                            imageVector = NexSendIcons.QrScanner,
-                                            contentDescription = null,
-                                            tint = scheme.primary,
-                                            modifier = Modifier.size(36.dp)
-                                        )
-                                        Text(
-                                            text = "Grant camera access to scan QR codes directly.",
-                                            style = MaterialTheme.typography.bodyMedium
-                                        )
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Button(
-                                                onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .defaultMinSize(minHeight = 48.dp)
-                                            ) {
-                                                Text("Enable Camera", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            }
-                                            OutlinedButton(
-                                                onClick = {
-                                                    runCatching {
-                                                        context.startActivity(
-                                                            Intent(
-                                                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                                                Uri.parse("package:${context.packageName}")
-                                                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                        )
-                                                    }
-                                                },
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .defaultMinSize(minHeight = 48.dp)
-                                            ) {
-                                                Text("App Settings", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            controlsBlock()
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 12.dp),
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        TextButton(
-                            onClick = onDismiss,
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text("Close", maxLines = 1, softWrap = false)
-                        }
-                    }
-                }
-            }
-
-            // Render snackbar inside sheet window so copy/error feedback is never hidden behind sheet scrim.
+    GlassSheet(
+        onDismiss = onDismiss,
+        footerOverlay = {
             LocalNexSendSnackbarHostState.current?.let { hostState ->
                 Box(
                     modifier = Modifier
@@ -518,6 +174,302 @@ fun CameraQrScannerSheet(
                         .fillMaxWidth()
                 ) {
                     NexSendSnackbarHost(hostState = hostState)
+                }
+            }
+        }
+    ) {
+        SheetHeader(
+            title = if (showMyQrTab) "My Device Pairing QR" else "Scan QR Code",
+            subtitle = if (showMyQrTab) "Show to another NexSend device" else "Pair instantly with camera or photo",
+            onClose = onDismiss,
+        )
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .fillMaxWidth(),
+        ) {
+            val isCompactLandscape = maxWidth > maxHeight || maxHeight < 460.dp
+            val previewMaxHeight = if (isCompactLandscape) 184.dp else 220.dp
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    GlassChip(
+                        label = "Camera Scan",
+                        selected = !showMyQrTab,
+                        onClick = {
+                            scannerError = null
+                            showMyQrTab = false
+                        },
+                        accent = Candy.Sky,
+                        modifier = Modifier.weight(1f),
+                    )
+                    GlassChip(
+                        label = "Show My QR",
+                        selected = showMyQrTab,
+                        onClick = {
+                            scannerError = null
+                            showMyQrTab = true
+                        },
+                        accent = Candy.Grape,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                if (showMyQrTab) {
+                    if (isCompactLandscape) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(Color.White)
+                                    .border(1.5.dp, Candy.Sky.copy(alpha = 0.4f), RoundedCornerShape(22.dp))
+                                    .padding(12.dp)
+                            ) {
+                                RealQrCodeView(
+                                    payload = localQrPayload,
+                                    modifier = Modifier.size(148.dp)
+                                )
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Peer Pairing Code (App-to-App)",
+                                    style = ClearType.label,
+                                    color = c.muted
+                                )
+                                SegmentedCodeStrip(code = localShortCode)
+                                Text(
+                                    text = localQrPayload,
+                                    style = ClearType.hint,
+                                    color = Candy.Sky,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                GlassPill(
+                                    label = "Copy Pairing Link",
+                                    leading = { Icon(LucideIcons.Copy, null, modifier = Modifier.size(16.dp)) },
+                                    onClick = onCopyUrl,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .background(Color.White)
+                                    .border(1.5.dp, Candy.Sky.copy(alpha = 0.4f), RoundedCornerShape(24.dp))
+                                    .padding(14.dp)
+                            ) {
+                                RealQrCodeView(
+                                    payload = localQrPayload,
+                                    modifier = Modifier.size(192.dp)
+                                )
+                            }
+                            Text(
+                                text = "Peer Pairing Code (App-to-App)",
+                                style = ClearType.label,
+                                color = c.muted
+                            )
+                            SegmentedCodeStrip(code = localShortCode)
+                            Text(
+                                text = localQrPayload,
+                                style = ClearType.hint,
+                                color = Candy.Sky,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            GlassPill(
+                                label = "Copy Pairing Link",
+                                leading = { Icon(LucideIcons.Copy, null, modifier = Modifier.size(16.dp)) },
+                                onClick = onCopyUrl,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                } else {
+                    val controlsBlock: @Composable () -> Unit = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (hasCameraPerm) {
+                                Text(
+                                    text = "Point camera at a NexSend Web QR, Pairing QR, or Wi-Fi Hotspot QR (tap preview to refocus).",
+                                    style = ClearType.sub,
+                                    color = c.muted
+                                )
+                                val flashSupported = cameraHasFlash && !useFrontCamera
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    GlassPill(
+                                        label = when {
+                                            !flashSupported -> "No Flash"
+                                            torchEnabled -> "Flash On"
+                                            else -> "Flash"
+                                        },
+                                        enabled = flashSupported,
+                                        accent = if (torchEnabled) Candy.Tangerine else null,
+                                        leading = { Icon(LucideIcons.Zap, null, modifier = Modifier.size(16.dp)) },
+                                        onClick = { torchEnabled = !torchEnabled },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    GlassPill(
+                                        label = if (useFrontCamera) "Back Camera" else "Front Camera",
+                                        leading = { Icon(LucideIcons.Camera, null, modifier = Modifier.size(16.dp)) },
+                                        onClick = {
+                                            torchEnabled = false
+                                            useFrontCamera = !useFrontCamera
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+
+                            scannerError?.let { err ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Candy.Tomato.copy(alpha = if (c.isDark) 0.24f else 0.14f))
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                ) {
+                                    Text(text = err, style = ClearType.sub, color = Candy.Tomato)
+                                }
+                            }
+
+                            GlassPill(
+                                label = "Pick QR Image from Gallery",
+                                leading = { Icon(LucideIcons.Image, null, modifier = Modifier.size(16.dp)) },
+                                onClick = {
+                                    photoQrPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+
+                    if (hasCameraPerm && isCompactLandscape) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            CameraQrPreviewBox(
+                                torchEnabled = torchEnabled,
+                                useFrontCamera = useFrontCamera,
+                                maxPreviewHeight = previewMaxHeight,
+                                onFlashAvailabilityChanged = { hasFlash ->
+                                    cameraHasFlash = hasFlash
+                                    if (!hasFlash) torchEnabled = false
+                                },
+                                onError = { scannerError = it },
+                                onQrDecoded = { value ->
+                                    scannerError = null
+                                    onQrDetected(value)
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            Box(modifier = Modifier.weight(1f)) {
+                                controlsBlock()
+                            }
+                        }
+                    } else {
+                        if (hasCameraPerm) {
+                            CameraQrPreviewBox(
+                                torchEnabled = torchEnabled,
+                                useFrontCamera = useFrontCamera,
+                                maxPreviewHeight = previewMaxHeight,
+                                onFlashAvailabilityChanged = { hasFlash ->
+                                    cameraHasFlash = hasFlash
+                                    if (!hasFlash) torchEnabled = false
+                                },
+                                onError = { scannerError = it },
+                                onQrDecoded = { value ->
+                                    scannerError = null
+                                    onQrDetected(value)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            WashPanel(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier.padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Icon(
+                                        imageVector = LucideIcons.QrCode,
+                                        contentDescription = null,
+                                        tint = Candy.Sky,
+                                        modifier = Modifier.size(36.dp)
+                                    )
+                                    Text(
+                                        text = "Grant camera access to scan QR codes directly.",
+                                        style = ClearType.body,
+                                        color = c.ink,
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        GlassPill(
+                                            label = "Enable Camera",
+                                            accent = Candy.Sky,
+                                            onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        GlassPill(
+                                            label = "App Settings",
+                                            onClick = {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(
+                                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                            Uri.parse("package:${context.packageName}")
+                                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    )
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        controlsBlock()
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 14.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    GlassPill(label = "Close", onClick = onDismiss)
                 }
             }
         }

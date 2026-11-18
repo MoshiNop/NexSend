@@ -43,6 +43,16 @@ import {
   NexSendLogoMark,
   NexSendElephantMascot,
 } from "./components/ShowcaseArtwork";
+import {
+  LucideArrowLeftRight,
+  LucideFolder,
+  LucideHouse,
+  LucidePlus,
+  LucideQrCode,
+  LucideSearch,
+  LucideSettings,
+  LucideTabletSmartphone,
+} from "./components/LucideIcons";
 import { formatBytes, resolveDesktopTheme } from "./theme";
 import { selectActiveDesktopModal } from "./utils/transferHelpers";
 
@@ -126,6 +136,13 @@ export function NexSendDesktopApp({
       return window.localStorage.getItem("nexsend.reduceMotion") === "true";
     } catch {
       return false;
+    }
+  });
+  const [wallpaper, setWallpaper] = useState<"aurora" | "liquid">(() => {
+    try {
+      return window.localStorage.getItem("nexsend.wallpaper") === "liquid" ? "liquid" : "aurora";
+    } catch {
+      return "aurora";
     }
   });
   const [toast, setToast] = useState<string | null>(null);
@@ -1147,42 +1164,18 @@ export function NexSendDesktopApp({
   ];
 
   const renderNavIcon = (id: TabId, active: boolean) => {
-    const stroke = active ? theme.brandBlue : theme.textMuted;
+    const color = active ? theme.brandBlue : theme.textMuted;
     switch (id) {
       case "start":
-        return (
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={stroke} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1z" />
-          </svg>
-        );
+        return <LucideHouse size={18} color={color} />;
       case "browse":
-        return (
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={stroke} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M3 7a2 2 0 0 1 2-2h4.5l2 2.5H19a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-          </svg>
-        );
+        return <LucideFolder size={18} color={active ? "#5E5CE6" : theme.textMuted} />;
       case "transfer":
-        return (
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={stroke} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M7 16V4m0 0-3.5 3.5M7 4l3.5 3.5" />
-            <path d="M17 8v12m0 0 3.5-3.5M17 20l-3.5-3.5" />
-          </svg>
-        );
+        return <LucideArrowLeftRight size={18} color={active ? "#00BFB3" : theme.textMuted} />;
       case "connect":
-        return (
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={stroke} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
-            <circle cx="12" cy="12" r="9" />
-            <path d="M3.6 9h16.8M3.6 15h16.8" />
-            <path d="M12 3a13 13 0 0 0 0 18M12 3a13 13 0 0 1 0 18" />
-          </svg>
-        );
+        return <LucideTabletSmartphone size={18} color={active ? "#FF9F0A" : theme.textMuted} />;
       case "utilities":
-        return (
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={stroke} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
-            <circle cx="12" cy="12" r="3" />
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-          </svg>
-        );
+        return <LucideSettings size={18} color={active ? "#2C6DB5" : theme.textMuted} />;
     }
   };
 
@@ -1242,26 +1235,33 @@ export function NexSendDesktopApp({
     <div
       dir={isRtl ? "rtl" : "ltr"}
       data-reduce-motion={reduceMotion ? "true" : "false"}
+      data-dark={theme.isDark ? "true" : "false"}
+      data-amoled={theme.isAmoled ? "true" : "false"}
+      data-wallpaper={wallpaper}
       className="ns-app-root"
       style={{
         ...rootVars,
-        background: theme.bgPage,
+        background: theme.isAmoled
+          ? "#000000"
+          : theme.isDark
+          ? "linear-gradient(155deg, #0A0B1E 0%, #14123A 55%, #0B1030 100%)"
+          : "linear-gradient(155deg, #9AB4DC 0%, #B3C5E8 52%, #A8BEE3 100%)",
         color: theme.textPrimary,
       }}
     >
-      {/* Ambient Showcase Aurora Backdrop */}
+      {/* Ambient 5-Bloom Aurora Sky Canvas */}
       {!theme.isAmoled && (
         <div className="ns-aurora-bg" aria-hidden="true">
           <div
             className="ns-aurora-blob"
             style={{
-              width: 580,
-              height: 580,
+              width: 620,
+              height: 620,
               top: -210,
-              left: -140,
+              left: -130,
               background: theme.isDark
-                ? "radial-gradient(circle, rgba(22,99,255,0.28), transparent 70%)"
-                : "radial-gradient(circle, rgba(82,152,255,0.34), transparent 70%)",
+                ? "radial-gradient(circle, rgba(30,111,217,0.46), transparent 70%)"
+                : "radial-gradient(circle, rgba(205,242,243,0.65), transparent 70%)",
               transform:
                 tab === "transfer"
                   ? "translate3d(40px, 24px, 0)"
@@ -1273,13 +1273,37 @@ export function NexSendDesktopApp({
           <div
             className="ns-aurora-blob"
             style={{
+              width: 560,
+              height: 560,
+              top: -90,
+              right: -110,
+              background: theme.isDark
+                ? "radial-gradient(circle, rgba(124,58,237,0.50), transparent 70%)"
+                : "radial-gradient(circle, rgba(217,195,244,0.62), transparent 70%)",
+            }}
+          />
+          <div
+            className="ns-aurora-blob"
+            style={{
+              width: 520,
+              height: 520,
+              bottom: -160,
+              left: "18%",
+              background: theme.isDark
+                ? "radial-gradient(circle, rgba(214,44,134,0.28), transparent 70%)"
+                : "radial-gradient(circle, rgba(247,190,221,0.42), transparent 70%)",
+            }}
+          />
+          <div
+            className="ns-aurora-blob"
+            style={{
               width: 500,
               height: 500,
               bottom: -180,
               right: -120,
               background: theme.isDark
-                ? "radial-gradient(circle, rgba(56,189,248,0.18), transparent 70%)"
-                : "radial-gradient(circle, rgba(167,204,255,0.42), transparent 70%)",
+                ? "radial-gradient(circle, rgba(59,79,216,0.42), transparent 70%)"
+                : "radial-gradient(circle, rgba(138,164,215,0.46), transparent 70%)",
             }}
           />
         </div>
@@ -1327,9 +1351,9 @@ export function NexSendDesktopApp({
             title={`Pick and stage files (${MOD_SHORTCUT_PREFIX}O)`}
             style={{
               border: "none",
-              borderRadius: 16,
-              padding: "11px 14px",
-              background: `linear-gradient(135deg, ${theme.brandBlue}, ${theme.brandBlueEnd})`,
+              borderRadius: 999,
+              padding: "11px 16px",
+              background: "linear-gradient(135deg, #0A84FF, #2C6DB5)",
               color: "#FFFFFF",
               fontWeight: 700,
               fontSize: 13.5,
@@ -1337,11 +1361,11 @@ export function NexSendDesktopApp({
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
-              boxShadow: "0 10px 24px rgba(22, 99, 255, 0.28)",
+              boxShadow: "0 10px 26px rgba(10, 132, 255, 0.30), inset 0 1px 0 rgba(255,255,255,0.38)",
             }}
           >
             <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <span style={{ fontSize: 17, lineHeight: 1 }}>+</span>
+              <LucidePlus size={16} color="#FFFFFF" />
               <span>{locStrings["action.send"] ?? "Send Files"}</span>
             </span>
             <span
@@ -1399,14 +1423,48 @@ export function NexSendDesktopApp({
           <div style={{ marginTop: "auto", display: "grid", gap: 8 }}>
             <button
               className="ns-pressable"
+              onClick={() =>
+                setWallpaper((w) => {
+                  const next = w === "aurora" ? "liquid" : "aurora";
+                  try {
+                    window.localStorage.setItem("nexsend.wallpaper", next);
+                  } catch {
+                    /* ignore */
+                  }
+                  return next;
+                })
+              }
+              title="Switch background wallpaper (Aurora / Liquid)"
+              style={{
+                border: `1px solid ${theme.borderSubtle}`,
+                borderRadius: 999,
+                background: theme.bgCardAlt,
+                color: theme.textMuted,
+                padding: "8px 13px",
+                fontSize: 11.5,
+                fontWeight: 600,
+                cursor: "pointer",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+              }}
+            >
+              <span>Wallpaper</span>
+              <span style={{ color: theme.brandBlue, fontWeight: 700 }}>
+                {wallpaper === "liquid" ? "Liquid" : "Aurora"}
+              </span>
+            </button>
+
+            <button
+              className="ns-pressable"
               onClick={() => setReduceMotion((v) => !v)}
               title="Toggle reduced UI animations"
               style={{
                 border: `1px solid ${theme.borderSubtle}`,
-                borderRadius: 14,
+                borderRadius: 999,
                 background: theme.bgCardAlt,
                 color: theme.textMuted,
-                padding: "8px 11px",
+                padding: "8px 13px",
                 fontSize: 11.5,
                 fontWeight: 600,
                 cursor: "pointer",
@@ -1470,6 +1528,19 @@ export function NexSendDesktopApp({
             </div>
 
             <div style={{ position: "relative", flex: 1, maxWidth: 420 }}>
+              <span
+                aria-hidden="true"
+                style={{
+                  position: "absolute",
+                  insetInlineStart: 13,
+                  top: "50%",
+                  transform: "translateY(-50%)",
+                  display: "inline-flex",
+                  pointerEvents: "none",
+                }}
+              >
+                <LucideSearch size={15} color={theme.textMuted} />
+              </span>
               <input
                 ref={searchInputRef}
                 className="ns-input"
@@ -1485,7 +1556,7 @@ export function NexSendDesktopApp({
                   background: theme.bgCardAlt,
                   color: theme.textPrimary,
                   paddingBlock: 9,
-                  paddingInlineStart: 16,
+                  paddingInlineStart: 36,
                   paddingInlineEnd: 34,
                   fontSize: 13,
                 }}
@@ -1533,17 +1604,21 @@ export function NexSendDesktopApp({
                 className="ns-pressable"
                 onClick={() => setModal({ type: "qr_connect" })}
                 style={{
-                  border: `1px solid ${theme.borderSubtle}`,
+                  border: `1px solid ${theme.glassRim}`,
                   borderRadius: 999,
                   background: theme.brandBlueSoft,
                   color: theme.accentText,
-                  padding: "8px 13px",
+                  padding: "8px 14px",
                   fontSize: 12,
                   fontWeight: 700,
                   cursor: "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
                 }}
               >
-                Pair QR
+                <LucideQrCode size={14} color={theme.accentText} />
+                <span>Pair QR</span>
               </button>
             </div>
           </header>

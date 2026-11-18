@@ -48,7 +48,14 @@ class MainActivity : ComponentActivity() {
         )
 
         NexSendAppHolder.warmUpAsync(applicationContext)
+        app.nexsend.ui.glass.GlassSettings.load(applicationContext)
+        app.nexsend.ui.glass.MotionSettings.load(applicationContext)
         handleIncomingIntent(intent)
+        if (savedInstanceState == null) {
+            android.os.Looper.myQueue().addIdleHandler {
+                runCatching { com.kyant.backdrop.GlassShaderWarmup.next() }.getOrDefault(false)
+            }
+        }
 
         setContent {
             val liveBridgeOpt by viewModel.bridgeFlow.collectAsState()

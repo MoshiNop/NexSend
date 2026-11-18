@@ -23,6 +23,7 @@ import {
   UtilitiesScreen,
 } from "../components/Screens";
 import {
+  Candy,
   formatBytes,
   formatDateTime,
   formatEta,
@@ -811,4 +812,26 @@ test("NexSendDesktopApp sets dir=rtl on .ns-shell and binds localized_bundle str
   const ltrSnapshot = makeMockSnapshot();
   const ltrHtml = renderToStaticMarkup(<NexSendDesktopApp initialSnapshot={ltrSnapshot} />);
   assert.match(ltrHtml, /dir="ltr"[^>]*class="ns-shell"|class="ns-shell"[^>]*dir="ltr"/);
+});
+
+test("Clear theme system exposes Candy tokens, 7 bento tones & wallpaper backdrop switcher", () => {
+  assert.equal(Candy.Sky, "#0A84FF");
+  assert.equal(Candy.InkBlue, "#2C6DB5");
+
+  const light = resolveDesktopTheme("Light");
+  assert.equal(light.textPrimary, "#172033");
+  const dark = resolveDesktopTheme("Dark");
+  const amoled = resolveDesktopTheme("Amoled");
+  assert.equal(light.isDark, false);
+  assert.equal(dark.isDark, true);
+  assert.equal(amoled.isAmoled, true);
+  assert.ok(light.tones.ice.bg.length > 0 && light.tones.blush.fg.length > 0);
+  assert.ok(dark.tones.lavender.bg.length > 0 && dark.tones.peach.edge.length > 0);
+
+  const html = renderToStaticMarkup(<NexSendDesktopApp initialSnapshot={makeMockSnapshot()} />);
+  assert.match(html, /data-wallpaper="aurora"/);
+  assert.match(html, /class="ns-aurora-bg"/);
+  assert.match(html, />Aurora</);
+  assert.match(html, /Switch background wallpaper \(Aurora \/ Liquid\)/);
+  assert.match(html, /viewBox="0 0 24 24"/);
 });

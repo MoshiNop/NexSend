@@ -1,5 +1,6 @@
 package app.nexsend.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,24 +20,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,26 +35,42 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.nexsend.bridge.AndroidUiState
 import app.nexsend.bridge.HistoryUiModel
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.PeerUiModel
 import app.nexsend.bridge.TransferItemProgressUiModel
 import app.nexsend.service.ApkBundleInstaller
-import app.nexsend.ui.components.NexSendIcons
-import app.nexsend.ui.design.GlassPanel
+import app.nexsend.ui.components.LucideIcons
 import app.nexsend.ui.design.OceanWavesBackdrop
 import app.nexsend.ui.design.TransferWaveRing
-import app.nexsend.ui.design.WashCard
-import app.nexsend.ui.design.nexSendPressable
-import app.nexsend.ui.design.rememberConnectedTileShape
-import app.nexsend.ui.theme.LocalNexSendColors
+import app.nexsend.ui.glass.EmptyHero
+import app.nexsend.ui.glass.GlassChip
+import app.nexsend.ui.glass.GlassCircle
+import app.nexsend.ui.glass.GlassDialog
+import app.nexsend.ui.glass.GlassIcon
+import app.nexsend.ui.glass.GlassLoader
+import app.nexsend.ui.glass.GlassPanel
+import app.nexsend.ui.glass.GlassPill
+import app.nexsend.ui.glass.Section
+import app.nexsend.ui.glass.WashPanel
+import app.nexsend.ui.glass.cardPaint
+import app.nexsend.ui.glass.chipRowFade
+import app.nexsend.ui.glass.pressable
+import app.nexsend.ui.glass.riseIn
+import app.nexsend.ui.theme.Candy
+import app.nexsend.ui.theme.CardTone
+import app.nexsend.ui.theme.ClearType
+import app.nexsend.ui.theme.clear
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -77,10 +83,9 @@ fun TransferScreen(
     onOpenManualPeer: () -> Unit = {},
     onOpenWebShare: () -> Unit = {},
     onSendToPeer: (PeerUiModel) -> Unit,
-    onOpenHistoryItem: (HistoryUiModel) -> Unit
+    onOpenHistoryItem: (HistoryUiModel) -> Unit,
 ) {
-    val ext = LocalNexSendColors.current
-    val scheme = MaterialTheme.colorScheme
+    val c = clear
     val orderedTransfers = remember(state.activeTransfers) {
         state.activeTransfers.sortedBy { it.isTerminal }
     }
@@ -93,28 +98,29 @@ fun TransferScreen(
     val enabledStagedCount = remember(state.stagedItems) {
         state.stagedItems.count { !it.isPaused }
     }
+    val chromeInsets = app.nexsend.ui.glass.LocalScreenChromeInsets.current
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = chromeInsets.top, bottom = chromeInsets.bottom),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // 1. Spotlight Transfer Card
+        // 1. Live Transfer Spotlight Card
         item(key = "spotlight") {
-            val isActivelyMoving = primaryActive != null && !primaryActive.isTerminal && !primaryActive.isPaused
+            val isActivelyMoving = primaryActive != null && !primaryActive.isPaused && !primaryActive.isTerminal
             GlassPanel(
-                shape = RoundedCornerShape(26.dp),
-                containerColor = if (ext.isAmoled) scheme.surfaceContainer else scheme.surfaceContainerHigh,
-                elevation = 6.dp,
-                modifier = Modifier.fillMaxWidth()
+                shape = RoundedCornerShape(30.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .riseIn(0, "transferSpotlight"),
             ) {
                 Box(modifier = Modifier.fillMaxWidth()) {
                     OceanWavesBackdrop(
-                        isDark = ext.isDark,
+                        isDark = c.isDark,
                         active = isActivelyMoving,
                         modifier = Modifier
                             .matchParentSize()
-                            .align(Alignment.BottomCenter)
+                            .align(Alignment.BottomCenter),
                     )
 
                     if (primaryActive != null) {
@@ -126,23 +132,23 @@ fun TransferScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(18.dp),
+                                .padding(20.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             TransferWaveRing(
                                 progress = primaryActive.percentComplete.coerceIn(0f, 1f),
                                 primaryLabel = if (primaryActive.isPaused) "Paused" else formattedSpeed,
                                 secondaryLabel = primaryActive.direction,
-                                size = 152.dp
+                                size = 152.dp,
                             )
 
                             Text(
                                 text = "${primaryActive.peerName} • ${primaryActive.itemCount} item(s)",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
+                                style = ClearType.card,
+                                color = c.ink,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
                             )
 
                             val etaText = primaryActive.etaSeconds?.let { s ->
@@ -151,138 +157,127 @@ fun TransferScreen(
 
                             Text(
                                 text = "${primaryActive.statusLabel} • $etaText",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = scheme.onSurfaceVariant,
+                                style = ClearType.sub,
+                                color = c.muted,
                                 maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
                             )
 
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
                                 if (primaryActive.isTerminal) {
                                     if (canRetryPrimary) {
-                                        Button(
+                                        GlassPill(
+                                            label = "Retry",
+                                            accent = Candy.Sky,
                                             onClick = { bridge.retryOutgoingTransfer(primaryActive.transferId) },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .defaultMinSize(minHeight = 48.dp)
-                                        ) {
-                                            Text("Retry", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
+                                            modifier = Modifier.weight(1f),
+                                        )
                                     }
-                                    FilledTonalButton(
+                                    GlassPill(
+                                        label = "Dismiss",
                                         onClick = { bridge.dismissTransfer(primaryActive.transferId) },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .defaultMinSize(minHeight = 48.dp)
-                                    ) {
-                                        Text("Dismiss", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
+                                        modifier = Modifier.weight(1f),
+                                    )
                                 } else {
-                                    FilledTonalButton(
-                                        onClick = {
-                                            bridge.controlTransfer(
-                                                primaryActive.transferId,
-                                                pause = !primaryActive.isPaused
+                                    GlassPill(
+                                        label = if (primaryActive.isPaused) "Resume" else "Pause",
+                                        accent = Candy.Sky,
+                                        leading = {
+                                            Icon(
+                                                if (primaryActive.isPaused) LucideIcons.Play else LucideIcons.Pause,
+                                                null,
+                                                modifier = Modifier.size(16.dp),
                                             )
                                         },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .defaultMinSize(minHeight = 48.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (primaryActive.isPaused) NexSendIcons.Play else NexSendIcons.Pause,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            text = if (primaryActive.isPaused) "Resume" else "Pause",
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    // CRITICAL: Cancel ONLY primaryActive.transferId!
-                                    OutlinedButton(
+                                        onClick = {
+                                            bridge.controlTransfer(primaryActive.transferId, pause = !primaryActive.isPaused)
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    GlassPill(
+                                        label = "Cancel",
+                                        accent = Candy.Tomato,
                                         onClick = { bridge.cancelSingleTransfer(primaryActive.transferId) },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .defaultMinSize(minHeight = 48.dp)
-                                    ) {
-                                        Text(
-                                            text = "Cancel",
-                                            color = scheme.error,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
+                                        modifier = Modifier.weight(1f),
+                                    )
                                 }
                             }
 
                             if (primaryActive.items.isNotEmpty()) {
                                 Column(
                                     modifier = Modifier.fillMaxWidth(),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Text(
                                         text = "Files in Transfer (${primaryActive.items.size})",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold
+                                        style = ClearType.label,
+                                        color = c.muted,
                                     )
                                     primaryActive.items.forEach { fileItem ->
                                         TransferItemProgressRow(
                                             transferId = primaryActive.transferId,
                                             item = fileItem,
                                             isSessionTerminal = primaryActive.isTerminal,
-                                            bridge = bridge
+                                            bridge = bridge,
                                         )
                                     }
                                 }
                             }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                GlassPill(
+                                    label = "+ Add Files",
+                                    onClick = onAddFiles,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                GlassPill(
+                                    label = "+ Folder",
+                                    onClick = onAddFolder,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         }
                     } else {
-                        val hasStaged = state.stagedItems.isNotEmpty()
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(20.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            // Never show misleading "100%" before sending
                             TransferWaveRing(
                                 progress = 0f,
-                                headlineOverride = if (hasStaged) "Ready" else "Idle",
-                                primaryLabel = if (hasStaged) "${state.stagedItems.size} queued" else "Standby",
+                                primaryLabel = if (state.stagedItems.isNotEmpty()) "${state.stagedItems.size} queued" else "Idle",
                                 secondaryLabel = "Encrypted LAN",
-                                size = 132.dp
+                                size = 140.dp,
+                                headlineOverride = "Ready",
                             )
+                            Text("No Active Transfer", style = ClearType.card, color = c.ink)
                             Text(
-                                text = if (hasStaged) {
-                                    "$enabledStagedCount item(s) ready — choose a recipient or Web Link below"
-                                } else {
-                                    "No active transfers right now"
-                                },
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
+                                text = "Stage files or folders below, then tap a recipient or share over Web Link.",
+                                style = ClearType.sub,
+                                color = c.muted,
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                GlassPill(
+                                    label = "+ Add Files",
+                                    accent = Candy.Sky,
                                     onClick = onAddFiles,
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                ) {
-                                    Text("+ Add Files", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                OutlinedButton(
+                                    modifier = Modifier.weight(1f),
+                                )
+                                GlassPill(
+                                    label = "+ Folder",
                                     onClick = onAddFolder,
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                ) {
-                                    Text("+ Folder", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
                         }
                     }
@@ -290,125 +285,95 @@ fun TransferScreen(
             }
         }
 
-        // 2. Cohesive Target Selection Card When Items Are Staged ( — Never Stranded!)
+        // 2. Send Queued Items Hub
         if (state.stagedItems.isNotEmpty()) {
-            item(key = "targetSelectionHub") {
-                WashCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = "Send Queued Items ($enabledStagedCount)",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.ExtraBold,
-                            modifier = Modifier.semantics { heading() }
-                        )
+            item(key = "stagedSendHub") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .cardPaint(CardTone.Ice, radius = 26.dp)
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = if (enabledStagedCount == state.stagedItems.size) {
+                            "Ready to Send (${state.stagedItems.size} item(s))"
+                        } else {
+                            "Ready to Send ($enabledStagedCount of ${state.stagedItems.size} enabled)"
+                        },
+                        style = ClearType.card,
+                        color = c.ink,
+                    )
 
-                        if (state.nearbyPeers.isNotEmpty()) {
-                            val hasFolderStaged = state.stagedItems.any {
-                                it.kind.equals("FolderItem", ignoreCase = true) ||
-                                    it.kind.equals("Directory", ignoreCase = true) ||
-                                    it.name.contains('/')
-                            }
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(state.nearbyPeers, key = { it.deviceId }) { peer ->
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Button(
-                                            onClick = { onSendToPeer(peer) },
+                    if (state.nearbyPeers.isNotEmpty()) {
+                        val hasFolderStaged = state.stagedItems.any {
+                            it.kind.equals("FolderItem", ignoreCase = true) ||
+                                it.kind.equals("Directory", ignoreCase = true) ||
+                                it.name.contains('/')
+                        }
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth().chipRowFade(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(end = 20.dp),
+                        ) {
+                            items(state.nearbyPeers, key = { it.deviceId }) { peer ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    GlassPill(
+                                        label = "Send to ${peer.displayName}",
+                                        enabled = enabledStagedCount > 0,
+                                        accent = Candy.Sky,
+                                        leading = { Icon(LucideIcons.Send, null, modifier = Modifier.size(15.dp)) },
+                                        onClick = { onSendToPeer(peer) },
+                                    )
+                                    if (hasFolderStaged) {
+                                        GlassPill(
+                                            label = "Sync Delta",
                                             enabled = enabledStagedCount > 0,
-                                            shape = RoundedCornerShape(999.dp),
-                                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = scheme.primary,
-                                                contentColor = scheme.onPrimary
-                                            )
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(
-                                                text = "Send to ${peer.displayName}",
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        if (hasFolderStaged) {
-                                            FilledTonalButton(
-                                                onClick = {
-                                                    bridge.syncStagedFolderDeltaToPeer(
-                                                        peer.deviceId,
-                                                        peer.displayName
-                                                    )
-                                                },
-                                                enabled = enabledStagedCount > 0,
-                                                shape = RoundedCornerShape(999.dp),
-                                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                            ) {
-                                                Text(
-                                                    text = "Sync Delta",
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                        }
+                                            accent = Candy.Mint,
+                                            onClick = { bridge.syncStagedFolderDeltaToPeer(peer.deviceId, peer.displayName) },
+                                        )
                                     }
                                 }
                             }
-                        } else {
-                            Text(
-                                text = "No nearby devices detected yet — scan a peer's QR, enter a pairing code, or share via Web Link:",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = scheme.onSurfaceVariant
-                            )
                         }
+                    } else {
+                        Text(
+                            text = "No nearby devices detected yet — scan a peer's QR, enter a pairing code, or share via Web Link:",
+                            style = ClearType.sub,
+                            color = c.muted,
+                        )
+                    }
 
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            FilledTonalButton(
-                                onClick = onOpenQrScanner,
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                            ) {
-                                Icon(NexSendIcons.QrScanner, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Scan QR", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            OutlinedButton(
-                                onClick = onOpenManualPeer,
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                            ) {
-                                Text("Enter Code", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            OutlinedButton(
-                                onClick = { bridge.scanNetwork() },
-                                enabled = !state.isScanning,
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                            ) {
-                                Text(if (state.isScanning) "Scanning…" else "Rescan", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    if (!state.browserShareRunning) {
-                                        bridge.setBrowserShareStatus(true)
-                                    }
-                                    onOpenWebShare()
-                                },
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                            ) {
-                                Icon(NexSendIcons.WebLink, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Web Link", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        GlassChip(
+                            label = "Scan QR",
+                            selected = false,
+                            leading = { Icon(LucideIcons.QrCode, null, modifier = Modifier.size(15.dp)) },
+                            onClick = onOpenQrScanner,
+                        )
+                        GlassChip(label = "Enter Code", selected = false, onClick = onOpenManualPeer)
+                        GlassChip(
+                            label = if (state.isScanning) "Scanning…" else "Rescan",
+                            selected = state.isScanning,
+                            onClick = { if (!state.isScanning) bridge.scanNetwork() },
+                            accent = Candy.Sky,
+                        )
+                        GlassChip(
+                            label = "Web Link",
+                            selected = state.browserShareRunning,
+                            leading = { Icon(LucideIcons.Globe, null, modifier = Modifier.size(15.dp)) },
+                            onClick = {
+                                if (!state.browserShareRunning) {
+                                    bridge.setBrowserShareStatus(true)
+                                }
+                                onOpenWebShare()
+                            },
+                            accent = Candy.Mint,
+                        )
                     }
                 }
             }
@@ -416,124 +381,107 @@ fun TransferScreen(
 
         if (state.isStagingFiles) {
             item(key = "stagingNotice") {
-                WashCard(modifier = Modifier.fillMaxWidth()) {
+                WashPanel(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                            .padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.5.dp
+                        GlassLoader(size = 44.dp, color = Candy.Sky)
+                        Text(
+                            text = "Staging ${state.stagingFileCount.coerceAtLeast(1)} item(s)...",
+                            style = ClearType.item,
+                            color = c.ink,
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Staging ${state.stagingFileCount} item(s)...",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "Preparing local encrypted transfer queue and Web Share bundle.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = scheme.onSurfaceVariant
-                            )
-                        }
                     }
                 }
             }
         }
 
-        // 3. Secondary Concurrent & Recent Transfers
+        // 3. Secondary Transfers
         if (orderedTransfers.size > 1) {
-            itemsIndexed(orderedTransfers.drop(1), key = { _, t -> t.transferId }) { idx, t ->
-                val listSize = orderedTransfers.size - 1
+            item(key = "otherTransfersHeader") {
+                Section(title = "Other Transfers (${orderedTransfers.size - 1})") {}
+            }
+            items(orderedTransfers.drop(1), key = { it.transferId }) { t ->
                 val secondarySpeed = NexSendAndroidBridge.formatTransferSpeed(t.speedBytesPerSec)
                 val canRetry = t.isTerminal &&
                     !t.statusLabel.equals("Completed", ignoreCase = true) &&
                     t.transferId in state.retryableTransferIds
                 val isQueuedWaiting = !t.isTerminal &&
-                    (t.statusLabel.equals("Waiting", ignoreCase = true) ||
-                        t.statusLabel.equals("Queued", ignoreCase = true))
+                    (t.statusLabel.contains("Waiting", ignoreCase = true) ||
+                        t.statusLabel.contains("Queued", ignoreCase = true))
 
-                WashCard(shape = rememberConnectedTileShape(idx, listSize), modifier = Modifier.fillMaxWidth()) {
+                WashPanel(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "${t.direction} • ${t.peerName} (${(t.percentComplete * 100f).toInt().coerceIn(0, 100)}%)",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${t.statusLabel} • $secondarySpeed • ${t.itemCount} item(s)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = scheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                        Column {
+                            Text(
+                                text = "${t.direction} • ${t.peerName} (${(t.percentComplete * 100f).toInt().coerceIn(0, 100)}%)",
+                                style = ClearType.item.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                                color = c.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${t.statusLabel} • $secondarySpeed • ${t.itemCount} item(s)",
+                                style = ClearType.sub,
+                                color = c.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
 
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             if (t.isTerminal) {
                                 if (canRetry) {
-                                    Button(
+                                    GlassPill(
+                                        label = "Retry",
+                                        accent = Candy.Sky,
                                         onClick = { bridge.retryOutgoingTransfer(t.transferId) },
-                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                    ) {
-                                        Text("Retry", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
+                                    )
                                 }
-                                TextButton(
+                                GlassChip(
+                                    label = "Dismiss",
+                                    selected = false,
                                     onClick = { bridge.dismissTransfer(t.transferId) },
-                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                ) {
-                                    Text("Dismiss", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
+                                )
                             } else {
                                 if (isQueuedWaiting) {
-                                    OutlinedButton(
+                                    GlassPill(
+                                        label = "Send Next",
+                                        accent = Candy.Grape,
+                                        leading = { Icon(LucideIcons.Send, null, modifier = Modifier.size(14.dp)) },
                                         onClick = { bridge.prioritizeQueuedTransfer(t.transferId) },
-                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                    ) {
-                                        Icon(NexSendIcons.Send, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Send Next", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                }
-                                FilledTonalButton(
-                                    onClick = { bridge.controlTransfer(t.transferId, pause = !t.isPaused) },
-                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = if (t.isPaused) NexSendIcons.Play else NexSendIcons.Pause,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(15.dp)
                                     )
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(if (t.isPaused) "Resume" else "Pause", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                                OutlinedButton(
+                                GlassPill(
+                                    label = if (t.isPaused) "Resume" else "Pause",
+                                    accent = Candy.Sky,
+                                    leading = {
+                                        Icon(
+                                            if (t.isPaused) LucideIcons.Play else LucideIcons.Pause,
+                                            null,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    },
+                                    onClick = { bridge.controlTransfer(t.transferId, pause = !t.isPaused) },
+                                )
+                                GlassPill(
+                                    label = "Cancel",
+                                    accent = Candy.Tomato,
                                     onClick = { bridge.cancelSingleTransfer(t.transferId) },
-                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                ) {
-                                    Text("Cancel", color = scheme.error, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
+                                )
                             }
                         }
 
@@ -544,7 +492,7 @@ fun TransferScreen(
                                         transferId = t.transferId,
                                         item = fileItem,
                                         isSessionTerminal = t.isTerminal,
-                                        bridge = bridge
+                                        bridge = bridge,
                                     )
                                 }
                             }
@@ -554,111 +502,73 @@ fun TransferScreen(
             }
         }
 
-        // 4. Batch Transfer Actions ONLY when >1 concurrent non-terminal transfers exist
+        // 4. Batch Actions
         val hasMultipleRunning = activeNonTerminal.size > 1
         val hasFinishedTransfers = orderedTransfers.any { it.isTerminal }
         if (hasMultipleRunning || hasFinishedTransfers) {
             item(key = "batchActions") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     if (hasMultipleRunning) {
-                        FilledTonalButton(
+                        GlassPill(
+                            label = if (state.isAllPaused) "Resume All" else "Pause All",
+                            accent = Candy.Sky,
                             onClick = { bridge.togglePauseAllTransfers() },
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text(if (state.isAllPaused) "Resume All" else "Pause All", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                        )
+                        GlassPill(
+                            label = "Cancel All (${activeNonTerminal.size})",
+                            accent = Candy.Tomato,
                             onClick = { bridge.cancelAllActiveTransfers() },
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text("Cancel All (${activeNonTerminal.size})", color = scheme.error, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                     if (hasFinishedTransfers) {
-                        OutlinedButton(
+                        GlassPill(
+                            label = "Clear Finished",
                             onClick = { bridge.dismissFinishedTransfers() },
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text("Clear Finished", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }
         }
 
-        // 5. Staged Queue Header with Clear Queue
+        // 5. Staged Queue
         item(key = "queueHeader") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Staged Queue (${state.stagedItems.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold,
-                        modifier = Modifier.semantics { heading() }
-                    )
-                    if (state.stagedItems.isNotEmpty()) {
-                        TextButton(
-                            onClick = { bridge.clearStagedQueue() },
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text("Clear Queue", color = scheme.error, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(
-                        onClick = onAddFiles,
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text("+ Add Files", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    OutlinedButton(
-                        onClick = onAddFolder,
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text("+ Folder", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
+            Section(
+                title = "Staged Queue (${state.stagedItems.size})",
+                actionLabel = if (state.stagedItems.isNotEmpty()) "Clear Queue" else null,
+                onAction = if (state.stagedItems.isNotEmpty()) ({ bridge.clearStagedQueue() }) else null,
+            ) {}
         }
 
         if (state.stagedItems.isEmpty()) {
             item(key = "emptyQueue") {
-                WashCard(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "Tap + Add Files or pick categories in Files tab to build a transfer queue.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onSurfaceVariant,
-                        modifier = Modifier.padding(16.dp)
-                    )
-                }
+                EmptyHero(
+                    icon = LucideIcons.FolderPlus,
+                    title = "Transfer queue is empty",
+                    subtitle = "Use + Add Files or + Folder in the top card, or stage media from Files.",
+                    tint = Candy.Mint,
+                )
             }
         } else {
             itemsIndexed(state.stagedItems, key = { _, item -> item.fileId }) { idx, item ->
-                WashCard(
-                    shape = rememberConnectedTileShape(idx, state.stagedItems.size),
-                    modifier = Modifier.fillMaxWidth()
+                WashPanel(
+                    shape = RoundedCornerShape(22.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .riseIn(idx.coerceAtMost(6), "staged-${item.fileId}"),
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 56.dp)
+                            .defaultMinSize(minHeight = 58.dp)
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Checkbox(
                             checked = !item.isPaused,
@@ -671,36 +581,37 @@ fun TransferScreen(
                                     } else {
                                         "Exclude ${item.name} from next send"
                                     }
-                                }
+                                },
                         )
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .alpha(if (item.isPaused) 0.55f else 1f)
+                                .alpha(if (item.isPaused) 0.55f else 1f),
                         ) {
                             Text(
                                 text = item.name,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold,
+                                style = ClearType.item,
+                                color = c.ink,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 text = buildString {
                                     append("${item.kind} • ${NexSendAndroidBridge.formatShortSize(item.sizeBytes)}")
                                     if (item.isPaused) append(" • Excluded from next send")
                                 },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = scheme.onSurfaceVariant
+                                style = ClearType.sub,
+                                color = c.muted,
                             )
                         }
-                        IconButton(
+                        GlassCircle(
                             onClick = { bridge.removeOrTrashQueueItem(item) },
-                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            size = 38.dp,
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Remove ${item.name} from queue"
+                                imageVector = LucideIcons.Close,
+                                contentDescription = "Remove ${item.name} from queue",
+                                modifier = Modifier.size(16.dp),
                             )
                         }
                     }
@@ -708,42 +619,27 @@ fun TransferScreen(
             }
         }
 
-        // 6. Transfer History with True Outgoing Retry & Live Content URI Open
+        // 6. Transfer History
         item(key = "historyHeader") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Transfer History (${state.historyItems.size})",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier.semantics { heading() }
-                )
-                if (state.historyItems.isNotEmpty()) {
-                    TextButton(
-                        onClick = { confirmClearHistory = true },
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text("Clear History", color = scheme.error, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
+            Section(
+                title = "Transfer History (${state.historyItems.size})",
+                actionLabel = if (state.historyItems.isNotEmpty()) "Clear History" else null,
+                onAction = if (state.historyItems.isNotEmpty()) ({ confirmClearHistory = true }) else null,
+            ) {}
         }
 
         if (state.historyItems.isEmpty()) {
             item(key = "emptyHistory") {
-                WashCard(modifier = Modifier.fillMaxWidth()) {
+                WashPanel(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
                     Text(
                         text = if (state.privacyNoHistoryMode) {
                             "Privacy Mode is active — transfer history is not recorded."
                         } else {
                             "Completed and interrupted transfers appear here automatically."
                         },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = scheme.onSurfaceVariant,
-                        modifier = Modifier.padding(16.dp)
+                        style = ClearType.sub,
+                        color = c.muted,
+                        modifier = Modifier.padding(18.dp),
                     )
                 }
             }
@@ -752,69 +648,60 @@ fun TransferScreen(
                 val canOpenLocal = h.savedPaths.any { it.isNotBlank() }
                 val isFailedOrCancelled = !h.status.equals("Completed", ignoreCase = true)
                 val canRetryHistory = isFailedOrCancelled && h.transferId in state.retryableTransferIds
+                val isIncomingApk = h.direction.equals("Receiving", ignoreCase = true) &&
+                    ApkBundleInstaller.isApkOrBundleName(h.fileName)
 
-                WashCard(
-                    shape = rememberConnectedTileShape(idx, state.historyItems.size),
-                    modifier = if (canOpenLocal) {
-                        Modifier
-                            .fillMaxWidth()
-                            .nexSendPressable(onClick = { onOpenHistoryItem(h) })
-                    } else {
-                        Modifier.fillMaxWidth()
-                    }
+                WashPanel(
+                    shape = RoundedCornerShape(22.dp),
+                    modifier = (if (canOpenLocal) Modifier.pressable(onClick = { onOpenHistoryItem(h) }, role = Role.Button) else Modifier)
+                        .fillMaxWidth()
+                        .riseIn(idx.coerceAtMost(6), "hist-${h.transferId}"),
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 56.dp)
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                            .defaultMinSize(minHeight = 60.dp)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        GlassIcon(
+                            tint = if (isFailedOrCancelled) Candy.Tomato else Candy.Lime,
+                            size = 38.dp,
+                        ) {
+                            Text(
+                                text = if (isFailedOrCancelled) "!" else "✓",
+                                style = ClearType.item.copy(fontWeight = FontWeight.ExtraBold),
+                            )
+                        }
+                        Column(Modifier.weight(1f)) {
                             Text(
                                 text = "${h.direction} • ${h.fileName}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold,
+                                style = ClearType.item.copy(fontSize = 15.sp),
+                                color = c.ink,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 text = "${h.peerName} • ${NexSendAndroidBridge.formatShortSize(h.totalBytes)} • ${h.status} • ${h.formattedTime}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isFailedOrCancelled) scheme.error else scheme.onSurfaceVariant,
+                                style = ClearType.sub.copy(fontSize = 12.sp),
+                                color = if (isFailedOrCancelled) Candy.Tomato else c.muted,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         if (canRetryHistory) {
-                            Button(
+                            GlassPill(
+                                label = "Retry",
+                                accent = Candy.Sky,
                                 onClick = { bridge.retryOutgoingTransfer(h.transferId) },
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                            ) {
-                                Text("Retry", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                            }
+                            )
                         } else if (canOpenLocal) {
-                            val isIncomingApk = h.direction.equals("Receiving", ignoreCase = true) &&
-                                ApkBundleInstaller.isApkOrBundleName(h.fileName)
-                            FilledTonalButton(
+                            GlassChip(
+                                label = if (isIncomingApk) "Install" else "Open",
+                                selected = true,
+                                accent = Candy.Sky,
                                 onClick = { onOpenHistoryItem(h) },
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                            ) {
-                                Text(
-                                    if (isIncomingApk) "Install" else "Open",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        } else {
-                            Text(
-                                text = h.status,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isFailedOrCancelled) scheme.error else scheme.onSurfaceVariant
                             )
                         }
                     }
@@ -824,36 +711,32 @@ fun TransferScreen(
     }
 
     if (confirmClearHistory) {
-        AlertDialog(
-            onDismissRequest = { confirmClearHistory = false },
-            title = { Text("Clear Transfer History?", fontWeight = FontWeight.Bold) },
-            text = {
-                Text("This clears your transfer activity log in NexSend. Downloaded files remain untouched on your device.")
-            },
-            confirmButton = {
-                Button(
+        GlassDialog(onDismiss = { confirmClearHistory = false }) {
+            Text("Clear Transfer History?", style = ClearType.heading.copy(fontSize = 20.sp), color = c.ink)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "This clears your transfer activity log in NexSend. Downloaded files remain untouched on your device.",
+                style = ClearType.body,
+                color = c.muted,
+            )
+            Spacer(Modifier.height(18.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                GlassPill(
+                    label = "Cancel",
+                    onClick = { confirmClearHistory = false },
+                    modifier = Modifier.weight(1f),
+                )
+                GlassPill(
+                    label = "Clear Log",
+                    accent = Candy.Tomato,
                     onClick = {
                         confirmClearHistory = false
                         bridge.clearTransferHistory()
                     },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = scheme.error,
-                        contentColor = scheme.onError
-                    ),
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                ) {
-                    Text("Clear Log")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { confirmClearHistory = false },
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                ) {
-                    Text("Cancel")
-                }
+                    modifier = Modifier.weight(1f),
+                )
             }
-        )
+        }
     }
 }
 
@@ -862,104 +745,81 @@ private fun TransferItemProgressRow(
     transferId: String,
     item: TransferItemProgressUiModel,
     isSessionTerminal: Boolean,
-    bridge: NexSendAndroidBridge
+    bridge: NexSendAndroidBridge,
 ) {
-    val ext = LocalNexSendColors.current
-    val scheme = MaterialTheme.colorScheme
+    val c = clear
     val pctInt = (item.percentComplete * 100f).toInt().coerceIn(0, 100)
-    val badgeBg = when (item.statusLabel) {
-        "Completed" -> ext.successBg
-        "Failed", "Cancelled" -> scheme.errorContainer
-        "Transferring", "Verifying" -> scheme.primaryContainer
-        else -> scheme.surfaceContainerHighest
-    }
-    val badgeFg = when (item.statusLabel) {
-        "Completed" -> ext.successFg
-        "Failed", "Cancelled" -> scheme.onErrorContainer
-        "Transferring", "Verifying" -> scheme.onPrimaryContainer
-        else -> scheme.onSurfaceVariant
+    val badgeTint = when (item.statusLabel) {
+        "Completed" -> Candy.Lime
+        "Failed", "Cancelled" -> Candy.Tomato
+        "Transferring", "Verifying" -> Candy.Sky
+        else -> Candy.InkBlue
     }
 
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = scheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (c.isDark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.56f))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Column(
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = item.relativePath,
+                style = ClearType.sub.copy(fontWeight = FontWeight.Bold),
+                color = c.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = item.statusLabel,
+                style = ClearType.hint.copy(fontWeight = FontWeight.Bold),
+                color = badgeTint,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(badgeTint.copy(alpha = if (c.isDark) 0.22f else 0.14f))
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+            )
+            if (!isSessionTerminal &&
+                (item.statusLabel == "Transferring" || item.statusLabel == "Waiting" || item.statusLabel == "Paused")
+            ) {
+                val isItemPaused = item.statusLabel == "Paused"
+                GlassChip(
+                    label = if (isItemPaused) "Resume" else "Pause",
+                    selected = false,
+                    onClick = { bridge.controlTransferFile(transferId, item.fileId, !isItemPaused) },
+                )
+            }
+        }
+        LinearProgressIndicator(
+            progress = { item.percentComplete.coerceIn(0f, 1f) },
+            color = badgeTint,
+            trackColor = c.hair,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .height(5.dp)
+                .clip(CircleShape),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = item.relativePath,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = badgeBg
-                ) {
-                    Text(
-                        text = item.statusLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = badgeFg,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                    )
-                }
-                if (!isSessionTerminal &&
-                    (item.statusLabel == "Transferring" || item.statusLabel == "Waiting" || item.statusLabel == "Paused")
-                ) {
-                    val isItemPaused = item.statusLabel == "Paused"
-                    TextButton(
-                        onClick = { bridge.controlTransferFile(transferId, item.fileId, !isItemPaused) },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    ) {
-                        Text(
-                            text = if (isItemPaused) "Resume" else "Pause",
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-
-            LinearProgressIndicator(
-                progress = { item.percentComplete.coerceIn(0f, 1f) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
+            Text(
+                text = "${NexSendAndroidBridge.formatShortSize(item.bytesTransferred)} / ${NexSendAndroidBridge.formatShortSize(item.totalBytes)}",
+                style = ClearType.hint,
+                color = c.muted,
             )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "${NexSendAndroidBridge.formatShortSize(item.bytesTransferred)} / ${NexSendAndroidBridge.formatShortSize(item.totalBytes)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant
-                )
-                Text(
-                    text = "$pctInt%",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = scheme.primary
-                )
-            }
+            Text(
+                text = "$pctInt%",
+                style = ClearType.num.copy(fontSize = 11.5.sp),
+                color = badgeTint,
+            )
         }
     }
 }
