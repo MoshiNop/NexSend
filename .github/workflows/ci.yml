@@ -24,23 +24,32 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libssl-dev patchelf
-      - name: Typecheck & Build Desktop UI (needed for tauri-build)
+      - name: Typecheck, Test & Build Desktop UI (needed for tauri-build)
         run: |
           npm --prefix apps/desktop ci
+          npm --prefix apps/desktop test
           npm --prefix apps/desktop run build
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run Clippy Static Analysis
-        run: cargo clippy --workspace --all-targets
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run All Workspace Tests
         run: cargo test --workspace --all-targets
       - name: Verify CLI Subcommands
         shell: bash
         run: |
           cargo run -p nexsend-cli -- --help
-          cargo run -p nexsend-cli -- snapshot > /dev/null
-          cargo run -p nexsend-cli -- diagnostics
+          cargo run -p nexsend-cli -- send --help
+          cargo run -p nexsend-cli -- send-text --help
+          cargo run -p nexsend-cli -- serve-web --help
+          cargo run -p nexsend-cli -- serve-relay --help
+          cargo run -p nexsend-cli -- wormhole-send --help
+          cargo run -p nexsend-cli -- wormhole-receive --help
+          cargo run -p nexsend-cli -- sync --help
+          cargo run -p nexsend-cli -- snapshot --json > /dev/null
+          cargo run -p nexsend-cli -- diagnostics --json > /dev/null
           cargo run -p nexsend-cli -- locales en
+          cargo run -p nexsend-cli -- locales ar
 
   android-ffi-and-apk:
     name: Android 3-ABI FFI & APK Build
@@ -56,14 +65,17 @@ jobs:
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
       - uses: Swatinem/rust-cache@v2
-      - name: Install cargo-ndk & build 3-ABI JNI libraries
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - name: Build 3-ABI JNI libraries
         run: |
-          cargo install cargo-ndk --locked
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o apps/android/app/src/main/jniLibs build -p nexsend-ffi --release
-      - name: Build & Lint Android Debug & Release APKs
+      - name: Build, Unit Test & Lint Android Debug & Release APKs
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.14.5"
       - run: |
           cd apps/android
-          gradle lintVitalRelease assembleDebug assembleRelease --no-daemon
+          ./gradlew testDebugUnitTest lintVitalRelease assembleDebug assembleRelease -PskipRustBuild=true -PallowUnsignedOrDebugRelease=true --no-daemon

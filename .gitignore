@@ -2,7 +2,8 @@
 _ref0.local.md
 _aud0.local.md
 _aud1.local.md
-/docs/
+_aud2.local.md
+
 *.local
 *.local.*
 .local/
@@ -14,7 +15,6 @@ _aud1.local.md
 /target/
 **/target/
 **/*.rs.bk
-Cargo.lock
 *.pdb
 *.so
 *.dll
@@ -55,6 +55,7 @@ local.properties
 *.dex
 *.jks
 *.keystore
+keystore.properties
 
 # OS & IDE
 .DS_Store

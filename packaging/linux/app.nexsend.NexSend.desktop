@@ -3,11 +3,12 @@ Type=Application
 Name=NexSend
 GenericName=Local File Sharing
 Comment=Fast, encrypted cross-platform file and folder sharing
-Exec=nexsend-desktop %F
-Icon=app.nexsend.NexSend
+Exec=nexsend-desktop --send %F
+Icon=app.nexsend.desktop
+StartupWMClass=nexsend-desktop
 Terminal=false
 Categories=Network;FileTransfer;Utility;
 Keywords=share;transfer;lan;wifi;nearby;
+MimeType=inode/directory;
 StartupNotify=true
 SingleMainWindow=true
-
