@@ -3,9 +3,18 @@
 
 use crate::error::{CoreError, CoreResult};
 use crate::transfer::sanitize_relative_path;
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Generates an unguessable 16-character capability slug derived from 128 bits of OS randomness.
+pub fn generate_capability_slug() -> String {
+    let mut entropy = [0u8; 16];
+    rand::rngs::OsRng.fill_bytes(&mut entropy);
+    let digest = blake3::hash(&entropy);
+    digest.to_hex()[..16].to_string()
+}
 
 fn wall_clock_unix_ms() -> u64 {
     SystemTime::now()
@@ -16,6 +25,17 @@ fn wall_clock_unix_ms() -> u64 {
 
 /// Default port for the Browser Sharing server.
 pub const DEFAULT_BROWSER_SHARE_PORT: u16 = 53320;
+
+/// Short-lived per-visitor lease (`5 minutes`) allowing browser `Range` probes (`bytes=0-1`)
+/// followed by the actual file download from the same `nexsend_sid` cookie session on `"one-time"` links.
+const ONE_TIME_DOWNLOAD_LEASE_MS: u64 = 5 * 60 * 1_000;
+
+#[derive(Debug, Clone)]
+struct OneTimeDownloadLease {
+    session_id: String,
+    expires_at_unix_ms: u64,
+    non_range_completed: bool,
+}
 
 /// State of the embedded Browser Sharing server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +109,10 @@ pub struct BrowserShareSnapshot {
     pub local_ip: String,
     pub port: u16,
     pub url: String,
+    #[serde(default)]
+    pub share_slug: String,
+    #[serde(default)]
+    pub share_url_with_slug: String,
     pub qr_payload: String,
     pub short_access_code: String,
     pub pin_code: Option<String>,
@@ -116,6 +140,8 @@ pub struct BrowserShareController {
     pub status: BrowserShareStatus,
     pub local_ip: String,
     pub port: u16,
+    #[serde(default = "generate_capability_slug")]
+    pub share_slug: String,
     pub short_access_code: String,
     pub pin_code: Option<String>,
     pub require_upload_approval: bool,
@@ -131,6 +157,8 @@ pub struct BrowserShareController {
     visitor_sessions: HashMap<String, bool>,
     #[serde(default)]
     pending_visitors: HashMap<String, BrowserVisitorRequest>,
+    #[serde(skip)]
+    one_time_leases: HashMap<String, OneTimeDownloadLease>,
 }
 
 impl Default for BrowserShareController {
@@ -151,6 +179,7 @@ impl BrowserShareController {
             },
             local_ip: initial_ip.into(),
             port,
+            share_slug: generate_capability_slug(),
             short_access_code: format!("{:03}-{:03}", code_num / 1_000, code_num % 1_000),
             pin_code: None,
             require_upload_approval: true,
@@ -163,6 +192,7 @@ impl BrowserShareController {
             pending_uploads: HashMap::new(),
             visitor_sessions: HashMap::new(),
             pending_visitors: HashMap::new(),
+            one_time_leases: HashMap::new(),
         }
     }
 
@@ -178,12 +208,22 @@ impl BrowserShareController {
         let was_stopped = self.status == BrowserShareStatus::Stopped;
         self.status = status;
         if status == BrowserShareStatus::Stopped {
+            self.share_slug = generate_capability_slug();
             self.trusted_sessions.clear();
             self.pending_uploads.clear();
             self.visitor_sessions.clear();
             self.pending_visitors.clear();
+            self.one_time_leases.clear();
         } else if status == BrowserShareStatus::Running && (was_stopped || self.created_unix_ms == 0)
         {
+            if was_stopped || self.share_slug.trim().is_empty() {
+                let prev = self.share_slug.clone();
+                let mut next_slug = generate_capability_slug();
+                while next_slug == prev {
+                    next_slug = generate_capability_slug();
+                }
+                self.share_slug = next_slug;
+            }
             self.created_unix_ms = wall_clock_unix_ms();
         }
     }
@@ -239,6 +279,7 @@ impl BrowserShareController {
         self.expiry_mode = mode.into();
         self.created_unix_ms = now_unix_ms;
         self.download_counts.clear();
+        self.one_time_leases.clear();
     }
 
     /// Computes when the link expires in Unix milliseconds, if a time-bound policy is active.
@@ -293,18 +334,33 @@ impl BrowserShareController {
         item_id: Option<&str>,
         now_unix_ms: u64,
     ) -> Result<Vec<String>, &'static str> {
-        if self.is_expired(item_id, now_unix_ms) {
-            return Err("expired");
+        self.try_reserve_download_with_session(item_id, None, false, now_unix_ms)
+    }
+
+    /// Atomically verifies non-expiry and reserves `"one-time"` download slots while permitting
+    /// follow-up `Range` / download requests from the same cookie `session_id` within a 5-minute lease.
+    pub fn try_reserve_download_with_session(
+        &mut self,
+        item_id: Option<&str>,
+        session_id: Option<&str>,
+        is_range_request: bool,
+        now_unix_ms: u64,
+    ) -> Result<Vec<String>, &'static str> {
+        if let Some(exp) = self.expires_at_unix_ms() {
+            if now_unix_ms > exp {
+                return Err("expired");
+            }
         }
-        let norm = self.expiry_mode.trim().to_ascii_lowercase();
-        let is_one_time = norm == "one-time"
-            || norm == "one_time"
-            || norm == "onetime"
-            || norm == "1-time"
-            || norm == "1 download";
+        self.one_time_leases
+            .retain(|_, lease| now_unix_ms < lease.expires_at_unix_ms);
+
+        let is_one_time =
+            crate::settings::normalize_link_expiry_code(&self.expiry_mode) == "one-time";
         if !is_one_time {
             return Ok(Vec::new());
         }
+
+        let clean_sid = session_id.map(str::trim).filter(|s| !s.is_empty());
 
         match item_id {
             Some(id) => {
@@ -313,9 +369,33 @@ impl BrowserShareController {
                 }
                 let count = self.download_counts.entry(id.to_string()).or_insert(0);
                 if *count >= 1 {
+                    if let (Some(sid), Some(lease)) =
+                        (clean_sid, self.one_time_leases.get_mut(id))
+                    {
+                        if lease.session_id == sid && now_unix_ms < lease.expires_at_unix_ms {
+                            if is_range_request {
+                                return Ok(Vec::new());
+                            }
+                            if !lease.non_range_completed {
+                                lease.non_range_completed = true;
+                                return Ok(Vec::new());
+                            }
+                        }
+                    }
                     return Err("expired");
                 }
                 *count = count.saturating_add(1);
+                if let Some(sid) = clean_sid {
+                    self.one_time_leases.insert(
+                        id.to_string(),
+                        OneTimeDownloadLease {
+                            session_id: sid.to_string(),
+                            expires_at_unix_ms: now_unix_ms
+                                .saturating_add(ONE_TIME_DOWNLOAD_LEASE_MS),
+                            non_range_completed: !is_range_request,
+                        },
+                    );
+                }
                 Ok(vec![id.to_string()])
             }
             None => {
@@ -327,6 +407,17 @@ impl BrowserShareController {
                     let count = self.download_counts.entry(item.item_id.clone()).or_insert(0);
                     if *count == 0 {
                         *count = 1;
+                        if let Some(sid) = clean_sid {
+                            self.one_time_leases.insert(
+                                item.item_id.clone(),
+                                OneTimeDownloadLease {
+                                    session_id: sid.to_string(),
+                                    expires_at_unix_ms: now_unix_ms
+                                        .saturating_add(ONE_TIME_DOWNLOAD_LEASE_MS),
+                                    non_range_completed: !is_range_request,
+                                },
+                            );
+                        }
                         reserved.push(item.item_id.clone());
                     }
                 }
@@ -344,16 +435,14 @@ impl BrowserShareController {
             if let Some(count) = self.download_counts.get_mut(id) {
                 *count = count.saturating_sub(1);
             }
+            self.one_time_leases.remove(id);
         }
     }
 
     /// Removes a file or folder from the "Shared Items" tray.
     pub fn remove_shared_item(&mut self, item_id: &str) {
         self.shared_items.retain(|i| i.item_id != item_id);
-    }
-
-    pub fn clear_shared_items(&mut self) {
-        self.shared_items.clear();
+        self.one_time_leases.remove(item_id);
     }
 
     /// Registers an incoming upload from a browser visitor, sanitizing every file name.
@@ -377,6 +466,82 @@ impl BrowserShareController {
             clean_names.push(sanitize_relative_path(raw)?);
         }
 
+        Ok(self.register_sanitized_upload_request(
+            request_id,
+            visitor_label,
+            session_id,
+            clean_names,
+            total_bytes,
+            now_unix_ms,
+        ))
+    }
+
+    /// Validates all `raw_file_names` in a pre-flight batch and registers a single summarized
+    /// `BrowserUploadRequest` (e.g. `"photo.jpg"` or `"Vacation/ (50 files)"`) so the host sees ONE modal.
+    pub fn submit_prepared_batch_upload(
+        &mut self,
+        request_id: impl Into<String>,
+        visitor_label: impl Into<String>,
+        session_id: impl Into<String>,
+        raw_file_names: Vec<String>,
+        total_bytes: u64,
+        now_unix_ms: u64,
+    ) -> CoreResult<BrowserUploadRequest> {
+        if self.status != BrowserShareStatus::Running {
+            return Err(CoreError::ActionUnavailable {
+                message: "Browser sharing is currently paused or stopped.".to_string(),
+            });
+        }
+        if raw_file_names.is_empty() {
+            return Err(CoreError::InvalidConfiguration {
+                reason: "Upload batch must contain at least one file.".to_string(),
+            });
+        }
+
+        let mut clean_names = Vec::with_capacity(raw_file_names.len());
+        for raw in &raw_file_names {
+            clean_names.push(sanitize_relative_path(raw)?);
+        }
+
+        let summary_names = if clean_names.len() == 1 {
+            clean_names
+        } else {
+            let count = clean_names.len();
+            let first_top_folder = clean_names[0]
+                .split_once('/')
+                .map(|(folder, _)| folder)
+                .filter(|f| !f.is_empty());
+            let same_folder = first_top_folder.filter(|top| {
+                clean_names
+                    .iter()
+                    .all(|n| n.split_once('/').is_some_and(|(f, _)| f == *top))
+            });
+            let summary = match same_folder {
+                Some(folder) => format!("{folder}/ ({count} files)"),
+                None => format!("{} ({count} files)", clean_names[0]),
+            };
+            vec![summary]
+        };
+
+        Ok(self.register_sanitized_upload_request(
+            request_id,
+            visitor_label,
+            session_id,
+            summary_names,
+            total_bytes,
+            now_unix_ms,
+        ))
+    }
+
+    fn register_sanitized_upload_request(
+        &mut self,
+        request_id: impl Into<String>,
+        visitor_label: impl Into<String>,
+        session_id: impl Into<String>,
+        file_names: Vec<String>,
+        total_bytes: u64,
+        now_unix_ms: u64,
+    ) -> BrowserUploadRequest {
         let session_str = session_id.into();
         let is_session_trusted = self
             .trusted_sessions
@@ -388,14 +553,26 @@ impl BrowserShareController {
             request_id: request_id.into(),
             visitor_label: visitor_label.into(),
             session_id: session_str,
-            file_names: clean_names,
+            file_names,
             total_bytes,
             approved: if auto_approved { Some(true) } else { None },
         };
 
+        self.trusted_sessions.retain(|_, &mut exp| now_unix_ms < exp);
+        if self.pending_uploads.len() >= 1024 {
+            if let Some(done_key) = self
+                .pending_uploads
+                .iter()
+                .find(|(_, r)| r.approved.is_some())
+                .map(|(k, _)| k.clone())
+                .or_else(|| self.pending_uploads.keys().next().cloned())
+            {
+                self.pending_uploads.remove(&done_key);
+            }
+        }
         self.pending_uploads
             .insert(req.request_id.clone(), req.clone());
-        Ok(req)
+        req
     }
 
     /// Approves or declines a pending browser upload, optionally trusting the browser session for 30 minutes.
@@ -476,6 +653,29 @@ impl BrowserShareController {
             return Ok((existing, false));
         }
 
+        if self.visitor_sessions.len() >= 1024 && !self.visitor_sessions.contains_key(&session_str)
+        {
+            if let Some(evict_key) = self
+                .visitor_sessions
+                .iter()
+                .find(|(_, &approved)| !approved)
+                .map(|(k, _)| k.clone())
+                .or_else(|| self.visitor_sessions.keys().next().cloned())
+            {
+                self.visitor_sessions.remove(&evict_key);
+            }
+        }
+        if self.pending_visitors.len() >= 512 {
+            if let Some(evict_req) = self
+                .pending_visitors
+                .iter()
+                .find(|(_, r)| r.approved.is_some())
+                .map(|(k, _)| k.clone())
+                .or_else(|| self.pending_visitors.keys().next().cloned())
+            {
+                self.pending_visitors.remove(&evict_req);
+            }
+        }
         let req = BrowserVisitorRequest {
             request_id: request_id.into(),
             visitor_label: label_str,
@@ -538,6 +738,12 @@ impl BrowserShareController {
             self.local_ip.clone()
         };
         let url = format!("http://{}:{}", host, self.port);
+        let slug = if self.share_slug.trim().is_empty() {
+            generate_capability_slug()
+        } else {
+            self.share_slug.clone()
+        };
+        let share_url_with_slug = format!("{url}/s/{slug}");
         // Web Link QR directly encodes the server URL so any camera opens the webpage in one scan.
         let qr_payload = url.clone();
         let expired = if now_unix_ms > 0 {
@@ -552,6 +758,8 @@ impl BrowserShareController {
             local_ip: self.local_ip.clone(),
             port: self.port,
             url,
+            share_slug: slug,
+            share_url_with_slug,
             qr_payload,
             short_access_code: self.short_access_code.clone(),
             pin_code: self.pin_code.clone(),

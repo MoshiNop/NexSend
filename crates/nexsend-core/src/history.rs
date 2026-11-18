@@ -48,6 +48,11 @@ impl HistoryStore {
         self.entries.insert(0, entry);
     }
 
+    /// Returns `true` if `transfer_id` is already recorded in history.
+    pub fn contains_transfer(&self, transfer_id: &str) -> bool {
+        self.entries.iter().any(|e| e.transfer_id == transfer_id)
+    }
+
     /// Deletes a specific entry from history by `transfer_id`.
     pub fn remove(&mut self, transfer_id: &str) -> bool {
         let len_before = self.entries.len();

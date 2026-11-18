@@ -23,12 +23,23 @@ pub struct QueuedTransferJob {
     pub status: TransferStatus,
 }
 
+/// A queued file/folder delivery waiting for an offline paired (`Trusted` / `MyDevice`) peer to come online.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingOfflineDelivery {
+    pub queue_id: String,
+    pub target_device_id: DeviceId,
+    pub paths: Vec<String>,
+    pub created_unix_ms: u64,
+}
+
 /// Scheduler controlling how many transfers run simultaneously across fast vs. slow transports.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransferQueueScheduler {
     pub max_concurrent_fast_transports: usize,
     pub max_concurrent_bluetooth: usize,
     queue: VecDeque<QueuedTransferJob>,
+    #[serde(default)]
+    offline_deliveries: Vec<PendingOfflineDelivery>,
 }
 
 impl Default for TransferQueueScheduler {
@@ -37,6 +48,7 @@ impl Default for TransferQueueScheduler {
             max_concurrent_fast_transports: 3,
             max_concurrent_bluetooth: 1,
             queue: VecDeque::new(),
+            offline_deliveries: Vec::new(),
         }
     }
 }
@@ -47,6 +59,7 @@ impl TransferQueueScheduler {
             max_concurrent_fast_transports: max_concurrent_fast.max(1),
             max_concurrent_bluetooth: max_concurrent_ble.max(1),
             queue: VecDeque::new(),
+            offline_deliveries: Vec::new(),
         }
     }
 
@@ -125,12 +138,34 @@ impl TransferQueueScheduler {
         promoted
     }
 
-    /// Marks a transfer job as completed/cancelled/failed and promotes the next queued job.
-    pub fn finish_job(&mut self, transfer_id: &str, final_status: TransferStatus) -> Vec<String> {
-        if let Some(job) = self.queue.iter_mut().find(|j| j.transfer_id == transfer_id) {
-            job.status = final_status;
-        }
+    /// Removes a completed/cancelled/failed transfer job from the active queue so memory never leaks,
+    /// and promotes the next eligible queued job.
+    pub fn finish_job(&mut self, transfer_id: &str, _final_status: TransferStatus) -> Vec<String> {
+        self.queue.retain(|j| j.transfer_id != transfer_id);
         self.promote_eligible_jobs()
+    }
+
+    /// Reorders a queued transfer job to the front (`move_to_front == true`) or back (`false`) of the queue,
+    /// promoting eligible jobs immediately if a concurrency slot is open.
+    pub fn reorder_job(&mut self, transfer_id: &str, move_to_front: bool) -> (bool, Vec<String>) {
+        let Some(pos) = self.queue.iter().position(|j| j.transfer_id == transfer_id) else {
+            return (false, Vec::new());
+        };
+        let Some(job) = self.queue.remove(pos) else {
+            return (false, Vec::new());
+        };
+        if move_to_front {
+            let first_waiting = self
+                .queue
+                .iter()
+                .position(|j| j.status != TransferStatus::InProgress)
+                .unwrap_or(self.queue.len());
+            self.queue.insert(first_waiting, job);
+        } else {
+            self.queue.push_back(job);
+        }
+        let promoted = self.promote_eligible_jobs();
+        (true, promoted)
     }
 
     /// Pauses an active job and frees its concurrency slot for the next queued transfer.
@@ -153,5 +188,33 @@ impl TransferQueueScheduler {
 
     pub fn jobs(&self) -> Vec<QueuedTransferJob> {
         self.queue.iter().cloned().collect()
+    }
+
+    /// Stores an offline delivery to be automatically drained when `target_device_id` is discovered.
+    pub fn enqueue_offline_delivery(&mut self, delivery: PendingOfflineDelivery) {
+        if self.offline_deliveries.len() >= 512 {
+            self.offline_deliveries.remove(0);
+        }
+        self.offline_deliveries.push(delivery);
+    }
+
+    /// Drains and returns all pending offline deliveries targeting `device_id`.
+    pub fn drain_offline_deliveries_for(&mut self, device_id: &str) -> Vec<PendingOfflineDelivery> {
+        let mut matched = Vec::new();
+        let mut remaining = Vec::with_capacity(self.offline_deliveries.len());
+        for item in self.offline_deliveries.drain(..) {
+            if item.target_device_id == device_id {
+                matched.push(item);
+            } else {
+                remaining.push(item);
+            }
+        }
+        self.offline_deliveries = remaining;
+        matched
+    }
+
+    /// Returns a snapshot of all pending offline deliveries.
+    pub fn pending_offline_deliveries(&self) -> Vec<PendingOfflineDelivery> {
+        self.offline_deliveries.clone()
     }
 }

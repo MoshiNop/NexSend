@@ -2,10 +2,21 @@
 
 use crate::error::{CoreError, CoreResult};
 use crate::identity::DeviceProfile;
+use crate::rooms_and_relay::RoomDroppedItem;
 use crate::transfer::TransferItemManifest;
 use crate::transport::TransportEndpoint;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+/// Metadata entry exchanged during incremental folder delta synchronization.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderDeltaEntry {
+    pub relative_path: String,
+    pub size_bytes: u64,
+    pub modified_unix_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blake3_hex: Option<String>,
+}
 
 /// Current NexSend protocol version.
 pub const NEXSEND_PROTOCOL_VERSION: u16 = 1;
@@ -20,6 +31,8 @@ pub const NEXSEND_ALPN: &[u8] = b"nexsend/1";
 pub mod capabilities {
     pub const CHUNK_BLAKE3: &str = "chunk-blake3";
     pub const FOLDER_TREE: &str = "folder-tree";
+    pub const BINARY_CHUNK_V2: &str = "binary-chunk-v2";
+    pub const DEFLATE_V1: &str = "deflate-v1";
     pub const MULTI_STREAM: &str = "multi-stream";
     pub const ZSTD_TEXT: &str = "zstd-text";
     pub const CONNECTION_UPGRADE: &str = "connection-upgrade";
@@ -27,14 +40,13 @@ pub mod capabilities {
     pub const PAIR_VERIFY_REQUIRED: &str = "pair-verify-required";
 }
 
-/// Returns the default capability set supported by this build of `nexsend-core`.
+/// Returns the default capability set genuinely implemented by this build of `nexsend-core`.
 pub fn default_capabilities() -> Vec<String> {
     vec![
         capabilities::CHUNK_BLAKE3.to_string(),
         capabilities::FOLDER_TREE.to_string(),
-        capabilities::MULTI_STREAM.to_string(),
-        capabilities::ZSTD_TEXT.to_string(),
-        capabilities::CONNECTION_UPGRADE.to_string(),
+        capabilities::BINARY_CHUNK_V2.to_string(),
+        capabilities::DEFLATE_V1.to_string(),
         capabilities::CLIPBOARD_INSTANT.to_string(),
     ]
 }
@@ -105,6 +117,9 @@ pub enum ProtocolFrame {
         /// Maps `file_id` to a list of already-verified `chunk_index` values so resumed transfers skip them.
         completed_chunks_by_file: BTreeMap<String, Vec<u32>>,
         decline_reason: Option<String>,
+        /// Optional subset of `file_id`s accepted by the recipient when unchecking unwanted batch items.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        accepted_file_ids: Option<Vec<String>>,
     },
 
     /// A verifiable piece of a file.
@@ -142,6 +157,32 @@ pub enum ProtocolFrame {
         transfer_id: String,
         all_files_verified: bool,
         summary_message: String,
+    },
+
+    /// Synchronizes a Group Room's shared manifest (`dropped_items`) across room members.
+    RoomManifestSync {
+        room_code: String,
+        sender: DeviceProfile,
+        dropped_items: Vec<RoomDroppedItem>,
+    },
+
+    /// Opt-in End-to-End Encrypted clipboard push restricted strictly to `TrustLevel::MyDevice` peers.
+    ClipboardSyncPush {
+        sender_device_id: String,
+        text_content: String,
+        timestamp_unix_ms: u64,
+    },
+
+    /// Queries a remote peer for which entries in `root_folder` are missing or modified on disk.
+    FolderSyncQuery {
+        root_folder: String,
+        entries: Vec<FolderDeltaEntry>,
+    },
+
+    /// Receiver's delta plan listing only the `needed_relative_paths` that must be transferred.
+    FolderSyncPlan {
+        needed_relative_paths: Vec<String>,
+        skipped_unchanged_count: u32,
     },
 
     /// Polite backward/forward compatibility notification when an optional feature is unavailable.

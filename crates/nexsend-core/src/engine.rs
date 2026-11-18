@@ -8,8 +8,8 @@ use crate::boundary::{
 use crate::crypto::{compute_blake3_hex, PeerRateLimiter, TrustLevel, TrustStore};
 use crate::diagnostics::analyze_diagnostics;
 use crate::discovery::{
-    is_safe_local_interface, DiscoveredDevice, DiscoveryMethod, DiscoveryRegistry,
-    ManualConnectTicket,
+    is_safe_local_interface, is_self_endpoint, self_pairing_error, DiscoveredDevice,
+    DiscoveryMethod, DiscoveryRegistry,
 };
 use crate::error::{CoreError, CoreResult};
 use crate::history::{HistoryEntry, HistoryQuery, HistoryStore};
@@ -24,16 +24,22 @@ use crate::queue::{QueuedTransferJob, TransferQueueScheduler};
 use crate::rooms_and_relay::{ClipboardSyncManager, GroupRoomSession, RoomDroppedItem};
 use crate::settings::{generate_random_alias, AppSettings, QuickSaveMode};
 use crate::transfer::{
-    sanitize_relative_path, verify_sufficient_storage, TransferContentKind, TransferDirection,
-    TransferItemManifest, TransferSession, TransferStatus,
+    is_executable_or_risky, sanitize_relative_path, verify_sufficient_storage,
+    TransferContentKind, TransferDirection, TransferItemManifest, TransferSession, TransferStatus,
 };
 use crate::transport::{TransportEndpoint, TransportKind, TransportManager};
-use crate::web_share::{BrowserShareController, BrowserUploadRequest};
+use crate::web_share::{BrowserShareController, BrowserShareStatus, BrowserUploadRequest};
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{broadcast, mpsc, watch};
+
+#[derive(Debug, Clone)]
+struct PendingSasVerification {
+    session_id: String,
+    decision: Option<bool>,
+}
 
 struct CoreInner {
     identity: LocalDeviceIdentity,
@@ -49,11 +55,16 @@ struct CoreInner {
     clipboard_sync: ClipboardSyncManager,
     transfer_counter: u64,
     active_hotspot: Option<HotspotCredentials>,
+    active_hotspot_session: Option<crate::radio_coordinator::GuidedHotspotSession>,
+    pre_hotspot_local_ips: Option<Vec<String>>,
     active_room: Option<GroupRoomSession>,
     server_running: bool,
     local_ips: Vec<String>,
     staged_send_items: Vec<TransferItemManifest>,
-    pending_sas_verifications: HashMap<DeviceId, (Option<bool>, usize)>,
+    pending_sas_verifications: HashMap<DeviceId, PendingSasVerification>,
+    sse_active_total: usize,
+    sse_active_by_ip: HashMap<std::net::IpAddr, usize>,
+    state_revision: u64,
 }
 
 /// Outbound network tasks enqueued by `NexSendCore::dispatch` for execution by `NexSendRuntime`.
@@ -67,7 +78,47 @@ pub(crate) enum RuntimeOutboundTask {
     BroadcastRoomDrop {
         transfer_id: String,
         target_addr: SocketAddr,
+        room_code: String,
+        dropped_items: Vec<RoomDroppedItem>,
         payload_text: String,
+    },
+    SyncRoomManifest {
+        target_addr: SocketAddr,
+        room_code: String,
+        dropped_items: Vec<RoomDroppedItem>,
+    },
+    SendClipboardPush {
+        target_addr: SocketAddr,
+        text_content: String,
+        timestamp_unix_ms: u64,
+    },
+    SyncFolderDelta {
+        transfer_id: String,
+        target_addr: SocketAddr,
+        folder_path: String,
+    },
+    SendViaRelayWormhole {
+        transfer_id: String,
+        relay_addr: SocketAddr,
+        wormhole_code: String,
+        paths: Vec<String>,
+    },
+    ReceiveViaRelayWormhole {
+        transfer_id: String,
+        relay_addr: SocketAddr,
+        wormhole_code: String,
+    },
+    SendOfflineQueuedFiles {
+        queue_id: String,
+        target_device_id: DeviceId,
+        target_addr: SocketAddr,
+        paths: Vec<String>,
+    },
+    ProbeManualPeer {
+        target_addr: SocketAddr,
+        placeholder_device_id: String,
+        alias: Option<String>,
+        is_favorite: bool,
     },
 }
 
@@ -99,6 +150,7 @@ impl NexSendCore {
             settings.browser_share_auto_start,
         );
         browser_share.require_upload_approval = settings.browser_share_require_upload_approval;
+        browser_share.require_visitor_approval = settings.browser_share_require_visitor_approval;
         browser_share.expiry_mode = settings.large_file_link_expiry.clone();
         let initial_pin = if settings.large_file_link_password_enabled
             && settings.large_file_link_password.trim().len() >= 4
@@ -132,13 +184,17 @@ impl NexSendCore {
         let hardware_adapter: Arc<dyn PlatformHardwareAdapter> =
             hardware.unwrap_or_else(|| Arc::new(NoopHardwareAdapter));
 
-        // Acquire multicast lock on startup if visible
-        let _ = hardware_adapter.set_multicast_lock(true);
+        // Acquire multicast lock on startup if LAN Wi-Fi is enabled
+        let _ = hardware_adapter.set_multicast_lock(settings.enable_lan_wifi);
 
         let (event_tx, _) = broadcast::channel(256);
         let (decision_tx, _) = watch::channel(0u64);
         let (reconfig_tx, _) = watch::channel(0u64);
         let (outbound_tx, outbound_rx) = mpsc::unbounded_channel();
+
+        let mut transport_manager = TransportManager::default();
+        sync_transport_manager_from_settings(&mut transport_manager, &settings);
+        let clipboard_sync = ClipboardSyncManager::new(settings.enable_clipboard_sync);
 
         let mut inner = CoreInner {
             identity,
@@ -146,22 +202,29 @@ impl NexSendCore {
             trust_store,
             rate_limiter: PeerRateLimiter::new(10, 10_000), // Max 10 offers per 10 seconds per peer
             discovery,
-            transport_manager: TransportManager::default(),
+            transport_manager,
             transfers: BTreeMap::new(),
             browser_share,
             history,
             queue_scheduler: TransferQueueScheduler::default(),
-            clipboard_sync: ClipboardSyncManager::default(),
+            clipboard_sync,
             transfer_counter: 0,
             active_hotspot: None,
+            active_hotspot_session: None,
+            pre_hotspot_local_ips: None,
             active_room: None,
             server_running: true,
             local_ips: vec![initial_lan_ip],
             staged_send_items: Vec::new(),
             pending_sas_verifications: HashMap::new(),
+            sse_active_total: 0,
+            sse_active_by_ip: HashMap::new(),
+            state_revision: 1,
         };
         let created_ms = inner.browser_share.created_unix_ms;
         sync_local_pairing_ticket(&mut inner, created_ms);
+        let (ble_enabled, ble_bytes) = compute_ble_discovery_state(&mut inner, created_ms);
+        let _ = hardware_adapter.set_ble_discovery(ble_enabled, &ble_bytes);
 
         Self {
             inner: Arc::new(Mutex::new(inner)),
@@ -212,14 +275,23 @@ impl NexSendCore {
         let lan_ip = initial_lan_ip.into();
 
         if let Some((identity, persisted)) = mgr.load(form_factor, platform)? {
-            Ok(Self::build_from_parts(
+            let (settings, trust_store, history, offline_deliveries) =
+                persisted.into_parts_with_offline();
+            let core = Self::build_from_parts(
                 identity,
-                persisted.settings,
-                persisted.trust_store,
-                persisted.history,
+                settings,
+                trust_store,
+                history,
                 lan_ip,
                 hardware,
-            ))
+            );
+            if !offline_deliveries.is_empty() {
+                let mut guard = core.inner.lock().expect("core mutex poisoned");
+                for item in offline_deliveries {
+                    guard.queue_scheduler.enqueue_offline_delivery(item);
+                }
+            }
+            Ok(core)
         } else {
             let core = Self::new(default_settings, form_factor, platform, lan_ip, hardware);
             core.save_to_dir(data_dir)?;
@@ -236,6 +308,7 @@ impl NexSendCore {
                 settings: guard.settings.clone(),
                 trust_store: guard.trust_store.clone(),
                 history: guard.history.clone(),
+                offline_deliveries: guard.queue_scheduler.pending_offline_deliveries(),
             }
         };
         StatePersistenceManager::new(data_dir).save(state)
@@ -277,6 +350,19 @@ impl NexSendCore {
             ..
         } = *guard;
         discovery.should_announce_to_peer(peer_device_id, trust_store, now_unix_ms)
+    }
+
+    /// Enforces per-peer monotonic beacon timestamps to prevent replay-based `Goodbye` eviction DoS.
+    pub fn accept_monotonic_beacon_timestamp(
+        &self,
+        device_id: &str,
+        timestamp_unix_ms: u64,
+        is_goodbye: bool,
+    ) -> bool {
+        let mut guard = self.inner.lock().expect("core mutex poisoned");
+        guard
+            .discovery
+            .check_and_record_beacon_timestamp(device_id, timestamp_unix_ms, is_goodbye)
     }
 
     /// Removes a peer immediately (e.g. upon receiving a signed `Goodbye` beacon) and emits `DeviceLost`.
@@ -352,13 +438,17 @@ impl NexSendCore {
             .values_mut()
             .map(|t| t.snapshot(now_unix_ms))
             .collect();
-        let browser_share = guard.browser_share.snapshot_at(now_unix_ms);
+        let browser_share = browser_share_snapshot_with_smart_qr(&guard, now_unix_ms);
         let trusted_devices = guard.trust_store.all_records();
         let history = guard.history.query(&HistoryQuery::default());
         let localized_bundle = crate::i18n::get_localized_bundle(&guard.settings.locale_code);
         let local_pairing_uri = format_pairing_uri(&guard);
 
+        guard.state_revision = guard.state_revision.wrapping_add(1);
+        let revision = guard.state_revision;
+
         CoreStateSnapshot {
+            revision,
             local_profile: guard.identity.profile.clone(),
             effective_visibility,
             visibility_timer_remaining_secs: timer_secs,
@@ -383,31 +473,88 @@ impl NexSendCore {
         // Perform blocking/OS hardware calls outside `self.inner` mutex to prevent stalls or deadlocks.
         match command {
             CoreCommand::StartGuidedHotspot => {
-                let creds = self.hardware.start_local_hotspot()?;
+                let (tx_port, web_port, short_code) = {
+                    let guard = self.inner.lock().expect("core mutex poisoned");
+                    (
+                        guard.settings.transfer_port,
+                        guard.settings.browser_share_port,
+                        guard.browser_share.short_access_code.clone(),
+                    )
+                };
+                let session = crate::radio_coordinator::start_guided_hotspot_session(
+                    &self.hardware,
+                    tx_port,
+                    web_port,
+                    &short_code,
+                )?;
                 let snap = {
                     let mut guard = self.inner.lock().expect("core mutex poisoned");
-                    guard
-                        .browser_share
-                        .update_network_address(creds.gateway_ip.clone(), None);
-                    guard.active_hotspot = Some(creds);
-                    guard.browser_share.snapshot_at(now_unix_ms)
+                    if guard.pre_hotspot_local_ips.is_none() {
+                        guard.pre_hotspot_local_ips = Some(guard.local_ips.clone());
+                    }
+                    let gateway_ip = session.credentials.gateway_ip.clone();
+                    if !gateway_ip.trim().is_empty() {
+                        guard.local_ips.retain(|ip| ip != &gateway_ip);
+                        guard.local_ips.insert(0, gateway_ip.clone());
+                        guard
+                            .browser_share
+                            .update_network_address(gateway_ip, None);
+                    }
+                    guard.active_hotspot = Some(session.credentials.clone());
+                    guard.active_hotspot_session = Some(session);
+                    sync_local_pairing_ticket(&mut guard, now_unix_ms);
+                    browser_share_snapshot_with_smart_qr(&guard, now_unix_ms)
                 };
                 self.decision_tx.send_modify(|v| *v = v.wrapping_add(1));
+                self.reconfig_tx.send_modify(|v| *v = v.wrapping_add(1));
                 let ev = CoreEvent::BrowserShareUpdated { snapshot: snap };
                 let _ = self.event_tx.send(ev.clone());
                 return Ok(vec![ev]);
             }
             CoreCommand::StopGuidedHotspot => {
                 let _ = self.hardware.stop_local_hotspot();
+                let mut os_interfaces = crate::net_discovery::enumerate_os_network_interfaces();
                 let snap = {
                     let mut guard = self.inner.lock().expect("core mutex poisoned");
-                    guard.active_hotspot = None;
+                    crate::net_discovery::prioritize_interfaces_by_preference(
+                        &mut os_interfaces,
+                        guard.settings.preferred_network_interface.as_deref(),
+                    );
+                    let old_gateway = guard.active_hotspot.take().map(|c| c.gateway_ip);
+                    guard.active_hotspot_session = None;
+                    let mut restored: Vec<String> = guard
+                        .pre_hotspot_local_ips
+                        .take()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|ip| old_gateway.as_deref() != Some(ip.as_str()))
+                        .collect();
+                    if restored.is_empty() {
+                        let ignore_vpn = guard.settings.ignore_virtual_vpn_interfaces;
+                        restored = os_interfaces
+                            .iter()
+                            .filter(|iface| {
+                                if ignore_vpn {
+                                    is_safe_local_interface(iface)
+                                } else {
+                                    iface.is_up && !iface.is_loopback && !iface.ip_address.is_empty()
+                                }
+                            })
+                            .map(|iface| iface.ip_address.clone())
+                            .collect();
+                    }
+                    if restored.is_empty() {
+                        restored.push("127.0.0.1".to_string());
+                    }
+                    guard.local_ips = restored;
                     if let Some(primary_ip) = guard.local_ips.first().cloned() {
                         guard.browser_share.update_network_address(primary_ip, None);
                     }
-                    guard.browser_share.snapshot_at(now_unix_ms)
+                    sync_local_pairing_ticket(&mut guard, now_unix_ms);
+                    browser_share_snapshot_with_smart_qr(&guard, now_unix_ms)
                 };
                 self.decision_tx.send_modify(|v| *v = v.wrapping_add(1));
+                self.reconfig_tx.send_modify(|v| *v = v.wrapping_add(1));
                 let ev = CoreEvent::BrowserShareUpdated { snapshot: snap };
                 let _ = self.event_tx.send(ev.clone());
                 return Ok(vec![ev]);
@@ -419,6 +566,7 @@ impl NexSendCore {
         let mut notify_decision = false;
         let mut notify_reconfig = false;
         let mut post_multicast_lock: Option<bool> = None;
+        let mut post_ble_discovery: Option<(bool, [u8; 20])> = None;
         let mut outbound_tasks: Vec<RuntimeOutboundTask> = Vec::new();
         let mut guard = self.inner.lock().expect("core mutex poisoned");
 
@@ -430,6 +578,7 @@ impl NexSendCore {
                     effective_mode: guard.discovery.effective_visibility(now_unix_ms),
                     remaining_timer_secs: None,
                 });
+                post_ble_discovery = Some(compute_ble_discovery_state(&mut guard, now_unix_ms));
                 notify_reconfig = true;
             }
 
@@ -441,16 +590,70 @@ impl NexSendCore {
                         .discovery
                         .temporary_timer_remaining_secs(now_unix_ms),
                 });
+                post_ble_discovery = Some(compute_ble_discovery_state(&mut guard, now_unix_ms));
                 notify_reconfig = true;
             }
 
             CoreCommand::ConnectByManualCode { code } => {
+                let local_dev_id = guard.identity.profile.device_id.clone();
+                let local_short = guard.browser_share.short_access_code.clone();
+                let local_ips = guard.local_ips.clone();
+                let local_tx_port = if guard.server_running {
+                    guard.settings.transfer_port
+                } else {
+                    0
+                };
                 let CoreInner {
                     ref mut discovery,
                     ref mut trust_store,
                     ..
                 } = *guard;
-                let device = discovery.connect_by_short_code(&code, trust_store, now_unix_ms)?;
+                let (mut device, maybe_probe) = discovery.connect_by_short_code_checked(
+                    &code,
+                    &local_dev_id,
+                    &local_short,
+                    &local_ips,
+                    local_tx_port,
+                    trust_store,
+                    now_unix_ms,
+                )?;
+                {
+                    let CoreInner {
+                        ref mut discovery,
+                        ref transport_manager,
+                        ..
+                    } = *guard;
+                    if let Some((updated, _)) = discovery.apply_transport_manager(
+                        &device.profile.device_id,
+                        device.best_transport,
+                        transport_manager,
+                    ) {
+                        device = updated;
+                    }
+                }
+                if let Some((target_addr, placeholder_device_id, alias, is_favorite)) = maybe_probe
+                {
+                    outbound_tasks.push(RuntimeOutboundTask::ProbeManualPeer {
+                        target_addr,
+                        placeholder_device_id,
+                        alias,
+                        is_favorite,
+                    });
+                } else if let Ok((_, target_addr)) =
+                    resolve_peer_socket_addr(&device, &guard.transport_manager)
+                {
+                    for item in guard
+                        .queue_scheduler
+                        .drain_offline_deliveries_for(&device.profile.device_id)
+                    {
+                        outbound_tasks.push(RuntimeOutboundTask::SendOfflineQueuedFiles {
+                            queue_id: item.queue_id,
+                            target_device_id: item.target_device_id,
+                            target_addr,
+                            paths: item.paths,
+                        });
+                    }
+                }
                 events.push(CoreEvent::DeviceDiscoveredOrUpdated { device });
             }
 
@@ -527,43 +730,46 @@ impl NexSendCore {
                 transfer_id,
                 decision,
             } => {
-                let peer_id = {
-                    let session = guard.transfers.get_mut(&transfer_id).ok_or_else(|| {
-                        CoreError::TransferNotFound {
-                            transfer_id: transfer_id.clone(),
-                        }
-                    })?;
-                    match decision {
-                        ReceiverDecisionChoice::Accept => {
-                            session.status = TransferStatus::InProgress;
-                        }
-                        ReceiverDecisionChoice::AlwaysAcceptFromDevice => {
-                            session.status = TransferStatus::InProgress;
-                        }
-                        ReceiverDecisionChoice::Decline => {
-                            session.status = TransferStatus::Declined;
-                        }
-                    }
-                    session.peer_device_id.clone()
-                };
+                apply_incoming_transfer_response(
+                    &mut guard,
+                    &transfer_id,
+                    decision,
+                    None,
+                    None,
+                    now_unix_ms,
+                    &mut events,
+                )?;
+                notify_decision = true;
+            }
 
-                if decision == ReceiverDecisionChoice::AlwaysAcceptFromDevice {
-                    let _ = guard
-                        .trust_store
-                        .set_trust_level(&peer_id, TrustLevel::Trusted);
-                }
+            CoreCommand::RespondToIncomingTransferWithOptions {
+                transfer_id,
+                decision,
+                override_save_dir,
+                accepted_file_ids,
+            } => {
+                apply_incoming_transfer_response(
+                    &mut guard,
+                    &transfer_id,
+                    decision,
+                    override_save_dir,
+                    accepted_file_ids,
+                    now_unix_ms,
+                    &mut events,
+                )?;
+                notify_decision = true;
+            }
 
-                let session = guard.transfers.get_mut(&transfer_id).unwrap();
-                if decision == ReceiverDecisionChoice::Decline {
-                    events.push(CoreEvent::TransferFailed {
-                        transfer_id,
-                        user_message: "Transfer declined.".to_string(),
-                    });
-                } else {
-                    events.push(CoreEvent::TransferProgressUpdated {
-                        progress: session.snapshot(now_unix_ms),
-                    });
+            CoreCommand::ReorderQueuedTransfer {
+                transfer_id,
+                move_to_front,
+            } => {
+                let (found, promoted_ids) =
+                    guard.queue_scheduler.reorder_job(&transfer_id, move_to_front);
+                if !found && !guard.transfers.contains_key(&transfer_id) {
+                    return Err(CoreError::TransferNotFound { transfer_id });
                 }
+                promote_queued_sessions(&mut guard, &promoted_ids, now_unix_ms, &mut events);
                 notify_decision = true;
             }
 
@@ -572,11 +778,18 @@ impl NexSendCore {
                 confirmed,
                 trust_device,
             } => {
-                let entry = guard
-                    .pending_sas_verifications
-                    .entry(device_id.clone())
-                    .or_insert((Some(confirmed), 0));
-                entry.0 = Some(confirmed);
+                let Some(entry) = guard.pending_sas_verifications.get_mut(&device_id) else {
+                    return Err(CoreError::ActionUnavailable {
+                        message: "No active pairing verification request for this device."
+                            .to_string(),
+                    });
+                };
+                if entry.decision.is_some() {
+                    return Err(CoreError::ActionUnavailable {
+                        message: "Pairing verification has already been answered.".to_string(),
+                    });
+                }
+                entry.decision = Some(confirmed);
                 if confirmed && trust_device {
                     let _ = guard
                         .trust_store
@@ -590,9 +803,11 @@ impl NexSendCore {
                 action,
             } => {
                 let promoted_ids = {
+                    let privacy_no_history = guard.settings.privacy_no_history_mode;
                     let CoreInner {
                         ref mut transfers,
                         ref mut queue_scheduler,
+                        ref mut history,
                         ..
                     } = *guard;
                     let session = transfers.get_mut(&transfer_id).ok_or_else(|| {
@@ -636,6 +851,18 @@ impl NexSendCore {
                         }
                         TransferControlAction::Cancel { reason } => {
                             session.status = TransferStatus::Cancelled;
+                            if !privacy_no_history && !history.contains_transfer(&transfer_id) {
+                                let entry = build_history_entry_with_status(
+                                    session,
+                                    TransferStatus::Cancelled,
+                                    Some(Vec::new()),
+                                    now_unix_ms,
+                                );
+                                history.record(entry, false);
+                            }
+                            events.push(CoreEvent::TransferProgressUpdated {
+                                progress: session.snapshot(now_unix_ms),
+                            });
                             events.push(CoreEvent::TransferFailed {
                                 transfer_id: transfer_id.clone(),
                                 user_message: format!("Transfer cancelled: {reason}"),
@@ -653,6 +880,10 @@ impl NexSendCore {
                 };
                 promote_queued_sessions(&mut guard, &promoted_ids, now_unix_ms, &mut events);
                 notify_decision = true;
+            }
+
+            CoreCommand::DismissTransfer { transfer_id } => {
+                guard.transfers.remove(&transfer_id);
             }
 
             CoreCommand::SetPeerTrust {
@@ -679,9 +910,10 @@ impl NexSendCore {
             CoreCommand::SetBrowserShareStatus { status } => {
                 guard.browser_share.set_status(status);
                 events.push(CoreEvent::BrowserShareUpdated {
-                    snapshot: guard.browser_share.snapshot_at(now_unix_ms),
+                    snapshot: browser_share_snapshot_with_smart_qr(&guard, now_unix_ms),
                 });
                 notify_decision = true;
+                notify_reconfig = true;
             }
 
             CoreCommand::SetBrowserSharePin { pin } => {
@@ -694,7 +926,7 @@ impl NexSendCore {
                     settings: guard.settings.clone(),
                 });
                 events.push(CoreEvent::BrowserShareUpdated {
-                    snapshot: guard.browser_share.snapshot_at(now_unix_ms),
+                    snapshot: browser_share_snapshot_with_smart_qr(&guard, now_unix_ms),
                 });
                 notify_decision = true;
             }
@@ -706,15 +938,19 @@ impl NexSendCore {
                     settings: guard.settings.clone(),
                 });
                 events.push(CoreEvent::BrowserShareUpdated {
-                    snapshot: guard.browser_share.snapshot_at(now_unix_ms),
+                    snapshot: browser_share_snapshot_with_smart_qr(&guard, now_unix_ms),
                 });
                 notify_decision = true;
             }
 
             CoreCommand::SetBrowserShareRequireVisitorApproval { require_approval } => {
                 guard.browser_share.require_visitor_approval = require_approval;
+                guard.settings.browser_share_require_visitor_approval = require_approval;
+                events.push(CoreEvent::SettingsUpdated {
+                    settings: guard.settings.clone(),
+                });
                 events.push(CoreEvent::BrowserShareUpdated {
-                    snapshot: guard.browser_share.snapshot_at(now_unix_ms),
+                    snapshot: browser_share_snapshot_with_smart_qr(&guard, now_unix_ms),
                 });
                 notify_decision = true;
             }
@@ -722,7 +958,7 @@ impl NexSendCore {
             CoreCommand::AddBrowserSharedItem { item } => {
                 guard.browser_share.add_shared_item(item);
                 events.push(CoreEvent::BrowserShareUpdated {
-                    snapshot: guard.browser_share.snapshot_at(now_unix_ms),
+                    snapshot: browser_share_snapshot_with_smart_qr(&guard, now_unix_ms),
                 });
                 notify_decision = true;
             }
@@ -730,7 +966,7 @@ impl NexSendCore {
             CoreCommand::RemoveBrowserSharedItem { item_id } => {
                 guard.browser_share.remove_shared_item(&item_id);
                 events.push(CoreEvent::BrowserShareUpdated {
-                    snapshot: guard.browser_share.snapshot_at(now_unix_ms),
+                    snapshot: browser_share_snapshot_with_smart_qr(&guard, now_unix_ms),
                 });
                 notify_decision = true;
             }
@@ -747,7 +983,7 @@ impl NexSendCore {
                     now_unix_ms,
                 )?;
                 events.push(CoreEvent::BrowserShareUpdated {
-                    snapshot: guard.browser_share.snapshot_at(now_unix_ms),
+                    snapshot: browser_share_snapshot_with_smart_qr(&guard, now_unix_ms),
                 });
                 notify_decision = true;
             }
@@ -764,7 +1000,7 @@ impl NexSendCore {
                     now_unix_ms,
                 )?;
                 events.push(CoreEvent::BrowserShareUpdated {
-                    snapshot: guard.browser_share.snapshot_at(now_unix_ms),
+                    snapshot: browser_share_snapshot_with_smart_qr(&guard, now_unix_ms),
                 });
                 notify_decision = true;
             }
@@ -776,14 +1012,86 @@ impl NexSendCore {
                     || guard.settings.multicast_address != settings.multicast_address
                     || guard.settings.visibility_mode != settings.visibility_mode
                     || guard.settings.save_rules.default_download_dir
-                        != settings.save_rules.default_download_dir;
+                        != settings.save_rules.default_download_dir
+                    || guard.settings.enable_lan_wifi != settings.enable_lan_wifi
+                    || guard.settings.enable_wifi_direct != settings.enable_wifi_direct
+                    || guard.settings.enable_hotspot != settings.enable_hotspot
+                    || guard.settings.enable_bluetooth != settings.enable_bluetooth
+                    || guard.settings.enable_internet_relay_opt_in
+                        != settings.enable_internet_relay_opt_in
+                    || guard.settings.relay_server_url != settings.relay_server_url
+                    || guard.settings.enable_localsend_compat != settings.enable_localsend_compat
+                    || guard.settings.preferred_network_interface
+                        != settings.preferred_network_interface;
 
                 settings.normalize_consistency();
                 guard.identity.profile.display_name = settings.device_name.clone();
                 guard.identity.profile.avatar_icon = settings.avatar_icon.clone();
                 guard.discovery.set_visibility_mode(settings.visibility_mode);
+                sync_transport_manager_from_settings(&mut guard.transport_manager, &settings);
+                guard.clipboard_sync.enabled_opt_in = settings.enable_clipboard_sync;
+
+                let peer_ids: Vec<String> = guard
+                    .discovery
+                    .sorted_peers()
+                    .into_iter()
+                    .map(|p| p.profile.device_id)
+                    .collect();
+                for pid in peer_ids {
+                    let prev = guard
+                        .discovery
+                        .get_peer(&pid)
+                        .and_then(|d| d.best_transport);
+                    let updated_opt = {
+                        let CoreInner {
+                            ref mut discovery,
+                            ref transport_manager,
+                            ..
+                        } = *guard;
+                        discovery
+                            .apply_transport_manager(&pid, prev, transport_manager)
+                            .map(|(u, _)| u)
+                    };
+                    if let Some(updated) = updated_opt {
+                        events.push(CoreEvent::DeviceDiscoveredOrUpdated { device: updated });
+                    }
+                }
+
+                if let Some(pref) = settings
+                    .preferred_network_interface
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if let Some(pos) = guard.local_ips.iter().position(|ip| ip == pref) {
+                        let ip = guard.local_ips.remove(pos);
+                        guard.local_ips.insert(0, ip);
+                    } else {
+                        let mut os_ifaces = crate::net_discovery::enumerate_os_network_interfaces();
+                        crate::net_discovery::prioritize_interfaces_by_preference(
+                            &mut os_ifaces,
+                            Some(pref),
+                        );
+                        if let Some(matched) = os_ifaces.first().filter(|iface| {
+                            iface.name.eq_ignore_ascii_case(pref)
+                                || iface.ip_address.eq_ignore_ascii_case(pref)
+                                || iface
+                                    .name
+                                    .to_ascii_lowercase()
+                                    .contains(&pref.to_ascii_lowercase())
+                        }) {
+                            if !matched.ip_address.is_empty() {
+                                guard.local_ips.retain(|ip| ip != &matched.ip_address);
+                                guard.local_ips.insert(0, matched.ip_address.clone());
+                            }
+                        }
+                    }
+                }
+
                 guard.browser_share.require_upload_approval =
                     settings.browser_share_require_upload_approval;
+                guard.browser_share.require_visitor_approval =
+                    settings.browser_share_require_visitor_approval;
                 if guard.browser_share.expiry_mode != settings.large_file_link_expiry {
                     guard
                         .browser_share
@@ -805,9 +1113,11 @@ impl NexSendCore {
                     .update_network_address(net_ip, Some(settings.browser_share_port));
                 guard.settings = settings.clone();
                 sync_local_pairing_ticket(&mut guard, now_unix_ms);
+                post_multicast_lock = Some(guard.server_running && guard.settings.enable_lan_wifi);
+                post_ble_discovery = Some(compute_ble_discovery_state(&mut guard, now_unix_ms));
                 events.push(CoreEvent::SettingsUpdated { settings });
                 events.push(CoreEvent::BrowserShareUpdated {
-                    snapshot: guard.browser_share.snapshot_at(now_unix_ms),
+                    snapshot: browser_share_snapshot_with_smart_qr(&guard, now_unix_ms),
                 });
                 notify_reconfig |= reconfig_needed;
                 notify_decision = true;
@@ -826,18 +1136,35 @@ impl NexSendCore {
                 events.push(CoreEvent::DiagnosticReportReady { report });
             }
 
-            CoreCommand::NotifyNetworkChanged { interfaces } => {
-                let valid_ips: Vec<String> = interfaces
+            CoreCommand::NotifyNetworkChanged { mut interfaces } => {
+                crate::net_discovery::prioritize_interfaces_by_preference(
+                    &mut interfaces,
+                    guard.settings.preferred_network_interface.as_deref(),
+                );
+                let mut valid_ips: Vec<String> = interfaces
                     .iter()
                     .filter(|iface| {
                         if guard.settings.ignore_virtual_vpn_interfaces {
                             is_safe_local_interface(iface)
                         } else {
-                            !iface.is_loopback && !iface.ip_address.is_empty()
+                            iface.is_up && !iface.is_loopback && !iface.ip_address.is_empty()
                         }
                     })
                     .map(|iface| iface.ip_address.clone())
                     .collect();
+                if let Some(gw) = guard
+                    .active_hotspot
+                    .as_ref()
+                    .map(|hs| hs.gateway_ip.clone())
+                {
+                    if !valid_ips.is_empty() {
+                        guard.pre_hotspot_local_ips = Some(valid_ips.clone());
+                    }
+                    if !gw.trim().is_empty() {
+                        valid_ips.retain(|ip| ip != &gw);
+                        valid_ips.insert(0, gw);
+                    }
+                }
                 if let Some(best_ip) = valid_ips.first().cloned() {
                     guard.local_ips = valid_ips;
                     guard
@@ -845,7 +1172,7 @@ impl NexSendCore {
                         .update_network_address(best_ip, None);
                     sync_local_pairing_ticket(&mut guard, now_unix_ms);
                     events.push(CoreEvent::BrowserShareUpdated {
-                        snapshot: guard.browser_share.snapshot(),
+                        snapshot: browser_share_snapshot_with_smart_qr(&guard, now_unix_ms),
                     });
                     notify_reconfig = true;
                 }
@@ -886,6 +1213,7 @@ impl NexSendCore {
                     full_file_blake3_hex: compute_blake3_hex(raw_bytes),
                     thumbnail_base64: None,
                     is_executable_warning: false,
+                    modified_unix_ms: Some(now_unix_ms),
                 };
                 let mut resolved_targets = Vec::with_capacity(target_device_ids.len());
                 for target_id in target_device_ids {
@@ -963,6 +1291,7 @@ impl NexSendCore {
                         blake3_hex: compute_blake3_hex(title.as_bytes()),
                     };
                     if let Ok(recipients) = room.drop_item_for_all(item.clone()) {
+                        let dropped_snapshot = room.dropped_items.clone();
                         let payload_text = format!(
                             "[NexSend Room {room_code}] {} dropped: {} ({} bytes)",
                             item.sender_name, item.title, item.size_bytes
@@ -978,6 +1307,8 @@ impl NexSendCore {
                                     outbound_tasks.push(RuntimeOutboundTask::BroadcastRoomDrop {
                                         transfer_id,
                                         target_addr,
+                                        room_code: room_code.clone(),
+                                        dropped_items: dropped_snapshot.clone(),
                                         payload_text: payload_text.clone(),
                                     });
                                 }
@@ -1073,14 +1404,15 @@ impl NexSendCore {
                     settings: guard.settings.clone(),
                 });
                 events.push(CoreEvent::BrowserShareUpdated {
-                    snapshot: guard.browser_share.snapshot_at(now_unix_ms),
+                    snapshot: browser_share_snapshot_with_smart_qr(&guard, now_unix_ms),
                 });
                 notify_reconfig = true;
             }
 
             CoreCommand::SetServerRunning { running } => {
                 guard.server_running = running;
-                post_multicast_lock = Some(running);
+                post_multicast_lock = Some(running && guard.settings.enable_lan_wifi);
+                post_ble_discovery = Some(compute_ble_discovery_state(&mut guard, now_unix_ms));
                 notify_reconfig = true;
             }
 
@@ -1091,6 +1423,7 @@ impl NexSendCore {
                 let pf = guard.identity.profile.platform;
                 guard.identity = LocalDeviceIdentity::generate(&name, &icon, ff, pf);
                 sync_local_pairing_ticket(&mut guard, now_unix_ms);
+                post_ble_discovery = Some(compute_ble_discovery_state(&mut guard, now_unix_ms));
                 notify_reconfig = true;
             }
 
@@ -1100,39 +1433,47 @@ impl NexSendCore {
                 alias,
                 is_favorite,
             } => {
-                let display = alias
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| format!("Peer ({ip_address}:{port})"));
-                let synthetic = LocalDeviceIdentity::generate(
-                    &display,
-                    "radar_teal",
-                    DeviceFormFactor::Desktop,
-                    DevicePlatform::Linux,
-                );
-                let dev_id = synthetic.profile.device_id.clone();
-                let ep = TransportEndpoint {
-                    kind: TransportKind::Lan,
-                    address: format!("{ip_address}:{port}"),
-                    rtt_ms: Some(3),
+                if port == 0 {
+                    return Err(CoreError::InvalidConfiguration {
+                        reason: "Port must be between 1 and 65535.".to_string(),
+                    });
+                }
+                let trimmed_ip = ip_address.trim();
+                let parsed_ip: std::net::IpAddr = trimmed_ip
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .parse()
+                    .or_else(|_| trimmed_ip.parse::<SocketAddr>().map(|s| s.ip()))
+                    .map_err(|_| CoreError::InvalidConfiguration {
+                        reason: format!("Invalid IP address '{trimmed_ip}'."),
+                    })?;
+                let local_tx_port = if guard.server_running {
+                    guard.settings.transfer_port
+                } else {
+                    0
                 };
-                let CoreInner {
-                    ref mut discovery,
-                    ref mut trust_store,
-                    ..
-                } = *guard;
-                trust_store.upsert_peer(synthetic.profile.clone(), now_unix_ms);
-                if is_favorite {
-                    let _ = trust_store.set_favorite(&dev_id, true);
+                if is_self_endpoint(parsed_ip, port, &guard.local_ips, local_tx_port) {
+                    return Err(self_pairing_error());
                 }
-                if let Some(dev) = discovery.record_peer_observation(
-                    synthetic.profile,
-                    DiscoveryMethod::ManualCodeOrQr,
-                    vec![ep],
-                    trust_store,
-                    now_unix_ms,
-                ) {
-                    events.push(CoreEvent::DeviceDiscoveredOrUpdated { device: dev });
-                }
+                let clean_alias = alias
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let (dev, target_addr, placeholder_device_id) = guard
+                    .discovery
+                    .insert_unverified_manual_placeholder(
+                        parsed_ip,
+                        port,
+                        clean_alias.clone(),
+                        is_favorite,
+                        now_unix_ms,
+                    );
+                outbound_tasks.push(RuntimeOutboundTask::ProbeManualPeer {
+                    target_addr,
+                    placeholder_device_id,
+                    alias: clean_alias,
+                    is_favorite,
+                });
+                events.push(CoreEvent::DeviceDiscoveredOrUpdated { device: dev });
             }
 
             CoreCommand::StageSendItem { item } => {
@@ -1234,9 +1575,230 @@ impl NexSendCore {
                     settings: guard.settings.clone(),
                 });
                 events.push(CoreEvent::BrowserShareUpdated {
-                    snapshot: guard.browser_share.snapshot_at(now_unix_ms),
+                    snapshot: browser_share_snapshot_with_smart_qr(&guard, now_unix_ms),
                 });
                 notify_decision = true;
+            }
+
+            CoreCommand::SetClipboardSyncEnabled { enabled } => {
+                guard.settings.enable_clipboard_sync = enabled;
+                guard.clipboard_sync.enabled_opt_in = enabled;
+                events.push(CoreEvent::SettingsUpdated {
+                    settings: guard.settings.clone(),
+                });
+            }
+
+            CoreCommand::PushClipboardToMyDevices { text_content } => {
+                if text_content.trim().is_empty() {
+                    return Err(CoreError::ActionUnavailable {
+                        message: "Clipboard text is empty.".to_string(),
+                    });
+                }
+                if !guard.clipboard_sync.enabled_opt_in {
+                    return Err(CoreError::ActionUnavailable {
+                        message: "Enable Clipboard Sync in Settings before pushing clipboard items."
+                            .to_string(),
+                    });
+                }
+                let target_ids = {
+                    let CoreInner {
+                        ref mut clipboard_sync,
+                        ref trust_store,
+                        ..
+                    } = *guard;
+                    clipboard_sync.prepare_outgoing_clipboard(&text_content, trust_store)
+                };
+                for target_id in target_ids {
+                    if let Some(peer) = guard.discovery.get_peer(&target_id) {
+                        if let Ok((_, target_addr)) =
+                            resolve_peer_socket_addr(peer, &guard.transport_manager)
+                        {
+                            outbound_tasks.push(RuntimeOutboundTask::SendClipboardPush {
+                                target_addr,
+                                text_content: text_content.clone(),
+                                timestamp_unix_ms: now_unix_ms,
+                            });
+                        }
+                    }
+                }
+            }
+
+            CoreCommand::SyncFolderDelta {
+                target_device_id,
+                folder_path,
+            } => {
+                let clean_folder = folder_path.trim().to_string();
+                if clean_folder.is_empty() {
+                    return Err(CoreError::InvalidConfiguration {
+                        reason: "Folder path cannot be empty.".to_string(),
+                    });
+                }
+                let peer = guard
+                    .discovery
+                    .get_peer(&target_device_id)
+                    .cloned()
+                    .ok_or_else(|| CoreError::DeviceNotFound {
+                        device_id: target_device_id.clone(),
+                    })?;
+                let (best_kind, target_addr) =
+                    resolve_peer_socket_addr(&peer, &guard.transport_manager)?;
+                guard.transfer_counter += 1;
+                let transfer_id = format!("sync-{}-{now_unix_ms}", guard.transfer_counter);
+                let folder_label = Path::new(&clean_folder)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "Folder".to_string());
+                let placeholder = TransferItemManifest {
+                    file_id: format!("sync-root-{now_unix_ms}"),
+                    relative_path: folder_label,
+                    size_bytes: 0,
+                    mime_type: "inode/directory".to_string(),
+                    content_kind: TransferContentKind::Directory,
+                    total_chunks: 1,
+                    full_file_blake3_hex: compute_blake3_hex(b""),
+                    thumbnail_base64: None,
+                    is_executable_warning: false,
+                    modified_unix_ms: Some(now_unix_ms),
+                };
+                let mut session = TransferSession::new(
+                    &transfer_id,
+                    &peer.profile.device_id,
+                    &peer.profile.display_name,
+                    TransferDirection::Sending,
+                    best_kind,
+                    vec![placeholder],
+                );
+                session.status = TransferStatus::Queued;
+                let snap = session.snapshot(now_unix_ms);
+                guard.transfers.insert(transfer_id.clone(), session);
+                events.push(CoreEvent::TransferProgressUpdated { progress: snap });
+                outbound_tasks.push(RuntimeOutboundTask::SyncFolderDelta {
+                    transfer_id,
+                    target_addr,
+                    folder_path: clean_folder,
+                });
+            }
+
+            CoreCommand::SendViaRelayWormhole {
+                wormhole_code,
+                paths,
+            } => {
+                let code = wormhole_code.trim().to_uppercase();
+                if code.len() < 4 {
+                    return Err(CoreError::InvalidPairingCode);
+                }
+                if paths.is_empty() {
+                    return Err(CoreError::ActionUnavailable {
+                        message: "Select at least one file or folder to send via Wormhole."
+                            .to_string(),
+                    });
+                }
+                let relay_addr =
+                    crate::relay_net::parse_relay_server_addr(&guard.settings.relay_server_url)?;
+                guard.transfer_counter += 1;
+                let transfer_id = format!("wh-tx-{}-{now_unix_ms}", guard.transfer_counter);
+                let placeholder_items: Vec<TransferItemManifest> = paths
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, p)| {
+                        let name = Path::new(p)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| format!("item-{}", idx + 1));
+                        TransferItemManifest {
+                            file_id: format!("wh-item-{}", idx + 1),
+                            relative_path: name,
+                            size_bytes: 0,
+                            mime_type: "application/octet-stream".to_string(),
+                            content_kind: TransferContentKind::File,
+                            total_chunks: 1,
+                            full_file_blake3_hex: compute_blake3_hex(b""),
+                            thumbnail_base64: None,
+                            is_executable_warning: false,
+                            modified_unix_ms: Some(now_unix_ms),
+                        }
+                    })
+                    .collect();
+                let mut session = TransferSession::new(
+                    &transfer_id,
+                    "WORMHOLE-PEER",
+                    format!("Wormhole ({code})"),
+                    TransferDirection::Sending,
+                    TransportKind::Relay,
+                    placeholder_items,
+                );
+                session.status = TransferStatus::Queued;
+                let snap = session.snapshot(now_unix_ms);
+                guard.transfers.insert(transfer_id.clone(), session);
+                events.push(CoreEvent::TransferProgressUpdated { progress: snap });
+                outbound_tasks.push(RuntimeOutboundTask::SendViaRelayWormhole {
+                    transfer_id,
+                    relay_addr,
+                    wormhole_code: code,
+                    paths,
+                });
+            }
+
+            CoreCommand::ReceiveViaRelayWormhole { wormhole_code } => {
+                let code = wormhole_code.trim().to_uppercase();
+                if code.len() < 4 {
+                    return Err(CoreError::InvalidPairingCode);
+                }
+                let relay_addr =
+                    crate::relay_net::parse_relay_server_addr(&guard.settings.relay_server_url)?;
+                guard.transfer_counter += 1;
+                let transfer_id = format!("wh-rx-{}-{now_unix_ms}", guard.transfer_counter);
+                outbound_tasks.push(RuntimeOutboundTask::ReceiveViaRelayWormhole {
+                    transfer_id,
+                    relay_addr,
+                    wormhole_code: code,
+                });
+            }
+
+            CoreCommand::QueueForOfflinePeer {
+                target_device_id,
+                paths,
+            } => {
+                if paths.is_empty() {
+                    return Err(CoreError::ActionUnavailable {
+                        message: "Select at least one file or folder to queue for offline delivery."
+                            .to_string(),
+                    });
+                }
+                let trust = guard.trust_store.trust_level(&target_device_id);
+                if !matches!(trust, TrustLevel::Trusted | TrustLevel::MyDevice) {
+                    return Err(CoreError::ActionUnavailable {
+                        message:
+                            "Queue-until-online delivery is restricted to Trusted and MyDevice peers."
+                                .to_string(),
+                    });
+                }
+                guard.transfer_counter += 1;
+                let queue_id = format!("offline-q-{}-{now_unix_ms}", guard.transfer_counter);
+                let online_addr = guard
+                    .discovery
+                    .get_peer(&target_device_id)
+                    .and_then(|peer| resolve_peer_socket_addr(peer, &guard.transport_manager).ok())
+                    .map(|(_, addr)| addr);
+                if let Some(target_addr) = online_addr {
+                    outbound_tasks.push(RuntimeOutboundTask::SendOfflineQueuedFiles {
+                        queue_id,
+                        target_device_id,
+                        target_addr,
+                        paths,
+                    });
+                } else {
+                    guard.queue_scheduler.enqueue_offline_delivery(
+                        crate::queue::PendingOfflineDelivery {
+                            queue_id,
+                            target_device_id,
+                            paths,
+                            created_unix_ms: now_unix_ms,
+                        },
+                    );
+                }
             }
         }
 
@@ -1244,6 +1806,9 @@ impl NexSendCore {
 
         if let Some(lock_running) = post_multicast_lock {
             let _ = self.hardware.set_multicast_lock(lock_running);
+        }
+        if let Some((ble_enabled, ble_bytes)) = post_ble_discovery {
+            let _ = self.hardware.set_ble_discovery(ble_enabled, &ble_bytes);
         }
         if notify_decision {
             self.decision_tx.send_modify(|v| *v = v.wrapping_add(1));
@@ -1270,23 +1835,92 @@ impl NexSendCore {
         endpoints: Vec<TransportEndpoint>,
         now_unix_ms: u64,
     ) -> Option<DiscoveredDevice> {
-        let mut guard = self.inner.lock().expect("core mutex poisoned");
-        let CoreInner {
-            ref mut discovery,
-            ref mut trust_store,
-            ..
-        } = *guard;
+        let mut upgrade_events = Vec::new();
+        let mut offline_tasks = Vec::new();
+        let dev = {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            let prev_best = guard
+                .discovery
+                .get_peer(&profile.device_id)
+                .and_then(|d| d.best_transport);
+            let mut dev = {
+                let CoreInner {
+                    ref mut discovery,
+                    ref mut trust_store,
+                    ..
+                } = *guard;
+                discovery.record_peer_observation(
+                    profile,
+                    method,
+                    endpoints,
+                    trust_store,
+                    now_unix_ms,
+                )?
+            };
 
-        let dev = discovery.record_peer_observation(
-            profile,
-            method,
-            endpoints,
-            trust_store,
-            now_unix_ms,
-        )?;
+            let upgraded_ep = {
+                let CoreInner {
+                    ref mut discovery,
+                    ref transport_manager,
+                    ..
+                } = *guard;
+                if let Some((updated_dev, maybe_up)) = discovery.apply_transport_manager(
+                    &dev.profile.device_id,
+                    prev_best,
+                    transport_manager,
+                ) {
+                    dev = updated_dev;
+                    maybe_up
+                } else {
+                    None
+                }
+            };
+
+            if let Some(new_ep) = upgraded_ep {
+                for session in guard.transfers.values_mut() {
+                    if session.peer_device_id == dev.profile.device_id
+                        && matches!(
+                            session.status,
+                            TransferStatus::InProgress
+                                | TransferStatus::Queued
+                                | TransferStatus::Paused
+                                | TransferStatus::AwaitingReceiverApproval
+                        )
+                        && session.active_transport.speed_rank() < new_ep.kind.speed_rank()
+                    {
+                        session.active_transport = new_ep.kind;
+                        upgrade_events.push(CoreEvent::TransferProgressUpdated {
+                            progress: session.snapshot(now_unix_ms),
+                        });
+                    }
+                }
+            }
+
+            if let Ok((_, target_addr)) = resolve_peer_socket_addr(&dev, &guard.transport_manager) {
+                for item in guard
+                    .queue_scheduler
+                    .drain_offline_deliveries_for(&dev.profile.device_id)
+                {
+                    offline_tasks.push(RuntimeOutboundTask::SendOfflineQueuedFiles {
+                        queue_id: item.queue_id,
+                        target_device_id: item.target_device_id,
+                        target_addr,
+                        paths: item.paths,
+                    });
+                }
+            }
+            dev
+        };
+
         let _ = self.event_tx.send(CoreEvent::DeviceDiscoveredOrUpdated {
             device: dev.clone(),
         });
+        for ev in upgrade_events {
+            let _ = self.event_tx.send(ev);
+        }
+        for task in offline_tasks {
+            let _ = self.outbound_tx.send(task);
+        }
         Some(dev)
     }
 
@@ -1368,46 +2002,198 @@ impl NexSendCore {
             )
     }
 
-    /// Emits `SasPairingVerificationRequired` and prepares the decision slot for `wait_for_sas_verification`.
-    pub fn begin_sas_verification(&self, peer_profile: DeviceProfile, sas: SasVerification) {
-        let should_emit = {
+    /// Emits `SasPairingVerificationRequired` and registers an exclusive session-bound decision slot.
+    /// Rejects any concurrent ambiguous SAS handshake for the same `DeviceId` to prevent session-confusion MITM.
+    pub fn try_begin_sas_verification(
+        &self,
+        peer_profile: DeviceProfile,
+        sas: SasVerification,
+    ) -> CoreResult<String> {
+        let mut session_bytes = [0u8; 16];
+        rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut session_bytes);
+        let session_id = hex::encode(session_bytes);
+
+        let rejected_name = {
             let mut guard = self.inner.lock().expect("core mutex poisoned");
-            let entry = guard
-                .pending_sas_verifications
-                .entry(peer_profile.device_id.clone())
-                .or_insert((None, 0));
-            entry.1 += 1;
-            entry.0.is_none() && entry.1 == 1
+            if let Some(existing) = guard.pending_sas_verifications.get(&peer_profile.device_id) {
+                if existing.decision.is_none() {
+                    Some(peer_profile.display_name.clone())
+                } else {
+                    guard.pending_sas_verifications.insert(
+                        peer_profile.device_id.clone(),
+                        PendingSasVerification {
+                            session_id: session_id.clone(),
+                            decision: None,
+                        },
+                    );
+                    None
+                }
+            } else {
+                guard.pending_sas_verifications.insert(
+                    peer_profile.device_id.clone(),
+                    PendingSasVerification {
+                        session_id: session_id.clone(),
+                        decision: None,
+                    },
+                );
+                None
+            }
         };
-        if should_emit {
-            let _ = self
-                .event_tx
-                .send(CoreEvent::SasPairingVerificationRequired { peer_profile, sas });
+
+        if let Some(name) = rejected_name {
+            let _ = self.event_tx.send(CoreEvent::ErrorBanner {
+                user_message: format!(
+                    "Security alert: Rejected concurrent overlapping pairing attempt for {name}."
+                ),
+            });
+            return Err(CoreError::AuthenticationFailed);
+        }
+
+        let _ = self
+            .event_tx
+            .send(CoreEvent::SasPairingVerificationRequired { peer_profile, sas });
+        Ok(session_id)
+    }
+
+    /// Serializes SAS verification prompts per `DeviceId` across legitimate concurrent transfers
+    /// while preserving strict cryptographic key-pinning and per-session SAS transcript isolation.
+    pub async fn run_serialized_sas_verification(
+        &self,
+        peer_profile: DeviceProfile,
+        sas: SasVerification,
+    ) -> CoreResult<bool> {
+        let mut decision_rx = self.decision_tx.subscribe();
+        let wait_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
+        let session_id = loop {
+            decision_rx.borrow_and_update();
+            enum AcquireStep {
+                WaitActive,
+                AlreadyTrusted,
+                Acquired(String),
+                RejectedKeyMismatch,
+            }
+            let step = {
+                let mut guard = self.inner.lock().expect("core mutex poisoned");
+                if guard
+                    .pending_sas_verifications
+                    .get(&peer_profile.device_id)
+                    .is_some_and(|e| e.decision.is_none())
+                {
+                    AcquireStep::WaitActive
+                } else {
+                    let rec_trust = guard
+                        .trust_store
+                        .try_upsert_peer(peer_profile.clone(), 0)
+                        .map(|r| r.trust_level);
+                    match rec_trust {
+                        Err(_) => AcquireStep::RejectedKeyMismatch,
+                        Ok(trust_level) => {
+                            let needs_sas = guard.settings.require_sas_verification_on_first_connect
+                                && trust_level == TrustLevel::Unknown;
+                            if !needs_sas {
+                                AcquireStep::AlreadyTrusted
+                            } else {
+                                let mut session_bytes = [0u8; 16];
+                                rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut session_bytes);
+                                let sid = hex::encode(session_bytes);
+                                guard.pending_sas_verifications.insert(
+                                    peer_profile.device_id.clone(),
+                                    PendingSasVerification {
+                                        session_id: sid.clone(),
+                                        decision: None,
+                                    },
+                                );
+                                AcquireStep::Acquired(sid)
+                            }
+                        }
+                    }
+                }
+            };
+            match step {
+                AcquireStep::RejectedKeyMismatch => return Err(CoreError::AuthenticationFailed),
+                AcquireStep::AlreadyTrusted => return Ok(true),
+                AcquireStep::Acquired(sid) => {
+                    let _ = self.event_tx.send(CoreEvent::SasPairingVerificationRequired {
+                        peer_profile: peer_profile.clone(),
+                        sas,
+                    });
+                    break sid;
+                }
+                AcquireStep::WaitActive => {
+                    if tokio::time::timeout_at(wait_deadline, decision_rx.changed())
+                        .await
+                        .is_err()
+                    {
+                        return Ok(false);
+                    }
+                }
+            }
+        };
+
+        let ok = self
+            .wait_for_sas_verification(&peer_profile.device_id, &session_id)
+            .await;
+        // Wake any queued sibling connection waiting on this peer's SAS turn.
+        let next_tick = self.decision_tx.borrow().wrapping_add(1);
+        let _ = self.decision_tx.send(next_tick);
+        Ok(ok)
+    }
+
+    pub(crate) fn try_acquire_sse_slot(
+        &self,
+        ip: std::net::IpAddr,
+        max_total: usize,
+        max_per_ip: usize,
+    ) -> bool {
+        let mut guard = self.inner.lock().expect("core mutex poisoned");
+        if guard.sse_active_total >= max_total {
+            return false;
+        }
+        let cur_ip = guard.sse_active_by_ip.get(&ip).copied().unwrap_or(0);
+        if cur_ip >= max_per_ip {
+            return false;
+        }
+        guard.sse_active_total += 1;
+        guard.sse_active_by_ip.insert(ip, cur_ip + 1);
+        true
+    }
+
+    pub(crate) fn release_sse_slot(&self, ip: std::net::IpAddr) {
+        let mut guard = self.inner.lock().expect("core mutex poisoned");
+        guard.sse_active_total = guard.sse_active_total.saturating_sub(1);
+        let remove = match guard.sse_active_by_ip.get_mut(&ip) {
+            Some(c) => {
+                *c = c.saturating_sub(1);
+                *c == 0
+            }
+            None => false,
+        };
+        if remove {
+            guard.sse_active_by_ip.remove(&ip);
         }
     }
 
-    /// Awaits a user `RespondToSasVerification` decision (up to 90s); returns `false` on decline or timeout.
-    pub async fn wait_for_sas_verification(&self, device_id: &str) -> bool {
+    /// Awaits a user `RespondToSasVerification` decision (up to 90s) bound strictly to `session_id`.
+    pub async fn wait_for_sas_verification(&self, device_id: &str, session_id: &str) -> bool {
         let mut decision_rx = self.decision_tx.subscribe();
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
         loop {
             decision_rx.borrow_and_update();
-            let decided = {
+            let outcome = {
                 let mut guard = self.inner.lock().expect("core mutex poisoned");
-                if let Some((Some(ans), waiters)) =
-                    guard.pending_sas_verifications.get_mut(device_id)
-                {
-                    let ans = *ans;
-                    *waiters = waiters.saturating_sub(1);
-                    if *waiters == 0 {
-                        guard.pending_sas_verifications.remove(device_id);
+                match guard.pending_sas_verifications.get(device_id) {
+                    Some(entry) if entry.session_id == session_id => {
+                        if let Some(ans) = entry.decision {
+                            guard.pending_sas_verifications.remove(device_id);
+                            Some(ans)
+                        } else {
+                            None
+                        }
                     }
-                    Some(ans)
-                } else {
-                    None
+                    _ => Some(false),
                 }
             };
-            if let Some(ans) = decided {
+            if let Some(ans) = outcome {
                 return ans;
             }
             if tokio::time::timeout_at(deadline, decision_rx.changed())
@@ -1415,14 +2201,11 @@ impl NexSendCore {
                 .is_err()
             {
                 let mut guard = self.inner.lock().expect("core mutex poisoned");
-                let remove_entry = match guard.pending_sas_verifications.get_mut(device_id) {
-                    Some((_, waiters)) => {
-                        *waiters = waiters.saturating_sub(1);
-                        *waiters == 0
-                    }
-                    None => false,
-                };
-                if remove_entry {
+                if guard
+                    .pending_sas_verifications
+                    .get(device_id)
+                    .is_some_and(|e| e.session_id == session_id)
+                {
                     guard.pending_sas_verifications.remove(device_id);
                 }
                 return false;
@@ -1499,10 +2282,15 @@ impl NexSendCore {
         now_unix_ms: u64,
     ) -> CoreResult<Vec<CoreEvent>> {
         let mut total_bytes = 0u64;
-        for item in &items {
-            sanitize_relative_path(&item.relative_path)?;
+        let mut sanitized_items = Vec::with_capacity(items.len());
+        for mut item in items {
+            let clean_rel = sanitize_relative_path(&item.relative_path)?;
+            item.is_executable_warning |= is_executable_or_risky(&clean_rel);
+            item.relative_path = clean_rel;
             total_bytes = total_bytes.saturating_add(item.size_bytes);
+            sanitized_items.push(item);
         }
+        let items = sanitized_items;
 
         let download_dir = {
             let mut guard = self.inner.lock().expect("core mutex poisoned");
@@ -1556,14 +2344,19 @@ impl NexSendCore {
             .auto_accept_max_size_mb
             .saturating_mul(1024 * 1024);
 
+        let is_favorite_peer = guard
+            .trust_store
+            .get(&sender.device_id)
+            .is_some_and(|r| r.is_favorite);
         let should_auto_accept = match guard.settings.quick_save_mode {
             QuickSaveMode::Off => false,
             QuickSaveMode::Favorites => match trust_level {
+                TrustLevel::Blocked => false,
                 TrustLevel::MyDevice => guard.settings.auto_accept_my_devices,
                 TrustLevel::Trusted => {
                     guard.settings.auto_accept_trusted_devices && total_bytes <= max_auto_bytes
                 }
-                TrustLevel::Unknown | TrustLevel::Blocked => false,
+                TrustLevel::Unknown => is_favorite_peer && total_bytes <= max_auto_bytes,
             },
             QuickSaveMode::On => total_bytes <= max_auto_bytes,
         };
@@ -1773,9 +2566,85 @@ impl NexSendCore {
         self.reconfig_tx.subscribe()
     }
 
+    /// Returns whether LAN / Hotspot / Wi-Fi Direct UDP discovery is currently enabled in `AppSettings`.
+    pub fn is_lan_discovery_enabled(&self) -> bool {
+        let guard = self.inner.lock().expect("core mutex poisoned");
+        guard.settings.enable_lan_wifi
+            || guard.settings.enable_wifi_direct
+            || (guard.settings.enable_hotspot && guard.active_hotspot.is_some())
+    }
+
     /// Returns whether the background discovery & transfer listeners should currently run.
     pub fn is_server_running(&self) -> bool {
         self.inner.lock().expect("core mutex poisoned").server_running
+    }
+
+    /// Returns whether the Browser Share HTTP listener should currently be bound and serving
+    /// (`Running` serves the portal; `Paused` keeps the listener bound and serves `503 Temporarily Paused`).
+    pub fn desired_browser_share_running(&self) -> bool {
+        let guard = self.inner.lock().expect("core mutex poisoned");
+        guard.server_running
+            && matches!(
+                guard.browser_share.status,
+                BrowserShareStatus::Running | BrowserShareStatus::Paused
+            )
+    }
+
+    /// Synchronizes Browser Share core state with actual OS TCP listener bind/shutdown results.
+    pub fn sync_browser_share_listener_state(
+        &self,
+        running: bool,
+        bound_port: Option<u16>,
+        error_msg: Option<String>,
+        now_unix_ms: u64,
+    ) {
+        let mut events = Vec::new();
+        {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            let target_status = if running {
+                if guard.browser_share.status == BrowserShareStatus::Paused {
+                    BrowserShareStatus::Paused
+                } else {
+                    BrowserShareStatus::Running
+                }
+            } else {
+                BrowserShareStatus::Stopped
+            };
+            let mut port_changed = false;
+            if let Some(port) = bound_port {
+                if guard.settings.browser_share_port != port || guard.browser_share.port != port {
+                    guard.settings.browser_share_port = port;
+                    let current_ip = guard
+                        .local_ips
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| guard.browser_share.local_ip.clone());
+                    guard.browser_share.update_network_address(current_ip, Some(port));
+                    port_changed = true;
+                }
+            }
+            let status_changed = guard.browser_share.status != target_status;
+            if status_changed {
+                guard.browser_share.set_status(target_status);
+            }
+            if port_changed {
+                sync_local_pairing_ticket(&mut guard, now_unix_ms);
+                events.push(CoreEvent::SettingsUpdated {
+                    settings: guard.settings.clone(),
+                });
+            }
+            if port_changed || status_changed {
+                events.push(CoreEvent::BrowserShareUpdated {
+                    snapshot: browser_share_snapshot_with_smart_qr(&guard, now_unix_ms),
+                });
+            }
+            if let Some(msg) = error_msg {
+                events.push(CoreEvent::ErrorBanner { user_message: msg });
+            }
+        }
+        for ev in events {
+            let _ = self.event_tx.send(ev);
+        }
     }
 
     /// Returns the active Group Room code if this device is currently in a room.
@@ -1805,22 +2674,50 @@ impl NexSendCore {
 
     /// Joins or removes a discovered peer in the local active Group Room based on their advertised room code.
     pub fn sync_peer_room_state(&self, peer_room_code: Option<&str>, profile: DeviceProfile) {
-        let mut guard = self.inner.lock().expect("core mutex poisoned");
-        let local_id = guard.identity.profile.device_id.clone();
-        if profile.device_id == local_id {
-            return;
-        }
-        if let Some(room) = guard.active_room.as_mut() {
-            match peer_room_code {
-                Some(code) if room.room_code.eq_ignore_ascii_case(code) => {
-                    if !room.members.contains_key(&profile.device_id) && room.members.len() < 32 {
-                        room.join_member(profile);
+        let maybe_sync_task = {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            let local_id = guard.identity.profile.device_id.clone();
+            if profile.device_id == local_id {
+                return;
+            }
+            let CoreInner {
+                ref mut active_room,
+                ref discovery,
+                ref transport_manager,
+                ..
+            } = *guard;
+            let mut task = None;
+            if let Some(room) = active_room.as_mut() {
+                match peer_room_code {
+                    Some(code) if room.room_code.eq_ignore_ascii_case(code) => {
+                        let is_new = !room.members.contains_key(&profile.device_id);
+                        if is_new && room.members.len() < 32 {
+                            let peer_id = profile.device_id.clone();
+                            room.join_member(profile);
+                            if !room.dropped_items.is_empty() {
+                                if let Some(peer) = discovery.get_peer(&peer_id) {
+                                    if let Ok((_, target_addr)) =
+                                        resolve_peer_socket_addr(peer, transport_manager)
+                                    {
+                                        task = Some(RuntimeOutboundTask::SyncRoomManifest {
+                                            target_addr,
+                                            room_code: room.room_code.clone(),
+                                            dropped_items: room.dropped_items.clone(),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        room.leave_member(&profile.device_id);
                     }
                 }
-                _ => {
-                    room.leave_member(&profile.device_id);
-                }
             }
+            task
+        };
+        if let Some(task) = maybe_sync_task {
+            let _ = self.outbound_tx.send(task);
         }
     }
 
@@ -1862,6 +2759,24 @@ impl NexSendCore {
         guard.browser_share.try_reserve_download(item_id, now_unix_ms)
     }
 
+    /// Atomically verifies non-expiry and reserves `"one-time"` download slots while honoring
+    /// short-lived per-visitor `Range`-probe leases for matching `nexsend_sid` cookie sessions.
+    pub fn try_reserve_browser_download_for_session(
+        &self,
+        item_id: Option<&str>,
+        session_id: Option<&str>,
+        is_range_request: bool,
+        now_unix_ms: u64,
+    ) -> Result<Vec<String>, &'static str> {
+        let mut guard = self.inner.lock().expect("core mutex poisoned");
+        guard.browser_share.try_reserve_download_with_session(
+            item_id,
+            session_id,
+            is_range_request,
+            now_unix_ms,
+        )
+    }
+
     /// Releases reserved one-time download slots if preparation failed before streaming headers.
     pub fn release_browser_download_reservation(&self, reserved_ids: &[String]) {
         if reserved_ids.is_empty() {
@@ -1873,12 +2788,10 @@ impl NexSendCore {
 
     /// Broadcasts `BrowserShareUpdated` using the current timestamp.
     pub fn notify_browser_share_updated(&self, now_unix_ms: u64) {
-        let snap = self
-            .inner
-            .lock()
-            .expect("core mutex poisoned")
-            .browser_share
-            .snapshot_at(now_unix_ms);
+        let snap = {
+            let guard = self.inner.lock().expect("core mutex poisoned");
+            browser_share_snapshot_with_smart_qr(&guard, now_unix_ms)
+        };
         let _ = self
             .event_tx
             .send(CoreEvent::BrowserShareUpdated { snapshot: snap });
@@ -1886,10 +2799,11 @@ impl NexSendCore {
 
     /// Records a completed browser download for one-time expiry enforcement.
     pub fn record_browser_item_downloaded(&self, item_id: &str) {
+        let now_ms = wall_clock_ms();
         let snap = {
             let mut guard = self.inner.lock().expect("core mutex poisoned");
             guard.browser_share.record_item_downloaded(item_id);
-            guard.browser_share.snapshot()
+            browser_share_snapshot_with_smart_qr(&guard, now_ms)
         };
         let _ = self
             .event_tx
@@ -1909,8 +2823,8 @@ impl NexSendCore {
         rules.resolve_target_dir(mime_type, sender_name)
     }
 
-    /// Checks browser upload approval policy; returns `Ok(true)` if immediately allowed,
-    /// or `Ok(false)` while emitting `BrowserUploadApprovalRequested` for interactive consent.
+    /// Checks browser upload approval policy; returns `Ok(req)` with `approved == Some(true)` if immediately allowed,
+    /// or `approved == None` while emitting `BrowserUploadApprovalRequested` for interactive consent.
     pub fn check_or_request_browser_upload(
         &self,
         request_id: &str,
@@ -1920,17 +2834,37 @@ impl NexSendCore {
         total_bytes: u64,
         now_unix_ms: u64,
     ) -> CoreResult<BrowserUploadRequest> {
+        self.check_or_request_browser_upload_batch(
+            request_id,
+            visitor_label,
+            session_id,
+            vec![file_name.to_string()],
+            total_bytes,
+            now_unix_ms,
+        )
+    }
+
+    /// Submits a multi-file batch browser upload pre-flight request so the host only approves ONCE per batch.
+    pub fn check_or_request_browser_upload_batch(
+        &self,
+        request_id: &str,
+        visitor_label: &str,
+        session_id: &str,
+        file_names: Vec<String>,
+        total_bytes: u64,
+        now_unix_ms: u64,
+    ) -> CoreResult<BrowserUploadRequest> {
         let (req, snap) = {
             let mut guard = self.inner.lock().expect("core mutex poisoned");
-            let req = guard.browser_share.submit_upload_request(
+            let req = guard.browser_share.submit_prepared_batch_upload(
                 request_id,
                 visitor_label,
                 session_id,
-                vec![file_name.to_string()],
+                file_names,
                 total_bytes,
                 now_unix_ms,
             )?;
-            let snap = guard.browser_share.snapshot_at(now_unix_ms);
+            let snap = browser_share_snapshot_with_smart_qr(&guard, now_unix_ms);
             (req, snap)
         };
         if req.approved.is_none() {
@@ -1960,7 +2894,7 @@ impl NexSendCore {
                 visitor_label,
                 session_id,
             )?;
-            let snap = guard.browser_share.snapshot_at(now_unix_ms);
+            let snap = browser_share_snapshot_with_smart_qr(&guard, now_unix_ms);
             (req, should_emit, snap)
         };
         if should_emit {
@@ -2087,11 +3021,11 @@ impl NexSendCore {
     ) {
         let snap_opt = {
             let mut guard = self.inner.lock().expect("core mutex poisoned");
-            let prev_paused = guard
+            let (prev_paused, prev_paused_files) = guard
                 .transfers
                 .get(transfer_id)
-                .map(|s| s.status == TransferStatus::Paused)
-                .unwrap_or(false);
+                .map(|s| (s.status == TransferStatus::Paused, s.paused_files.clone()))
+                .unwrap_or((false, std::collections::BTreeSet::new()));
             let prev_stopped = guard
                 .transfers
                 .get(transfer_id)
@@ -2116,6 +3050,7 @@ impl NexSendCore {
                     items,
                     chunk_size_bytes,
                 );
+                session.paused_files = prev_paused_files;
                 session.status = if prev_paused {
                     TransferStatus::Paused
                 } else {
@@ -2205,16 +3140,21 @@ impl NexSendCore {
         }
     }
 
-    /// Marks a transfer as failed/cancelled and emits `TransferFailed`.
+    /// Marks a transfer as failed/cancelled, records it in `HistoryStore` (when `!privacy_no_history_mode`),
+    /// and emits `TransferFailed`.
     pub fn fail_transfer(&self, transfer_id: &str, user_message: impl Into<String>) {
         let msg = user_message.into();
+        let now_ms = wall_clock_ms();
         let mut extra_events = Vec::new();
         let mut emit_failed_event = true;
+        let mut failed_snap_event: Option<CoreEvent> = None;
         {
             let mut guard = self.inner.lock().expect("core mutex poisoned");
+            let privacy_no_history = guard.settings.privacy_no_history_mode;
             let failed_status = TransferStatus::Failed {
                 user_reason: msg.clone(),
             };
+            let mut maybe_hist_entry: Option<HistoryEntry> = None;
             if let Some(session) = guard.transfers.get_mut(transfer_id) {
                 if matches!(
                     session.status,
@@ -2226,12 +3166,29 @@ impl NexSendCore {
                     emit_failed_event = false;
                 } else {
                     session.status = failed_status.clone();
+                    maybe_hist_entry = Some(build_history_entry_with_status(
+                        session,
+                        failed_status.clone(),
+                        Some(Vec::new()),
+                        now_ms,
+                    ));
+                    failed_snap_event = Some(CoreEvent::TransferProgressUpdated {
+                        progress: session.snapshot(now_ms),
+                    });
+                }
+            }
+            if let Some(entry) = maybe_hist_entry {
+                if !privacy_no_history && !guard.history.contains_transfer(transfer_id) {
+                    guard.history.record(entry, false);
                 }
             }
             let promoted = guard.queue_scheduler.finish_job(transfer_id, failed_status);
-            promote_queued_sessions(&mut guard, &promoted, 0, &mut extra_events);
+            promote_queued_sessions(&mut guard, &promoted, now_ms, &mut extra_events);
         }
         self.decision_tx.send_modify(|v| *v = v.wrapping_add(1));
+        if let Some(ev) = failed_snap_event {
+            let _ = self.event_tx.send(ev);
+        }
         if emit_failed_event {
             let _ = self.event_tx.send(CoreEvent::TransferFailed {
                 transfer_id: transfer_id.to_string(),
@@ -2241,6 +3198,112 @@ impl NexSendCore {
         for ev in extra_events {
             let _ = self.event_tx.send(ev);
         }
+    }
+
+    /// Returns the currently configured upload bandwidth ceiling in bytes/sec (`0` = unlimited).
+    pub fn max_upload_bytes_per_sec(&self) -> u64 {
+        self.inner
+            .lock()
+            .expect("core mutex poisoned")
+            .settings
+            .max_upload_bytes_per_sec
+    }
+
+    /// Returns the currently configured download bandwidth ceiling in bytes/sec (`0` = unlimited).
+    pub fn max_download_bytes_per_sec(&self) -> u64 {
+        self.inner
+            .lock()
+            .expect("core mutex poisoned")
+            .settings
+            .max_download_bytes_per_sec
+    }
+
+    /// Returns `(override_save_dir, accepted_file_ids)` chosen via `RespondToIncomingTransferWithOptions`.
+    pub fn incoming_transfer_consent_options(
+        &self,
+        transfer_id: &str,
+    ) -> (Option<PathBuf>, Option<Vec<String>>) {
+        let guard = self.inner.lock().expect("core mutex poisoned");
+        guard
+            .transfers
+            .get(transfer_id)
+            .map(|s| {
+                (
+                    s.override_save_dir.as_deref().map(PathBuf::from),
+                    s.accepted_file_ids.clone(),
+                )
+            })
+            .unwrap_or((None, None))
+    }
+
+    /// Updates an outgoing or active `TransferSession` to retain only `accepted_file_ids` selected by the receiver.
+    pub fn apply_accepted_file_subset(
+        &self,
+        transfer_id: &str,
+        accepted_file_ids: &[String],
+        now_unix_ms: u64,
+    ) {
+        let subset: std::collections::HashSet<&str> =
+            accepted_file_ids.iter().map(String::as_str).collect();
+        let snap_opt = {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            if let Some(session) = guard.transfers.get_mut(transfer_id) {
+                session.items.retain(|i| subset.contains(i.file_id.as_str()));
+                session.total_bytes = session.items.iter().map(|i| i.size_bytes).sum();
+                session
+                    .verified_chunks
+                    .retain(|fid, _| subset.contains(fid.as_str()));
+                session
+                    .paused_files
+                    .retain(|fid| subset.contains(fid.as_str()));
+                session.accepted_file_ids = Some(accepted_file_ids.to_vec());
+                Some(session.snapshot(now_unix_ms))
+            } else {
+                None
+            }
+        };
+        if let Some(snap) = snap_opt {
+            let _ = self
+                .event_tx
+                .send(CoreEvent::TransferProgressUpdated { progress: snap });
+        }
+    }
+
+    /// Looks up any caller-supplied `thumbnail_base64` on a staged outgoing item matching `file_id` or `relative_path`.
+    pub fn staged_thumbnail_for_item(&self, file_id: &str, relative_path: &str) -> Option<String> {
+        let guard = self.inner.lock().expect("core mutex poisoned");
+        guard
+            .staged_send_items
+            .iter()
+            .find(|i| i.file_id == file_id || i.relative_path == relative_path)
+            .and_then(|i| i.thumbnail_base64.clone())
+    }
+
+    /// Records progress for a chunk whose BLAKE3 digest was already verified by the transport layer,
+    /// avoiding a redundant second BLAKE3 pass over the chunk payload.
+    pub fn ingest_transfer_chunk_preverified(
+        &self,
+        transfer_id: &str,
+        file_id: &str,
+        chunk_index: u32,
+        now_unix_ms: u64,
+    ) -> CoreResult<Vec<CoreEvent>> {
+        let snap = {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            let session = guard.transfers.get_mut(transfer_id).ok_or_else(|| {
+                CoreError::TransferNotFound {
+                    transfer_id: transfer_id.to_string(),
+                }
+            })?;
+            session.mark_preverified_chunk(file_id, chunk_index);
+            if session.status == TransferStatus::Completed {
+                session.status = TransferStatus::VerifyingIntegrity;
+            }
+            session.snapshot(now_unix_ms)
+        };
+        let ev = CoreEvent::TransferProgressUpdated { progress: snap };
+        let _ = self.event_tx.send(ev.clone());
+        Ok(vec![ev])
     }
 
     /// Awaits a receiver decision (`Accept`, `AlwaysAcceptFromDevice`, or `Decline`) for `transfer_id`.
@@ -2484,7 +3547,7 @@ impl NexSendCore {
             });
             if web_port.is_some() {
                 events.push(CoreEvent::BrowserShareUpdated {
-                    snapshot: guard.browser_share.snapshot_at(now_unix_ms),
+                    snapshot: browser_share_snapshot_with_smart_qr(&guard, now_unix_ms),
                 });
             }
             events.push(CoreEvent::ErrorBanner { user_message });
@@ -2531,6 +3594,132 @@ impl NexSendCore {
         clipboard_sync.prepare_outgoing_clipboard(clipboard_text, trust_store)
     }
 
+    /// Returns the active `GuidedHotspotSession` bundle (including combined Wi-Fi + NexSend QR) if hosting.
+    pub fn active_hotspot_session(
+        &self,
+    ) -> Option<crate::radio_coordinator::GuidedHotspotSession> {
+        self.inner
+            .lock()
+            .expect("core mutex poisoned")
+            .active_hotspot_session
+            .clone()
+    }
+
+    /// Replaces an unverified manual `IP:Port` placeholder with the real Ed25519-authenticated
+    /// `DeviceProfile` obtained via `probe_peer_profile_over_lan`, pinning its real public key in `TrustStore`.
+    pub fn resolve_probed_manual_peer(
+        &self,
+        placeholder_device_id: &str,
+        mut real_profile: DeviceProfile,
+        target_addr: SocketAddr,
+        alias: Option<String>,
+        is_favorite: bool,
+        now_unix_ms: u64,
+    ) -> CoreResult<DiscoveredDevice> {
+        {
+            let local_id = self
+                .inner
+                .lock()
+                .expect("core mutex poisoned")
+                .identity
+                .profile
+                .device_id
+                .clone();
+            if real_profile.device_id == local_id {
+                let err = self_pairing_error();
+                self.reject_probed_self_peer(placeholder_device_id, err.user_message());
+                return Err(err);
+            }
+        }
+        if real_profile.display_name.trim().is_empty() {
+            if let Some(a) = alias.filter(|s| !s.trim().is_empty()) {
+                real_profile.display_name = a;
+            }
+        }
+
+        // Enforces blocked-peer rejection and TOFU public-key pinning before recording in discovery.
+        self.verify_and_pin_peer_identity(&real_profile, now_unix_ms)?;
+
+        let mut removed_placeholder = false;
+        let mut offline_tasks = Vec::new();
+        let dev = {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            if !placeholder_device_id.is_empty()
+                && placeholder_device_id != real_profile.device_id
+                && guard.discovery.remove_peer(placeholder_device_id).is_some()
+            {
+                removed_placeholder = true;
+            }
+            if is_favorite {
+                let _ = guard
+                    .trust_store
+                    .set_favorite(&real_profile.device_id, true);
+            }
+            let ep = TransportEndpoint {
+                kind: TransportKind::Lan,
+                address: target_addr.to_string(),
+                rtt_ms: Some(2),
+            };
+            let dev = {
+                let CoreInner {
+                    ref mut discovery,
+                    ref mut trust_store,
+                    ..
+                } = *guard;
+                discovery
+                    .record_peer_observation(
+                        real_profile.clone(),
+                        DiscoveryMethod::ManualCodeOrQr,
+                        vec![ep],
+                        trust_store,
+                        now_unix_ms,
+                    )
+                    .ok_or_else(|| CoreError::DeviceBlocked {
+                        device_id: real_profile.device_id.clone(),
+                    })?
+            };
+            for item in guard
+                .queue_scheduler
+                .drain_offline_deliveries_for(&dev.profile.device_id)
+            {
+                offline_tasks.push(RuntimeOutboundTask::SendOfflineQueuedFiles {
+                    queue_id: item.queue_id,
+                    target_device_id: item.target_device_id,
+                    target_addr,
+                    paths: item.paths,
+                });
+            }
+            dev
+        };
+
+        if removed_placeholder {
+            let _ = self.event_tx.send(CoreEvent::DeviceLost {
+                device_id: placeholder_device_id.to_string(),
+            });
+        }
+        let _ = self.event_tx.send(CoreEvent::DeviceDiscoveredOrUpdated {
+            device: dev.clone(),
+        });
+        for task in offline_tasks {
+            let _ = self.outbound_tx.send(task);
+        }
+        Ok(dev)
+    }
+
+    pub(crate) fn reject_probed_self_peer(&self, placeholder_device_id: &str, user_message: String) {
+        let removed = {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            !placeholder_device_id.is_empty()
+                && guard.discovery.remove_peer(placeholder_device_id).is_some()
+        };
+        if removed {
+            let _ = self.event_tx.send(CoreEvent::DeviceLost {
+                device_id: placeholder_device_id.to_string(),
+            });
+        }
+        let _ = self.event_tx.send(CoreEvent::ErrorBanner { user_message });
+    }
+
     /// Validates and deduplicates an incoming clipboard sync payload from `sender_device_id`.
     pub fn accept_incoming_clipboard(
         &self,
@@ -2545,31 +3734,196 @@ impl NexSendCore {
         } = *guard;
         clipboard_sync.accept_incoming_clipboard(sender_device_id, clipboard_text, trust_store)
     }
+
+    /// Validates an authenticated incoming `ClipboardSyncPush` frame (`TrustLevel::MyDevice` only)
+    /// and emits `CoreEvent::ClipboardSynced` when accepted and non-duplicate.
+    pub fn handle_incoming_clipboard_push(
+        &self,
+        sender_profile: &DeviceProfile,
+        text_content: &str,
+    ) -> CoreResult<bool> {
+        let accepted = {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            if guard.trust_store.is_blocked(&sender_profile.device_id) {
+                return Err(CoreError::DeviceBlocked {
+                    device_id: sender_profile.device_id.clone(),
+                });
+            }
+            if let Some(existing) = guard.trust_store.get(&sender_profile.device_id) {
+                if existing.profile.public_key_hex != sender_profile.public_key_hex {
+                    return Err(CoreError::AuthenticationFailed);
+                }
+            }
+            let CoreInner {
+                ref mut clipboard_sync,
+                ref trust_store,
+                ..
+            } = *guard;
+            clipboard_sync.accept_incoming_clipboard(
+                &sender_profile.device_id,
+                text_content,
+                trust_store,
+            )?
+        };
+        if accepted {
+            let _ = self.event_tx.send(CoreEvent::ClipboardSynced {
+                sender_id: sender_profile.device_id.clone(),
+                sender_name: sender_profile.display_name.clone(),
+                text_content: text_content.to_string(),
+            });
+        }
+        Ok(accepted)
+    }
+
+    /// Merges an authenticated `ProtocolFrame::RoomManifestSync` payload into the active Group Room.
+    pub fn apply_incoming_room_manifest_sync(
+        &self,
+        room_code: &str,
+        sender: DeviceProfile,
+        dropped_items: Vec<RoomDroppedItem>,
+    ) {
+        let mut guard = self.inner.lock().expect("core mutex poisoned");
+        if guard.trust_store.is_blocked(&sender.device_id) {
+            return;
+        }
+        if let Some(room) = guard.active_room.as_mut() {
+            if room.room_code.eq_ignore_ascii_case(room_code) {
+                room.merge_remote_manifest(sender, dropped_items);
+            }
+        }
+    }
+
+    /// Resolves the advertised `TransportKind` for `addr` from known peer endpoints (defaulting to `Lan`).
+    pub fn transport_kind_for_addr(&self, addr: SocketAddr) -> TransportKind {
+        let addr_str = addr.to_string();
+        let guard = self.inner.lock().expect("core mutex poisoned");
+        for peer in guard.discovery.sorted_peers() {
+            for ep in &peer.endpoints {
+                if ep.address == addr_str {
+                    return ep.kind;
+                }
+            }
+        }
+        TransportKind::Lan
+    }
+
+    /// Looks up the `DeviceProfile` of a discovered peer owning `addr`, if known.
+    pub fn peer_profile_for_addr(&self, addr: SocketAddr) -> Option<DeviceProfile> {
+        let addr_str = addr.to_string();
+        let guard = self.inner.lock().expect("core mutex poisoned");
+        for peer in guard.discovery.sorted_peers() {
+            if peer.endpoints.iter().any(|ep| ep.address == addr_str) {
+                return Some(peer.profile);
+            }
+        }
+        None
+    }
+
+    /// Returns a snapshot of queued deliveries waiting for offline paired peers to come online.
+    pub fn pending_offline_deliveries(&self) -> Vec<crate::queue::PendingOfflineDelivery> {
+        self.inner
+            .lock()
+            .expect("core mutex poisoned")
+            .queue_scheduler
+            .pending_offline_deliveries()
+    }
+
+    /// Re-queues an offline delivery if a transient connection attempt failed while the peer flapped.
+    pub(crate) fn requeue_offline_delivery(&self, delivery: crate::queue::PendingOfflineDelivery) {
+        let mut guard = self.inner.lock().expect("core mutex poisoned");
+        guard.queue_scheduler.enqueue_offline_delivery(delivery);
+    }
+
+    /// Processes a 20-byte `BleFastBeacon` received from the platform BLE scanner,
+    /// resolving any known trusted peer profile matching the 8-byte `DeviceId` prefix and recording
+    /// a `TransportKind::Bluetooth` observation so `TransportManager::should_upgrade` can seamlessly
+    /// promote the peer when LAN/Hotspot/Wi-Fi Direct comes online.
+    pub fn notify_ble_beacon_received(
+        &self,
+        raw_beacon: &[u8],
+        ble_address: &str,
+        now_unix_ms: u64,
+    ) -> CoreResult<Option<DiscoveredDevice>> {
+        let parsed = crate::radio_coordinator::BleFastBeacon::from_bytes(raw_beacon)?;
+        let profile = {
+            let guard = self.inner.lock().expect("core mutex poisoned");
+            if !guard.settings.enable_bluetooth {
+                return Ok(None);
+            }
+            if guard.identity.profile.device_id == parsed.device_id_hex {
+                return Ok(None);
+            }
+            guard
+                .trust_store
+                .get(&parsed.device_id_hex)
+                .map(|r| r.profile.clone())
+                .or_else(|| {
+                    guard
+                        .discovery
+                        .get_peer(&parsed.device_id_hex)
+                        .map(|d| d.profile.clone())
+                })
+                .unwrap_or(DeviceProfile {
+                    device_id: parsed.device_id_hex.clone(),
+                    display_name: format!("NexSend ({})", &parsed.device_id_hex[..6.min(parsed.device_id_hex.len())]),
+                    avatar_icon: "bluetooth".to_string(),
+                    form_factor: parsed.form_factor,
+                    platform: parsed.platform,
+                    public_key_hex: String::new(),
+                })
+        };
+        let ep = TransportEndpoint {
+            kind: TransportKind::Bluetooth,
+            address: ble_address.to_string(),
+            rtt_ms: Some(45),
+        };
+        Ok(self.notify_peer_discovered(profile, DiscoveryMethod::BluetoothLe, vec![ep], now_unix_ms))
+    }
 }
 
-fn sync_local_pairing_ticket(guard: &mut CoreInner, now_unix_ms: u64) {
-    let ip = guard
-        .local_ips
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "127.0.0.1".to_string());
-    let addr = if ip.contains(':') {
-        format!("[{ip}]:{}", guard.settings.transfer_port)
-    } else {
-        format!("{ip}:{}", guard.settings.transfer_port)
+fn sync_transport_manager_from_settings(tm: &mut TransportManager, settings: &AppSettings) {
+    tm.enabled_transports.clear();
+    if settings.enable_lan_wifi {
+        tm.enabled_transports.insert(TransportKind::Lan);
+    }
+    if settings.enable_wifi_direct {
+        tm.enabled_transports.insert(TransportKind::WifiDirect);
+    }
+    if settings.enable_hotspot {
+        tm.enabled_transports.insert(TransportKind::Hotspot);
+    }
+    if settings.enable_bluetooth {
+        tm.enabled_transports.insert(TransportKind::Bluetooth);
+    }
+    if settings.enable_internet_relay_opt_in {
+        tm.enabled_transports.insert(TransportKind::Relay);
+    }
+}
+
+fn compute_ble_discovery_state(guard: &mut CoreInner, now_unix_ms: u64) -> (bool, [u8; 20]) {
+    let eff_vis = guard.discovery.effective_visibility(now_unix_ms);
+    let should_enable = guard.server_running
+        && guard.settings.enable_bluetooth
+        && eff_vis != crate::discovery::VisibilityMode::Hidden;
+    let beacon = crate::radio_coordinator::BleFastBeacon {
+        version: 1,
+        platform: guard.identity.profile.platform,
+        form_factor: guard.identity.profile.form_factor,
+        device_id_hex: guard.identity.profile.device_id.clone(),
+        supports_lan: guard.settings.enable_lan_wifi,
+        supports_wifi_direct: guard.settings.enable_wifi_direct,
+        supports_hotspot: guard.settings.enable_hotspot,
+        short_token: guard.browser_share.short_access_code.clone(),
     };
-    let short_code = guard.browser_share.short_access_code.clone();
-    let expires_at = now_unix_ms.saturating_add(7 * 24 * 3_600_000);
-    guard.discovery.register_manual_ticket(ManualConnectTicket {
-        profile: guard.identity.profile.clone(),
-        endpoints: vec![TransportEndpoint {
-            kind: TransportKind::Lan,
-            address: addr,
-            rtt_ms: Some(1),
-        }],
-        short_code,
-        expires_at_unix_ms: expires_at,
-    });
+    let bytes = beacon.to_bytes().unwrap_or([0u8; 20]);
+    (should_enable, bytes)
+}
+
+fn sync_local_pairing_ticket(guard: &mut CoreInner, _now_unix_ms: u64) {
+    // Never insert this device's own 6-digit code or profile into `short_code_tickets` or `peers`
+    // so local manual-code lookups can never self-pair.
+    let local_id = guard.identity.profile.device_id.clone();
+    guard.discovery.remove_peer(&local_id);
 }
 
 fn format_pairing_uri(guard: &CoreInner) -> String {
@@ -2582,8 +3936,12 @@ fn format_pairing_uri(guard: &CoreInner) -> String {
     let id = &guard.identity.profile.device_id;
     let pk = &guard.identity.profile.public_key_hex;
     let code = &guard.browser_share.short_access_code;
+    let pf = guard.identity.profile.platform.as_uri_slug();
+    let ff = guard.identity.profile.form_factor.as_uri_slug();
     let encoded_name = percent_encode_uri_component(&guard.identity.profile.display_name);
-    format!("nexsend://pair?ip={ip}&port={port}&id={id}&pk={pk}&name={encoded_name}&code={code}")
+    format!(
+        "nexsend://pair?ip={ip}&port={port}&id={id}&pk={pk}&name={encoded_name}&code={code}&pf={pf}&ff={ff}"
+    )
 }
 
 fn percent_encode_uri_component(input: &str) -> String {
@@ -2598,8 +3956,152 @@ fn percent_encode_uri_component(input: &str) -> String {
     out
 }
 
+fn wall_clock_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn browser_share_snapshot_with_smart_qr(
+    guard: &CoreInner,
+    now_unix_ms: u64,
+) -> crate::web_share::BrowserShareSnapshot {
+    let mut snap = guard.browser_share.snapshot_at(now_unix_ms);
+    let ip_trim = snap.local_ip.trim();
+    if snap.status != BrowserShareStatus::Stopped
+        && !ip_trim.is_empty()
+        && ip_trim != "127.0.0.1"
+        && ip_trim != "::1"
+    {
+        let pairing_uri = format_pairing_uri(guard);
+        let encoded_pair = percent_encode_uri_component(&pairing_uri);
+        let candidate = format!(
+            "{}/#nexsend-pair={encoded_pair}",
+            snap.url.trim_end_matches('/')
+        );
+        if candidate.len() <= 700 {
+            snap.qr_payload = candidate;
+        }
+    }
+    snap
+}
+
+fn apply_incoming_transfer_response(
+    guard: &mut CoreInner,
+    transfer_id: &str,
+    decision: ReceiverDecisionChoice,
+    override_save_dir: Option<String>,
+    accepted_file_ids: Option<Vec<String>>,
+    now_unix_ms: u64,
+    events: &mut Vec<CoreEvent>,
+) -> CoreResult<()> {
+    let clean_override_dir = match override_save_dir {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else if trimmed.chars().any(|c| c.is_control()) {
+                return Err(CoreError::InvalidConfiguration {
+                    reason: "Override destination directory contains invalid control characters."
+                        .to_string(),
+                });
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        None => None,
+    };
+
+    let peer_id = {
+        let session = guard.transfers.get_mut(transfer_id).ok_or_else(|| {
+            CoreError::TransferNotFound {
+                transfer_id: transfer_id.to_string(),
+            }
+        })?;
+
+        if decision != ReceiverDecisionChoice::Decline {
+            if let Some(subset) = accepted_file_ids {
+                let allowed: std::collections::HashSet<&str> =
+                    subset.iter().map(String::as_str).collect();
+                let matching_count = session
+                    .items
+                    .iter()
+                    .filter(|i| allowed.contains(i.file_id.as_str()))
+                    .count();
+                if matching_count == 0 {
+                    return Err(CoreError::InvalidConfiguration {
+                        reason: "Select at least one offered file to accept, or decline the transfer."
+                            .to_string(),
+                    });
+                }
+                session
+                    .items
+                    .retain(|i| allowed.contains(i.file_id.as_str()));
+                session.total_bytes = session.items.iter().map(|i| i.size_bytes).sum();
+                session
+                    .verified_chunks
+                    .retain(|fid, _| allowed.contains(fid.as_str()));
+                session.accepted_file_ids = Some(
+                    session
+                        .items
+                        .iter()
+                        .map(|i| i.file_id.clone())
+                        .collect(),
+                );
+            }
+            if let Some(dir) = clean_override_dir {
+                session.override_save_dir = Some(dir);
+            }
+        }
+
+        match decision {
+            ReceiverDecisionChoice::Accept | ReceiverDecisionChoice::AlwaysAcceptFromDevice => {
+                session.status = TransferStatus::InProgress;
+            }
+            ReceiverDecisionChoice::Decline => {
+                session.status = TransferStatus::Declined;
+            }
+        }
+        session.peer_device_id.clone()
+    };
+
+    if decision == ReceiverDecisionChoice::AlwaysAcceptFromDevice {
+        let _ = guard
+            .trust_store
+            .set_trust_level(&peer_id, TrustLevel::Trusted);
+    }
+
+    let session = guard.transfers.get_mut(transfer_id).expect("transfer exists");
+    if decision == ReceiverDecisionChoice::Decline {
+        events.push(CoreEvent::TransferFailed {
+            transfer_id: transfer_id.to_string(),
+            user_message: "Transfer declined.".to_string(),
+        });
+    } else {
+        events.push(CoreEvent::TransferProgressUpdated {
+            progress: session.snapshot(now_unix_ms),
+        });
+    }
+    Ok(())
+}
+
 fn build_history_entry(
     session: &TransferSession,
+    saved_paths_override: Option<Vec<String>>,
+    now_unix_ms: u64,
+) -> HistoryEntry {
+    build_history_entry_with_status(
+        session,
+        TransferStatus::Completed,
+        saved_paths_override,
+        now_unix_ms,
+    )
+}
+
+fn build_history_entry_with_status(
+    session: &TransferSession,
+    status: TransferStatus,
     saved_paths_override: Option<Vec<String>>,
     now_unix_ms: u64,
 ) -> HistoryEntry {
@@ -2628,7 +4130,7 @@ fn build_history_entry(
         file_names,
         saved_paths,
         total_bytes: session.total_bytes,
-        status: TransferStatus::Completed,
+        status,
         timestamp_unix_ms: now_unix_ms,
     }
 }

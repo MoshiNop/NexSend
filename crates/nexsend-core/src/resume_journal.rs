@@ -17,6 +17,9 @@ pub struct ResumeJournal {
     pub chunk_size_bytes: u32,
     /// Maps `file_id` -> expected full-file BLAKE3 root digest.
     pub file_hashes: BTreeMap<String, String>,
+    /// Maps `file_id` -> sanitized relative destination path so identical-hash sibling files never collide.
+    #[serde(default)]
+    pub file_paths: BTreeMap<String, String>,
     /// Maps `file_id` -> sorted set of verified chunk indices (`0..total_chunks`).
     pub verified_chunks: BTreeMap<String, BTreeSet<u32>>,
 }
@@ -32,6 +35,7 @@ impl ResumeJournal {
             peer_device_id: peer_device_id.into(),
             chunk_size_bytes,
             file_hashes: BTreeMap::new(),
+            file_paths: BTreeMap::new(),
             verified_chunks: BTreeMap::new(),
         }
     }
@@ -113,4 +117,94 @@ impl ResumeJournal {
         );
         format!("res-{}", &digest[..20])
     }
+}
+
+fn is_nexsend_incomplete_file_name(name: &str) -> bool {
+    name.ends_with(".nexsend.part")
+        || (name.contains(".nexsend.") && name.ends_with(".part"))
+        || name.contains(".nexsend.part.")
+        || name.ends_with(".nexsend.resume.json")
+        || name.ends_with(".nexsend.resume.tmp")
+}
+
+/// Sweeps stale incomplete `.nexsend*.part` / `.nexsend.resume.json` files inside `download_dir`
+/// older than `max_age`, plus orphaned `nexsend_web_dl_*.zip.tmp` files in `temp_dir()` older than
+/// `min(max_age, 2 hours)`. Returns the number of stale temporary files removed.
+pub async fn sweep_stale_temp_files(download_dir: &Path, max_age: std::time::Duration) -> u64 {
+    let now = std::time::SystemTime::now();
+    let mut removed = 0u64;
+
+    if let Ok(root_meta) = fs::symlink_metadata(download_dir).await {
+        if !root_meta.file_type().is_symlink() && root_meta.is_dir() {
+            let mut stack = vec![(download_dir.to_path_buf(), 0usize)];
+            while let Some((dir, depth)) = stack.pop() {
+                if depth > 16 {
+                    continue;
+                }
+                let Ok(mut rd) = fs::read_dir(&dir).await else {
+                    continue;
+                };
+                while let Ok(Some(entry)) = rd.next_entry().await {
+                    let Ok(ft) = entry.file_type().await else {
+                        continue;
+                    };
+                    if ft.is_symlink() {
+                        continue;
+                    }
+                    if ft.is_dir() {
+                        stack.push((entry.path(), depth + 1));
+                        continue;
+                    }
+                    if !ft.is_file() {
+                        continue;
+                    }
+                    let fname = entry.file_name();
+                    let fname_str = fname.to_string_lossy();
+                    if !is_nexsend_incomplete_file_name(&fname_str) {
+                        continue;
+                    }
+                    let Ok(meta) = entry.metadata().await else {
+                        continue;
+                    };
+                    let Ok(modified) = meta.modified() else {
+                        continue;
+                    };
+                    let age = now.duration_since(modified).unwrap_or_default();
+                    if age >= max_age && fs::remove_file(entry.path()).await.is_ok() {
+                        removed += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    let zip_tmp_max_age = max_age.min(std::time::Duration::from_secs(2 * 3600));
+    let sys_tmp = std::env::temp_dir();
+    if let Ok(mut rd) = fs::read_dir(&sys_tmp).await {
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let fname = entry.file_name();
+            let fname_str = fname.to_string_lossy();
+            if !(fname_str.starts_with("nexsend_web_dl_") && fname_str.ends_with(".zip.tmp")) {
+                continue;
+            }
+            let Ok(ft) = entry.file_type().await else {
+                continue;
+            };
+            if ft.is_symlink() || !ft.is_file() {
+                continue;
+            }
+            let Ok(meta) = entry.metadata().await else {
+                continue;
+            };
+            let Ok(modified) = meta.modified() else {
+                continue;
+            };
+            let age = now.duration_since(modified).unwrap_or_default();
+            if age >= zip_tmp_max_age && fs::remove_file(entry.path()).await.is_ok() {
+                removed += 1;
+            }
+        }
+    }
+
+    removed
 }

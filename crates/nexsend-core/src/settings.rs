@@ -72,20 +72,7 @@ pub fn generate_random_alias(seed: u64) -> String {
     format!("{adj} {noun}")
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LocaleInfo {
-    pub code: String,
-    pub native_name: String,
-    pub is_rtl: bool,
-}
-
-pub fn supported_locales() -> Vec<LocaleInfo> {
-    vec![LocaleInfo {
-        code: "en".to_string(),
-        native_name: "English".to_string(),
-        is_rtl: false,
-    }]
-}
+pub use crate::i18n::{supported_locales, LocaleInfo};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SaveLocationRules {
@@ -187,6 +174,8 @@ pub struct AppSettings {
     pub browser_share_port: u16,
     pub browser_share_pin: Option<String>,
     pub browser_share_require_upload_approval: bool,
+    #[serde(default = "default_true")]
+    pub browser_share_require_visitor_approval: bool,
     pub require_sas_verification_on_first_connect: bool,
     pub enable_notifications: bool,
     pub enable_sound_and_haptics: bool,
@@ -196,12 +185,26 @@ pub struct AppSettings {
     pub privacy_no_history_mode: bool,
     pub auto_clear_history_days: Option<u32>,
     pub pause_large_transfers_on_low_battery: bool,
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
+    #[serde(default)]
+    pub launch_minimized: bool,
+    #[serde(default)]
+    pub max_upload_bytes_per_sec: u64,
+    #[serde(default)]
+    pub max_download_bytes_per_sec: u64,
+    #[serde(default)]
+    pub relay_server_url: String,
+    #[serde(default)]
+    pub enable_clipboard_sync: bool,
+    #[serde(default)]
+    pub enable_localsend_compat: bool,
 }
 
 impl AppSettings {
     /// Synchronizes mirrored settings fields and keeps mandatory wire encryption flags honest.
     pub fn normalize_consistency(&mut self) {
-        self.locale_code = "en".to_string();
+        self.locale_code = crate::i18n::normalize_locale(&self.locale_code).to_string();
         self.auto_finish_transfers = self.auto_close_when_done;
         self.large_file_link_expiry =
             normalize_link_expiry_code(&self.large_file_link_expiry).to_string();
@@ -279,6 +282,7 @@ impl Default for AppSettings {
             browser_share_port: DEFAULT_BROWSER_SHARE_PORT,
             browser_share_pin: None,
             browser_share_require_upload_approval: true,
+            browser_share_require_visitor_approval: true,
             require_sas_verification_on_first_connect: true,
             enable_notifications: true,
             enable_sound_and_haptics: true,
@@ -288,6 +292,17 @@ impl Default for AppSettings {
             privacy_no_history_mode: false,
             auto_clear_history_days: None,
             pause_large_transfers_on_low_battery: false,
+            close_to_tray: true,
+            launch_minimized: false,
+            max_upload_bytes_per_sec: 0,
+            max_download_bytes_per_sec: 0,
+            relay_server_url: String::new(),
+            enable_clipboard_sync: false,
+            enable_localsend_compat: false,
         }
     }
+}
+
+fn default_true() -> bool {
+    true
 }

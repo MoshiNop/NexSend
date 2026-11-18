@@ -14,14 +14,21 @@ authors = ["NexSend Engineering Team"]
 description = "Fast, private, cross-platform file sharing with a shared Rust brain"
 
 [workspace.dependencies]
-tokio = { version = "1.40", features = ["full"] }
+tokio = { version = "1.40", features = ["rt-multi-thread", "net", "fs", "io-util", "sync", "time", "macros"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 blake3 = "1.5"
 sha2 = "0.10"
-ed25519-dalek = { version = "2.1", features = ["rand_core"] }
+ed25519-dalek = { version = "2.1", features = ["rand_core", "zeroize"] }
 x25519-dalek = { version = "2.0", features = ["static_secrets", "zeroize"] }
 chacha20poly1305 = "0.10"
+socket2 = { version = "0.6", features = ["all"] }
+bytes = "1.12"
+crc32fast = "1.5"
+flate2 = "1.1"
+uuid = { version = "1.29", features = ["v4"] }
+dirs = "7"
+png = "0.18"
 rand = "0.8"
 thiserror = "1.0"
 tracing = "0.1"

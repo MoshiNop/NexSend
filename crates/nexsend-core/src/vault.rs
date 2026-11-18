@@ -2,11 +2,11 @@
 //! Uses RFC 8018 PBKDF2-HMAC-SHA256 for master key derivation and per-file subkeys with
 //! chunked ChaCha20-Poly1305 AEAD (`chunk_index_le || is_final_flag` authenticated AAD).
 
+pub use crate::crypto::hmac_sha256;
 use chacha20poly1305::{
     aead::{Aead, KeyInit, Payload},
     ChaCha20Poly1305, Key, Nonce,
 };
-use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -16,38 +16,6 @@ pub const VAULT_MAGIC_V1: &[u8; 6] = b"NXVLT1";
 pub const VAULT_MAGIC_V2: &[u8; 6] = b"NXVLT2";
 pub const VAULT_CHUNK_SIZE: usize = 64 * 1024;
 pub const VAULT_PBKDF2_ROUNDS: u32 = 100_000;
-
-pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    let mut padded_key = [0u8; 64];
-    if key.len() > 64 {
-        let hashed = Sha256::digest(key);
-        padded_key[..32].copy_from_slice(&hashed);
-    } else {
-        padded_key[..key.len()].copy_from_slice(key);
-    }
-
-    let mut ipad = [0x36u8; 64];
-    let mut opad = [0x5cu8; 64];
-    for i in 0..64 {
-        ipad[i] ^= padded_key[i];
-        opad[i] ^= padded_key[i];
-    }
-
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(data);
-    let inner_hash = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_hash);
-    let out: [u8; 32] = outer.finalize().into();
-
-    padded_key.zeroize();
-    ipad.zeroize();
-    opad.zeroize();
-    out
-}
 
 /// RFC 8018 PBKDF2-HMAC-SHA256 deriving a 256-bit Safe Vault key.
 pub fn derive_vault_key_pbkdf2(pin: &str, salt: &[u8], iterations: u32) -> [u8; 32] {

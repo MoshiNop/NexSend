@@ -13,9 +13,11 @@ pub mod discovery;
 pub mod engine;
 pub mod error;
 pub mod folder_scanner;
+pub mod folder_sync;
 pub mod history;
 pub mod i18n;
 pub mod identity;
+pub mod localsend_compat;
 pub mod net_discovery;
 pub mod net_transport;
 pub mod net_web_share;
@@ -24,6 +26,8 @@ pub mod protocol;
 pub mod qr;
 pub mod queue;
 pub mod radio_coordinator;
+pub mod rate_limit;
+pub mod relay_net;
 pub mod resume_journal;
 pub mod rooms_and_relay;
 pub mod runtime;
@@ -32,6 +36,7 @@ pub mod transfer;
 pub mod transport;
 pub mod vault;
 pub mod web_share;
+pub mod zip_stream;
 
 pub use boundary::{
     CoreCommand, CoreEvent, CoreStateSnapshot, HotspotCredentials, NoopHardwareAdapter,
@@ -39,6 +44,7 @@ pub use boundary::{
 };
 pub use engine::NexSendCore;
 pub use error::{CoreError, CoreResult};
+pub use net_discovery::{enumerate_os_ipv4_broadcast_targets, enumerate_os_network_interfaces};
 
 #[cfg(test)]
 mod tests {
@@ -338,6 +344,7 @@ mod tests {
                     full_file_blake3_hex: digest.clone(),
                     thumbnail_base64: None,
                     is_executable_warning: false,
+                    modified_unix_ms: None,
                 }],
                 None,
                 TransportKind::Lan,
@@ -710,7 +717,9 @@ mod tests {
         assert_eq!(jobs[2].status, TransferStatus::Queued);
 
         scheduler.finish_job(&fanout_ids[0], TransferStatus::Completed);
-        assert_eq!(scheduler.jobs()[2].status, TransferStatus::InProgress);
+        assert_eq!(scheduler.jobs().len(), 2);
+        assert_eq!(scheduler.jobs()[1].transfer_id, fanout_ids[2]);
+        assert_eq!(scheduler.jobs()[1].status, TransferStatus::InProgress);
 
         let _ = tokio::fs::remove_dir_all(&temp_root).await;
     }
@@ -1843,16 +1852,56 @@ mod tests {
 
     #[test]
     fn test_lz77_bomb_rejected() {
-        // Claiming >16 MiB decompressed output in the 4-byte LE header must fail immediately.
+        // 1. Valid "NXLZ" magic + u32_be claiming >16 MiB decompressed output must hit the 16 MiB cap.
         let oversized_len = (16u32 * 1024 * 1024) + 1;
-        let mut fake = oversized_len.to_le_bytes().to_vec();
-        fake.extend_from_slice(&[0u8, 1, b'A']);
-        assert!(crate::compression::decompress_chunk(&fake, true).is_err());
+        let mut fake = b"NXLZ".to_vec();
+        fake.extend_from_slice(&oversized_len.to_be_bytes());
+        fake.extend_from_slice(&[0x00, b'A']);
+        let err_oversized = crate::compression::decompress_chunk(&fake, true)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err_oversized.contains("exceeds safe bound"),
+            "expected 16 MiB cap error, got: {err_oversized}"
+        );
 
-        // Claiming 100 bytes while stream expands past expected_len must fail rather than over-allocate.
-        let mut mismatch = 4u32.to_le_bytes().to_vec();
-        mismatch.extend_from_slice(&[0u8, 8, b'a', b'b', b'c', b'd', b'e', b'f', b'g', b'h']);
-        assert!(crate::compression::decompress_chunk(&mismatch, true).is_err());
+        // 2. Valid "NXLZ" + expected_len=8 where literal run expands to 9 bytes must fail on expansion bound.
+        let mut lit_overflow = b"NXLZ".to_vec();
+        lit_overflow.extend_from_slice(&8u32.to_be_bytes());
+        lit_overflow.push(8u8); // literal run of (8 + 1) = 9 bytes
+        lit_overflow.extend_from_slice(b"123456789");
+        let err_lit = crate::compression::decompress_chunk(&lit_overflow, true)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err_lit.contains("exceeded declared decompressed length"),
+            "expected literal overflow error, got: {err_lit}"
+        );
+
+        // 3. Valid "NXLZ" + expected_len=8 where back-reference expands past expected_len (4 + 12 = 16 > 8).
+        let mut backref_bomb = b"NXLZ".to_vec();
+        backref_bomb.extend_from_slice(&8u32.to_be_bytes());
+        backref_bomb.extend_from_slice(&[0x03, b'A', b'A', b'A', b'A']); // 4 literals
+        backref_bomb.extend_from_slice(&[0x80 | 8, 0x00, 0x01]); // match_len = 12, dist = 1
+        let err_backref = crate::compression::decompress_chunk(&backref_bomb, true)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err_backref.contains("exceeded declared decompressed length"),
+            "expected backref bomb error, got: {err_backref}"
+        );
+
+        // 4. Truncated stream claiming 1 MiB with only 4 decoded bytes must fail length verification cleanly.
+        let mut truncated = b"NXLZ".to_vec();
+        truncated.extend_from_slice(&(1024u32 * 1024).to_be_bytes());
+        truncated.extend_from_slice(&[0x03, b'X', b'Y', b'Z', b'W']);
+        let err_trunc = crate::compression::decompress_chunk(&truncated, true)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err_trunc.contains("length mismatch"),
+            "expected length mismatch error, got: {err_trunc}"
+        );
     }
 
     #[test]
@@ -2072,15 +2121,15 @@ mod tests {
             None,
         );
 
-        // English-only locale normalization & bundle checks
+        // Multi-language locale normalization & RTL bundle checks
         let bundle = core.localized_bundle(None);
-        assert_eq!(bundle.locale_code, "en");
-        assert!(!bundle.is_rtl);
+        assert_eq!(bundle.locale_code, "ar");
+        assert!(bundle.is_rtl);
         assert!(bundle.strings.contains_key("nav.nearby"));
         let override_bundle = core.localized_bundle(Some("es-MX"));
-        assert_eq!(override_bundle.locale_code, "en");
+        assert_eq!(override_bundle.locale_code, "es");
         assert!(!override_bundle.is_rtl);
-        assert_eq!(crate::settings::supported_locales().len(), 1);
+        assert_eq!(crate::settings::supported_locales().len(), 9);
 
         // Register 4 peers so TransferQueueScheduler (max_concurrent_fast_transports = 3) queues the 4th
         let mut peer_ids = Vec::new();
@@ -2114,6 +2163,7 @@ mod tests {
             full_file_blake3_hex: compute_blake3_hex(b"sample"),
             thumbnail_base64: None,
             is_executable_warning: false,
+            modified_unix_ms: None,
         };
         core.dispatch(
             CoreCommand::SendItemsToDevices {
@@ -2715,6 +2765,7 @@ mod tests {
             full_file_blake3_hex: String::new(),
             thumbnail_base64: None,
             is_executable_warning: false,
+            modified_unix_ms: None,
         };
         let mut sess = TransferSession::new_with_chunk_size(
             "tx-chunk-test",
@@ -3145,11 +3196,11 @@ mod tests {
             .map(|i| (format!("b/{i:05}.bin"), tiny_file.clone()))
             .collect();
 
-        let (zip_path, zip_size) = crate::net_web_share::build_store_zip_temp_file(&sources)
+        let mut bytes = Vec::new();
+        let zip_size = crate::zip_stream::stream_store_zip64(&mut bytes, &sources, None)
             .await
             .unwrap();
         assert!(zip_size > 0);
-        let bytes = tokio::fs::read(&zip_path).await.unwrap();
         assert_eq!(bytes.len() as u64, zip_size);
 
         // Tail must contain standard EOCD (22 bytes) with 0xFFFF sentinels, preceded by
@@ -3168,7 +3219,6 @@ mod tests {
         let recorded_entries = u64::from_le_bytes(z64[24..32].try_into().unwrap());
         assert_eq!(recorded_entries, count as u64);
 
-        let _ = tokio::fs::remove_file(&zip_path).await;
         let _ = tokio::fs::remove_dir_all(&temp_dir).await;
     }
 
@@ -3310,9 +3360,9 @@ mod tests {
         )
         .unwrap();
         let after = core.state_snapshot(1_150);
-        assert_eq!(after.settings.locale_code, "en");
-        assert_eq!(after.localized_bundle.locale_code, "en");
-        assert!(!after.localized_bundle.is_rtl);
+        assert_eq!(after.settings.locale_code, "ar");
+        assert_eq!(after.localized_bundle.locale_code, "ar");
+        assert!(after.localized_bundle.is_rtl);
         assert!(after.localized_bundle.strings.contains_key("nav.nearby"));
         assert!(after.localized_bundle.strings.contains_key("nav.files"));
         assert!(!after.localized_bundle.strings.get("nav.settings").unwrap().is_empty());
@@ -3502,8 +3552,8 @@ mod tests {
         assert!(!html_resp.contains("Encrypted local connection"));
         assert!(!html_resp.contains("Any file size"));
         assert!(html_resp.contains("/api/v1/download-check"));
+        assert!(html_resp.contains("/api/v1/prepare-upload"));
         assert!(html_resp.contains("inputmode=\"text\""));
-        assert!(html_resp.contains("access-code-pill"));
         assert!(html_resp.contains("Waiting for approval on host"));
 
         // WEB-02/I18N-01: /api/v1/info includes locale_code and max_upload_bytes
@@ -4686,9 +4736,11 @@ mod tests {
         .await
         .unwrap();
 
-        // Upgrade PIN header via GET /api/v1/info to obtain the HttpOnly session cookie.
+        // Upgrade PIN header via GET /api/v1/info to obtain the HttpOnly session cookie
+        // and register the pending visitor approval request on `GET /`.
+        let mut ev_rx = core.subscribe_events();
         let mut auth_stream = TcpStream::connect(rt.browser_share_addr).await.unwrap();
-        let auth_req = "GET /api/v1/info HTTP/1.1\r\nHost: 127.0.0.1\r\nX-NexSend-Pin: 4821\r\nConnection: close\r\n\r\n";
+        let auth_req = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nX-NexSend-Pin: 4821\r\nConnection: close\r\n\r\n";
         auth_stream.write_all(auth_req.as_bytes()).await.unwrap();
         let mut auth_resp = Vec::new();
         auth_stream.read_to_end(&mut auth_resp).await.unwrap();
@@ -4696,7 +4748,7 @@ mod tests {
         let cookie_line = auth_text
             .lines()
             .find(|l| l.to_ascii_lowercase().starts_with("set-cookie:"))
-            .unwrap_or_else(|| panic!("expected Set-Cookie header from /api/v1/info, got:\n{auth_text}"));
+            .unwrap_or_else(|| panic!("expected Set-Cookie header from /, got:\n{auth_text}"));
         let cookie_kv = cookie_line
             .split(':')
             .nth(1)
@@ -4707,7 +4759,16 @@ mod tests {
             .trim()
             .to_string();
 
-        // Open authenticated SSE stream on GET /api/v1/events.
+        let mut visitor_req_id = None;
+        while let Ok(ev) = ev_rx.try_recv() {
+            if let CoreEvent::BrowserVisitorApprovalRequested { request } = ev {
+                visitor_req_id = Some(request.request_id);
+                break;
+            }
+        }
+        let visitor_req_id = visitor_req_id.expect("expected BrowserVisitorApprovalRequested");
+
+        // Open authenticated SSE stream on GET /api/v1/events while visitor approval is still pending.
         let sse_stream = TcpStream::connect(rt.browser_share_addr).await.unwrap();
         let (read_half, mut write_half) = sse_stream.into_split();
         let sse_req = format!(
@@ -4750,7 +4811,54 @@ mod tests {
         }
         assert!(initial_frame.contains("event: refresh"));
 
-        // Mutate shared items on core and expect live push over SSE.
+        // While visitor is still unapproved, mutating shared_items must NOT leak update timing over SSE.
+        core.dispatch(
+            CoreCommand::AddBrowserSharedItem {
+                item: BrowserSharedItem {
+                    item_id: "sse-item-pre".to_string(),
+                    display_name: "hidden_until_approved.txt".to_string(),
+                    local_path: demo_file.to_string_lossy().to_string(),
+                    size_bytes: 16,
+                    mime_type: "text/plain".to_string(),
+                    is_folder: false,
+                },
+            },
+            1050,
+        )
+        .unwrap();
+        let mut leaked_line = String::new();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(120), reader.read_line(&mut leaked_line))
+                .await
+                .is_err(),
+            "unapproved SSE session must not receive shared-item mutation frames, got: {leaked_line}"
+        );
+
+        // Approving the visitor wakes the waiting browser immediately via `event: refresh`.
+        core.dispatch(
+            CoreCommand::RespondToBrowserVisitorAccess {
+                request_id: visitor_req_id,
+                approve: true,
+                trust_session: true,
+            },
+            1080,
+        )
+        .unwrap();
+        let mut approval_frame = String::new();
+        loop {
+            let mut line = String::new();
+            tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut line))
+                .await
+                .unwrap()
+                .unwrap();
+            approval_frame.push_str(&line);
+            if line == "\n" {
+                break;
+            }
+        }
+        assert!(approval_frame.contains("event: refresh"), "got: {approval_frame}");
+
+        // Once approved, mutating shared items on core pushes live updates over SSE immediately.
         core.dispatch(
             CoreCommand::AddBrowserSharedItem {
                 item: BrowserSharedItem {
@@ -4929,7 +5037,10 @@ mod tests {
         .unwrap();
 
         let snap0 = core.state_snapshot(1_002);
-        assert_eq!(snap0.browser_share.qr_payload, "http://192.168.1.50:53320");
+        assert!(snap0
+            .browser_share
+            .qr_payload
+            .starts_with("http://192.168.1.50:53320/#nexsend-pair="));
         assert!(snap0.browser_share.require_visitor_approval);
         assert!(!snap0.browser_share.has_approved_visitor);
 
@@ -5038,6 +5149,3892 @@ mod tests {
         assert_eq!(stopped_snap.browser_share.status, BrowserShareStatus::Stopped);
         assert!(!stopped_snap.browser_share.has_approved_visitor);
 
+        let _ = tokio::fs::remove_dir_all(&temp_root).await;
+    }
+
+    #[test]
+    fn test_per_item_transfer_progress_multiple_simultaneous_transfers() {
+        use crate::identity::{DeviceFormFactor, DevicePlatform, LocalDeviceIdentity};
+        use crate::transfer::{TransferContentKind, TransferItemManifest, TransferItemStatus};
+        use crate::transport::TransportKind;
+
+        let core = NexSendCore::new(
+            AppSettings::default(),
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "127.0.0.1",
+            None,
+        );
+        let peer = LocalDeviceIdentity::generate(
+            "Pixel",
+            "phone",
+            DeviceFormFactor::Phone,
+            DevicePlatform::Android,
+        )
+        .profile;
+
+        let make_item = |id: &str, name: &str, size: u64, chunks: u32| TransferItemManifest {
+            file_id: id.to_string(),
+            relative_path: name.to_string(),
+            size_bytes: size,
+            mime_type: "application/octet-stream".to_string(),
+            content_kind: TransferContentKind::File,
+            total_chunks: chunks,
+            full_file_blake3_hex: "00".repeat(32),
+            thumbnail_base64: None,
+            is_executable_warning: false,
+            modified_unix_ms: None,
+        };
+
+        // Transfer A (Sending, 2 items) and Transfer B (Sending, 2 items) concurrently
+        core.register_outgoing_transfer_with_chunk_size(
+            "tx-a",
+            &peer,
+            TransportKind::Lan,
+            vec![
+                make_item("a-1", "alpha.bin", 2048, 2),
+                make_item("a-2", "beta.bin", 2048, 2),
+            ],
+            1024,
+            1_000,
+        );
+        core.register_outgoing_transfer_with_chunk_size(
+            "tx-b",
+            &peer,
+            TransportKind::Lan,
+            vec![
+                make_item("b-1", "gamma.bin", 2048, 2),
+                make_item("b-2", "delta.bin", 2048, 2),
+            ],
+            1024,
+            1_000,
+        );
+
+        // Advance only first chunk of a-1 on Transfer A
+        core.mark_outgoing_chunk_acked("tx-a", "a-1", 0, 1024, 1_100)
+            .unwrap();
+        let snap1 = core.state_snapshot(1_150);
+        let tx_a = snap1
+            .active_transfers
+            .iter()
+            .find(|t| t.transfer_id == "tx-a")
+            .unwrap();
+        assert_eq!(tx_a.items.len(), 2);
+        assert_eq!(tx_a.items[0].status, TransferItemStatus::Transferring);
+        assert_eq!(tx_a.items[0].bytes_transferred, 1024);
+        assert_eq!(tx_a.items[1].status, TransferItemStatus::Waiting);
+        assert_eq!(tx_a.items[1].bytes_transferred, 0);
+
+        // Cancel Transfer B while Transfer A finishes
+        core.dispatch(
+            CoreCommand::ControlTransfer {
+                transfer_id: "tx-b".to_string(),
+                action: crate::protocol::TransferControlAction::Cancel {
+                    reason: "user cancel".to_string(),
+                },
+            },
+            1_200,
+        )
+        .unwrap();
+        core.mark_outgoing_chunk_acked("tx-a", "a-1", 1, 1024, 1_300)
+            .unwrap();
+        let snap2 = core.state_snapshot(1_350);
+        let tx_a2 = snap2
+            .active_transfers
+            .iter()
+            .find(|t| t.transfer_id == "tx-a")
+            .unwrap();
+        assert_eq!(tx_a2.items[0].status, TransferItemStatus::Completed);
+        assert_eq!(tx_a2.items[0].bytes_transferred, 2048);
+        assert_eq!(tx_a2.items[1].status, TransferItemStatus::Transferring);
+
+        let tx_b2 = snap2
+            .active_transfers
+            .iter()
+            .find(|t| t.transfer_id == "tx-b")
+            .unwrap();
+        assert_eq!(tx_b2.items[0].status, TransferItemStatus::Cancelled);
+        assert_eq!(tx_b2.items[1].status, TransferItemStatus::Cancelled);
+
+        // Dismiss cancelled Transfer B cleanly
+        core.dispatch(
+            CoreCommand::DismissTransfer {
+                transfer_id: "tx-b".to_string(),
+            },
+            1_400,
+        )
+        .unwrap();
+        let snap3 = core.state_snapshot(1_450);
+        assert_eq!(snap3.active_transfers.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_web_server_lifecycle_start_stop_restart_and_port_conflict() {
+        use crate::runtime::{NexSendRuntime, RuntimeConfig};
+        use crate::web_share::BrowserShareStatus;
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{TcpListener, TcpStream};
+
+        let temp_root =
+            std::env::temp_dir().join(format!("nexsend_web_life_{}", rand::random::<u32>()));
+        tokio::fs::create_dir_all(&temp_root).await.unwrap();
+
+        let core = NexSendCore::new(
+            AppSettings::default(),
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "127.0.0.1",
+            None,
+        );
+        let rt = NexSendRuntime::start(
+            core.clone(),
+            RuntimeConfig {
+                discovery_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                transfer_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                browser_share_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                download_dir: temp_root.clone(),
+                heartbeat_interval: Duration::from_secs(5),
+            },
+        )
+        .await
+        .unwrap();
+        let initial_addr = rt.browser_share_addr;
+        assert_eq!(
+            core.state_snapshot(1_000).browser_share.status,
+            BrowserShareStatus::Running
+        );
+
+        // 1. Live HTTP response succeeds
+        let mut s1 = TcpStream::connect(initial_addr).await.unwrap();
+        s1.write_all(b"GET /api/v1/info HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let mut buf = Vec::new();
+        s1.read_to_end(&mut buf).await.unwrap();
+        assert!(String::from_utf8_lossy(&buf).starts_with("HTTP/1.1 200 OK"));
+
+        // 2. Stop Web Server -> listener closes and stops accepting TCP connections
+        core.dispatch(
+            CoreCommand::SetBrowserShareStatus {
+                status: BrowserShareStatus::Stopped,
+            },
+            2_000,
+        )
+        .unwrap();
+        let mut stopped_ok = false;
+        for _ in 0..30 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            if TcpStream::connect(initial_addr).await.is_err() {
+                stopped_ok = true;
+                break;
+            }
+        }
+        assert!(stopped_ok, "HTTP port should close when Web Share stops");
+
+        // 3. Restart Web Server cleanly on same port without restarting runtime
+        core.dispatch(
+            CoreCommand::SetBrowserShareStatus {
+                status: BrowserShareStatus::Running,
+            },
+            3_000,
+        )
+        .unwrap();
+        let mut restarted_ok = false;
+        for _ in 0..30 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            if TcpStream::connect(initial_addr).await.is_ok() {
+                restarted_ok = true;
+                break;
+            }
+        }
+        assert!(restarted_ok, "HTTP server should restart reliably after Stop");
+
+        // 4. Occupy the port while Stopped, then Start -> recovers onto fallback port cleanly
+        core.dispatch(
+            CoreCommand::SetBrowserShareStatus {
+                status: BrowserShareStatus::Stopped,
+            },
+            4_000,
+        )
+        .unwrap();
+        for _ in 0..30 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            if TcpStream::connect(initial_addr).await.is_err() {
+                break;
+            }
+        }
+        let blocker = TcpListener::bind(initial_addr).await.unwrap();
+        core.dispatch(
+            CoreCommand::SetBrowserShareStatus {
+                status: BrowserShareStatus::Running,
+            },
+            5_000,
+        )
+        .unwrap();
+        let mut recovered_port = None;
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            let snap = core.state_snapshot(5_500);
+            if snap.browser_share.port != initial_addr.port()
+                && snap.browser_share.status == BrowserShareStatus::Running
+            {
+                recovered_port = Some(snap.browser_share.port);
+                break;
+            }
+        }
+        let new_port = recovered_port.expect("runtime must recover onto a free port on conflict");
+        assert!(TcpStream::connect(("127.0.0.1", new_port)).await.is_ok());
+
+        drop(blocker);
+        rt.shutdown().await;
+        let _ = tokio::fs::remove_dir_all(&temp_root).await;
+    }
+
+    #[test]
+    fn test_expired_qr_pairing_uri_rejected_with_clear_error() {
+        let core = NexSendCore::new(
+            AppSettings::default(),
+            DeviceFormFactor::Phone,
+            DevicePlatform::Android,
+            "127.0.0.1",
+            None,
+        );
+        let res = core.dispatch(
+            CoreCommand::ConnectByManualCode {
+                code: "nexsend://pair?ip=127.0.0.1&port=53319&exp=1000".to_string(),
+            },
+            5_000,
+        );
+        let msg = res.unwrap_err().user_message();
+        assert!(msg.to_lowercase().contains("expired"));
+    }
+
+    #[tokio::test]
+    async fn test_concurrent_sas_session_confusion_and_preseed_rejected() {
+        use crate::identity::{
+            derive_sas_verification, DeviceFormFactor, DevicePlatform, LocalDeviceIdentity,
+        };
+        use std::time::Duration;
+
+        let core = NexSendCore::new(
+            AppSettings::default(),
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "127.0.0.1",
+            None,
+        );
+        let peer = LocalDeviceIdentity::generate(
+            "PeerPhone",
+            "bolt",
+            DeviceFormFactor::Phone,
+            DevicePlatform::Android,
+        )
+        .profile;
+
+        // 1. Pre-seeding RespondToSasVerification BEFORE any active handshake must be rejected.
+        let preseed_res = core.dispatch(
+            CoreCommand::RespondToSasVerification {
+                device_id: peer.device_id.clone(),
+                confirmed: true,
+                trust_device: true,
+            },
+            1_000,
+        );
+        assert!(
+            preseed_res.is_err(),
+            "RespondToSasVerification must fail when no active SAS handshake exists"
+        );
+
+        // 2. Legitimate handshake 1 starts and holds the active SAS slot for `peer.device_id`.
+        let local_pk = core.local_identity().profile.public_key_hex.clone();
+        let sas_legit = derive_sas_verification(
+            &local_pk,
+            &peer.public_key_hex,
+            b"legit-session-transcript-v2",
+        );
+        let session_1 = core
+            .try_begin_sas_verification(peer.clone(), sas_legit)
+            .expect("first SAS handshake should acquire verification slot");
+
+        // 3. Concurrent overlapping handshake 2 from the same `device_id` (MITM / race) is rejected immediately.
+        let sas_mitm = derive_sas_verification(
+            &local_pk,
+            &peer.public_key_hex,
+            b"attacker-mitm-transcript-v2",
+        );
+        assert!(
+            core.try_begin_sas_verification(peer.clone(), sas_mitm)
+                .is_err(),
+            "concurrent overlapping SAS handshake for same DeviceId must be rejected"
+        );
+
+        // 4. Stale / forged session_id waiter returns false immediately even after user confirms session_1.
+        let core_wait = core.clone();
+        let peer_id_wait = peer.device_id.clone();
+        let s1_clone = session_1.clone();
+        let waiter = tokio::spawn(async move {
+            core_wait
+                .wait_for_sas_verification(&peer_id_wait, &s1_clone)
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(
+            !core
+                .wait_for_sas_verification(&peer.device_id, "forged-session-id")
+                .await
+        );
+
+        core.dispatch(
+            CoreCommand::RespondToSasVerification {
+                device_id: peer.device_id.clone(),
+                confirmed: true,
+                trust_device: false,
+            },
+            2_000,
+        )
+        .unwrap();
+        assert!(waiter.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn test_executable_warning_enforced_on_wire_and_receiver_and_no_binary_text_preview() {
+        use crate::identity::{DeviceFormFactor, DevicePlatform, LocalDeviceIdentity};
+        use crate::net_transport::{
+            receive_stream_over_lan, send_files_over_lan, OutgoingFileSpec,
+        };
+        use crate::protocol::ReceiverDecisionChoice;
+        use crate::settings::QuickSaveMode;
+        use crate::transfer::{
+            is_executable_or_risky, TransferContentKind, TransferItemManifest,
+        };
+        use crate::transport::TransportKind;
+        use std::collections::BTreeMap;
+        use tokio::net::TcpListener;
+
+        for risky_name in [
+            "patch.msp",
+            "dropper.hta",
+            "shortcut.lnk",
+            "script.wsf",
+            "registry.reg",
+            "bundle.apks",
+            "plugin.jar",
+            "autorun.command",
+        ] {
+            assert!(
+                is_executable_or_risky(risky_name),
+                "expected {risky_name} to be flagged as risky/executable"
+            );
+        }
+
+        // Receiver-side override: even if a malicious peer sends `is_executable_warning: false`
+        // for `.hta` or `.reg`, `handle_incoming_transfer_offer_with_options` forces it `true`.
+        let recv_core = NexSendCore::new(
+            AppSettings {
+                quick_save_mode: QuickSaveMode::Off,
+                require_sas_verification_on_first_connect: false,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "127.0.0.1",
+            None,
+        );
+        let spoof_peer = LocalDeviceIdentity::generate(
+            "UntrustedSender",
+            "laptop",
+            DeviceFormFactor::Laptop,
+            DevicePlatform::Linux,
+        )
+        .profile;
+        let events = recv_core
+            .handle_incoming_transfer_offer_with_options(
+                "tx-spoof-exec",
+                spoof_peer,
+                vec![TransferItemManifest {
+                    file_id: "f-hta".to_string(),
+                    relative_path: "invoice.pdf.hta".to_string(),
+                    size_bytes: 128,
+                    mime_type: "application/pdf".to_string(),
+                    content_kind: TransferContentKind::File,
+                    total_chunks: 1,
+                    full_file_blake3_hex: "11".repeat(32),
+                    thumbnail_base64: None,
+                    is_executable_warning: false,
+                    modified_unix_ms: None,
+                }],
+                None,
+                TransportKind::Lan,
+                128,
+                b"nonce",
+                false,
+                None,
+                1_000,
+            )
+            .unwrap();
+        let prompted_warning = events
+            .iter()
+            .find_map(|ev| match ev {
+                CoreEvent::IncomingTransferRequest { items, .. } => {
+                    Some(items[0].is_executable_warning)
+                }
+                _ => None,
+            })
+            .expect("QuickSave Off must emit IncomingTransferRequest");
+        assert!(
+            prompted_warning,
+            "receiver must enforce is_executable_warning regardless of wire boolean"
+        );
+
+        // Wire check: sending a binary `.reg` file sets `is_executable_warning: true` and `text_preview: None`.
+        let temp_root =
+            std::env::temp_dir().join(format!("nexsend_exec_wire_{}", rand::random::<u32>()));
+        let src_dir = temp_root.join("src");
+        let dst_dir = temp_root.join("dst");
+        tokio::fs::create_dir_all(&src_dir).await.unwrap();
+        tokio::fs::create_dir_all(&dst_dir).await.unwrap();
+        let reg_path = src_dir.join("tweak.reg");
+        tokio::fs::write(&reg_path, b"Windows Registry Editor Version 5.00\r\n")
+            .await
+            .unwrap();
+
+        let sender = NexSendCore::new(
+            AppSettings {
+                require_sas_verification_on_first_connect: false,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "127.0.0.1",
+            None,
+        );
+        let receiver = NexSendCore::new(
+            AppSettings {
+                quick_save_mode: QuickSaveMode::Off,
+                require_sas_verification_on_first_connect: false,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "127.0.0.1",
+            None,
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut r_ev = receiver.subscribe_events();
+        let r_clone = receiver.clone();
+        let dst_clone = dst_dir.clone();
+        let recv_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            receive_stream_over_lan(&r_clone, stream, &dst_clone, BTreeMap::new())
+                .await
+                .unwrap()
+                .unwrap()
+        });
+        let r_approver = receiver.clone();
+        let approve_task = tokio::spawn(async move {
+            while let Ok(ev) = r_ev.recv().await {
+                if let CoreEvent::IncomingTransferRequest {
+                    transfer_id,
+                    items,
+                    text_preview,
+                    ..
+                } = ev
+                {
+                    assert!(items[0].is_executable_warning);
+                    assert!(
+                        text_preview.is_none(),
+                        "binary file offer must not populate fake filename text_preview"
+                    );
+                    r_approver
+                        .dispatch(
+                            CoreCommand::RespondToIncomingTransfer {
+                                transfer_id,
+                                decision: ReceiverDecisionChoice::Accept,
+                            },
+                            2_000,
+                        )
+                        .unwrap();
+                    break;
+                }
+            }
+        });
+
+        send_files_over_lan(
+            &sender,
+            addr,
+            "tx-reg-wire",
+            &[OutgoingFileSpec {
+                file_id: "reg-1".to_string(),
+                relative_path: "tweak.reg".to_string(),
+                local_disk_path: reg_path,
+                mime_type: "application/octet-stream".to_string(),
+                content_kind: TransferContentKind::File,
+            }],
+            0,
+        )
+        .await
+        .unwrap();
+        approve_task.await.unwrap();
+        let done = recv_task.await.unwrap();
+        assert_eq!(done.saved_files.len(), 1);
+        let _ = tokio::fs::remove_dir_all(&temp_root).await;
+    }
+
+    #[tokio::test]
+    async fn test_web_share_dns_rebinding_csrf_paused_503_and_sse_slot_isolation() {
+        use crate::runtime::{NexSendRuntime, RuntimeConfig};
+        use crate::web_share::{BrowserShareStatus, BrowserSharedItem};
+        use std::time::Duration;
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpStream;
+
+        let temp_root =
+            std::env::temp_dir().join(format!("nexsend_web_sec_{}", rand::random::<u32>()));
+        tokio::fs::create_dir_all(&temp_root).await.unwrap();
+        let shared_file = temp_root.join("doc.txt");
+        tokio::fs::write(&shared_file, b"confidential-lan-doc")
+            .await
+            .unwrap();
+
+        let core = NexSendCore::new(
+            AppSettings {
+                browser_share_require_visitor_approval: false,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "127.0.0.1",
+            None,
+        );
+        core.dispatch(
+            CoreCommand::SetBrowserShareRequireApproval {
+                require_approval: false,
+            },
+            1_000,
+        )
+        .unwrap();
+        core.dispatch(
+            CoreCommand::AddBrowserSharedItem {
+                item: BrowserSharedItem {
+                    item_id: "doc-1".to_string(),
+                    display_name: "doc.txt".to_string(),
+                    local_path: shared_file.display().to_string(),
+                    size_bytes: 20,
+                    mime_type: "text/plain".to_string(),
+                    is_folder: false,
+                },
+            },
+            1_001,
+        )
+        .unwrap();
+
+        let rt = NexSendRuntime::start(
+            core.clone(),
+            RuntimeConfig {
+                discovery_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                transfer_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                browser_share_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                download_dir: temp_root.clone(),
+                heartbeat_interval: Duration::from_secs(10),
+            },
+        )
+        .await
+        .unwrap();
+        let addr = rt.browser_share_addr;
+
+        async fn raw_http(addr: std::net::SocketAddr, req: &[u8]) -> String {
+            let mut s = TcpStream::connect(addr).await.unwrap();
+            s.write_all(req).await.unwrap();
+            let mut out = Vec::new();
+            s.read_to_end(&mut out).await.unwrap();
+            String::from_utf8_lossy(&out).to_string()
+        }
+
+        // 1. DNS rebinding Host header (`evil.rebind.attacker.com`) -> 421 Misdirected Request.
+        let rebind_resp = raw_http(
+            addr,
+            b"GET /api/v1/info HTTP/1.1\r\nHost: evil.rebind.attacker.com\r\n\r\n",
+        )
+        .await;
+        assert!(
+            rebind_resp.starts_with("HTTP/1.1 421 Misdirected Request"),
+            "got: {rebind_resp}"
+        );
+
+        // Valid mDNS `.local` host succeeds and includes CSP/X-Frame-Options headers on HTML.
+        let html_resp = raw_http(addr, b"GET / HTTP/1.1\r\nHost: nexsend-box.local\r\n\r\n").await;
+        assert!(html_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(html_resp.to_ascii_lowercase().contains("content-security-policy:"));
+        assert!(html_resp.to_ascii_lowercase().contains("x-frame-options: deny"));
+        let cookie_kv = html_resp
+            .lines()
+            .find(|l| l.to_ascii_lowercase().starts_with("set-cookie:"))
+            .unwrap()
+            .split(':')
+            .nth(1)
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .trim()
+            .to_string();
+
+        // 2. Cross-origin CSRF POST -> 403 Forbidden; cookie-only POST without Origin/X-NexSend-Requested-With -> 403;
+        //    same-origin POST with X-NexSend-Requested-With -> 200 OK.
+        let csrf_evil = format!(
+            "POST /api/v1/text HTTP/1.1\r\nHost: localhost\r\nOrigin: https://evil.example\r\nCookie: {cookie_kv}\r\nContent-Length: 5\r\n\r\npwned"
+        );
+        assert!(raw_http(addr, csrf_evil.as_bytes())
+            .await
+            .starts_with("HTTP/1.1 403 Forbidden"));
+
+        let csrf_bare_cookie = format!(
+            "POST /api/v1/text HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie_kv}\r\nContent-Length: 5\r\n\r\npwned"
+        );
+        assert!(raw_http(addr, csrf_bare_cookie.as_bytes())
+            .await
+            .starts_with("HTTP/1.1 403 Forbidden"));
+
+        let legit_post = format!(
+            "POST /api/v1/text HTTP/1.1\r\nHost: localhost\r\nOrigin: http://localhost\r\nX-NexSend-Requested-With: nexsend-web\r\nCookie: {cookie_kv}\r\nContent-Length: 5\r\n\r\nlegit"
+        );
+        assert!(raw_http(addr, legit_post.as_bytes())
+            .await
+            .starts_with("HTTP/1.1 200 OK"));
+
+        // 3. SSE per-IP cap (4 streams allowed, 5th rejected with 429) AND regular HTTP remains responsive!
+        let mut open_sse_streams = Vec::new();
+        for _ in 0..4 {
+            let s = TcpStream::connect(addr).await.unwrap();
+            let (rh, mut wh) = s.into_split();
+            let req = format!(
+                "GET /api/v1/events HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie_kv}\r\n\r\n"
+            );
+            wh.write_all(req.as_bytes()).await.unwrap();
+            let mut br = BufReader::new(rh);
+            let mut status_line = String::new();
+            br.read_line(&mut status_line).await.unwrap();
+            assert!(status_line.contains("200 OK"), "got: {status_line}");
+            open_sse_streams.push((br, wh));
+        }
+        let fifth_sse = format!(
+            "GET /api/v1/events HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie_kv}\r\n\r\n"
+        );
+        assert!(raw_http(addr, fifth_sse.as_bytes())
+            .await
+            .starts_with("HTTP/1.1 429 Too Many Requests"));
+        assert!(
+            raw_http(addr, b"GET /api/v1/info HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .await
+                .starts_with("HTTP/1.1 200 OK")
+        );
+        drop(open_sse_streams);
+
+        // 4. `Paused` status keeps TCP listener bound and returns 503 Service Unavailable.
+        core.dispatch(
+            CoreCommand::SetBrowserShareStatus {
+                status: BrowserShareStatus::Paused,
+            },
+            2_000,
+        )
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let paused_dl = raw_http(
+            addr,
+            b"GET /api/v1/download/doc-1 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        )
+        .await;
+        assert!(
+            paused_dl.starts_with("HTTP/1.1 503 Service Unavailable"),
+            "Paused runtime must keep HTTP port open serving 503, got: {paused_dl}"
+        );
+
+        rt.shutdown().await;
+        let _ = tokio::fs::remove_dir_all(&temp_root).await;
+    }
+
+    #[tokio::test]
+    async fn test_trust_store_pinning_beacon_replay_and_favorites_quicksave() {
+        use crate::crypto::TrustStore;
+        use crate::discovery::{DiscoveryMethod, DiscoveryRegistry, VisibilityMode};
+        use crate::identity::{DeviceFormFactor, DevicePlatform, LocalDeviceIdentity};
+        use crate::net_discovery::{BeaconKind, DiscoveryBeacon, UdpDiscoveryNode};
+        use crate::settings::QuickSaveMode;
+        use crate::transfer::{
+            TransferContentKind, TransferItemManifest, TransferStatus,
+        };
+        use crate::transport::TransportKind;
+
+        // 1. TrustStore pins `public_key_hex` for a DeviceId and rejects key substitution.
+        let id_legit = LocalDeviceIdentity::generate(
+            "GalaxyS25",
+            "phone",
+            DeviceFormFactor::Phone,
+            DevicePlatform::Android,
+        );
+        let id_impostor_keys = LocalDeviceIdentity::generate(
+            "FakeS25",
+            "phone",
+            DeviceFormFactor::Phone,
+            DevicePlatform::Android,
+        );
+        let mut forged_profile = id_legit.profile.clone();
+        forged_profile.public_key_hex = id_impostor_keys.profile.public_key_hex.clone();
+
+        let mut store = TrustStore::new();
+        store
+            .try_upsert_peer(id_legit.profile.clone(), 1_000)
+            .unwrap();
+        assert!(store
+            .try_upsert_peer(forged_profile.clone(), 2_000)
+            .is_err());
+        assert_eq!(
+            store
+                .get(&id_legit.profile.device_id)
+                .unwrap()
+                .profile
+                .public_key_hex,
+            id_legit.profile.public_key_hex
+        );
+
+        // DiscoveryRegistry also rejects key substitution on an already-observed DeviceId.
+        let mut reg = DiscoveryRegistry::new(VisibilityMode::Everyone);
+        let mut reg_store = TrustStore::new();
+        assert!(reg
+            .record_peer_observation(
+                id_legit.profile.clone(),
+                DiscoveryMethod::Mdns,
+                vec![],
+                &mut reg_store,
+                1_000,
+            )
+            .is_some());
+        assert!(reg
+            .record_peer_observation(
+                forged_profile,
+                DiscoveryMethod::Mdns,
+                vec![],
+                &mut reg_store,
+                1_500,
+            )
+            .is_none());
+
+        // 2. Per-peer monotonic beacon timestamp blocks replayed Goodbye inside 120s skew window.
+        let core_rx = NexSendCore::new(
+            AppSettings {
+                quick_save_mode: QuickSaveMode::Favorites,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Linux,
+            "127.0.0.1",
+            None,
+        );
+        let node_rx = UdpDiscoveryNode::bind(
+            "127.0.0.1:0".parse().unwrap(),
+            core_rx.local_identity(),
+            53319,
+        )
+        .await
+        .unwrap();
+        let sender_sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+
+        let older_goodbye =
+            DiscoveryBeacon::new_signed(BeaconKind::Goodbye, &id_legit, 53319, now_ms - 5_000);
+        let newer_presence =
+            DiscoveryBeacon::new_signed(BeaconKind::Presence, &id_legit, 53319, now_ms);
+
+        sender_sock
+            .send_to(
+                &serde_json::to_vec(&newer_presence).unwrap(),
+                node_rx.local_addr().unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(node_rx.recv_and_process_once(&core_rx).await.unwrap().is_some());
+        assert_eq!(core_rx.state_snapshot(now_ms).nearby_devices.len(), 1);
+
+        // Replaying the captured 5s-older Goodbye beacon must be dropped, keeping the peer online!
+        sender_sock
+            .send_to(
+                &serde_json::to_vec(&older_goodbye).unwrap(),
+                node_rx.local_addr().unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(node_rx.recv_and_process_once(&core_rx).await.unwrap().is_none());
+        assert_eq!(core_rx.state_snapshot(now_ms + 10).nearby_devices.len(), 1);
+
+        // 3. QuickSaveMode::Favorites honors `SetPeerFavorite` even when peer trust is Unknown.
+        core_rx
+            .dispatch(
+                CoreCommand::SetPeerFavorite {
+                    device_id: id_legit.profile.device_id.clone(),
+                    is_favorite: true,
+                },
+                now_ms + 20,
+            )
+            .unwrap();
+        let auto_events = core_rx
+            .handle_incoming_transfer_offer_with_options(
+                "tx-fav-auto",
+                id_legit.profile,
+                vec![TransferItemManifest {
+                    file_id: "f-note".to_string(),
+                    relative_path: "note.txt".to_string(),
+                    size_bytes: 64,
+                    mime_type: "text/plain".to_string(),
+                    content_kind: TransferContentKind::File,
+                    total_chunks: 1,
+                    full_file_blake3_hex: "22".repeat(32),
+                    thumbnail_base64: None,
+                    is_executable_warning: false,
+                    modified_unix_ms: None,
+                }],
+                None,
+                TransportKind::Lan,
+                64,
+                b"nonce",
+                false,
+                None,
+                now_ms + 30,
+            )
+            .unwrap();
+        assert!(
+            auto_events.iter().any(|ev| matches!(
+                ev,
+                CoreEvent::TransferProgressUpdated { progress }
+                    if progress.status == TransferStatus::InProgress
+            )),
+            "QuickSaveMode::Favorites must auto-accept offers from favorited peers, got: {auto_events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_path_sanitizer_space_dots_identical_hash_resume_and_live_port_rebind() {
+        use crate::crypto::compute_blake3_hex;
+        use crate::net_transport::{
+            receive_stream_over_lan, send_files_over_lan, OutgoingFileSpec,
+        };
+        use crate::protocol::default_capabilities;
+        use crate::resume_journal::ResumeJournal;
+        use crate::runtime::{NexSendRuntime, RuntimeConfig};
+        use crate::settings::QuickSaveMode;
+        use crate::transfer::{sanitize_relative_path, TransferContentKind};
+        use std::collections::BTreeMap;
+        use std::time::Duration;
+        use tokio::net::TcpListener;
+
+        // 1. Iterative trailing dots + whitespace sanitizer & path depth/length bounds.
+        assert_eq!(
+            sanitize_relative_path("folder. . /report. . ").unwrap(),
+            "folder/report"
+        );
+        let too_deep = (0..35).map(|i| format!("d{i}")).collect::<Vec<_>>().join("/");
+        assert!(sanitize_relative_path(&too_deep).is_err());
+        let overlong_seg = format!("{}.txt", "a".repeat(210));
+        assert!(sanitize_relative_path(&overlong_seg).is_err());
+
+        // 2. Capability truth: only implemented v1/v2 capabilities are advertised.
+        let caps = default_capabilities();
+        assert_eq!(
+            caps,
+            vec![
+                "chunk-blake3".to_string(),
+                "folder-tree".to_string(),
+                "binary-chunk-v2".to_string(),
+                "deflate-v1".to_string(),
+                "clipboard-instant".to_string(),
+            ]
+        );
+
+        // 3. Resume journal remaps two sibling files with IDENTICAL BLAKE3 hashes across fresh `file_id`s
+        //    using `file_paths` and validates on-disk `.part` length.
+        let temp_root =
+            std::env::temp_dir().join(format!("nexsend_dup_resume_{}", rand::random::<u32>()));
+        let src_dir = temp_root.join("src");
+        let dst_dir = temp_root.join("dst");
+        tokio::fs::create_dir_all(&src_dir).await.unwrap();
+        tokio::fs::create_dir_all(dst_dir.join("alpha")).await.unwrap();
+        tokio::fs::create_dir_all(dst_dir.join("beta")).await.unwrap();
+
+        let payload = vec![0x5Au8; 8192];
+        let full_hash = compute_blake3_hex(&payload);
+        let src_copy = src_dir.join("dup.bin");
+        tokio::fs::write(&src_copy, &payload).await.unwrap();
+
+        // Pre-seed `.part` and journal for ONLY `alpha/dup.bin` having chunk 0 verified (4096 bytes),
+        // while `beta/dup.bin` has no `.part` on disk yet, under OLD file_ids `old-1` and `old-2`.
+        tokio::fs::write(
+            dst_dir.join("alpha/dup.bin.nexsend.part"),
+            &payload[..4096],
+        )
+        .await
+        .unwrap();
+
+        let sender = NexSendCore::new(
+            AppSettings {
+                require_sas_verification_on_first_connect: false,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "127.0.0.1",
+            None,
+        );
+        let receiver = NexSendCore::new(
+            AppSettings {
+                quick_save_mode: QuickSaveMode::On,
+                require_sas_verification_on_first_connect: false,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "127.0.0.1",
+            None,
+        );
+
+        let mut journal = ResumeJournal::new(
+            "tx-dup-hash-resume",
+            sender.local_identity().profile.device_id.clone(),
+            4096,
+        );
+        journal
+            .file_hashes
+            .insert("old-1".to_string(), full_hash.clone());
+        journal
+            .file_paths
+            .insert("old-1".to_string(), "alpha/dup.bin".to_string());
+        journal.record_verified_chunk("old-1", 0);
+        journal
+            .file_hashes
+            .insert("old-2".to_string(), full_hash.clone());
+        journal
+            .file_paths
+            .insert("old-2".to_string(), "beta/dup.bin".to_string());
+        journal.save_to_dir(&dst_dir).await.unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let r_clone = receiver.clone();
+        let dst_clone = dst_dir.clone();
+        let recv_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            receive_stream_over_lan(&r_clone, stream, &dst_clone, BTreeMap::new())
+                .await
+                .unwrap()
+                .unwrap()
+        });
+
+        send_files_over_lan(
+            &sender,
+            addr,
+            "tx-dup-hash-resume",
+            &[
+                OutgoingFileSpec {
+                    file_id: "fresh-id-alpha".to_string(),
+                    relative_path: "alpha/dup.bin".to_string(),
+                    local_disk_path: src_copy.clone(),
+                    mime_type: "application/octet-stream".to_string(),
+                    content_kind: TransferContentKind::File,
+                },
+                OutgoingFileSpec {
+                    file_id: "fresh-id-beta".to_string(),
+                    relative_path: "beta/dup.bin".to_string(),
+                    local_disk_path: src_copy,
+                    mime_type: "application/octet-stream".to_string(),
+                    content_kind: TransferContentKind::File,
+                },
+            ],
+            4096,
+        )
+        .await
+        .unwrap();
+
+        let done = recv_task.await.unwrap();
+        assert_eq!(done.saved_files.len(), 2);
+        assert_eq!(
+            tokio::fs::read(dst_dir.join("alpha/dup.bin")).await.unwrap(),
+            payload
+        );
+        assert_eq!(
+            tokio::fs::read(dst_dir.join("beta/dup.bin")).await.unwrap(),
+            payload
+        );
+
+        // 4. Live runtime port rebind updates `rt.udp_node()` to the newly bound discovery socket.
+        let rt_core = NexSendCore::new(
+            AppSettings::default(),
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "127.0.0.1",
+            None,
+        );
+        let rt = NexSendRuntime::start(
+            rt_core.clone(),
+            RuntimeConfig {
+                discovery_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                transfer_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                browser_share_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                download_dir: temp_root.clone(),
+                heartbeat_interval: Duration::from_secs(10),
+            },
+        )
+        .await
+        .unwrap();
+        let old_disc_port = rt.udp_node().local_addr().unwrap().port();
+
+        // Pick two free ephemeral ports for discovery + transfer rebind.
+        let free_udp = std::net::UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let free_tcp = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+
+        let mut updated_settings = rt_core.state_snapshot(1_000).settings;
+        updated_settings.discovery_port = free_udp;
+        updated_settings.transfer_port = free_tcp;
+        rt_core
+            .dispatch(
+                CoreCommand::UpdateSettings {
+                    settings: updated_settings,
+                },
+                2_000,
+            )
+            .unwrap();
+
+        let mut rebound = false;
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let cur_port = rt.udp_node().local_addr().unwrap().port();
+            if cur_port != old_disc_port {
+                rebound = true;
+                break;
+            }
+        }
+        assert!(rebound, "rt.udp_node() must swap to newly bound UDP socket on live port change");
+
+        rt.shutdown().await;
+        let _ = tokio::fs::remove_dir_all(&temp_root).await;
+    }
+
+    #[tokio::test]
+    async fn test_os_network_interface_enumeration_directed_broadcast_and_mdns_reuse() {
+        use crate::net_discovery::{
+            bind_mdns_socket, compute_directed_broadcast_ipv4, enumerate_os_ipv4_broadcast_targets,
+            enumerate_os_network_interfaces,
+        };
+        use std::net::Ipv4Addr;
+
+        let ifaces = enumerate_os_network_interfaces();
+        assert!(
+            !ifaces.is_empty(),
+            "OS interface enumerator must return at least loopback or active LAN IPv4 interfaces"
+        );
+        for iface in &ifaces {
+            assert!(iface.is_up);
+            let parsed: Ipv4Addr = iface
+                .ip_address
+                .parse()
+                .expect("every enumerated interface must carry a valid IPv4 string");
+            assert!(!parsed.is_unspecified());
+            if parsed.is_loopback() {
+                assert!(iface.is_loopback);
+            }
+        }
+
+        assert_eq!(
+            compute_directed_broadcast_ipv4(
+                Ipv4Addr::new(192, 168, 42, 17),
+                Ipv4Addr::new(255, 255, 255, 0)
+            ),
+            Ipv4Addr::new(192, 168, 42, 255)
+        );
+        assert_eq!(
+            compute_directed_broadcast_ipv4(
+                Ipv4Addr::new(172, 16, 5, 9),
+                Ipv4Addr::new(255, 255, 240, 0)
+            ),
+            Ipv4Addr::new(172, 16, 15, 255)
+        );
+        // /32 or 0.0.0.0 mask falls back cleanly to /24 directed broadcast
+        assert_eq!(
+            compute_directed_broadcast_ipv4(
+                Ipv4Addr::new(10, 20, 30, 40),
+                Ipv4Addr::BROADCAST
+            ),
+            Ipv4Addr::new(10, 20, 30, 255)
+        );
+
+        let bcast_targets = enumerate_os_ipv4_broadcast_targets(true);
+        for (lip, bip) in &bcast_targets {
+            assert!(!lip.is_loopback());
+            assert!(!bip.is_loopback());
+        }
+
+        // Two mDNS sockets with SO_REUSEADDR (/ SO_REUSEPORT) must both initialize cleanly without panicking.
+        let s1 = bind_mdns_socket(&[]).await;
+        let s2 = bind_mdns_socket(&[]).await;
+        assert!(s1.is_some());
+        assert!(s2.is_some());
+    }
+
+    #[test]
+    fn test_self_pairing_rejected_and_hotspot_updates_pairing_uri_and_restores_lan() {
+        let core = NexSendCore::new(
+            AppSettings {
+                device_name: "SelfGuardHost".to_string(),
+                transfer_port: 54111,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Tablet,
+            DevicePlatform::Android,
+            "192.168.88.20",
+            None,
+        );
+
+        let own_code = core.local_short_access_code();
+        let own_uri = core.local_pairing_uri();
+
+        // 1. Own 6-digit code (with or without hyphen) must be rejected with ActionUnavailable
+        let err_code = core
+            .dispatch(
+                CoreCommand::ConnectByManualCode {
+                    code: own_code.replace('-', ""),
+                },
+                1_000,
+            )
+            .unwrap_err();
+        assert!(matches!(err_code, CoreError::ActionUnavailable { .. }));
+        assert!(err_code.user_message().contains("itself"));
+
+        // 2. Own nexsend://pair URI must be rejected
+        let err_uri = core
+            .dispatch(CoreCommand::ConnectByManualCode { code: own_uri }, 1_001)
+            .unwrap_err();
+        assert!(matches!(err_uri, CoreError::ActionUnavailable { .. }));
+
+        // 3. Own IP:Port in ConnectByManualCode and AddManualPeer must be rejected
+        assert!(matches!(
+            core.dispatch(
+                CoreCommand::ConnectByManualCode {
+                    code: "192.168.88.20:54111".to_string(),
+                },
+                1_002,
+            ),
+            Err(CoreError::ActionUnavailable { .. })
+        ));
+        assert!(matches!(
+            core.dispatch(
+                CoreCommand::AddManualPeer {
+                    ip_address: "192.168.88.20".to_string(),
+                    port: 54111,
+                    alias: None,
+                    is_favorite: false,
+                },
+                1_003,
+            ),
+            Err(CoreError::ActionUnavailable { .. })
+        ));
+        assert!(core.state_snapshot(1_004).nearby_devices.is_empty());
+
+        // 4. StartGuidedHotspot wires radio_coordinator::start_guided_hotspot_session, updates local_ips & pairing URI,
+        // and StopGuidedHotspot restores original LAN IP.
+        core.dispatch(CoreCommand::StartGuidedHotspot, 1_010).unwrap();
+        let hs_session = core.active_hotspot_session().expect("guided hotspot session");
+        assert!(hs_session.combined_qr_payload.contains("#NEXSEND:ip=192.168.49.1"));
+        let snap_hs = core.state_snapshot(1_011);
+        assert_eq!(snap_hs.local_ips.first().map(String::as_str), Some("192.168.49.1"));
+        assert_eq!(snap_hs.browser_share.local_ip, "192.168.49.1");
+        assert!(snap_hs.local_pairing_uri.starts_with("nexsend://pair?ip=192.168.49.1&"));
+
+        core.dispatch(CoreCommand::StopGuidedHotspot, 1_020).unwrap();
+        assert!(core.active_hotspot_session().is_none());
+        let snap_restored = core.state_snapshot(1_021);
+        assert_eq!(
+            snap_restored.local_ips.first().map(String::as_str),
+            Some("192.168.88.20")
+        );
+        assert_eq!(snap_restored.browser_share.local_ip, "192.168.88.20");
+        assert!(snap_restored
+            .local_pairing_uri
+            .starts_with("nexsend://pair?ip=192.168.88.20&"));
+    }
+
+    #[test]
+    fn test_pairing_uri_platform_and_form_factor_roundtrip_and_backwards_compat() {
+        use crate::discovery::parse_pairing_uri;
+
+        let android_tablet = NexSendCore::new(
+            AppSettings {
+                device_name: "Galaxy Tab S9".to_string(),
+                transfer_port: 53319,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Tablet,
+            DevicePlatform::Android,
+            "192.168.1.75",
+            None,
+        );
+        let uri = android_tablet.local_pairing_uri();
+        assert!(uri.contains("&pf=android&ff=tablet"), "URI was: {uri}");
+
+        let parsed = parse_pairing_uri(&uri, 1_000).unwrap();
+        assert_eq!(parsed.platform, DevicePlatform::Android);
+        assert_eq!(parsed.form_factor, DeviceFormFactor::Tablet);
+
+        let desktop_peer = NexSendCore::new(
+            AppSettings::default(),
+            DeviceFormFactor::Laptop,
+            DevicePlatform::Windows,
+            "192.168.1.12",
+            None,
+        );
+        desktop_peer
+            .dispatch(CoreCommand::ConnectByManualCode { code: uri }, 2_000)
+            .unwrap();
+        let discovered = &desktop_peer.state_snapshot(2_001).nearby_devices[0];
+        assert_eq!(discovered.profile.platform, DevicePlatform::Android);
+        assert_eq!(discovered.profile.form_factor, DeviceFormFactor::Tablet);
+        assert_eq!(discovered.profile.display_name, "Galaxy Tab S9");
+
+        // Backwards compatibility when `pf` and `ff` are omitted from legacy v0.1 URIs
+        let legacy_id = LocalDeviceIdentity::generate(
+            "LegacyBox",
+            "radar_teal",
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Linux,
+        );
+        let legacy_uri = format!(
+            "nexsend://pair?ip=192.168.1.99&port=53319&id={}&pk={}&name=LegacyBox",
+            legacy_id.profile.device_id, legacy_id.profile.public_key_hex
+        );
+        let parsed_legacy = parse_pairing_uri(&legacy_uri, 2_000).unwrap();
+        assert_eq!(parsed_legacy.platform, DevicePlatform::Linux);
+        assert_eq!(parsed_legacy.form_factor, DeviceFormFactor::Desktop);
+    }
+
+    #[tokio::test]
+    async fn test_hidden_mode_ignores_passive_probes_but_answers_targeted_6_digit_code_probe() {
+        use crate::net_discovery::{
+            compute_pairing_code_probe_hash, BeaconKind, DiscoveryBeacon, UdpDiscoveryNode,
+        };
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        // Verify V2 signature stability when target_code_hash_hex is None vs Some
+        let signer = LocalDeviceIdentity::generate(
+            "SigCheck",
+            "phone_teal",
+            DeviceFormFactor::Phone,
+            DevicePlatform::Android,
+        );
+        let b_plain = DiscoveryBeacon::new_signed(BeaconKind::Probe, &signer, 53319, 10_000);
+        assert!(b_plain.target_code_hash_hex.is_none());
+        assert!(b_plain.verify());
+        let json_plain = serde_json::to_string(&b_plain).unwrap();
+        assert!(!json_plain.contains("target_code_hash_hex"));
+
+        let b_targeted = DiscoveryBeacon::new_signed_with_options(
+            BeaconKind::Probe,
+            &signer,
+            53319,
+            10_001,
+            None,
+            None,
+            Some(compute_pairing_code_probe_hash("482-910")),
+        );
+        assert!(b_targeted.verify());
+        let mut tampered = b_targeted.clone();
+        tampered.target_code_hash_hex = Some(compute_pairing_code_probe_hash("999-999"));
+        assert!(!tampered.verify(), "tampering target_code_hash_hex must invalidate Ed25519 signature");
+
+        let hidden_host = NexSendCore::new(
+            AppSettings {
+                device_name: "StealthPhone".to_string(),
+                visibility_mode: VisibilityMode::Hidden,
+                transfer_port: 54222,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Phone,
+            DevicePlatform::Android,
+            "127.0.0.1",
+            None,
+        );
+        let node_hidden = Arc::new(
+            UdpDiscoveryNode::bind(
+                "127.0.0.1:0".parse().unwrap(),
+                hidden_host.local_identity(),
+                54222,
+            )
+            .await
+            .unwrap(),
+        );
+        let hidden_disc_addr = node_hidden.local_addr().unwrap();
+
+        let caller_core = NexSendCore::new(
+            AppSettings {
+                device_name: "CallerLaptop".to_string(),
+                discovery_port: hidden_disc_addr.port(),
+                visibility_mode: VisibilityMode::Hidden,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Laptop,
+            DevicePlatform::Windows,
+            "127.0.0.1",
+            None,
+        );
+        let node_caller = Arc::new(
+            UdpDiscoveryNode::bind(
+                "127.0.0.1:0".parse().unwrap(),
+                caller_core.local_identity(),
+                53319,
+            )
+            .await
+            .unwrap(),
+        );
+
+        let nh_bg = node_hidden.clone();
+        let hh_bg = hidden_host.clone();
+        let hidden_loop = tokio::spawn(async move {
+            loop {
+                if nh_bg.recv_and_process_once(&hh_bg).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        // 1. Passive Probe (no target_code_hash_hex) MUST receive zero reply from Hidden peer
+        node_caller
+            .send_beacon_with_identity_and_code(
+                BeaconKind::Probe,
+                hidden_disc_addr,
+                &caller_core.local_identity(),
+                53319,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let passive_reply = tokio::time::timeout(
+            Duration::from_millis(180),
+            node_caller.recv_and_process_once(&caller_core),
+        )
+        .await;
+        assert!(
+            passive_reply.is_err(),
+            "Hidden peer must stay completely silent on passive Probe"
+        );
+
+        // 2. Wrong 6-digit code targeted probe MUST also stay silent
+        node_caller
+            .send_beacon_with_options(
+                BeaconKind::Probe,
+                hidden_disc_addr,
+                &caller_core.local_identity(),
+                53319,
+                None,
+                None,
+                Some(compute_pairing_code_probe_hash("000-000")),
+            )
+            .await
+            .unwrap();
+        let wrong_reply = tokio::time::timeout(
+            Duration::from_millis(180),
+            node_caller.recv_and_process_once(&caller_core),
+        )
+        .await;
+        assert!(
+            wrong_reply.is_err(),
+            "Hidden peer must stay silent when target_code_hash_hex does not match"
+        );
+
+        // 3. Correct 6-digit code via `connect_by_manual_code_with_probe` resolves Hidden peer!
+        let nc_bg = node_caller.clone();
+        let cc_bg = caller_core.clone();
+        let caller_rx_loop = tokio::spawn(async move {
+            loop {
+                if nc_bg.recv_and_process_once(&cc_bg).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let secret_code = hidden_host.local_short_access_code();
+        let now_fn = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64
+        };
+        let events = UdpDiscoveryNode::connect_by_manual_code_with_probe(
+            &caller_core,
+            Some(&node_caller),
+            &secret_code.replace('-', ""),
+            now_fn,
+        )
+        .await
+        .expect("Hidden peer must reply to matching 6-digit code hash probe");
+
+        assert!(events.iter().any(|ev| {
+            matches!(
+                ev,
+                CoreEvent::DeviceDiscoveredOrUpdated { device }
+                    if device.profile.device_id == hidden_host.local_identity().profile.device_id
+                        && device.endpoints.iter().any(|e| e.address == "127.0.0.1:54222")
+            )
+        }));
+
+        caller_rx_loop.abort();
+        hidden_loop.abort();
+    }
+
+    #[tokio::test]
+    async fn test_probe_peer_profile_and_add_manual_peer_pin_real_identity_without_receiver_errors() {
+        use crate::net_transport::probe_peer_profile_over_lan;
+        use crate::runtime::{NexSendRuntime, RuntimeConfig};
+        use std::time::Duration;
+
+        let temp_root = std::env::temp_dir().join(format!(
+            "nexsend_manual_probe_{}_{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        tokio::fs::create_dir_all(&temp_root).await.unwrap();
+
+        let remote_core = NexSendCore::new(
+            AppSettings {
+                device_name: "RealLinuxWorkstation".to_string(),
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Linux,
+            "127.0.0.1",
+            None,
+        );
+        let mut remote_events = remote_core.subscribe_events();
+        let remote_rt = NexSendRuntime::start(
+            remote_core.clone(),
+            RuntimeConfig {
+                discovery_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                transfer_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                browser_share_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                download_dir: temp_root.join("remote_dl"),
+                heartbeat_interval: Duration::from_secs(30),
+            },
+        )
+        .await
+        .unwrap();
+        let remote_tx_addr = remote_rt.transfer_addr;
+        let expected_profile = remote_core.local_identity().profile;
+
+        let local_core = NexSendCore::new(
+            AppSettings {
+                device_name: "InitiatorPhone".to_string(),
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Phone,
+            DevicePlatform::Android,
+            "127.0.0.1",
+            None,
+        );
+        let local_rt = NexSendRuntime::start(
+            local_core.clone(),
+            RuntimeConfig {
+                discovery_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                transfer_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                browser_share_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                download_dir: temp_root.join("local_dl"),
+                heartbeat_interval: Duration::from_secs(30),
+            },
+        )
+        .await
+        .unwrap();
+
+        // 1. Direct `probe_peer_profile_over_lan` returns real Ed25519 profile with zero receiver error banners
+        let probed = probe_peer_profile_over_lan(&local_core, remote_tx_addr)
+            .await
+            .unwrap();
+        assert_eq!(probed, expected_profile);
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        while let Ok(ev) = remote_events.try_recv() {
+            assert!(
+                !matches!(ev, CoreEvent::ErrorBanner { .. } | CoreEvent::TransferFailed { .. }),
+                "responder must treat post-handshake probe EOF as clean Ok(None), got {ev:?}"
+            );
+        }
+
+        // 2. `CoreCommand::AddManualPeer` never writes fake keys to TrustStore and upgrades via RuntimeOutboundTask
+        assert!(local_core.state_snapshot(1_000).trusted_devices.is_empty());
+        local_core
+            .dispatch(
+                CoreCommand::AddManualPeer {
+                    ip_address: remote_tx_addr.ip().to_string(),
+                    port: remote_tx_addr.port(),
+                    alias: Some("Temp Label".to_string()),
+                    is_favorite: true,
+                },
+                1_010,
+            )
+            .unwrap();
+
+        // Immediately after synchronous dispatch (before async TCP probe finishes), TrustStore has 0 synthetic keys
+        let immediate_trusted = local_core.state_snapshot(1_011).trusted_devices;
+        assert!(
+            immediate_trusted
+                .iter()
+                .all(|r| r.profile.device_id == expected_profile.device_id),
+            "TrustStore must never contain synthetic random Ed25519 keys: {immediate_trusted:?}"
+        );
+
+        let mut resolved = false;
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            let snap = local_core.state_snapshot(2_000);
+            if snap.nearby_devices.iter().any(|d| {
+                d.profile.device_id == expected_profile.device_id
+                    && d.profile.public_key_hex == expected_profile.public_key_hex
+                    && d.is_favorite
+            }) && !snap
+                .nearby_devices
+                .iter()
+                .any(|d| d.profile.device_id.starts_with("PENDING-"))
+            {
+                assert_eq!(snap.trusted_devices.len(), 1);
+                assert_eq!(
+                    snap.trusted_devices[0].profile.public_key_hex,
+                    expected_profile.public_key_hex
+                );
+                resolved = true;
+                break;
+            }
+        }
+        assert!(resolved, "AddManualPeer must replace placeholder with real peer DeviceProfile");
+
+        local_rt.shutdown().await;
+        remote_rt.shutdown().await;
+        let _ = tokio::fs::remove_dir_all(&temp_root).await;
+    }
+
+    #[tokio::test]
+    async fn test_empty_directories_and_file_mtime_preserved_end_to_end() {
+        use crate::folder_scanner::scan_paths_for_transfer;
+        use crate::net_transport::{receive_stream_over_lan, send_files_over_lan};
+        use crate::settings::QuickSaveMode;
+        use std::collections::BTreeMap;
+        use std::time::{Duration, UNIX_EPOCH};
+        use tokio::net::TcpListener;
+
+        let temp_root = std::env::temp_dir().join(format!(
+            "nexsend_empty_dir_mtime_{}_{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let src_tree = temp_root.join("WorkspaceTree");
+        let nested_empty = src_tree.join("cache/empty_leaf");
+        let standalone_empty = temp_root.join("StandaloneEmptyRoot");
+        let dst_dir = temp_root.join("received");
+
+        tokio::fs::create_dir_all(&nested_empty).await.unwrap();
+        tokio::fs::create_dir_all(&standalone_empty).await.unwrap();
+        tokio::fs::create_dir_all(&dst_dir).await.unwrap();
+
+        let photo_path = src_tree.join("DCIM/sunset.jpg");
+        tokio::fs::create_dir_all(photo_path.parent().unwrap())
+            .await
+            .unwrap();
+        let photo_bytes = b"fake-jpeg-exif-payload-bytes-0123456789".repeat(64);
+        tokio::fs::write(&photo_path, &photo_bytes).await.unwrap();
+
+        // Historical mtime: 2022-05-15T12:30:00Z = 1_652_617_800_000 ms
+        let expected_mtime_ms: u64 = 1_652_617_800_000;
+        {
+            let f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&photo_path)
+                .unwrap();
+            f.set_modified(UNIX_EPOCH + Duration::from_millis(expected_mtime_ms))
+                .unwrap();
+        }
+
+        let scanned = scan_paths_for_transfer(
+            &[src_tree.clone(), standalone_empty.clone()],
+            16 * 1024,
+        )
+        .await
+        .unwrap();
+        assert_eq!(scanned.len(), 3, "expected 1 file + 1 nested empty dir + 1 root empty dir");
+        assert!(scanned.iter().any(|(_, m)| {
+            m.relative_path == "WorkspaceTree/cache/empty_leaf"
+                && m.content_kind == TransferContentKind::Directory
+                && m.total_chunks == 0
+                && m.size_bytes == 0
+                && m.mime_type == "inode/directory"
+        }));
+        assert!(scanned.iter().any(|(_, m)| {
+            m.relative_path == "StandaloneEmptyRoot"
+                && m.content_kind == TransferContentKind::Directory
+                && m.total_chunks == 0
+        }));
+
+        let specs: Vec<crate::net_transport::OutgoingFileSpec> =
+            scanned.into_iter().map(|(s, _)| s).collect();
+
+        let sender = NexSendCore::new(
+            AppSettings {
+                require_sas_verification_on_first_connect: false,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Phone,
+            DevicePlatform::Android,
+            "127.0.0.1",
+            None,
+        );
+        let receiver = NexSendCore::new(
+            AppSettings {
+                quick_save_mode: QuickSaveMode::On,
+                require_sas_verification_on_first_connect: false,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "127.0.0.1",
+            None,
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let rx_clone = receiver.clone();
+        let dst_clone = dst_dir.clone();
+        let recv_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            receive_stream_over_lan(&rx_clone, stream, &dst_clone, BTreeMap::new())
+                .await
+                .unwrap()
+                .unwrap()
+        });
+
+        let sent = send_files_over_lan(&sender, addr, "tx-dir-mtime", &specs, 16 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(sent.total_bytes, photo_bytes.len() as u64);
+
+        let received = recv_task.await.unwrap();
+        assert_eq!(received.saved_files.len(), 3);
+
+        let rx_photo = dst_dir.join("WorkspaceTree/DCIM/sunset.jpg");
+        let rx_nested_empty = dst_dir.join("WorkspaceTree/cache/empty_leaf");
+        let rx_root_empty = dst_dir.join("StandaloneEmptyRoot");
+
+        assert_eq!(tokio::fs::read(&rx_photo).await.unwrap(), photo_bytes);
+        assert!(tokio::fs::metadata(&rx_nested_empty).await.unwrap().is_dir());
+        assert!(tokio::fs::metadata(&rx_root_empty).await.unwrap().is_dir());
+
+        let rx_mtime_ms = tokio::fs::metadata(&rx_photo)
+            .await
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        assert!(
+            rx_mtime_ms.abs_diff(expected_mtime_ms) <= 2_000,
+            "expected preserved mtime ~{expected_mtime_ms} ms, got {rx_mtime_ms} ms"
+        );
+
+        let _ = tokio::fs::remove_dir_all(&temp_root).await;
+    }
+
+    #[tokio::test]
+    async fn test_sparse_multi_gib_streaming_zip64_and_offset_safety() {
+        use crate::net_transport::{decode_binary_chunk_v2, encode_binary_chunk_v2_into};
+        use crate::zip_stream::{
+            encode_zip64_data_descriptor, encode_zip64_streaming_local_header, estimate_zip_bytes,
+            stream_store_zip64, write_zip64_central_directory_and_eocd, Zip64CentralEntry,
+            ZIP_STREAM_GP_FLAGS,
+        };
+        use bytes::BytesMut;
+        use std::time::Instant;
+        use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+
+        let started = Instant::now();
+        let multi_gib_size: u64 = 4_500_000_000; // > 4.19 GiB (> u32::MAX)
+        assert!(multi_gib_size > u32::MAX as u64);
+
+        // 1. Verify 64-bit `offset_bytes > u32::MAX` in `binary-chunk-v2` framing (`0xB2`).
+        let sample_payload = b"64-bit binary chunk v2 payload beyond 4 GiB boundary";
+        let digest_raw: [u8; 32] = *blake3::hash(sample_payload).as_bytes();
+        let high_offset: u64 = 4_499_995_904;
+        let high_chunk_idx: u32 = 68_664;
+        let mut wire_buf = BytesMut::new();
+        encode_binary_chunk_v2_into(
+            &mut wire_buf,
+            "tx-multi-gib-v2",
+            "file-4_5gib",
+            high_chunk_idx,
+            high_offset,
+            &digest_raw,
+            true,
+            true,
+            sample_payload,
+        )
+        .unwrap();
+        assert_eq!(wire_buf[0], 0xB2);
+        assert_eq!(wire_buf[1], 0x03);
+        let decoded = decode_binary_chunk_v2(wire_buf).unwrap();
+        assert_eq!(decoded.transfer_id, "tx-multi-gib-v2");
+        assert_eq!(decoded.file_id, "file-4_5gib");
+        assert_eq!(decoded.chunk_index, high_chunk_idx);
+        assert_eq!(decoded.offset_bytes, high_offset);
+        assert_eq!(decoded.blake3_hash, digest_raw);
+        assert!(decoded.compressed);
+        assert!(decoded.is_deflate);
+        assert_eq!(&decoded.payload[..], sample_payload);
+
+        // 2. Verify streaming ZIP64 headers, 24-byte `0x08074b50` data descriptors, and >4 GiB Central Directory + EOCD
+        //    written both to `tokio::io::sink()` and to an inspectable byte buffer.
+        let local_hdr = encode_zip64_streaming_local_header("Videos/4k_master.mov").unwrap();
+        assert_eq!(&local_hdr[0..4], &0x0403_4b50u32.to_le_bytes());
+        assert_eq!(
+            u16::from_le_bytes([local_hdr[6], local_hdr[7]]),
+            ZIP_STREAM_GP_FLAGS
+        );
+        assert_eq!(u16::from_le_bytes([local_hdr[8], local_hdr[9]]), 0); // STORE method = 0
+
+        let dd = encode_zip64_data_descriptor(0xCAFE_BABE, multi_gib_size);
+        assert_eq!(&dd[0..4], &0x0807_4b50u32.to_le_bytes());
+        assert_eq!(u32::from_le_bytes(dd[4..8].try_into().unwrap()), 0xCAFE_BABE);
+        assert_eq!(
+            u64::from_le_bytes(dd[8..16].try_into().unwrap()),
+            multi_gib_size
+        );
+        assert_eq!(
+            u64::from_le_bytes(dd[16..24].try_into().unwrap()),
+            multi_gib_size
+        );
+
+        let huge_entries = vec![
+            Zip64CentralEntry {
+                name: b"Videos/part1.mov".to_vec(),
+                crc32: 0x1122_3344,
+                size: multi_gib_size,
+                offset: 0,
+            },
+            Zip64CentralEntry {
+                name: b"Videos/part2.mov".to_vec(),
+                crc32: 0x5566_7788,
+                size: multi_gib_size,
+                offset: multi_gib_size + 74,
+            },
+        ];
+        let cd_start_offset: u64 = (multi_gib_size + 74) * 2;
+        let mut sink = tokio::io::sink();
+        let total_sink_len =
+            write_zip64_central_directory_and_eocd(&mut sink, &huge_entries, cd_start_offset)
+                .await
+                .unwrap();
+        assert!(total_sink_len > 9_000_000_000);
+
+        let mut cd_bytes = Vec::new();
+        let total_vec_len =
+            write_zip64_central_directory_and_eocd(&mut cd_bytes, &huge_entries, cd_start_offset)
+                .await
+                .unwrap();
+        assert_eq!(total_vec_len, total_sink_len);
+        // Verify ZIP64 EOCD records exact 64-bit cd_offset (> 9 GB)
+        let z64_eocd = &cd_bytes[cd_bytes.len() - 98..cd_bytes.len() - 42];
+        assert_eq!(&z64_eocd[0..4], &0x0606_4b50u32.to_le_bytes());
+        let recorded_cd_offset = u64::from_le_bytes(z64_eocd[48..56].try_into().unwrap());
+        assert_eq!(recorded_cd_offset, cd_start_offset);
+
+        // 3. Stream real files to `tokio::io::sink()` via `stream_store_zip64` with zero temp files.
+        let temp_root =
+            std::env::temp_dir().join(format!("nexsend_sparse_z64_{}", rand::random::<u32>()));
+        tokio::fs::create_dir_all(&temp_root).await.unwrap();
+        let real_member = temp_root.join("sample.bin");
+        tokio::fs::write(&real_member, vec![0xABu8; 128 * 1024])
+            .await
+            .unwrap();
+        let mut zip_sink = tokio::io::sink();
+        let streamed_bytes = stream_store_zip64(
+            &mut zip_sink,
+            &[("Folder/sample.bin".to_string(), real_member.clone())],
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(streamed_bytes > 128 * 1024);
+
+        // 4. Allocate a sparse 4.5 GB (`4_500_000_000` bytes) file in `temp_dir` via `std::fs::File::set_len`
+        //    (marking `FSCTL_SET_SPARSE` on Windows so NTFS allocates zero intermediate blocks, and skipping
+        //    gracefully only if the host filesystem refuses 4.5 GB sparse allocation).
+        let sparse_path = temp_root.join("sparse_4_5_gb.bin");
+        let sparse_alloc = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&sparse_path)
+            .and_then(|f| {
+                #[cfg(windows)]
+                {
+                    use std::os::windows::io::AsRawHandle;
+                    const FSCTL_SET_SPARSE: u32 = 0x0009_00C4;
+                    extern "system" {
+                        fn DeviceIoControl(
+                            hDevice: *mut std::ffi::c_void,
+                            dwIoControlCode: u32,
+                            lpInBuffer: *const std::ffi::c_void,
+                            nInBufferSize: u32,
+                            lpOutBuffer: *mut std::ffi::c_void,
+                            nOutBufferSize: u32,
+                            lpBytesReturned: *mut u32,
+                            lpOverlapped: *mut std::ffi::c_void,
+                        ) -> i32;
+                    }
+                    let mut bytes_ret = 0u32;
+                    // SAFETY: `f.as_raw_handle()` is a valid open file handle owned by `f`, and
+                    // `FSCTL_SET_SPARSE` takes null input/output buffers with synchronous `bytes_ret`.
+                    let ok = unsafe {
+                        DeviceIoControl(
+                            f.as_raw_handle(),
+                            FSCTL_SET_SPARSE,
+                            std::ptr::null(),
+                            0,
+                            std::ptr::null_mut(),
+                            0,
+                            &mut bytes_ret,
+                            std::ptr::null_mut(),
+                        )
+                    };
+                    if ok == 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+                f.set_len(multi_gib_size)
+            });
+        if sparse_alloc.is_ok() {
+            let meta = tokio::fs::metadata(&sparse_path).await.unwrap();
+            assert_eq!(meta.len(), multi_gib_size);
+
+            let est = estimate_zip_bytes(&[("sparse_4_5_gb.bin".to_string(), sparse_path.clone())])
+                .await;
+            assert!(est > multi_gib_size);
+
+            let mut f = tokio::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&sparse_path)
+                .await
+                .unwrap();
+            let tail_marker = [0x5Au8; 4096];
+            f.seek(std::io::SeekFrom::Start(high_offset)).await.unwrap();
+            f.write_all(&tail_marker).await.unwrap();
+            f.flush().await.unwrap();
+
+            let mut verify_buf = [0u8; 4096];
+            f.seek(std::io::SeekFrom::Start(high_offset)).await.unwrap();
+            f.read_exact(&mut verify_buf).await.unwrap();
+            assert_eq!(verify_buf, tail_marker);
+            drop(f);
+            let _ = tokio::fs::remove_file(&sparse_path).await;
+        }
+
+        let _ = tokio::fs::remove_dir_all(&temp_root).await;
+        assert!(
+            started.elapsed().as_secs_f64() < 2.0,
+            "sparse >4 GiB offset & ZIP64 streaming test must complete in < 2s"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_binary_chunk_v2_deflate_fault_injection_and_subset_accept() {
+        use crate::compression::{
+            compress_if_beneficial_v2, decompress_chunk, DEFLATE_MAGIC_HEADER,
+        };
+        use crate::discovery::parse_pairing_uri;
+        use crate::net_transport::{
+            receive_stream_over_lan, send_files_over_lan, EncryptedPeerChannel, OutgoingFileSpec,
+            ReceivedWireFrame,
+        };
+        use crate::net_web_share::BrowserShareHttpServer;
+        use crate::protocol::{
+            capabilities, ProtocolFrame, TransferControlAction, NEXSEND_PROTOCOL_VERSION,
+        };
+        use crate::queue::QueuedTransferJob;
+        use crate::resume_journal::sweep_stale_temp_files;
+        use crate::settings::{AppSettings, QuickSaveMode};
+        use crate::transfer::{TransferContentKind, TransferStatus};
+        use crate::web_share::{BrowserShareStatus, BrowserSharedItem};
+        use flate2::{write::DeflateEncoder, Compression};
+        use std::collections::BTreeMap;
+        use std::io::Write as _;
+        use std::net::SocketAddr;
+        use std::time::{Duration, SystemTime};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{TcpListener, TcpStream};
+
+        let temp_root =
+            std::env::temp_dir().join(format!("nexsend_s7_chaos_{}", rand::random::<u32>()));
+        let src_dir = temp_root.join("src");
+        let default_dst = temp_root.join("default_dst");
+        let custom_dst = temp_root.join("custom_override_dst");
+        let web_dl_dir = temp_root.join("web_dl");
+        tokio::fs::create_dir_all(&src_dir).await.unwrap();
+        tokio::fs::create_dir_all(&default_dst).await.unwrap();
+        tokio::fs::create_dir_all(&web_dl_dir).await.unwrap();
+
+        // --- 1. Adaptive DEFLATE (`NXDF`) roundtrip + decompression bomb rejection ---
+        let repetitive_json = br#"{"event":"transfer_progress","speed_mbps":942.5,"verified":true}"#.repeat(512);
+        let (compressed_wire, was_compressed) =
+            compress_if_beneficial_v2(&repetitive_json, true, true);
+        assert!(was_compressed);
+        assert!(compressed_wire.starts_with(DEFLATE_MAGIC_HEADER));
+        assert!(compressed_wire.len() < repetitive_json.len() / 4);
+        let roundtrip = decompress_chunk(&compressed_wire, true).unwrap();
+        assert_eq!(&roundtrip[..], &repetitive_json[..]);
+
+        // Bomb guard A: header claims 32 MiB (> 16 MiB cap)
+        let mut fake_32m = Vec::from(DEFLATE_MAGIC_HEADER.as_slice());
+        fake_32m.extend_from_slice(&(32u32 * 1024 * 1024).to_be_bytes());
+        fake_32m.extend_from_slice(&[0u8; 16]);
+        assert!(decompress_chunk(&fake_32m, true).is_err());
+
+        // Bomb guard B: header claims 256 bytes, but DEFLATE payload expands to 4096 bytes
+        let mut enc = DeflateEncoder::new(Vec::new(), Compression::fast());
+        enc.write_all(&[b'Z'; 4096]).unwrap();
+        let raw_deflate = enc.finish().unwrap();
+        let mut lying_hdr = Vec::from(DEFLATE_MAGIC_HEADER.as_slice());
+        lying_hdr.extend_from_slice(&256u32.to_be_bytes());
+        lying_hdr.extend_from_slice(&raw_deflate);
+        assert!(decompress_chunk(&lying_hdr, true).is_err());
+
+        // --- 2. Binary Chunk v2 + DEFLATE + Thumbnails + Subset + Override Dir ---
+        let tiny_png_path = src_dir.join("preview_icon.png");
+        let tiny_png_bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4, 5, 6, 7, 8];
+        tokio::fs::write(&tiny_png_path, &tiny_png_bytes).await.unwrap();
+
+        let doc_json_path = src_dir.join("telemetry_dump.json");
+        tokio::fs::write(&doc_json_path, &repetitive_json).await.unwrap();
+
+        let skipped_path = src_dir.join("unwanted_large.bin");
+        tokio::fs::write(&skipped_path, vec![0x77u8; 24 * 1024])
+            .await
+            .unwrap();
+
+        let sender = NexSendCore::new(
+            AppSettings {
+                require_sas_verification_on_first_connect: false,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "192.168.10.20",
+            None,
+        );
+        let receiver = NexSendCore::new(
+            AppSettings {
+                quick_save_mode: QuickSaveMode::Off,
+                require_sas_verification_on_first_connect: false,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Linux,
+            "192.168.10.21",
+            None,
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let rx_addr = listener.local_addr().unwrap();
+        let mut rx_events = receiver.subscribe_events();
+        let rx_core_task = receiver.clone();
+        let default_dst_clone = default_dst.clone();
+        let recv_handle = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            receive_stream_over_lan(&rx_core_task, stream, &default_dst_clone, BTreeMap::new())
+                .await
+                .unwrap()
+                .unwrap()
+        });
+
+        let rx_approver = receiver.clone();
+        let custom_dst_str = custom_dst.to_string_lossy().to_string();
+        let approve_handle = tokio::spawn(async move {
+            while let Ok(ev) = rx_events.recv().await {
+                if let CoreEvent::IncomingTransferRequest {
+                    transfer_id, items, ..
+                } = ev
+                {
+                    assert_eq!(items.len(), 3);
+                    let png_item = items.iter().find(|i| i.file_id == "f-png").unwrap();
+                    assert!(
+                        png_item.thumbnail_base64.is_some(),
+                        "small <=24 KiB PNG must auto-populate thumbnail_base64"
+                    );
+                    rx_approver
+                        .dispatch(
+                            CoreCommand::RespondToIncomingTransferWithOptions {
+                                transfer_id,
+                                decision: ReceiverDecisionChoice::Accept,
+                                override_save_dir: Some(custom_dst_str.clone()),
+                                accepted_file_ids: Some(vec![
+                                    "f-png".to_string(),
+                                    "f-json".to_string(),
+                                ]),
+                            },
+                            2_000,
+                        )
+                        .unwrap();
+                    break;
+                }
+            }
+        });
+
+        let subset_specs = vec![
+            OutgoingFileSpec {
+                file_id: "f-png".to_string(),
+                relative_path: "preview_icon.png".to_string(),
+                local_disk_path: tiny_png_path.clone(),
+                mime_type: "image/png".to_string(),
+                content_kind: TransferContentKind::PhotoOrVideo,
+            },
+            OutgoingFileSpec {
+                file_id: "f-json".to_string(),
+                relative_path: "telemetry_dump.json".to_string(),
+                local_disk_path: doc_json_path.clone(),
+                mime_type: "application/json".to_string(),
+                content_kind: TransferContentKind::File,
+            },
+            OutgoingFileSpec {
+                file_id: "f-skip".to_string(),
+                relative_path: "unwanted_large.bin".to_string(),
+                local_disk_path: skipped_path.clone(),
+                mime_type: "application/octet-stream".to_string(),
+                content_kind: TransferContentKind::File,
+            },
+        ];
+
+        let sent_subset =
+            send_files_over_lan(&sender, rx_addr, "tx-subset-v2", &subset_specs, 8192)
+                .await
+                .unwrap();
+        approve_handle.await.unwrap();
+        let rx_completed = recv_handle.await.unwrap();
+
+        let expected_subset_bytes = (tiny_png_bytes.len() + repetitive_json.len()) as u64;
+        assert_eq!(sent_subset.total_bytes, expected_subset_bytes);
+        assert_eq!(rx_completed.total_bytes, expected_subset_bytes);
+        assert_eq!(rx_completed.saved_files.len(), 2);
+        assert_eq!(
+            tokio::fs::read(custom_dst.join("preview_icon.png"))
+                .await
+                .unwrap(),
+            tiny_png_bytes
+        );
+        assert_eq!(
+            tokio::fs::read(custom_dst.join("telemetry_dump.json"))
+                .await
+                .unwrap(),
+            repetitive_json
+        );
+        assert!(!tokio::fs::try_exists(custom_dst.join("unwanted_large.bin"))
+            .await
+            .unwrap());
+        assert!(!tokio::fs::try_exists(default_dst.join("preview_icon.png"))
+            .await
+            .unwrap());
+
+        // --- 3. Non-blocking per-file pause defers paused file while unpaused file finishes first ---
+        let receiver_auto = NexSendCore::new(
+            AppSettings {
+                quick_save_mode: QuickSaveMode::On,
+                require_sas_verification_on_first_connect: false,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Linux,
+            "127.0.0.1",
+            None,
+        );
+        let pause_dst = temp_root.join("pause_dst");
+        tokio::fs::create_dir_all(&pause_dst).await.unwrap();
+        let listener_p = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_p = listener_p.local_addr().unwrap();
+
+        // Pre-register transfer on sender and pause ONLY `f-deferred` BEFORE `f-unpaused` runs
+        sender.register_outgoing_transfer(
+            "tx-perf13",
+            &receiver_auto.local_identity().profile,
+            crate::transport::TransportKind::Lan,
+            vec![],
+            3_000,
+        );
+        sender
+            .dispatch(
+                CoreCommand::ControlTransfer {
+                    transfer_id: "tx-perf13".to_string(),
+                    action: TransferControlAction::Pause {
+                        file_id: Some("f-deferred".to_string()),
+                    },
+                },
+                3_001,
+            )
+            .unwrap();
+
+        let mut sx_ev = sender.subscribe_events();
+        let sx_resumer = sender.clone();
+        let resume_watcher = tokio::spawn(async move {
+            while let Ok(ev) = sx_ev.recv().await {
+                if let CoreEvent::TransferProgressUpdated { progress } = ev {
+                    if progress.transfer_id == "tx-perf13" {
+                        let fast_done = progress
+                            .items
+                            .iter()
+                            .find(|i| i.file_id == "f-unpaused")
+                            .is_some_and(|i| i.bytes_transferred == i.total_bytes && i.total_bytes > 0);
+                        let deferred_zero = progress
+                            .items
+                            .iter()
+                            .find(|i| i.file_id == "f-deferred")
+                            .is_some_and(|i| i.bytes_transferred == 0);
+                        if fast_done && deferred_zero {
+                            sx_resumer
+                                .dispatch(
+                                    CoreCommand::ControlTransfer {
+                                        transfer_id: "tx-perf13".to_string(),
+                                        action: TransferControlAction::Resume {
+                                            file_id: Some("f-deferred".to_string()),
+                                        },
+                                    },
+                                    3_050,
+                                )
+                                .unwrap();
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        });
+
+        let rx_auto_c = receiver_auto.clone();
+        let pause_dst_c = pause_dst.clone();
+        let rx_p_task = tokio::spawn(async move {
+            let (stream, _) = listener_p.accept().await.unwrap();
+            receive_stream_over_lan(&rx_auto_c, stream, &pause_dst_c, BTreeMap::new())
+                .await
+                .unwrap()
+                .unwrap()
+        });
+
+        let perf13_specs = vec![
+            OutgoingFileSpec {
+                file_id: "f-deferred".to_string(),
+                relative_path: "deferred_first.bin".to_string(),
+                local_disk_path: skipped_path.clone(),
+                mime_type: "application/octet-stream".to_string(),
+                content_kind: TransferContentKind::File,
+            },
+            OutgoingFileSpec {
+                file_id: "f-unpaused".to_string(),
+                relative_path: "fast_second.json".to_string(),
+                local_disk_path: doc_json_path.clone(),
+                mime_type: "application/json".to_string(),
+                content_kind: TransferContentKind::File,
+            },
+        ];
+        send_files_over_lan(&sender, addr_p, "tx-perf13", &perf13_specs, 8192)
+            .await
+            .unwrap();
+        assert!(
+            resume_watcher.await.unwrap(),
+            "unpaused second file must finish before paused first file is resumed"
+        );
+        let rx_p_done = rx_p_task.await.unwrap();
+        assert_eq!(rx_p_done.saved_files.len(), 2);
+
+        // --- 4. Chaos Fault Injection: Corrupted BinaryChunk NACK (`verified_ok: false`) & Automatic Retry ---
+        let fault_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fault_addr = fault_listener.local_addr().unwrap();
+        let chaos_peer_id = LocalDeviceIdentity::generate(
+            "ChaosResponder",
+            "server",
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Linux,
+        );
+        let chaos_task = tokio::spawn(async move {
+            let (stream, _) = fault_listener.accept().await.unwrap();
+            let mut ch = EncryptedPeerChannel::handshake(stream, &chaos_peer_id, false)
+                .await
+                .unwrap();
+            let ProtocolFrame::Hello { nonce_hex, .. } = ch.recv_frame().await.unwrap() else {
+                panic!("expected Hello");
+            };
+            let msg = format!(
+                "NEXSEND-HELLOACK-V2:{}:{}:{}:{:?}:{:?}:{}:{nonce_hex}",
+                chaos_peer_id.profile.device_id,
+                chaos_peer_id.profile.display_name,
+                chaos_peer_id.profile.avatar_icon,
+                chaos_peer_id.profile.form_factor,
+                chaos_peer_id.profile.platform,
+                chaos_peer_id.profile.public_key_hex,
+            );
+            let ack_sig = hex::encode(chaos_peer_id.sign(msg.as_bytes()));
+            ch.send_frame(&ProtocolFrame::HelloAck {
+                selected_version: NEXSEND_PROTOCOL_VERSION,
+                profile: chaos_peer_id.profile.clone(),
+                agreed_capabilities: vec![
+                    capabilities::CHUNK_BLAKE3.to_string(),
+                    capabilities::BINARY_CHUNK_V2.to_string(),
+                    capabilities::DEFLATE_V1.to_string(),
+                ],
+                endpoints: vec![],
+                requires_sas_confirmation: false,
+                signature_hex: ack_sig,
+            })
+            .await
+            .unwrap();
+
+            let ProtocolFrame::TransferOffer { transfer_id, .. } = ch.recv_frame().await.unwrap()
+            else {
+                panic!("expected TransferOffer");
+            };
+            ch.send_frame(&ProtocolFrame::TransferDecision {
+                transfer_id: transfer_id.clone(),
+                choice: ReceiverDecisionChoice::Accept,
+                completed_chunks_by_file: BTreeMap::new(),
+                decline_reason: None,
+                accepted_file_ids: None,
+            })
+            .await
+            .unwrap();
+
+            // Expect raw `0xB2` BinaryChunk on wire with DEFLATE compression active!
+            let mut injected_fault = false;
+            let mut binary_chunks_seen = 0usize;
+            loop {
+                match ch
+                    .recv_wire_frame_with_timeout(Duration::from_secs(10))
+                    .await
+                    .unwrap()
+                {
+                    ReceivedWireFrame::BinaryChunk(bin) => {
+                        binary_chunks_seen += 1;
+                        assert!(bin.compressed && bin.is_deflate);
+                        if !injected_fault && bin.chunk_index == 0 {
+                            injected_fault = true;
+                            ch.send_frame(&ProtocolFrame::ChunkAck {
+                                transfer_id: bin.transfer_id,
+                                file_id: bin.file_id,
+                                chunk_index: 0,
+                                verified_ok: false,
+                            })
+                            .await
+                            .unwrap();
+                        } else {
+                            let dec = decompress_chunk(&bin.payload, bin.compressed).unwrap();
+                            assert_eq!(blake3::hash(&dec).as_bytes(), &bin.blake3_hash);
+                            ch.send_frame(&ProtocolFrame::ChunkAck {
+                                transfer_id: bin.transfer_id,
+                                file_id: bin.file_id,
+                                chunk_index: bin.chunk_index,
+                                verified_ok: true,
+                            })
+                            .await
+                            .unwrap();
+                        }
+                    }
+                    ReceivedWireFrame::Control(ProtocolFrame::TransferComplete { transfer_id }) => {
+                        ch.send_frame(&ProtocolFrame::TransferVerified {
+                            transfer_id,
+                            all_files_verified: true,
+                            summary_message: "Verified after fault recovery".to_string(),
+                        })
+                        .await
+                        .unwrap();
+                        break;
+                    }
+                    other => panic!("unexpected frame in chaos test: {other:?}"),
+                }
+            }
+            assert!(injected_fault);
+            assert!(
+                binary_chunks_seen >= 2,
+                "sender must retransmit corrupted binary-chunk-v2 chunk"
+            );
+        });
+
+        send_files_over_lan(
+            &sender,
+            fault_addr,
+            "tx-chaos-retry",
+            &[OutgoingFileSpec {
+                file_id: "f-chaos".to_string(),
+                relative_path: "telemetry_dump.json".to_string(),
+                local_disk_path: doc_json_path.clone(),
+                mime_type: "application/json".to_string(),
+                content_kind: TransferContentKind::File,
+            }],
+            64 * 1024,
+        )
+        .await
+        .unwrap();
+        chaos_task.await.unwrap();
+
+        // --- 5. Smart QR + `prepare-upload` + Chunked ZIP64 + `Range` Lease ---
+        let web_core = NexSendCore::new(
+            AppSettings::default(),
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "192.168.50.10",
+            None,
+        );
+        web_core
+            .dispatch(
+                CoreCommand::SetBrowserShareStatus {
+                    status: BrowserShareStatus::Running,
+                },
+                4_000,
+            )
+            .unwrap();
+        web_core
+            .dispatch(
+                CoreCommand::SetBrowserShareRequireVisitorApproval {
+                    require_approval: false,
+                },
+                4_000,
+            )
+            .unwrap();
+        web_core
+            .dispatch(
+                CoreCommand::SetBrowserShareRequireApproval {
+                    require_approval: true,
+                },
+                4_000,
+            )
+            .unwrap();
+        web_core
+            .dispatch(
+                CoreCommand::SetLargeFileLinkOptions {
+                    expiry: "one-time".to_string(),
+                    password_enabled: false,
+                    password: String::new(),
+                },
+                4_000,
+            )
+            .unwrap();
+        web_core
+            .dispatch(
+                CoreCommand::AddBrowserSharedItem {
+                    item: BrowserSharedItem {
+                        item_id: "web-item-1".to_string(),
+                        display_name: "preview_icon.png".to_string(),
+                        local_path: tiny_png_path.to_string_lossy().to_string(),
+                        size_bytes: tiny_png_bytes.len() as u64,
+                        mime_type: "image/png".to_string(),
+                        is_folder: false,
+                    },
+                },
+                4_001,
+            )
+            .unwrap();
+        web_core
+            .dispatch(
+                CoreCommand::AddBrowserSharedItem {
+                    item: BrowserSharedItem {
+                        item_id: "web-item-2".to_string(),
+                        display_name: "telemetry_dump.json".to_string(),
+                        local_path: doc_json_path.to_string_lossy().to_string(),
+                        size_bytes: repetitive_json.len() as u64,
+                        mime_type: "application/json".to_string(),
+                        is_folder: false,
+                    },
+                },
+                4_002,
+            )
+            .unwrap();
+
+        let web_snap = web_core.state_snapshot(4_003);
+        assert_eq!(web_snap.browser_share.url, "http://192.168.50.10:53320");
+        assert!(web_snap
+            .browser_share
+            .qr_payload
+            .starts_with("http://192.168.50.10:53320/#nexsend-pair="));
+        let decoded_pair = parse_pairing_uri(&web_snap.browser_share.qr_payload, 4_003)
+            .expect("smart Web QR must decode embedded nexsend://pair URI");
+        assert_eq!(
+            decoded_pair.device_id.as_deref(),
+            Some(web_core.local_identity().profile.device_id.as_str())
+        );
+
+        let web_srv = BrowserShareHttpServer::bind(
+            "127.0.0.1:0".parse::<SocketAddr>().unwrap(),
+            web_dl_dir.clone(),
+        )
+        .await
+        .unwrap();
+        let web_addr = web_srv.local_addr().unwrap();
+
+        async fn raw_web_req(
+            srv: &BrowserShareHttpServer,
+            core: &NexSendCore,
+            addr: SocketAddr,
+            req: Vec<u8>,
+        ) -> Vec<u8> {
+            let c = core.clone();
+            let client = tokio::spawn(async move {
+                let mut s = TcpStream::connect(addr).await.unwrap();
+                s.write_all(&req).await.unwrap();
+                let mut out = Vec::new();
+                s.read_to_end(&mut out).await.unwrap();
+                out
+            });
+            srv.accept_and_serve_once(&c).await.unwrap();
+            client.await.unwrap()
+        }
+
+        // Obtain session cookie via `/api/v1/info`
+        let info_raw = raw_web_req(
+            &web_srv,
+            &web_core,
+            web_addr,
+            b"GET /api/v1/info HTTP/1.1\r\nHost: localhost\r\n\r\n".to_vec(),
+        )
+        .await;
+        let info_str = String::from_utf8_lossy(&info_raw);
+        let sid_cookie = info_str
+            .lines()
+            .find_map(|l| {
+                let lower = l.to_ascii_lowercase();
+                lower
+                    .starts_with("set-cookie:")
+                    .then(|| l.split(':').nth(1).unwrap().split(';').next().unwrap().trim().to_string())
+            })
+            .expect("expected nexsend_sid Set-Cookie");
+
+        // Chunked streaming ZIP64 download (`Transfer-Encoding: chunked`)
+        let zip_raw = raw_web_req(
+            &web_srv,
+            &web_core,
+            web_addr,
+            format!(
+                "GET /api/v1/download-all.zip HTTP/1.1\r\nHost: localhost\r\nCookie: {sid_cookie}\r\n\r\n"
+            )
+            .into_bytes(),
+        )
+        .await;
+        let zip_hdr_end = zip_raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .unwrap();
+        let zip_hdr = String::from_utf8_lossy(&zip_raw[..zip_hdr_end]).to_ascii_lowercase();
+        assert!(zip_hdr.contains("200 ok"));
+        assert!(zip_hdr.contains("transfer-encoding: chunked"));
+        assert!(zip_raw[zip_hdr_end + 4..]
+            .windows(4)
+            .any(|w| w == 0x0403_4b50u32.to_le_bytes()));
+        assert!(zip_raw[zip_hdr_end + 4..]
+            .windows(4)
+            .any(|w| w == 0x0807_4b50u32.to_le_bytes()));
+
+        // Re-arm `"one-time"` mode to test Safari/Chrome `Range: bytes=0-1` probe + full GET lease
+        web_core
+            .dispatch(
+                CoreCommand::SetLargeFileLinkOptions {
+                    expiry: "one-time".to_string(),
+                    password_enabled: false,
+                    password: String::new(),
+                },
+                4_010,
+            )
+            .unwrap();
+        let probe_resp = raw_web_req(
+            &web_srv,
+            &web_core,
+            web_addr,
+            format!(
+                "GET /api/v1/download/web-item-1 HTTP/1.1\r\nHost: localhost\r\nCookie: {sid_cookie}\r\nRange: bytes=0-1\r\n\r\n"
+            )
+            .into_bytes(),
+        )
+        .await;
+        assert!(String::from_utf8_lossy(&probe_resp).starts_with("HTTP/1.1 206 Partial Content"));
+
+        // Follow-up full GET from SAME `sid_cookie` succeeds within lease!
+        let full_resp = raw_web_req(
+            &web_srv,
+            &web_core,
+            web_addr,
+            format!(
+                "GET /api/v1/download/web-item-1 HTTP/1.1\r\nHost: localhost\r\nCookie: {sid_cookie}\r\n\r\n"
+            )
+            .into_bytes(),
+        )
+        .await;
+        assert!(String::from_utf8_lossy(&full_resp).starts_with("HTTP/1.1 200 OK"));
+
+        // Different visitor without that lease gets `410 Gone`!
+        let second_visitor_resp = raw_web_req(
+            &web_srv,
+            &web_core,
+            web_addr,
+            b"GET /api/v1/download/web-item-1 HTTP/1.1\r\nHost: localhost\r\n\r\n".to_vec(),
+        )
+        .await;
+        assert!(String::from_utf8_lossy(&second_visitor_resp).starts_with("HTTP/1.1 410 Gone"));
+
+        // Re-arm to `"unlimited"` and test `POST /api/v1/prepare-upload` batch token
+        web_core
+            .dispatch(
+                CoreCommand::SetLargeFileLinkOptions {
+                    expiry: "unlimited".to_string(),
+                    password_enabled: false,
+                    password: String::new(),
+                },
+                4_020,
+            )
+            .unwrap();
+        let mut web_ev = web_core.subscribe_events();
+        let web_approver = web_core.clone();
+        let batch_approve_task = tokio::spawn(async move {
+            let mut prompts = 0usize;
+            while let Ok(ev) = web_ev.recv().await {
+                if let CoreEvent::BrowserUploadApprovalRequested { request } = ev {
+                    prompts += 1;
+                    web_approver
+                        .dispatch(
+                            CoreCommand::RespondToBrowserUpload {
+                                request_id: request.request_id,
+                                approve: true,
+                                trust_session: false,
+                            },
+                            4_025,
+                        )
+                        .unwrap();
+                    break;
+                }
+            }
+            prompts
+        });
+
+        let prep_body = r#"{"files":[{"name":"Trip/a.txt","size":5},{"name":"Trip/b.txt","size":6}],"total_bytes":11}"#;
+        let prep_req = format!(
+            "POST /api/v1/prepare-upload HTTP/1.1\r\nHost: localhost\r\nCookie: {sid_cookie}\r\nX-NexSend-Requested-With: nexsend-web\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{prep_body}",
+            prep_body.len()
+        );
+        let prep_raw = raw_web_req(&web_srv, &web_core, web_addr, prep_req.into_bytes()).await;
+        let prep_str = String::from_utf8_lossy(&prep_raw);
+        assert!(prep_str.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(batch_approve_task.await.unwrap(), 1);
+        let prep_json: serde_json::Value =
+            serde_json::from_str(prep_str.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        let upload_tok = prep_json["upload_token"].as_str().unwrap();
+
+        // Both files upload using `X-NexSend-Upload-Token` WITHOUT triggering another approval prompt!
+        for (name, body) in [("Trip/a.txt", "hello"), ("Trip/b.txt", "world!")] {
+            let up_req = format!(
+                "POST /api/v1/upload HTTP/1.1\r\nHost: localhost\r\nCookie: {sid_cookie}\r\nX-NexSend-Requested-With: nexsend-web\r\nX-NexSend-Upload-Token: {upload_tok}\r\nX-NexSend-Filename: {name}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let up_raw = raw_web_req(&web_srv, &web_core, web_addr, up_req.into_bytes()).await;
+            assert!(String::from_utf8_lossy(&up_raw).starts_with("HTTP/1.1 200 OK"));
+        }
+
+        // --- 6. (`ReorderQueuedTransfer` + `finish_job`), (Failed History), & (`sweep_stale_temp_files`) ---
+        sender.register_outgoing_transfer(
+            "tx-chaos-failed-drop",
+            &receiver_auto.local_identity().profile,
+            crate::transport::TransportKind::Lan,
+            vec![],
+            4_999,
+        );
+        sender.fail_transfer("tx-chaos-failed-drop", "Simulated link drop");
+        let sender_hist = sender.state_snapshot(5_000).history;
+        assert!(sender_hist.iter().any(|h| h.transfer_id == "tx-chaos-failed-drop"
+            && matches!(h.status, TransferStatus::Failed { .. })));
+
+        let mut sched = crate::queue::TransferQueueScheduler::new(1, 1);
+        for qid in ["q-active", "q-second", "q-third"] {
+            sched.enqueue(QueuedTransferJob {
+                transfer_id: qid.to_string(),
+                fanout_batch_id: None,
+                target_device_id: "peer-q".to_string(),
+                target_display_name: "QueuePeer".to_string(),
+                transport: crate::transport::TransportKind::Lan,
+                items: vec![],
+                total_bytes: 100,
+                status: TransferStatus::Queued,
+            });
+        }
+        assert!(sched.reorder_job("q-third", true).0);
+        assert_eq!(sched.jobs()[1].transfer_id, "q-third");
+        let promoted = sched.finish_job("q-active", TransferStatus::Completed);
+        assert_eq!(promoted, vec!["q-third".to_string()]);
+        assert_eq!(
+            sched.jobs().len(),
+            2,
+            "finish_job must evict completed jobs so queue never leaks"
+        );
+
+        let stale_part = web_dl_dir.join("stale_video.mp4.nexsend.oldtx.part");
+        let fresh_part = web_dl_dir.join("fresh_video.mp4.nexsend.newtx.part");
+        std::fs::write(&stale_part, b"stale").unwrap();
+        std::fs::write(&fresh_part, b"fresh").unwrap();
+        let eight_days_ago = SystemTime::now() - Duration::from_secs(8 * 86_400);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&stale_part)
+            .unwrap()
+            .set_modified(eight_days_ago)
+            .unwrap();
+        let swept = sweep_stale_temp_files(&web_dl_dir, Duration::from_secs(7 * 86_400)).await;
+        assert!(swept >= 1);
+        assert!(!stale_part.exists());
+        assert!(fresh_part.exists());
+
+        let _ = tokio::fs::remove_dir_all(&temp_root).await;
+    }
+
+    #[test]
+    fn test_boundary_json_contract_commands_and_events() {
+        let cmds = vec![
+            (
+                CoreCommand::SetClipboardSyncEnabled { enabled: true },
+                "set_clipboard_sync_enabled",
+            ),
+            (
+                CoreCommand::PushClipboardToMyDevices {
+                    text_content: "copied token".to_string(),
+                },
+                "push_clipboard_to_my_devices",
+            ),
+            (
+                CoreCommand::SyncFolderDelta {
+                    target_device_id: "AABBCCDDEEFF0011".to_string(),
+                    folder_path: "/tmp/project".to_string(),
+                },
+                "sync_folder_delta",
+            ),
+            (
+                CoreCommand::SendViaRelayWormhole {
+                    wormhole_code: "ALPHA-7741".to_string(),
+                    paths: vec!["a.bin".to_string()],
+                },
+                "send_via_relay_wormhole",
+            ),
+            (
+                CoreCommand::ReceiveViaRelayWormhole {
+                    wormhole_code: "ALPHA-7741".to_string(),
+                },
+                "receive_via_relay_wormhole",
+            ),
+            (
+                CoreCommand::QueueForOfflinePeer {
+                    target_device_id: "AABBCCDDEEFF0011".to_string(),
+                    paths: vec!["b.bin".to_string()],
+                },
+                "queue_for_offline_peer",
+            ),
+        ];
+
+        for (cmd, expected_tag) in cmds {
+            let json = serde_json::to_string(&cmd).unwrap();
+            let val: serde_json::Value = serde_json::from_str(&json).unwrap();
+            assert_eq!(val["command"], expected_tag);
+            let roundtrip: CoreCommand = serde_json::from_str(&json).unwrap();
+            assert_eq!(roundtrip, cmd);
+        }
+
+        let ev = CoreEvent::ClipboardSynced {
+            sender_id: "1122334455667788".to_string(),
+            sender_name: "Pixel 9".to_string(),
+            text_content: "hello clipboard".to_string(),
+        };
+        let ev_json = serde_json::to_string(&ev).unwrap();
+        let ev_val: serde_json::Value = serde_json::from_str(&ev_json).unwrap();
+        assert_eq!(ev_val["event"], "clipboard_synced");
+        let ev_rt: CoreEvent = serde_json::from_str(&ev_json).unwrap();
+        assert_eq!(ev_rt, ev);
+    }
+
+    #[tokio::test]
+    async fn test_cross_network_relay_wormhole_and_mydevice_presence() {
+        use crate::relay_net::{
+            receive_via_wormhole_with_options, send_via_wormhole_with_options, RelayServer,
+            WormholeOptions,
+        };
+        use crate::runtime::{NexSendRuntime, RuntimeConfig};
+        use crate::settings::QuickSaveMode;
+        use crate::transport::TransportKind;
+        use std::time::Duration;
+
+        let temp_root = std::env::temp_dir().join(format!(
+            "nexsend_relay_e2e_{}_{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let src_dir = temp_root.join("src");
+        let splice_dst = temp_root.join("splice_dst");
+        let race_dst = temp_root.join("race_dst");
+        let rt_b_dst = temp_root.join("rt_b_dst");
+        tokio::fs::create_dir_all(&src_dir).await.unwrap();
+        tokio::fs::create_dir_all(&splice_dst).await.unwrap();
+        tokio::fs::create_dir_all(&race_dst).await.unwrap();
+        tokio::fs::create_dir_all(&rt_b_dst).await.unwrap();
+
+        let payload: Vec<u8> = (0..180_000u32).map(|i| ((i * 31 + 7) % 251) as u8).collect();
+        let src_file = src_dir.join("cross_network_bundle.bin");
+        tokio::fs::write(&src_file, &payload).await.unwrap();
+
+        let relay = RelayServer::bind("127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let relay_addr = relay.local_addr();
+        let relay_handle = relay.spawn();
+
+        // 1. Pure zero-knowledge relay splice wormhole transfer (`allow_direct_lan_race: false`)
+        let sender_a = NexSendCore::new(
+            AppSettings {
+                device_name: "Nomad Laptop".to_string(),
+                require_sas_verification_on_first_connect: false,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Laptop,
+            DevicePlatform::Linux,
+            "127.0.0.1",
+            None,
+        );
+        let receiver_b = NexSendCore::new(
+            AppSettings {
+                device_name: "Remote Studio".to_string(),
+                quick_save_mode: QuickSaveMode::On,
+                require_sas_verification_on_first_connect: false,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "127.0.0.1",
+            None,
+        );
+
+        let rx_clone = receiver_b.clone();
+        let splice_dst_clone = splice_dst.clone();
+        let rx_task = tokio::spawn(async move {
+            receive_via_wormhole_with_options(
+                &rx_clone,
+                relay_addr,
+                "ORBIT-4821",
+                &splice_dst_clone,
+                WormholeOptions {
+                    allow_direct_lan_race: false,
+                    match_timeout: Duration::from_secs(15),
+                },
+            )
+            .await
+        });
+
+        let tx_done = send_via_wormhole_with_options(
+            &sender_a,
+            relay_addr,
+            "ORBIT-4821",
+            "tx-wormhole-splice",
+            std::slice::from_ref(&src_file),
+            WormholeOptions {
+                allow_direct_lan_race: false,
+                match_timeout: Duration::from_secs(15),
+            },
+        )
+        .await
+        .unwrap();
+        let rx_done = rx_task.await.unwrap().unwrap();
+        assert_eq!(tx_done.sas.digits, rx_done.sas.digits);
+        assert_eq!(
+            tokio::fs::read(splice_dst.join("cross_network_bundle.bin"))
+                .await
+                .unwrap(),
+            payload
+        );
+
+        // 2. Direct candidate race (`allow_direct_lan_race: true`) wins on reachable endpoint
+        let rx_race_core = receiver_b.clone();
+        let race_dst_clone = race_dst.clone();
+        let rx_race_task = tokio::spawn(async move {
+            receive_via_wormhole_with_options(
+                &rx_race_core,
+                relay_addr,
+                "RACE-9910",
+                &race_dst_clone,
+                WormholeOptions {
+                    allow_direct_lan_race: true,
+                    match_timeout: Duration::from_secs(15),
+                },
+            )
+            .await
+        });
+        let tx_race_done = send_via_wormhole_with_options(
+            &sender_a,
+            relay_addr,
+            "RACE-9910",
+            "tx-wormhole-race",
+            std::slice::from_ref(&src_file),
+            WormholeOptions {
+                allow_direct_lan_race: true,
+                match_timeout: Duration::from_secs(15),
+            },
+        )
+        .await
+        .unwrap();
+        let rx_race_done = rx_race_task.await.unwrap().unwrap();
+        assert_eq!(tx_race_done.total_bytes, payload.len() as u64);
+        assert_eq!(rx_race_done.total_bytes, payload.len() as u64);
+
+        // 3. `PresenceRegister` / `PresenceConnect` for paired `MyDevice` peers across networks (`enable_lan_wifi: false`)
+        let mydev_a = NexSendCore::new(
+            AppSettings {
+                device_name: "MyPhone-A".to_string(),
+                enable_lan_wifi: false,
+                enable_internet_relay_opt_in: true,
+                relay_server_url: relay_addr.to_string(),
+                quick_save_mode: QuickSaveMode::Favorites,
+                auto_accept_my_devices: true,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Phone,
+            DevicePlatform::Android,
+            "127.0.0.1",
+            None,
+        );
+        let mydev_b = NexSendCore::new(
+            AppSettings {
+                device_name: "MyDesktop-B".to_string(),
+                enable_lan_wifi: false,
+                enable_internet_relay_opt_in: true,
+                relay_server_url: relay_addr.to_string(),
+                quick_save_mode: QuickSaveMode::Favorites,
+                auto_accept_my_devices: true,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "127.0.0.1",
+            None,
+        );
+
+        let prof_a = mydev_a.local_identity().profile;
+        let prof_b = mydev_b.local_identity().profile;
+        mydev_a.verify_and_pin_peer_identity(&prof_b, 1_000).unwrap();
+        mydev_b.verify_and_pin_peer_identity(&prof_a, 1_000).unwrap();
+        mydev_a
+            .dispatch(
+                CoreCommand::SetPeerTrust {
+                    device_id: prof_b.device_id.clone(),
+                    trust_level: TrustLevel::MyDevice,
+                },
+                1_000,
+            )
+            .unwrap();
+        mydev_b
+            .dispatch(
+                CoreCommand::SetPeerTrust {
+                    device_id: prof_a.device_id.clone(),
+                    trust_level: TrustLevel::MyDevice,
+                },
+                1_000,
+            )
+            .unwrap();
+
+        let mut b_events = mydev_b.subscribe_events();
+        let rt_a = NexSendRuntime::start(
+            mydev_a.clone(),
+            RuntimeConfig {
+                discovery_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                transfer_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                browser_share_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                download_dir: temp_root.join("rt_a_dst"),
+                heartbeat_interval: Duration::from_millis(250),
+            },
+        )
+        .await
+        .unwrap();
+        let rt_b = NexSendRuntime::start(
+            mydev_b.clone(),
+            RuntimeConfig {
+                discovery_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                transfer_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                browser_share_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                download_dir: rt_b_dst.clone(),
+                heartbeat_interval: Duration::from_millis(250),
+            },
+        )
+        .await
+        .unwrap();
+
+        let discover_deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        let mut discovered_via_relay = false;
+        while tokio::time::Instant::now() < discover_deadline {
+            let peers = mydev_a.state_snapshot(2_000).nearby_devices;
+            if let Some(p) = peers.iter().find(|d| d.profile.device_id == prof_b.device_id) {
+                if p.best_transport == Some(TransportKind::Relay) {
+                    discovered_via_relay = true;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(
+            discovered_via_relay,
+            "MyDevice peer must appear online with TransportKind::Relay across networks"
+        );
+
+        mydev_a
+            .dispatch(
+                CoreCommand::SendTextSnippet {
+                    target_device_ids: vec![prof_b.device_id.clone()],
+                    text_content: "Relayed E2EE note!".to_string(),
+                },
+                3_000,
+            )
+            .unwrap();
+
+        let mut got_relayed_text = false;
+        let text_deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        while tokio::time::Instant::now() < text_deadline {
+            if let Ok(Ok(CoreEvent::IncomingTextReceived { text_content, .. })) =
+                tokio::time::timeout(Duration::from_millis(200), b_events.recv()).await
+            {
+                if text_content == "Relayed E2EE note!" {
+                    got_relayed_text = true;
+                    break;
+                }
+            }
+        }
+        assert!(got_relayed_text, "E2EE text snippet must traverse on-demand relay splice");
+
+        rt_a.shutdown().await;
+        rt_b.shutdown().await;
+        relay_handle.shutdown().await;
+        let _ = tokio::fs::remove_dir_all(&temp_root).await;
+    }
+
+    #[tokio::test]
+    async fn test_e2ee_clipboard_sync_mydevice_only_and_room_manifest_sync() {
+        use crate::net_transport::send_clipboard_push_over_lan;
+        use crate::radio_coordinator::BleFastBeacon;
+        use crate::runtime::{NexSendRuntime, RuntimeConfig};
+        use crate::settings::QuickSaveMode;
+        use crate::transport::{TransportEndpoint, TransportKind};
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        #[derive(Default)]
+        struct RecordingHardwareAdapter {
+            ble_calls: Mutex<Vec<(bool, Vec<u8>)>>,
+        }
+        impl PlatformHardwareAdapter for RecordingHardwareAdapter {
+            fn set_multicast_lock(&self, _enabled: bool) -> CoreResult<()> {
+                Ok(())
+            }
+            fn set_ble_discovery(&self, enabled: bool, payload_bytes: &[u8]) -> CoreResult<()> {
+                self.ble_calls
+                    .lock()
+                    .unwrap()
+                    .push((enabled, payload_bytes.to_vec()));
+                Ok(())
+            }
+            fn start_local_hotspot(&self) -> CoreResult<HotspotCredentials> {
+                NoopHardwareAdapter.start_local_hotspot()
+            }
+            fn stop_local_hotspot(&self) -> CoreResult<()> {
+                Ok(())
+            }
+            fn query_available_storage_bytes(&self, path: &str) -> CoreResult<u64> {
+                NoopHardwareAdapter.query_available_storage_bytes(path)
+            }
+        }
+
+        let temp_root = std::env::temp_dir().join(format!(
+            "nexsend_clip_room_{}_{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        tokio::fs::create_dir_all(&temp_root).await.unwrap();
+
+        let hw = Arc::new(RecordingHardwareAdapter::default());
+        let core_a = NexSendCore::new(
+            AppSettings {
+                device_name: "AlphaWorkstation".to_string(),
+                enable_clipboard_sync: false,
+                quick_save_mode: QuickSaveMode::On,
+                require_sas_verification_on_first_connect: false,
+                preferred_network_interface: Some("eth-fast".to_string()),
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Linux,
+            "127.0.0.1",
+            Some(hw.clone()),
+        );
+        // Verify 20-byte BleFastBeacon was emitted on startup and decodes cleanly
+        {
+            let calls = hw.ble_calls.lock().unwrap();
+            assert!(!calls.is_empty());
+            assert!(calls[0].0);
+            assert_eq!(calls[0].1.len(), 20);
+            let parsed = BleFastBeacon::from_bytes(&calls[0].1).unwrap();
+            assert_eq!(parsed.device_id_hex, core_a.local_identity().profile.device_id);
+        }
+        // Verify SetVisibilityMode(Hidden) disables BLE beacon advertising
+        core_a
+            .dispatch(
+                CoreCommand::SetVisibilityMode {
+                    mode: VisibilityMode::Hidden,
+                },
+                1_100,
+            )
+            .unwrap();
+        assert!(!hw.ble_calls.lock().unwrap().last().unwrap().0);
+        core_a
+            .dispatch(
+                CoreCommand::SetVisibilityMode {
+                    mode: VisibilityMode::Everyone,
+                },
+                1_200,
+            )
+            .unwrap();
+        assert!(hw.ble_calls.lock().unwrap().last().unwrap().0);
+
+        // Verify preferred_network_interface prioritizes matching interface IP
+        core_a
+            .dispatch(
+                CoreCommand::NotifyNetworkChanged {
+                    interfaces: vec![
+                        NetworkInterfaceInfo {
+                            name: "wlan0".to_string(),
+                            ip_address: "192.168.1.20".to_string(),
+                            is_loopback: false,
+                            is_up: true,
+                            is_vpn_or_tunnel: false,
+                        },
+                        NetworkInterfaceInfo {
+                            name: "eth-fast0".to_string(),
+                            ip_address: "10.0.0.55".to_string(),
+                            is_loopback: false,
+                            is_up: true,
+                            is_vpn_or_tunnel: false,
+                        },
+                    ],
+                },
+                1_250,
+            )
+            .unwrap();
+        assert_eq!(core_a.state_snapshot(1_260).local_ips[0], "10.0.0.55");
+
+        let core_b = NexSendCore::new(
+            AppSettings {
+                device_name: "BetaPhone".to_string(),
+                enable_clipboard_sync: true,
+                quick_save_mode: QuickSaveMode::On,
+                require_sas_verification_on_first_connect: false,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Phone,
+            DevicePlatform::Android,
+            "127.0.0.1",
+            None,
+        );
+        let core_stranger = NexSendCore::new(
+            AppSettings {
+                device_name: "UntrustedPeer".to_string(),
+                enable_clipboard_sync: true,
+                require_sas_verification_on_first_connect: false,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Laptop,
+            DevicePlatform::Windows,
+            "127.0.0.1",
+            None,
+        );
+
+        let rt_a = NexSendRuntime::start(
+            core_a.clone(),
+            RuntimeConfig {
+                discovery_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                transfer_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                browser_share_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                download_dir: temp_root.join("dl_a"),
+                heartbeat_interval: Duration::from_secs(5),
+            },
+        )
+        .await
+        .unwrap();
+        let rt_b = NexSendRuntime::start(
+            core_b.clone(),
+            RuntimeConfig {
+                discovery_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                transfer_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                browser_share_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                download_dir: temp_root.join("dl_b"),
+                heartbeat_interval: Duration::from_secs(5),
+            },
+        )
+        .await
+        .unwrap();
+
+        let prof_a = core_a.local_identity().profile;
+        let prof_b = core_b.local_identity().profile;
+        let prof_stranger = core_stranger.local_identity().profile;
+
+        // BLE beacon discovery -> TransportManager::should_upgrade to LAN
+        let b_beacon = BleFastBeacon {
+            version: 1,
+            platform: prof_b.platform,
+            form_factor: prof_b.form_factor,
+            device_id_hex: prof_b.device_id.clone(),
+            supports_lan: true,
+            supports_wifi_direct: false,
+            supports_hotspot: false,
+            short_token: core_b.local_short_access_code(),
+        }
+        .to_bytes()
+        .unwrap();
+        core_a.verify_and_pin_peer_identity(&prof_b, 1_300).unwrap();
+        let ble_dev = core_a
+            .notify_ble_beacon_received(&b_beacon, "AA:BB:CC:DD:EE:FF", 1_310)
+            .unwrap()
+            .unwrap();
+        assert_eq!(ble_dev.best_transport, Some(TransportKind::Bluetooth));
+
+        let lan_dev = core_a
+            .notify_peer_discovered(
+                prof_b.clone(),
+                DiscoveryMethod::UdpBroadcast,
+                vec![TransportEndpoint {
+                    kind: TransportKind::Lan,
+                    address: rt_b.transfer_addr.to_string(),
+                    rtt_ms: Some(2),
+                }],
+                1_320,
+            )
+            .unwrap();
+        assert_eq!(lan_dev.best_transport, Some(TransportKind::Lan));
+
+        core_b.notify_peer_discovered(
+            prof_a.clone(),
+            DiscoveryMethod::UdpBroadcast,
+            vec![TransportEndpoint {
+                kind: TransportKind::Lan,
+                address: rt_a.transfer_addr.to_string(),
+                rtt_ms: Some(2),
+            }],
+            1_320,
+        );
+
+        // Reject ClipboardSyncPush from Unknown and Trusted peers
+        assert!(send_clipboard_push_over_lan(
+            &core_stranger,
+            rt_b.transfer_addr,
+            "untrusted secret",
+            1_400,
+        )
+        .await
+        .is_err());
+
+        core_b
+            .verify_and_pin_peer_identity(&prof_stranger, 1_410)
+            .unwrap();
+        core_b
+            .dispatch(
+                CoreCommand::SetPeerTrust {
+                    device_id: prof_stranger.device_id.clone(),
+                    trust_level: TrustLevel::Trusted,
+                },
+                1_410,
+            )
+            .unwrap();
+        assert!(send_clipboard_push_over_lan(
+            &core_stranger,
+            rt_b.transfer_addr,
+            "trusted-but-not-mydevice",
+            1_420,
+        )
+        .await
+        .is_err());
+
+        // Pair A <-> B as MyDevice and verify CoreCommand::PushClipboardToMyDevices emits ClipboardSynced
+        core_a
+            .dispatch(
+                CoreCommand::SetPeerTrust {
+                    device_id: prof_b.device_id.clone(),
+                    trust_level: TrustLevel::MyDevice,
+                },
+                1_500,
+            )
+            .unwrap();
+        core_b
+            .dispatch(
+                CoreCommand::SetPeerTrust {
+                    device_id: prof_a.device_id.clone(),
+                    trust_level: TrustLevel::MyDevice,
+                },
+                1_500,
+            )
+            .unwrap();
+        core_a
+            .dispatch(
+                CoreCommand::SetClipboardSyncEnabled { enabled: true },
+                1_510,
+            )
+            .unwrap();
+
+        let mut b_events = core_b.subscribe_events();
+        core_a
+            .dispatch(
+                CoreCommand::PushClipboardToMyDevices {
+                    text_content: "OTP-849201".to_string(),
+                },
+                1_520,
+            )
+            .unwrap();
+
+        let mut synced_clip = None;
+        let clip_deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+        while tokio::time::Instant::now() < clip_deadline {
+            if let Ok(Ok(CoreEvent::ClipboardSynced {
+                sender_id,
+                text_content,
+                ..
+            })) = tokio::time::timeout(Duration::from_millis(200), b_events.recv()).await
+            {
+                synced_clip = Some((sender_id, text_content));
+                break;
+            }
+        }
+        assert_eq!(
+            synced_clip,
+            Some((prof_a.device_id.clone(), "OTP-849201".to_string()))
+        );
+
+        // Multi-peer Group Room protocol manifest sync
+        core_a
+            .dispatch(
+                CoreCommand::CreateOrJoinRoom {
+                    room_code: "DESIGN-ROOM".to_string(),
+                },
+                2_000,
+            )
+            .unwrap();
+        core_b
+            .dispatch(
+                CoreCommand::CreateOrJoinRoom {
+                    room_code: "DESIGN-ROOM".to_string(),
+                },
+                2_000,
+            )
+            .unwrap();
+        core_a.sync_discovered_room_member("DESIGN-ROOM", prof_b.clone());
+        core_b.sync_discovered_room_member("DESIGN-ROOM", prof_a.clone());
+
+        core_a
+            .dispatch(
+                CoreCommand::DropRoomItem {
+                    title: "wireframes_v3.fig".to_string(),
+                    size_bytes: 4_096_000,
+                },
+                2_100,
+            )
+            .unwrap();
+
+        let room_deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+        let mut b_has_room_item = false;
+        while tokio::time::Instant::now() < room_deadline {
+            if let Some(room) = core_b.state_snapshot(2_200).active_room {
+                if room
+                    .dropped_items
+                    .iter()
+                    .any(|i| i.title == "wireframes_v3.fig" && i.size_bytes == 4_096_000)
+                {
+                    b_has_room_item = true;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(
+            b_has_room_item,
+            "ProtocolFrame::RoomManifestSync must sync dropped_items into peer's active_room"
+        );
+
+        rt_a.shutdown().await;
+        rt_b.shutdown().await;
+        let _ = tokio::fs::remove_dir_all(&temp_root).await;
+    }
+
+    #[tokio::test]
+    async fn test_incremental_folder_delta_sync_skips_unchanged_and_updates_modified() {
+        use crate::folder_sync::sync_folder_delta_over_lan;
+        use crate::runtime::{NexSendRuntime, RuntimeConfig};
+        use crate::settings::QuickSaveMode;
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let temp_root = std::env::temp_dir().join(format!(
+            "nexsend_delta_sync_{}_{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let src_folder = temp_root.join("WorkspaceRepo");
+        let sub_dir = src_folder.join("src");
+        let empty_dir = src_folder.join("build_cache");
+        let dst_dir = temp_root.join("MirrorHost");
+        tokio::fs::create_dir_all(&sub_dir).await.unwrap();
+        tokio::fs::create_dir_all(&empty_dir).await.unwrap();
+        tokio::fs::create_dir_all(&dst_dir).await.unwrap();
+
+        let file_a = src_folder.join("README.md");
+        let file_b = sub_dir.join("lib.rs");
+        let file_c = sub_dir.join("config.toml");
+        tokio::fs::write(&file_a, b"# Workspace v1\n").await.unwrap();
+        tokio::fs::write(&file_b, b"pub fn version() -> u32 { 1 }\n")
+            .await
+            .unwrap();
+        tokio::fs::write(&file_c, b"port = 53319\n").await.unwrap();
+
+        let fixed_mtime = UNIX_EPOCH + Duration::from_millis(1_710_000_000_000);
+        for f in [&file_a, &file_b, &file_c] {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(f)
+                .unwrap()
+                .set_modified(fixed_mtime)
+                .unwrap();
+        }
+
+        let sender = NexSendCore::new(
+            AppSettings {
+                device_name: "SyncSender".to_string(),
+                require_sas_verification_on_first_connect: false,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Laptop,
+            DevicePlatform::Linux,
+            "127.0.0.1",
+            None,
+        );
+        let receiver = NexSendCore::new(
+            AppSettings {
+                device_name: "SyncReceiver".to_string(),
+                quick_save_mode: QuickSaveMode::On,
+                require_sas_verification_on_first_connect: false,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "127.0.0.1",
+            None,
+        );
+
+        let rt_rx = NexSendRuntime::start(
+            receiver.clone(),
+            RuntimeConfig {
+                discovery_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                transfer_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                browser_share_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                download_dir: dst_dir.clone(),
+                heartbeat_interval: Duration::from_secs(5),
+            },
+        )
+        .await
+        .unwrap();
+
+        // Round 1: initial sync transfers all 3 files + 1 empty directory
+        let r1 = sync_folder_delta_over_lan(&sender, rt_rx.transfer_addr, "sync-r1", &src_folder)
+            .await
+            .unwrap();
+        assert_eq!(r1.transferred_files_count, 3);
+        assert_eq!(r1.needed_relative_paths.len(), 4);
+        assert_eq!(r1.skipped_unchanged_count, 0);
+        assert!(dst_dir.join("WorkspaceRepo/build_cache").is_dir());
+
+        // Round 2: nothing changed -> 0 files transferred!
+        let r2 = sync_folder_delta_over_lan(&sender, rt_rx.transfer_addr, "sync-r2", &src_folder)
+            .await
+            .unwrap();
+        assert_eq!(r2.transferred_files_count, 0);
+        assert_eq!(r2.transferred_bytes, 0);
+        assert!(r2.skipped_unchanged_count >= 3);
+
+        // Round 3: modify `src/lib.rs` + add `src/new_mod.rs` -> skips `README.md` & `src/config.toml`
+        let updated_lib = b"pub fn version() -> u32 { 2 }\npub fn delta() -> bool { true }\n";
+        tokio::fs::write(&file_b, updated_lib).await.unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&file_b)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_millis(1_710_000_050_000))
+            .unwrap();
+        let file_d = sub_dir.join("new_mod.rs");
+        tokio::fs::write(&file_d, b"pub const READY: bool = true;\n")
+            .await
+            .unwrap();
+
+        let r3 = sync_folder_delta_over_lan(&sender, rt_rx.transfer_addr, "sync-r3", &src_folder)
+            .await
+            .unwrap();
+        assert_eq!(r3.transferred_files_count, 2);
+        assert!(r3.skipped_unchanged_count >= 2);
+        assert_eq!(
+            tokio::fs::read(dst_dir.join("WorkspaceRepo/src/lib.rs"))
+                .await
+                .unwrap(),
+            updated_lib
+        );
+        assert_eq!(
+            tokio::fs::read(dst_dir.join("WorkspaceRepo/src/new_mod.rs"))
+                .await
+                .unwrap(),
+            b"pub const READY: bool = true;\n"
+        );
+
+        rt_rx.shutdown().await;
+        let _ = tokio::fs::remove_dir_all(&temp_root).await;
+    }
+
+    #[tokio::test]
+    async fn test_localsend_v2_compat_prepare_and_streaming_upload_end_to_end() {
+        use crate::localsend_compat::{
+            send_to_localsend_v2_peer, LocalSendHttpServer, LocalSendPeerDto,
+        };
+        use crate::net_transport::OutgoingFileSpec;
+        use crate::settings::QuickSaveMode;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpStream;
+
+        let temp_root = std::env::temp_dir().join(format!(
+            "nexsend_localsend_v2_{}_{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let src_dir = temp_root.join("src");
+        let dst_dir = temp_root.join("dst");
+        tokio::fs::create_dir_all(&src_dir).await.unwrap();
+        tokio::fs::create_dir_all(&dst_dir).await.unwrap();
+
+        let f1 = src_dir.join("vacation.jpg");
+        let f2 = src_dir.join("Sub/notes.txt");
+        tokio::fs::create_dir_all(f2.parent().unwrap()).await.unwrap();
+        let bytes1: Vec<u8> = (0..90_000u32).map(|i| (i % 251) as u8).collect();
+        let bytes2 = b"LocalSend v2.1 interoperability verified!\n";
+        tokio::fs::write(&f1, &bytes1).await.unwrap();
+        tokio::fs::write(&f2, bytes2).await.unwrap();
+
+        let rx_core = NexSendCore::new(
+            AppSettings {
+                device_name: "NexSend Bridge Host".to_string(),
+                enable_localsend_compat: true,
+                quick_save_mode: QuickSaveMode::On,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Linux,
+            "127.0.0.1",
+            None,
+        );
+        let tx_core = NexSendCore::new(
+            AppSettings {
+                device_name: "LocalSend Client".to_string(),
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Phone,
+            DevicePlatform::Android,
+            "127.0.0.1",
+            None,
+        );
+
+        let server = LocalSendHttpServer::bind("127.0.0.1:0".parse().unwrap(), dst_dir.clone())
+            .await
+            .unwrap();
+        let addr = server.local_addr();
+        let rx_srv_core = rx_core.clone();
+        let srv_task = tokio::spawn(async move {
+            while server.accept_and_serve_once(&rx_srv_core).await.is_ok() {}
+        });
+
+        // 1. Verify `/api/localsend/v2/info` returns LocalSend v2.1 JSON schema
+        {
+            let mut s = TcpStream::connect(addr).await.unwrap();
+            let req = format!(
+                "GET /api/localsend/v2/info HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+            );
+            s.write_all(req.as_bytes()).await.unwrap();
+            let mut raw = Vec::new();
+            s.read_to_end(&mut raw).await.unwrap();
+            let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+            let dto: LocalSendPeerDto = serde_json::from_slice(&raw[split + 4..]).unwrap();
+            assert_eq!(dto.version, "2.1");
+            assert_eq!(dto.alias, "NexSend Bridge Host");
+        }
+
+        // 2. Execute full `/prepare-upload` + streaming `/upload` with SHA-256 verification
+        let summary = send_to_localsend_v2_peer(
+            &tx_core,
+            addr,
+            "ls-tx-1",
+            &[
+                OutgoingFileSpec {
+                    file_id: "lsf-1".to_string(),
+                    relative_path: "vacation.jpg".to_string(),
+                    local_disk_path: f1,
+                    mime_type: "image/jpeg".to_string(),
+                    content_kind: TransferContentKind::PhotoOrVideo,
+                },
+                OutgoingFileSpec {
+                    file_id: "lsf-2".to_string(),
+                    relative_path: "Sub/notes.txt".to_string(),
+                    local_disk_path: f2,
+                    mime_type: "text/plain".to_string(),
+                    content_kind: TransferContentKind::File,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(summary.uploaded_files_count, 2);
+        assert_eq!(
+            tokio::fs::read(dst_dir.join("vacation.jpg")).await.unwrap(),
+            bytes1
+        );
+        assert_eq!(
+            tokio::fs::read(dst_dir.join("Sub/notes.txt")).await.unwrap(),
+            bytes2
+        );
+        assert_eq!(rx_core.state_snapshot(2_000).history.len(), 1);
+
+        srv_task.abort();
+        let _ = tokio::fs::remove_dir_all(&temp_root).await;
+    }
+
+    #[tokio::test]
+    async fn test_offline_peer_queue_auto_drains_on_discovery() {
+        use crate::runtime::{NexSendRuntime, RuntimeConfig};
+        use crate::settings::QuickSaveMode;
+        use crate::transport::{TransportEndpoint, TransportKind};
+        use std::time::Duration;
+
+        let temp_root = std::env::temp_dir().join(format!(
+            "nexsend_offline_q_{}_{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let state_dir = temp_root.join("state");
+        let src_dir = temp_root.join("src");
+        let dst_dir = temp_root.join("dst");
+        tokio::fs::create_dir_all(&state_dir).await.unwrap();
+        tokio::fs::create_dir_all(&src_dir).await.unwrap();
+        tokio::fs::create_dir_all(&dst_dir).await.unwrap();
+
+        let queued_file = src_dir.join("offline_report.pdf");
+        let file_bytes = b"Queued while tablet was asleep; auto-delivered on wake!\n".repeat(64);
+        tokio::fs::write(&queued_file, &file_bytes).await.unwrap();
+
+        let sender = NexSendCore::new(
+            AppSettings {
+                device_name: "SenderDesktop".to_string(),
+                require_sas_verification_on_first_connect: false,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Linux,
+            "127.0.0.1",
+            None,
+        );
+        let receiver = NexSendCore::new(
+            AppSettings {
+                device_name: "SleepingTablet".to_string(),
+                quick_save_mode: QuickSaveMode::On,
+                require_sas_verification_on_first_connect: false,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Tablet,
+            DevicePlatform::Android,
+            "127.0.0.1",
+            None,
+        );
+        let rx_prof = receiver.local_identity().profile;
+
+        // Unknown peer must be rejected for offline queueing
+        sender.verify_and_pin_peer_identity(&rx_prof, 1_000).unwrap();
+        assert!(sender
+            .dispatch(
+                CoreCommand::QueueForOfflinePeer {
+                    target_device_id: rx_prof.device_id.clone(),
+                    paths: vec![queued_file.to_string_lossy().to_string()],
+                },
+                1_010,
+            )
+            .is_err());
+
+        // Promote to Trusted, queue while offline, and verify persistence across save_to_dir / load_or_init
+        sender
+            .dispatch(
+                CoreCommand::SetPeerTrust {
+                    device_id: rx_prof.device_id.clone(),
+                    trust_level: TrustLevel::Trusted,
+                },
+                1_020,
+            )
+            .unwrap();
+        sender
+            .dispatch(
+                CoreCommand::QueueForOfflinePeer {
+                    target_device_id: rx_prof.device_id.clone(),
+                    paths: vec![queued_file.to_string_lossy().to_string()],
+                },
+                1_030,
+            )
+            .unwrap();
+        assert_eq!(sender.pending_offline_deliveries().len(), 1);
+        sender.save_to_dir(&state_dir).unwrap();
+
+        let reloaded_sender = NexSendCore::load_or_init(
+            &state_dir,
+            AppSettings::default(),
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Linux,
+            "127.0.0.1",
+            None,
+        )
+        .unwrap();
+        assert_eq!(reloaded_sender.pending_offline_deliveries().len(), 1);
+
+        let mut rx_events = receiver.subscribe_events();
+        let rt_tx = NexSendRuntime::start(
+            reloaded_sender.clone(),
+            RuntimeConfig {
+                discovery_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                transfer_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                browser_share_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                download_dir: temp_root.join("tx_dl"),
+                heartbeat_interval: Duration::from_secs(5),
+            },
+        )
+        .await
+        .unwrap();
+        let rt_rx = NexSendRuntime::start(
+            receiver.clone(),
+            RuntimeConfig {
+                discovery_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                transfer_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                browser_share_bind_addr: "127.0.0.1:0".parse().unwrap(),
+                download_dir: dst_dir.clone(),
+                heartbeat_interval: Duration::from_secs(5),
+            },
+        )
+        .await
+        .unwrap();
+
+        // Peer comes online -> auto-drains and delivers queued file!
+        reloaded_sender.notify_peer_discovered(
+            rx_prof,
+            DiscoveryMethod::UdpBroadcast,
+            vec![TransportEndpoint {
+                kind: TransportKind::Lan,
+                address: rt_rx.transfer_addr.to_string(),
+                rtt_ms: Some(2),
+            }],
+            2_000,
+        );
+
+        let mut completed = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(Ok(CoreEvent::TransferCompleted { .. })) =
+                tokio::time::timeout(Duration::from_millis(200), rx_events.recv()).await
+            {
+                completed = true;
+                break;
+            }
+        }
+        assert!(completed, "queued offline delivery must auto-complete upon peer discovery");
+        assert!(reloaded_sender.pending_offline_deliveries().is_empty());
+        assert_eq!(
+            tokio::fs::read(dst_dir.join("offline_report.pdf"))
+                .await
+                .unwrap(),
+            file_bytes
+        );
+
+        rt_tx.shutdown().await;
+        rt_rx.shutdown().await;
+        let _ = tokio::fs::remove_dir_all(&temp_root).await;
+    }
+
+    #[tokio::test]
+    async fn test_multi_locale_catalog_rtl_persistence_and_web_share_capability_slug() {
+        use crate::net_web_share::{serve_http_stream, BrowserShareHttpServer};
+        use crate::web_share::BrowserShareStatus;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpStream;
+
+        let temp_root = std::env::temp_dir().join(format!(
+            "nexsend_i18n_slug_{}_{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        let state_dir = temp_root.join("state");
+        let dl_dir = temp_root.join("dl");
+        tokio::fs::create_dir_all(&state_dir).await.unwrap();
+        tokio::fs::create_dir_all(&dl_dir).await.unwrap();
+
+        // 1. Verify all 9 locales and RTL Arabic + persistence across save_to_dir / load_or_init
+        let locales = crate::i18n::supported_locales();
+        let codes: Vec<&str> = locales.iter().map(|l| l.code.as_str()).collect();
+        assert_eq!(
+            codes,
+            vec!["en", "es", "fr", "de", "bn", "ar", "hi", "ja", "zh"]
+        );
+
+        let core = NexSendCore::new(
+            AppSettings::default(),
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "192.168.1.44",
+            None,
+        );
+        for (req_code, expected_canon, expected_rtl) in [
+            ("ar-SA", "ar", true),
+            ("es-ES", "es", false),
+            ("bn-BD", "bn", false),
+            ("ja-JP", "ja", false),
+            ("zh-CN", "zh", false),
+        ] {
+            core.dispatch(
+                CoreCommand::SetLocale {
+                    locale_code: req_code.to_string(),
+                },
+                1_000,
+            )
+            .unwrap();
+            let snap = core.state_snapshot(1_010);
+            assert_eq!(snap.settings.locale_code, expected_canon);
+            assert_eq!(snap.localized_bundle.locale_code, expected_canon);
+            assert_eq!(snap.localized_bundle.is_rtl, expected_rtl);
+            assert_ne!(
+                snap.localized_bundle.strings.get("nav.nearby"),
+                crate::i18n::get_localized_bundle("en").strings.get("nav.nearby")
+            );
+        }
+
+        core.dispatch(
+            CoreCommand::SetLocale {
+                locale_code: "ar".to_string(),
+            },
+            1_050,
+        )
+        .unwrap();
+        core.save_to_dir(&state_dir).unwrap();
+
+        let reloaded = NexSendCore::load_or_init(
+            &state_dir,
+            AppSettings::default(),
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "192.168.1.44",
+            None,
+        )
+        .unwrap();
+        let reloaded_snap = reloaded.state_snapshot(1_100);
+        assert_eq!(reloaded_snap.settings.locale_code, "ar");
+        assert!(reloaded_snap.localized_bundle.is_rtl);
+
+        // 2. Verify Web Share `/s/<slug>` capability URL, session cookie, Stop/Start slug rotation, and `410 Gone`
+        reloaded
+            .dispatch(
+                CoreCommand::SetBrowserShareStatus {
+                    status: BrowserShareStatus::Running,
+                },
+                1_200,
+            )
+            .unwrap();
+        let snap1 = reloaded.state_snapshot(1_210).browser_share;
+        assert_eq!(snap1.share_slug.len(), 16);
+        assert!(snap1
+            .share_url_with_slug
+            .ends_with(&format!("/s/{}", snap1.share_slug)));
+
+        let srv = BrowserShareHttpServer::bind("127.0.0.1:0".parse().unwrap(), dl_dir.clone())
+            .await
+            .unwrap();
+        let addr = srv.local_addr().unwrap();
+        let srv_core = reloaded.clone();
+        let srv_task = tokio::spawn(async move {
+            while let Ok((stream, peer, dir)) = srv.accept_connection().await {
+                let c = srv_core.clone();
+                tokio::spawn(async move {
+                    let _ = serve_http_stream(stream, peer, c, dir).await;
+                });
+            }
+        });
+
+        let http_get = |path: String| async move {
+            let mut s = TcpStream::connect(addr).await.unwrap();
+            let req = format!(
+                "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+                addr.port()
+            );
+            s.write_all(req.as_bytes()).await.unwrap();
+            let mut resp = Vec::new();
+            s.read_to_end(&mut resp).await.unwrap();
+            String::from_utf8_lossy(&resp).to_string()
+        };
+
+        let ok_resp = http_get(format!("/s/{}", snap1.share_slug)).await;
+        assert!(ok_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(ok_resp.to_ascii_lowercase().contains("set-cookie: nexsend_sid="));
+        assert!(ok_resp.contains("e2ee-pill"));
+
+        let bad_resp = http_get("/s/0000000000000000".to_string()).await;
+        assert!(bad_resp.starts_with("HTTP/1.1 410 Gone"));
+
+        // Rotate slug on Stop -> Start; old slug must return 410 Gone, new slug returns 200 OK!
+        reloaded
+            .dispatch(
+                CoreCommand::SetBrowserShareStatus {
+                    status: BrowserShareStatus::Stopped,
+                },
+                1_300,
+            )
+            .unwrap();
+        reloaded
+            .dispatch(
+                CoreCommand::SetBrowserShareStatus {
+                    status: BrowserShareStatus::Running,
+                },
+                1_310,
+            )
+            .unwrap();
+        let snap2 = reloaded.state_snapshot(1_320).browser_share;
+        assert_ne!(snap1.share_slug, snap2.share_slug);
+        assert!(http_get(format!("/s/{}", snap1.share_slug))
+            .await
+            .starts_with("HTTP/1.1 410 Gone"));
+        assert!(http_get(format!("/s/{}", snap2.share_slug))
+            .await
+            .starts_with("HTTP/1.1 200 OK"));
+
+        srv_task.abort();
         let _ = tokio::fs::remove_dir_all(&temp_root).await;
     }
 }

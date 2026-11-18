@@ -157,6 +157,30 @@ impl GroupRoomSession {
         self.dropped_items.push(item);
         Ok(recipients)
     }
+
+    /// Merges a peer's synchronized room manifest (`sender` + `dropped_items`) idempotently,
+    /// returning `true` if membership or `dropped_items` changed.
+    pub fn merge_remote_manifest(
+        &mut self,
+        sender: DeviceProfile,
+        remote_items: Vec<RoomDroppedItem>,
+    ) -> bool {
+        let mut changed = false;
+        if !self.members.contains_key(&sender.device_id) && self.members.len() < 32 {
+            self.members.insert(sender.device_id.clone(), sender);
+            changed = true;
+        }
+        for item in remote_items {
+            if self.dropped_items.len() >= 512 {
+                break;
+            }
+            if !self.dropped_items.iter().any(|existing| existing.item_id == item.item_id) {
+                self.dropped_items.push(item);
+                changed = true;
+            }
+        }
+        changed
+    }
 }
 
 /// Opt-in Remote Clipboard Sync manager restricted strictly to the user's own devices (`TrustLevel::MyDevice`).

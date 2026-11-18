@@ -18,6 +18,33 @@ pub enum DeviceFormFactor {
     Tv,
 }
 
+impl DeviceFormFactor {
+    /// Compact lowercase URI slug used in `nexsend://pair?...&ff=<slug>`.
+    pub fn as_uri_slug(self) -> &'static str {
+        match self {
+            Self::Phone => "phone",
+            Self::Tablet => "tablet",
+            Self::Laptop => "laptop",
+            Self::Desktop => "desktop",
+            Self::Browser => "browser",
+            Self::Tv => "tv",
+        }
+    }
+
+    /// Parses a case-insensitive `ff` query parameter from a `nexsend://pair` URI.
+    pub fn from_uri_slug(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "phone" | "mobile" | "handset" => Some(Self::Phone),
+            "tablet" | "pad" => Some(Self::Tablet),
+            "laptop" | "notebook" => Some(Self::Laptop),
+            "desktop" | "pc" | "workstation" => Some(Self::Desktop),
+            "browser" | "web" => Some(Self::Browser),
+            "tv" | "television" => Some(Self::Tv),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DevicePlatform {
     Android,
@@ -27,6 +54,45 @@ pub enum DevicePlatform {
     MacOs,
     Ios,
     ChromeOs,
+}
+
+impl DevicePlatform {
+    /// Compact lowercase URI slug used in `nexsend://pair?...&pf=<slug>`.
+    pub fn as_uri_slug(self) -> &'static str {
+        match self {
+            Self::Android => "android",
+            Self::Windows => "windows",
+            Self::Linux => "linux",
+            Self::Browser => "browser",
+            Self::MacOs => "macos",
+            Self::Ios => "ios",
+            Self::ChromeOs => "chromeos",
+        }
+    }
+
+    /// Parses a case-insensitive `pf` query parameter from a `nexsend://pair` URI.
+    pub fn from_uri_slug(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "android" => Some(Self::Android),
+            "windows" | "win" | "win32" => Some(Self::Windows),
+            "linux" => Some(Self::Linux),
+            "browser" | "web" => Some(Self::Browser),
+            "macos" | "mac" | "osx" | "darwin" => Some(Self::MacOs),
+            "ios" | "ipados" => Some(Self::Ios),
+            "chromeos" | "cros" => Some(Self::ChromeOs),
+            _ => None,
+        }
+    }
+
+    /// Default form factor when `pf` is specified without `ff`.
+    pub fn default_form_factor(self) -> DeviceFormFactor {
+        match self {
+            Self::Android | Self::Ios => DeviceFormFactor::Phone,
+            Self::Browser => DeviceFormFactor::Browser,
+            Self::ChromeOs => DeviceFormFactor::Laptop,
+            Self::Windows | Self::Linux | Self::MacOs => DeviceFormFactor::Desktop,
+        }
+    }
 }
 
 /// Curated 32-emoji lookup table for visual SAS verification across platforms.

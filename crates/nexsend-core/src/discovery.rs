@@ -4,7 +4,6 @@ use crate::crypto::{TrustLevel, TrustStore};
 use crate::error::{CoreError, CoreResult};
 use crate::identity::{
     derive_device_id, DeviceFormFactor, DeviceId, DevicePlatform, DeviceProfile,
-    LocalDeviceIdentity,
 };
 use crate::transport::{TransportEndpoint, TransportKind};
 use serde::{Deserialize, Serialize};
@@ -73,6 +72,9 @@ pub fn is_safe_local_interface(iface: &NetworkInterfaceInfo) -> bool {
         "nordlynx",
         "docker",
         "veth",
+        "wsl",
+        "hyper-v",
+        "virtualbox",
         "virbr",
         "br-",
         "vmnet",
@@ -119,6 +121,8 @@ pub struct DiscoveryRegistry {
     temporary_everyone_until_ms: Option<u64>,
     peers: HashMap<DeviceId, DiscoveredDevice>,
     short_code_tickets: HashMap<String, ManualConnectTicket>,
+    #[serde(skip)]
+    last_beacon_ts_by_peer: HashMap<DeviceId, u64>,
 }
 
 impl Default for DiscoveryRegistry {
@@ -128,6 +132,7 @@ impl Default for DiscoveryRegistry {
             temporary_everyone_until_ms: None,
             peers: HashMap::new(),
             short_code_tickets: HashMap::new(),
+            last_beacon_ts_by_peer: HashMap::new(),
         }
     }
 }
@@ -213,7 +218,10 @@ impl DiscoveryRegistry {
             return None;
         }
 
-        let trust_rec = trust_store.upsert_peer(profile.clone(), now_unix_ms);
+        let Ok(trust_rec) = trust_store.try_upsert_peer(profile.clone(), now_unix_ms) else {
+            // Reject unauthenticated discovery announcements attempting to substitute a pinned public key.
+            return None;
+        };
         let trust_level = trust_rec.trust_level;
         let is_favorite = trust_rec.is_favorite;
 
@@ -251,9 +259,66 @@ impl DiscoveryRegistry {
         Some(entry.clone())
     }
 
-    /// Removes a peer immediately (e.g., when it broadcasts a `Goodbye` packet or gets blocked).
+    /// Re-evaluates a discovered peer's `best_transport` against `TransportManager::enabled_transports`
+    /// and returns `(updated_device, upgraded_endpoint)` when `TransportManager::should_upgrade` triggers
+    /// over `previous_best`.
+    pub fn apply_transport_manager(
+        &mut self,
+        device_id: &str,
+        previous_best: Option<TransportKind>,
+        transport_manager: &crate::transport::TransportManager,
+    ) -> Option<(DiscoveredDevice, Option<TransportEndpoint>)> {
+        let entry = self.peers.get_mut(device_id)?;
+        let upgraded = previous_best
+            .and_then(|prev| transport_manager.should_upgrade(prev, &entry.endpoints))
+            .cloned();
+        entry.best_transport = transport_manager
+            .select_best_endpoint(&entry.endpoints)
+            .ok()
+            .map(|ep| ep.kind);
+        let is_upgrading_from_slow = previous_best
+            .is_some_and(|prev| matches!(prev, TransportKind::Bluetooth | TransportKind::Relay))
+            && upgraded.is_some();
+        entry.connection_quality_label = match entry.best_transport {
+            Some(kind) => kind.plain_status_description(is_upgrading_from_slow),
+            None => "No enabled transport available".to_string(),
+        };
+        Some((entry.clone(), upgraded))
+    }
+
+    /// Removes a peer immediately (e.g., when it broadcasts a `Goodbye` packet or gets blocked),
+    /// also evicting any cached short-code tickets belonging to that `DeviceId`.
     pub fn remove_peer(&mut self, device_id: &str) -> Option<DiscoveredDevice> {
+        self.short_code_tickets
+            .retain(|_, ticket| ticket.profile.device_id != device_id);
         self.peers.remove(device_id)
+    }
+
+    /// Enforces per-peer monotonic beacon timestamps so captured `Goodbye` or `Presence` datagrams
+    /// cannot be replayed inside the clock-skew window to evict or spoof a peer.
+    pub fn check_and_record_beacon_timestamp(
+        &mut self,
+        device_id: &str,
+        timestamp_unix_ms: u64,
+        is_goodbye: bool,
+    ) -> bool {
+        if self.last_beacon_ts_by_peer.len() >= 4096
+            && !self.last_beacon_ts_by_peer.contains_key(device_id)
+        {
+            self.last_beacon_ts_by_peer.clear();
+        }
+        if let Some(&prev_ts) = self.last_beacon_ts_by_peer.get(device_id) {
+            if is_goodbye {
+                if timestamp_unix_ms <= prev_ts {
+                    return false;
+                }
+            } else if timestamp_unix_ms < prev_ts {
+                return false;
+            }
+        }
+        self.last_beacon_ts_by_peer
+            .insert(device_id.to_string(), timestamp_unix_ms);
+        true
     }
 
     /// Evicts stale peers that have not sent a heartbeat within `STALE_DEVICE_TIMEOUT_MS`.
@@ -335,37 +400,95 @@ impl DiscoveryRegistry {
         trust_store: &mut TrustStore,
         now_unix_ms: u64,
     ) -> CoreResult<DiscoveredDevice> {
+        self.connect_by_short_code_checked(
+            short_code,
+            "",
+            "",
+            &[],
+            0,
+            trust_store,
+            now_unix_ms,
+        )
+        .map(|(dev, _)| dev)
+    }
+
+    /// Resolves a manual pairing code, `nexsend://` URI, or `IP:Port` while blocking self-pairing
+    /// against this device's own code, `DeviceId`, or listening `(local_ips, transfer_port)`.
+    /// Returns `(device, maybe_tcp_probe_target)` when an unverified manual `IP:Port` placeholder needs TCP identity probing.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub fn connect_by_short_code_checked(
+        &mut self,
+        short_code: &str,
+        local_device_id: &str,
+        local_short_code: &str,
+        local_ips: &[String],
+        local_transfer_port: u16,
+        trust_store: &mut TrustStore,
+        now_unix_ms: u64,
+    ) -> CoreResult<(
+        DiscoveredDevice,
+        Option<(SocketAddr, String, Option<String>, bool)>,
+    )> {
         let trimmed = short_code.trim();
         if trimmed.is_empty() {
             return Err(CoreError::InvalidPairingCode);
         }
 
-        // 1. Parse `nexsend://...` URIs (`nexsend://pair?ip=...&port=...` or `nexsend://ip:port?id=...`)
-        if let Some(rest) = trimmed
-            .strip_prefix("nexsend://")
-            .or_else(|| trimmed.strip_prefix("NEXSEND://"))
-        {
-            return self.connect_by_pairing_uri(rest, trust_store, now_unix_ms);
+        // 1. Parse `nexsend://...` URIs or Smart Dual-Purpose Web Share QRs (`http(s)://...#nexsend-pair=...`)
+        if is_pairing_or_smart_qr_uri(trimmed) {
+            let parsed = parse_pairing_uri(trimmed, now_unix_ms)?;
+            if !local_device_id.is_empty()
+                && parsed
+                    .device_id
+                    .as_deref()
+                    .is_some_and(|id| id.eq_ignore_ascii_case(local_device_id))
+            {
+                return Err(self_pairing_error());
+            }
+            if !local_short_code.is_empty()
+                && parsed.short_code.as_deref().is_some_and(|c| {
+                    let norm_c = normalize_pairing_code(c);
+                    !norm_c.is_empty() && norm_c == normalize_pairing_code(local_short_code)
+                })
+            {
+                return Err(self_pairing_error());
+            }
+            if parsed.device_id.is_none()
+                && is_self_endpoint(parsed.ip, parsed.port, local_ips, local_transfer_port)
+            {
+                return Err(self_pairing_error());
+            }
+            return self.connect_manual_endpoint_with_meta(
+                parsed.ip,
+                parsed.port,
+                parsed.device_id,
+                parsed.public_key_hex,
+                parsed.display_name,
+                parsed.platform,
+                parsed.form_factor,
+                false,
+                trust_store,
+                now_unix_ms,
+            );
         }
 
-        // 2. Match registered short-code tickets (accepting with or without hyphens/spaces)
-        let compact_upper: String = trimmed
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric())
-            .collect::<String>()
-            .to_ascii_uppercase();
+        // 2. Reject own 6-digit pairing code immediately before checking tickets
+        let compact_upper = normalize_pairing_code(trimmed);
+        if Self::is_short_pairing_code(trimmed)
+            && !local_short_code.is_empty()
+            && compact_upper == normalize_pairing_code(local_short_code)
+        {
+            return Err(self_pairing_error());
+        }
+
+        // 3. Match registered short-code tickets (accepting with or without hyphens/spaces)
         let exact_upper = trimmed.to_ascii_uppercase();
         let matched_key = if self.short_code_tickets.contains_key(&exact_upper) {
             Some(exact_upper)
         } else {
             self.short_code_tickets
                 .keys()
-                .find(|k| {
-                    k.chars()
-                        .filter(|c| c.is_ascii_alphanumeric())
-                        .collect::<String>()
-                        .eq_ignore_ascii_case(&compact_upper)
-                })
+                .find(|k| normalize_pairing_code(k) == compact_upper)
                 .cloned()
         };
 
@@ -379,7 +502,13 @@ impl DiscoveryRegistry {
                 self.short_code_tickets.remove(&key);
                 return Err(CoreError::InvalidPairingCode);
             }
-            return self
+            if !local_device_id.is_empty()
+                && ticket.profile.device_id.eq_ignore_ascii_case(local_device_id)
+            {
+                self.short_code_tickets.remove(&key);
+                return Err(self_pairing_error());
+            }
+            let dev = self
                 .record_peer_observation(
                     ticket.profile.clone(),
                     DiscoveryMethod::ManualCodeOrQr,
@@ -389,17 +518,27 @@ impl DiscoveryRegistry {
                 )
                 .ok_or(CoreError::DeviceBlocked {
                     device_id: ticket.profile.device_id,
-                });
+                })?;
+            return Ok((dev, None));
         }
 
-        // 3. Direct `IP:Port` or bare `IpAddr` fallback
+        // 4. Direct `IP:Port` or bare `IpAddr` fallback (insert unverified placeholder without polluting TrustStore)
         if let Ok(sock) = trimmed.parse::<SocketAddr>() {
-            return self.connect_manual_endpoint(
-                &sock.ip().to_string(),
+            if sock.port() == 0 {
+                return Err(CoreError::InvalidPairingCode);
+            }
+            if is_self_endpoint(sock.ip(), sock.port(), local_ips, local_transfer_port) {
+                return Err(self_pairing_error());
+            }
+            return self.connect_manual_endpoint_with_meta(
+                sock.ip(),
                 sock.port(),
                 None,
                 None,
                 None,
+                DevicePlatform::Linux,
+                DeviceFormFactor::Desktop,
+                false,
                 trust_store,
                 now_unix_ms,
             );
@@ -409,12 +548,18 @@ impl DiscoveryRegistry {
             .trim_end_matches(']')
             .parse::<IpAddr>()
         {
-            return self.connect_manual_endpoint(
-                &ip.to_string(),
+            if is_self_endpoint(ip, DEFAULT_TRANSFER_PORT, local_ips, local_transfer_port) {
+                return Err(self_pairing_error());
+            }
+            return self.connect_manual_endpoint_with_meta(
+                ip,
                 DEFAULT_TRANSFER_PORT,
                 None,
                 None,
                 None,
+                DevicePlatform::Linux,
+                DeviceFormFactor::Desktop,
+                false,
                 trust_store,
                 now_unix_ms,
             );
@@ -423,108 +568,71 @@ impl DiscoveryRegistry {
         Err(CoreError::InvalidPairingCode)
     }
 
-    fn connect_by_pairing_uri(
+    /// Inserts an unverified manual `IP:Port` placeholder into `nearby_devices` without polluting
+    /// `TrustStore` with synthetic Ed25519 keys, returning `(device, target_addr, placeholder_id)`.
+    pub fn insert_unverified_manual_placeholder(
         &mut self,
-        after_scheme: &str,
-        trust_store: &mut TrustStore,
+        ip: IpAddr,
+        port: u16,
+        alias: Option<String>,
+        is_favorite: bool,
         now_unix_ms: u64,
-    ) -> CoreResult<DiscoveredDevice> {
-        let (authority_and_path, query) = match after_scheme.split_once('?') {
-            Some((a, q)) => (a, Some(q)),
-            None => (after_scheme, None),
+    ) -> (DiscoveredDevice, SocketAddr, String) {
+        let sock = SocketAddr::new(ip, port);
+        let ep_addr = sock.to_string();
+        let placeholder_id = format!("PENDING-{ep_addr}");
+        let display = alias
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("Peer ({ep_addr})"));
+        let mut methods = HashSet::new();
+        methods.insert(DiscoveryMethod::ManualCodeOrQr);
+        let ep = TransportEndpoint {
+            kind: TransportKind::Lan,
+            address: ep_addr,
+            rtt_ms: Some(3),
         };
-        let authority = authority_and_path.trim_end_matches('/');
-
-        let mut ip_param: Option<String> = None;
-        let mut port_param: Option<u16> = None;
-        let mut id_param: Option<String> = None;
-        let mut pk_param: Option<String> = None;
-        let mut name_param: Option<String> = None;
-
-        if let Some(q) = query {
-            for pair in q.split('&') {
-                let Some((k, v)) = pair.split_once('=') else {
-                    continue;
-                };
-                let decoded_v = percent_decode_lossy(v);
-                match k.trim().to_ascii_lowercase().as_str() {
-                    "ip" | "host" => ip_param = Some(decoded_v),
-                    "port" => {
-                        if let Ok(p) = decoded_v.parse::<u16>() {
-                            port_param = Some(p);
-                        }
-                    }
-                    "id" => id_param = Some(decoded_v),
-                    "pk" | "pub" => pk_param = Some(decoded_v),
-                    "name" | "alias" => name_param = Some(decoded_v),
-                    _ => {}
-                }
-            }
-        }
-
-        // Handle both `nexsend://pair?ip=...&port=...` and `nexsend://192.168.1.5:53319?id=...`
-        if !authority.is_empty() && !authority.eq_ignore_ascii_case("pair") {
-            if let Ok(sock) = authority.parse::<SocketAddr>() {
-                if ip_param.is_none() {
-                    ip_param = Some(sock.ip().to_string());
-                }
-                if port_param.is_none() {
-                    port_param = Some(sock.port());
-                }
-            } else if let Ok(ip) = authority
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .parse::<IpAddr>()
-            {
-                if ip_param.is_none() {
-                    ip_param = Some(ip.to_string());
-                }
-            }
-        }
-
-        let ip_str = ip_param.ok_or(CoreError::InvalidPairingCode)?;
-        let parsed_ip: IpAddr = ip_str
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .parse()
-            .map_err(|_| CoreError::InvalidPairingCode)?;
-        let port = port_param.unwrap_or(DEFAULT_TRANSFER_PORT);
-        if port == 0 {
-            return Err(CoreError::InvalidPairingCode);
-        }
-
-        self.connect_manual_endpoint(
-            &parsed_ip.to_string(),
-            port,
-            id_param,
-            pk_param,
-            name_param,
-            trust_store,
-            now_unix_ms,
-        )
+        let dev = DiscoveredDevice {
+            profile: DeviceProfile {
+                device_id: placeholder_id.clone(),
+                display_name: display,
+                avatar_icon: "radar_teal".to_string(),
+                form_factor: DeviceFormFactor::Desktop,
+                platform: DevicePlatform::Linux,
+                public_key_hex: String::new(),
+            },
+            trust_level: TrustLevel::Unknown,
+            is_favorite,
+            discovery_methods: methods,
+            endpoints: vec![ep],
+            best_transport: Some(TransportKind::Lan),
+            connection_quality_label: TransportKind::Lan.plain_status_description(false),
+            last_seen_unix_ms: now_unix_ms,
+        };
+        self.peers.insert(placeholder_id.clone(), dev.clone());
+        (dev, sock, placeholder_id)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn connect_manual_endpoint(
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn connect_manual_endpoint_with_meta(
         &mut self,
-        ip: &str,
+        ip: IpAddr,
         port: u16,
         peer_id: Option<String>,
         public_key_hex: Option<String>,
         name: Option<String>,
+        platform: DevicePlatform,
+        form_factor: DeviceFormFactor,
+        is_favorite: bool,
         trust_store: &mut TrustStore,
         now_unix_ms: u64,
-    ) -> CoreResult<DiscoveredDevice> {
-        let ep_addr = if ip.contains(':') {
-            format!("[{ip}]:{port}")
-        } else {
-            format!("{ip}:{port}")
-        };
-        let display = name
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| format!("Peer ({ep_addr})"));
+    ) -> CoreResult<(
+        DiscoveredDevice,
+        Option<(SocketAddr, String, Option<String>, bool)>,
+    )> {
+        let sock = SocketAddr::new(ip, port);
+        let ep_addr = sock.to_string();
 
-        let profile = match (peer_id, public_key_hex) {
+        match (peer_id, public_key_hex) {
             (Some(id), Some(pk)) => {
                 let pub_vec = hex::decode(&pk).map_err(|_| CoreError::InvalidPairingCode)?;
                 let pub_arr: [u8; 32] =
@@ -532,42 +640,277 @@ impl DiscoveryRegistry {
                 if derive_device_id(&pub_arr) != id {
                     return Err(CoreError::InvalidPairingCode);
                 }
-                DeviceProfile {
-                    device_id: id,
+                let display = name
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| format!("Peer ({ep_addr})"));
+                let profile = DeviceProfile {
+                    device_id: id.clone(),
                     display_name: display,
                     avatar_icon: "radar_teal".to_string(),
-                    form_factor: DeviceFormFactor::Desktop,
-                    platform: DevicePlatform::Linux,
+                    form_factor,
+                    platform,
                     public_key_hex: pk,
+                };
+                let mut dev = self
+                    .record_peer_observation(
+                        profile,
+                        DiscoveryMethod::ManualCodeOrQr,
+                        vec![TransportEndpoint {
+                            kind: TransportKind::Lan,
+                            address: ep_addr,
+                            rtt_ms: Some(3),
+                        }],
+                        trust_store,
+                        now_unix_ms,
+                    )
+                    .ok_or(CoreError::DeviceBlocked { device_id: id.clone() })?;
+                if is_favorite {
+                    let _ = trust_store.set_favorite(&id, true);
+                    dev.is_favorite = true;
+                    if let Some(existing) = self.peers.get_mut(&id) {
+                        existing.is_favorite = true;
+                    }
                 }
+                Ok((dev, None))
             }
             _ => {
-                LocalDeviceIdentity::generate(
-                    &display,
-                    "radar_teal",
-                    DeviceFormFactor::Desktop,
-                    DevicePlatform::Linux,
-                )
-                .profile
+                let clean_alias = name.filter(|s| !s.trim().is_empty());
+                let (dev, target_sock, placeholder_id) = self.insert_unverified_manual_placeholder(
+                    ip,
+                    port,
+                    clean_alias.clone(),
+                    is_favorite,
+                    now_unix_ms,
+                );
+                Ok((dev, Some((target_sock, placeholder_id, clean_alias, is_favorite))))
             }
-        };
-
-        let target_id = profile.device_id.clone();
-        self.record_peer_observation(
-            profile,
-            DiscoveryMethod::ManualCodeOrQr,
-            vec![TransportEndpoint {
-                kind: TransportKind::Lan,
-                address: ep_addr,
-                rtt_ms: Some(3),
-            }],
-            trust_store,
-            now_unix_ms,
-        )
-        .ok_or(CoreError::DeviceBlocked {
-            device_id: target_id,
-        })
+        }
     }
+}
+
+/// Normalizes a human pairing code by stripping spaces/hyphens and uppercasing ASCII alphanumerics.
+pub fn normalize_pairing_code(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+/// Parsed fields of a `nexsend://pair?...` QR / link URI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedPairingUri {
+    pub ip: IpAddr,
+    pub port: u16,
+    pub device_id: Option<String>,
+    pub public_key_hex: Option<String>,
+    pub display_name: Option<String>,
+    pub short_code: Option<String>,
+    pub platform: DevicePlatform,
+    pub form_factor: DeviceFormFactor,
+}
+
+/// Parses a `nexsend://pair?...`, `nexsend://<ip>:<port>?...`, or Smart Dual-Purpose Web Share QR
+/// (`http://<ip>:<port>/#nexsend-pair=<percent_encoded_pairing_uri>`) URI, preserving `pf` (`DevicePlatform`)
+/// and `ff` (`DeviceFormFactor`) with full backwards compatibility when omitted.
+pub fn parse_pairing_uri(uri: &str, now_unix_ms: u64) -> CoreResult<ParsedPairingUri> {
+    let trimmed = uri.trim();
+    if let Some(embedded) = extract_smart_qr_pairing_uri(trimmed) {
+        return parse_nexsend_scheme_uri(&embedded, now_unix_ms);
+    }
+    parse_nexsend_scheme_uri(trimmed, now_unix_ms)
+}
+
+fn is_pairing_or_smart_qr_uri(trimmed: &str) -> bool {
+    if trimmed.starts_with("nexsend://") || trimmed.starts_with("NEXSEND://") {
+        return true;
+    }
+    extract_smart_qr_pairing_uri(trimmed).is_some()
+}
+
+fn extract_smart_qr_pairing_uri(trimmed: &str) -> Option<String> {
+    let is_http = trimmed.starts_with("http://")
+        || trimmed.starts_with("HTTP://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("HTTPS://");
+    if !is_http {
+        return None;
+    }
+    let (_, fragment) = trimmed.split_once('#')?;
+    for part in fragment.split('&') {
+        let Some((k, v)) = part.split_once('=') else {
+            continue;
+        };
+        if k.trim().eq_ignore_ascii_case("nexsend-pair") {
+            let v_trim = v.trim();
+            if v_trim.is_empty() {
+                return None;
+            }
+            if v_trim.starts_with("nexsend://") || v_trim.starts_with("NEXSEND://") {
+                return Some(v_trim.to_string());
+            }
+            let decoded = percent_decode_raw(v_trim);
+            if decoded.starts_with("nexsend://") || decoded.starts_with("NEXSEND://") {
+                return Some(decoded);
+            }
+            return None;
+        }
+    }
+    None
+}
+
+fn parse_nexsend_scheme_uri(uri: &str, now_unix_ms: u64) -> CoreResult<ParsedPairingUri> {
+    let trimmed = uri.trim();
+    let after_scheme = trimmed
+        .strip_prefix("nexsend://")
+        .or_else(|| trimmed.strip_prefix("NEXSEND://"))
+        .ok_or(CoreError::InvalidPairingCode)?;
+
+    let (authority_and_path, query) = match after_scheme.split_once('?') {
+        Some((a, q)) => (a, Some(q)),
+        None => (after_scheme, None),
+    };
+    let authority = authority_and_path.trim_end_matches('/');
+
+    let mut ip_param: Option<String> = None;
+    let mut port_param: Option<u16> = None;
+    let mut id_param: Option<String> = None;
+    let mut pk_param: Option<String> = None;
+    let mut name_param: Option<String> = None;
+    let mut code_param: Option<String> = None;
+    let mut exp_param: Option<u64> = None;
+    let mut pf_param: Option<DevicePlatform> = None;
+    let mut ff_param: Option<DeviceFormFactor> = None;
+
+    if let Some(q) = query {
+        for pair in q.split('&') {
+            let Some((k, v)) = pair.split_once('=') else {
+                continue;
+            };
+            let decoded_v = percent_decode_lossy(v);
+            match k.trim().to_ascii_lowercase().as_str() {
+                "ip" | "host" => ip_param = Some(decoded_v),
+                "port" => {
+                    if let Ok(p) = decoded_v.parse::<u16>() {
+                        port_param = Some(p);
+                    }
+                }
+                "id" => id_param = Some(decoded_v),
+                "pk" | "pub" => pk_param = Some(decoded_v),
+                "name" | "alias" => name_param = Some(decoded_v),
+                "code" => code_param = Some(decoded_v),
+                "pf" | "platform" => pf_param = DevicePlatform::from_uri_slug(&decoded_v),
+                "ff" | "form_factor" | "formfactor" => {
+                    ff_param = DeviceFormFactor::from_uri_slug(&decoded_v)
+                }
+                "exp" | "expires" => {
+                    if let Ok(ts) = decoded_v.parse::<u64>() {
+                        exp_param = Some(ts);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if let Some(exp_ms) = exp_param {
+        if now_unix_ms > exp_ms {
+            return Err(CoreError::InvalidConfiguration {
+                reason: "This pairing QR code has expired. Generate a fresh QR code on the other device.".to_string(),
+            });
+        }
+    }
+
+    // Handle both `nexsend://pair?ip=...&port=...` and `nexsend://192.168.1.5:53319?id=...`
+    if !authority.is_empty() && !authority.eq_ignore_ascii_case("pair") {
+        if let Ok(sock) = authority.parse::<SocketAddr>() {
+            if ip_param.is_none() {
+                ip_param = Some(sock.ip().to_string());
+            }
+            if port_param.is_none() {
+                port_param = Some(sock.port());
+            }
+        } else if let Ok(ip) = authority
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+        {
+            if ip_param.is_none() {
+                ip_param = Some(ip.to_string());
+            }
+        }
+    }
+
+    let ip_str = ip_param.ok_or(CoreError::InvalidPairingCode)?;
+    let parsed_ip: IpAddr = ip_str
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse()
+        .map_err(|_| CoreError::InvalidPairingCode)?;
+    let port = port_param.unwrap_or(DEFAULT_TRANSFER_PORT);
+    if port == 0 {
+        return Err(CoreError::InvalidPairingCode);
+    }
+
+    let platform = pf_param.unwrap_or(DevicePlatform::Linux);
+    let form_factor = ff_param.unwrap_or_else(|| {
+        if let Some(pf) = pf_param {
+            pf.default_form_factor()
+        } else {
+            DeviceFormFactor::Desktop
+        }
+    });
+
+    Ok(ParsedPairingUri {
+        ip: parsed_ip,
+        port,
+        device_id: id_param,
+        public_key_hex: pk_param,
+        display_name: name_param,
+        short_code: code_param,
+        platform,
+        form_factor,
+    })
+}
+
+pub(crate) fn is_self_endpoint(
+    target_ip: IpAddr,
+    target_port: u16,
+    local_ips: &[String],
+    local_transfer_port: u16,
+) -> bool {
+    if local_transfer_port == 0 || target_port != local_transfer_port {
+        return false;
+    }
+    if target_ip.is_loopback() {
+        return true;
+    }
+    local_ips
+        .iter()
+        .any(|lip| lip.parse::<IpAddr>().ok() == Some(target_ip))
+}
+
+pub(crate) fn self_pairing_error() -> CoreError {
+    CoreError::ActionUnavailable {
+        message: "Cannot pair with this device itself.".to_string(),
+    }
+}
+
+fn percent_decode_raw(input: &str) -> String {
+    let mut bytes = Vec::with_capacity(input.len());
+    let raw = input.as_bytes();
+    let mut i = 0usize;
+    while i < raw.len() {
+        if raw[i] == b'%' && i + 2 < raw.len() {
+            if let (Some(hi), Some(lo)) = (hex_nibble(raw[i + 1]), hex_nibble(raw[i + 2])) {
+                bytes.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        bytes.push(raw[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 fn percent_decode_lossy(input: &str) -> String {

@@ -5,6 +5,7 @@ use crate::crypto::TrustStore;
 use crate::error::{CoreError, CoreResult};
 use crate::history::HistoryStore;
 use crate::identity::{DeviceFormFactor, DevicePlatform, LocalDeviceIdentity};
+use crate::queue::PendingOfflineDelivery;
 use crate::settings::AppSettings;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -13,6 +14,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use zeroize::Zeroize;
 
 static SAVE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -33,6 +35,40 @@ pub struct PersistedCoreState {
     pub settings: AppSettings,
     pub trust_store: TrustStore,
     pub history: HistoryStore,
+    #[serde(default)]
+    pub offline_deliveries: Vec<PendingOfflineDelivery>,
+}
+
+impl PersistedCoreState {
+    /// Extracts `(settings, trust_store, history)` without cloning while zeroizing `identity_secret_hex` on drop.
+    pub fn into_parts(mut self) -> (AppSettings, TrustStore, HistoryStore) {
+        let settings = std::mem::take(&mut self.settings);
+        let trust_store = std::mem::take(&mut self.trust_store);
+        let history = std::mem::take(&mut self.history);
+        (settings, trust_store, history)
+    }
+
+    /// Extracts `(settings, trust_store, history, offline_deliveries)` while zeroizing `identity_secret_hex` on drop.
+    pub fn into_parts_with_offline(
+        mut self,
+    ) -> (
+        AppSettings,
+        TrustStore,
+        HistoryStore,
+        Vec<PendingOfflineDelivery>,
+    ) {
+        let settings = std::mem::take(&mut self.settings);
+        let trust_store = std::mem::take(&mut self.trust_store);
+        let history = std::mem::take(&mut self.history);
+        let offline = std::mem::take(&mut self.offline_deliveries);
+        (settings, trust_store, history, offline)
+    }
+}
+
+impl Drop for PersistedCoreState {
+    fn drop(&mut self) {
+        self.identity_secret_hex.zeroize();
+    }
 }
 
 /// Manages atomic read/write of `nexsend-state.json` on disk.
@@ -63,21 +99,37 @@ impl StatePersistenceManager {
         if !self.state_file_path.exists() {
             return Ok(None);
         }
-        let raw = fs::read(&self.state_file_path).map_err(|e| CoreError::IoError {
+        let mut raw = fs::read(&self.state_file_path).map_err(|e| CoreError::IoError {
             message: format!("Failed to read {}: {e}", self.state_file_path.display()),
         })?;
-        let mut persisted: PersistedCoreState =
-            serde_json::from_slice(&raw).map_err(|_| CoreError::CorruptState)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.state_file_path, fs::Permissions::from_mode(0o600));
+        }
+        let parse_res: Result<PersistedCoreState, _> = serde_json::from_slice(&raw);
+        raw.zeroize();
+        let mut persisted = parse_res.map_err(|_| CoreError::CorruptState)?;
 
         if persisted.settings.privacy_no_history_mode {
             persisted.history.clear();
         }
 
-        let secret_vec =
-            hex::decode(&persisted.identity_secret_hex).map_err(|_| CoreError::CorruptState)?;
-        let secret_arr: [u8; 32] = secret_vec
-            .try_into()
-            .map_err(|_| CoreError::CorruptState)?;
+        let mut secret_vec = match hex::decode(&persisted.identity_secret_hex) {
+            Ok(v) => v,
+            Err(_) => {
+                persisted.identity_secret_hex.zeroize();
+                return Err(CoreError::CorruptState);
+            }
+        };
+        if secret_vec.len() != 32 {
+            secret_vec.zeroize();
+            persisted.identity_secret_hex.zeroize();
+            return Err(CoreError::CorruptState);
+        }
+        let mut secret_arr = [0u8; 32];
+        secret_arr.copy_from_slice(&secret_vec);
+        secret_vec.zeroize();
 
         let identity = LocalDeviceIdentity::from_secret_bytes(
             &secret_arr,
@@ -86,6 +138,7 @@ impl StatePersistenceManager {
             form_factor,
             platform,
         );
+        secret_arr.zeroize();
 
         Ok(Some((identity, persisted)))
     }
@@ -102,13 +155,19 @@ impl StatePersistenceManager {
             fs::create_dir_all(parent).map_err(|e| CoreError::IoError {
                 message: e.to_string(),
             })?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            }
         }
         let seq = SAVE_COUNTER.fetch_add(1, Ordering::Relaxed);
         let tmp_name = format!("nexsend-state.{}.{}.json.tmp", std::process::id(), seq);
         let tmp_path = self.state_file_path.with_file_name(tmp_name);
-        let bytes = serde_json::to_vec_pretty(&state).map_err(|e| CoreError::IoError {
+        let mut bytes = serde_json::to_vec_pretty(&state).map_err(|e| CoreError::IoError {
             message: e.to_string(),
         })?;
+        state.identity_secret_hex.zeroize();
 
         let write_res: std::io::Result<()> = (|| {
             let mut opts = OpenOptions::new();
@@ -123,6 +182,7 @@ impl StatePersistenceManager {
             file.sync_all()?;
             Ok(())
         })();
+        bytes.zeroize();
         if let Err(e) = write_res {
             let _ = fs::remove_file(&tmp_path);
             return Err(CoreError::IoError {
@@ -134,6 +194,11 @@ impl StatePersistenceManager {
             return Err(CoreError::IoError {
                 message: e.to_string(),
             });
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.state_file_path, fs::Permissions::from_mode(0o600));
         }
         Ok(())
     }
@@ -162,6 +227,7 @@ mod tests {
             settings: AppSettings::default(),
             trust_store: TrustStore::default(),
             history: HistoryStore::default(),
+            offline_deliveries: Vec::new(),
         };
 
         std::thread::scope(|s| {

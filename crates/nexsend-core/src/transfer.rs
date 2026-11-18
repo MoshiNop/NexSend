@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub enum TransferContentKind {
     File,
     FolderItem,
+    Directory,
     PhotoOrVideo,
     TextOrLink,
     Clipboard,
@@ -38,6 +39,29 @@ pub enum TransferStatus {
     Failed { user_reason: String },
 }
 
+/// Fine-grained status for an individual file inside a transfer session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TransferItemStatus {
+    Waiting,
+    Transferring,
+    Verifying,
+    Paused,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+/// Real-time per-file progress state exposed to UI shells.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransferItemProgress {
+    pub file_id: String,
+    pub relative_path: String,
+    pub bytes_transferred: u64,
+    pub total_bytes: u64,
+    pub percent_complete: f64,
+    pub status: TransferItemStatus,
+}
+
 /// Metadata for a single item inside a transfer batch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransferItemManifest {
@@ -51,6 +75,8 @@ pub struct TransferItemManifest {
     pub full_file_blake3_hex: String,
     pub thumbnail_base64: Option<String>,
     pub is_executable_warning: bool,
+    #[serde(default)]
+    pub modified_unix_ms: Option<u64>,
 }
 
 /// Progress snapshot for an active or queued transfer session.
@@ -69,6 +95,8 @@ pub struct TransferProgressSnapshot {
     pub estimated_remaining_secs: Option<u64>,
     pub files_completed: usize,
     pub total_files: usize,
+    #[serde(default)]
+    pub items: Vec<TransferItemProgress>,
 }
 
 /// Exponentially Weighted Moving Average (EWMA) speed and ETA calculator so UI numbers stay smooth.
@@ -178,6 +206,10 @@ pub struct TransferSession {
     pub verified_chunks: BTreeMap<String, BTreeSet<u32>>,
     pub paused_files: BTreeSet<String>,
     pub speed_estimator: SpeedEstimator,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_save_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_file_ids: Option<Vec<String>>,
 }
 
 impl TransferSession {
@@ -229,6 +261,21 @@ impl TransferSession {
             verified_chunks,
             paused_files: BTreeSet::new(),
             speed_estimator: SpeedEstimator::default(),
+            override_save_dir: None,
+            accepted_file_ids: None,
+        }
+    }
+
+    /// Marks an incoming chunk whose BLAKE3 digest was already verified by the caller.
+    pub fn mark_preverified_chunk(&mut self, file_id: &str, chunk_index: u32) {
+        let set = self
+            .verified_chunks
+            .entry(file_id.to_string())
+            .or_default();
+        set.insert(chunk_index);
+
+        if self.is_all_chunks_verified() {
+            self.status = TransferStatus::Completed;
         }
     }
 
@@ -338,6 +385,71 @@ impl TransferSession {
             is_active,
         );
 
+        let mut item_progress = Vec::with_capacity(self.items.len());
+        let mut active_item_assigned = false;
+        let session_completed = self.status == TransferStatus::Completed;
+        let session_cancelled = matches!(
+            self.status,
+            TransferStatus::Cancelled | TransferStatus::Declined
+        );
+        let session_failed = matches!(self.status, TransferStatus::Failed { .. });
+        let session_paused = self.status == TransferStatus::Paused;
+        let session_verifying = self.status == TransferStatus::VerifyingIntegrity;
+        let session_in_progress = self.status == TransferStatus::InProgress;
+
+        for item in &self.items {
+            let done_chunks = self
+                .verified_chunks
+                .get(&item.file_id)
+                .map_or(0, |s| s.len() as u32);
+            let is_item_done = session_completed
+                || (item.total_chunks > 0 && done_chunks >= item.total_chunks)
+                || (item.total_chunks == 0
+                    && (done_chunks > 0 || item.content_kind == TransferContentKind::Directory));
+            let bytes_done = if is_item_done {
+                item.size_bytes
+            } else {
+                ((done_chunks as u64) * (self.chunk_size_bytes as u64)).min(item.size_bytes)
+            };
+            let pct = if is_item_done {
+                100.0
+            } else if item.size_bytes > 0 {
+                ((bytes_done as f64) / (item.size_bytes as f64) * 100.0).clamp(0.0, 99.9)
+            } else {
+                0.0
+            };
+
+            let item_status = if is_item_done {
+                if session_verifying && !session_completed {
+                    TransferItemStatus::Verifying
+                } else {
+                    TransferItemStatus::Completed
+                }
+            } else if session_cancelled {
+                TransferItemStatus::Cancelled
+            } else if session_failed {
+                TransferItemStatus::Failed
+            } else if session_paused || self.paused_files.contains(&item.file_id) {
+                TransferItemStatus::Paused
+            } else if session_verifying {
+                TransferItemStatus::Verifying
+            } else if done_chunks > 0 || (session_in_progress && !active_item_assigned) {
+                active_item_assigned = true;
+                TransferItemStatus::Transferring
+            } else {
+                TransferItemStatus::Waiting
+            };
+
+            item_progress.push(TransferItemProgress {
+                file_id: item.file_id.clone(),
+                relative_path: item.relative_path.clone(),
+                bytes_transferred: bytes_done,
+                total_bytes: item.size_bytes,
+                percent_complete: pct,
+                status: item_status,
+            });
+        }
+
         TransferProgressSnapshot {
             transfer_id: self.transfer_id.clone(),
             peer_device_id: self.peer_device_id.clone(),
@@ -352,6 +464,7 @@ impl TransferSession {
             estimated_remaining_secs: eta,
             files_completed: self.files_completed(),
             total_files: self.items.len(),
+            items: item_progress,
         }
     }
 }
@@ -377,8 +490,15 @@ pub fn verify_sufficient_storage(required_bytes: u64, available_bytes: u64) -> C
 /// - Parent directory traversal (`..`)
 /// - Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`, `LPT1`..`LPT9`)
 pub fn sanitize_relative_path(raw_path: &str) -> CoreResult<String> {
+    const MAX_RELATIVE_PATH_BYTES: usize = 1024;
+    const MAX_SEGMENT_BYTES: usize = 200;
+    const MAX_PATH_DEPTH: usize = 32;
+
     let trimmed = raw_path.trim();
-    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_RELATIVE_PATH_BYTES
+        || trimmed.chars().any(|c| c.is_control())
+    {
         return Err(CoreError::UnsafePathRejected {
             raw_path: raw_path.to_string(),
         });
@@ -398,8 +518,27 @@ pub fn sanitize_relative_path(raw_path: &str) -> CoreResult<String> {
     let mut safe_segments = Vec::new();
 
     for segment in normalized.split('/') {
-        let seg = segment.trim().trim_end_matches('.');
-        if seg.is_empty() || seg == "." || seg == ".." {
+        let ws_trimmed = segment.trim();
+        if ws_trimmed.is_empty() || ws_trimmed == "." || ws_trimmed == ".." {
+            return Err(CoreError::UnsafePathRejected {
+                raw_path: raw_path.to_string(),
+            });
+        }
+
+        // Iteratively strip trailing dots and trailing whitespace so inputs like `"report. ."`
+        // never leave trailing spaces or dots on Windows filesystems.
+        let mut seg = ws_trimmed;
+        while let Some(stripped) = seg.strip_suffix(|c: char| c == '.' || c.is_whitespace()) {
+            seg = stripped;
+        }
+        seg = seg.trim_start();
+
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || seg.len() > MAX_SEGMENT_BYTES
+            || safe_segments.len() >= MAX_PATH_DEPTH
+        {
             return Err(CoreError::UnsafePathRejected {
                 raw_path: raw_path.to_string(),
             });
@@ -414,7 +553,12 @@ pub fn sanitize_relative_path(raw_path: &str) -> CoreResult<String> {
         }
 
         // Check Windows reserved device names (case-insensitive, with or without extension)
-        let stem = seg.split('.').next().unwrap_or(seg).to_ascii_uppercase();
+        let stem = seg
+            .split('.')
+            .next()
+            .unwrap_or(seg)
+            .trim()
+            .to_ascii_uppercase();
         let reserved = [
             "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
             "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
@@ -431,22 +575,36 @@ pub fn sanitize_relative_path(raw_path: &str) -> CoreResult<String> {
     Ok(safe_segments.join("/"))
 }
 
-/// Checks if a filename has an executable or installer extension that requires a security notice.
+/// Checks if a filename has an executable, script, shortcut, or installer extension requiring a security notice.
 pub fn is_executable_or_risky(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     let risky_exts = [
         ".exe",
         ".msi",
+        ".msp",
         ".bat",
         ".cmd",
         ".ps1",
         ".vbs",
+        ".vbe",
         ".js",
+        ".jse",
+        ".wsf",
+        ".wsh",
+        ".hta",
         ".scr",
         ".com",
+        ".pif",
+        ".cpl",
+        ".reg",
+        ".lnk",
+        ".jar",
         ".apk",
+        ".apks",
         ".sh",
         ".run",
+        ".command",
+        ".tool",
         ".appimage",
         ".deb",
         ".rpm",

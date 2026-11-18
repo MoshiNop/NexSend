@@ -4,6 +4,11 @@
 //! and only sends compressed payloads when they strictly reduce wire size by at least 5%.
 
 use crate::error::{CoreError, CoreResult};
+use flate2::read::DeflateDecoder;
+use flate2::write::DeflateEncoder;
+use flate2::Compression;
+use std::borrow::Cow;
+use std::io::{Read, Write};
 
 /// Returns `true` if a file's extension or MIME type indicates text/structured data
 /// that benefits from wire compression, and `false` for already-compressed media/archives.
@@ -27,9 +32,9 @@ pub fn should_attempt_compression(relative_path: &str, mime_type: &str) -> bool 
     }
 
     let text_exts = [
-        ".txt", ".json", ".csv", ".tsv", ".xml", ".html", ".htm", ".css", ".js", ".ts", ".tsx",
-        ".rs", ".kt", ".java", ".py", ".c", ".cpp", ".h", ".go", ".toml", ".yaml", ".yml", ".ini",
-        ".log", ".sql", ".svg",
+        ".txt", ".md", ".json", ".csv", ".tsv", ".xml", ".html", ".htm", ".css", ".js", ".ts",
+        ".tsx", ".rs", ".kt", ".java", ".py", ".c", ".cpp", ".h", ".go", ".toml", ".yaml", ".yml",
+        ".ini", ".log", ".sql", ".svg", ".bmp", ".wav", ".tar",
     ];
     text_exts.iter().any(|ext| lower.ends_with(ext))
 }
@@ -37,28 +42,109 @@ pub fn should_attempt_compression(relative_path: &str, mime_type: &str) -> bool 
 /// Magic header (`"NXLZ"`) identifying a NexSend LZ77-compressed chunk payload.
 const MAGIC_HEADER: &[u8; 4] = b"NXLZ";
 
+/// Magic header (`"NXDF"`) identifying a NexSend fast DEFLATE-compressed chunk payload (`"deflate-v1"`).
+pub const DEFLATE_MAGIC_HEADER: &[u8; 4] = b"NXDF";
+
+/// Maximum allowed decompressed chunk size (`16 MiB`) guarding against decompression bombs.
+pub const MAX_DECOMPRESSED_BYTES: usize = 16 * 1024 * 1024;
+
 /// Compresses `input` if `allow_compression` is true and compression saves at least 5% of bytes.
-/// Returns `(payload_bytes, is_compressed)`.
-pub fn compress_if_beneficial(input: &[u8], allow_compression: bool) -> (Vec<u8>, bool) {
-    if !allow_compression || input.len() < 64 {
-        return (input.to_vec(), false);
+/// Returns `(payload_bytes, is_compressed)` without cloning `input` when uncompressed.
+pub fn compress_if_beneficial(input: &[u8], allow_compression: bool) -> (Cow<'_, [u8]>, bool) {
+    compress_if_beneficial_v2(input, allow_compression, false)
+}
+
+/// Compresses `input` using fast DEFLATE (`"NXDF"` when `use_deflate == true`) or legacy LZ77 (`"NXLZ"`),
+/// returning `(Cow::Borrowed(input), false)` with zero heap copy unless wire size shrinks by >= 5%.
+pub fn compress_if_beneficial_v2(
+    input: &[u8],
+    allow_compression: bool,
+    use_deflate: bool,
+) -> (Cow<'_, [u8]>, bool) {
+    if !allow_compression || input.len() < 64 || input.len() > MAX_DECOMPRESSED_BYTES {
+        return (Cow::Borrowed(input), false);
     }
 
-    let compressed = encode_lz77(input);
+    let compressed = if use_deflate {
+        match encode_deflate(input) {
+            Ok(bytes) => bytes,
+            Err(_) => return (Cow::Borrowed(input), false),
+        }
+    } else {
+        encode_lz77(input)
+    };
+
     // Require at least 5% reduction to justify decompression work on the receiver
     if compressed.len() < (input.len() * 95) / 100 {
-        (compressed, true)
+        (Cow::Owned(compressed), true)
     } else {
-        (input.to_vec(), false)
+        (Cow::Borrowed(input), false)
     }
 }
 
-/// Decompresses a chunk if `compressed == true`, or returns the slice as-is.
-pub fn decompress_chunk(payload: &[u8], compressed: bool) -> CoreResult<Vec<u8>> {
+/// Decompresses a chunk (`"NXDF"` DEFLATE or `"NXLZ"` LZ77) if `compressed == true`,
+/// or borrows the slice directly with zero allocation.
+pub fn decompress_chunk(payload: &[u8], compressed: bool) -> CoreResult<Cow<'_, [u8]>> {
     if !compressed {
-        return Ok(payload.to_vec());
+        return Ok(Cow::Borrowed(payload));
     }
-    decode_lz77(payload)
+    if payload.starts_with(DEFLATE_MAGIC_HEADER) {
+        return decode_deflate(payload).map(Cow::Owned);
+    }
+    decode_lz77(payload).map(Cow::Owned)
+}
+
+fn encode_deflate(input: &[u8]) -> CoreResult<Vec<u8>> {
+    let orig_len = u32::try_from(input.len()).map_err(|_| CoreError::IoError {
+        message: "Chunk exceeds 4 GiB DEFLATE header bound".to_string(),
+    })?;
+    let mut header = Vec::with_capacity(8 + input.len() / 2);
+    header.extend_from_slice(DEFLATE_MAGIC_HEADER);
+    header.extend_from_slice(&orig_len.to_be_bytes());
+    let mut enc = DeflateEncoder::new(header, Compression::fast());
+    enc.write_all(input).map_err(|e| CoreError::IoError {
+        message: e.to_string(),
+    })?;
+    enc.finish().map_err(|e| CoreError::IoError {
+        message: e.to_string(),
+    })
+}
+
+fn decode_deflate(payload: &[u8]) -> CoreResult<Vec<u8>> {
+    if payload.len() < 8 || &payload[0..4] != DEFLATE_MAGIC_HEADER {
+        return Err(CoreError::IoError {
+            message: "Invalid DEFLATE compressed chunk header".to_string(),
+        });
+    }
+    let expected_len =
+        u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]) as usize;
+    if expected_len > MAX_DECOMPRESSED_BYTES {
+        return Err(CoreError::IoError {
+            message: format!("DEFLATE decompressed size {expected_len} exceeds safe bound"),
+        });
+    }
+    let mut out = Vec::with_capacity(expected_len.min(256 * 1024));
+    let mut bounded_reader =
+        DeflateDecoder::new(&payload[8..]).take((expected_len as u64).saturating_add(1));
+    bounded_reader
+        .read_to_end(&mut out)
+        .map_err(|e| CoreError::IoError {
+            message: format!("Invalid DEFLATE stream: {e}"),
+        })?;
+    if out.len() > expected_len {
+        return Err(CoreError::IoError {
+            message: "DEFLATE output exceeded declared decompressed length".to_string(),
+        });
+    }
+    if out.len() != expected_len {
+        return Err(CoreError::IoError {
+            message: format!(
+                "Decompressed DEFLATE length mismatch: expected {expected_len}, got {}",
+                out.len()
+            ),
+        });
+    }
+    Ok(out)
 }
 
 /// Fast 4-byte hash-table LZ77 encoder.
@@ -158,7 +244,6 @@ fn decode_lz77(payload: &[u8]) -> CoreResult<Vec<u8>> {
     }
     let expected_len =
         u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]) as usize;
-    const MAX_DECOMPRESSED_BYTES: usize = 16 * 1024 * 1024;
     if expected_len > MAX_DECOMPRESSED_BYTES {
         return Err(CoreError::IoError {
             message: format!("LZ77 decompressed size {expected_len} exceeds safe bound"),

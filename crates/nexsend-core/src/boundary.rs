@@ -48,6 +48,23 @@ pub enum CoreCommand {
         decision: ReceiverDecisionChoice,
     },
 
+    /// Accepts, always-accepts, or declines an incoming transfer request with optional per-transfer
+    /// save directory override and accepted file-subset filtering.
+    RespondToIncomingTransferWithOptions {
+        transfer_id: String,
+        decision: ReceiverDecisionChoice,
+        #[serde(default)]
+        override_save_dir: Option<String>,
+        #[serde(default)]
+        accepted_file_ids: Option<Vec<String>>,
+    },
+
+    /// Reorders a queued outgoing transfer job to the front (`move_to_front = true`) or back of the queue.
+    ReorderQueuedTransfer {
+        transfer_id: String,
+        move_to_front: bool,
+    },
+
     /// Confirms or rejects a pre-transfer SAS pairing verification code on first connection.
     RespondToSasVerification {
         device_id: DeviceId,
@@ -60,6 +77,9 @@ pub enum CoreCommand {
         transfer_id: String,
         action: TransferControlAction,
     },
+
+    /// Removes a completed, cancelled, declined, or failed transfer entry from the active list.
+    DismissTransfer { transfer_id: String },
 
     /// Updates the trust level (`Unknown`, `Trusted`, `MyDevice`, `Blocked`) of a peer.
     SetPeerTrust {
@@ -219,8 +239,35 @@ pub enum CoreCommand {
         password: String,
     },
 
-    /// Sets the active UI language locale code (`"en"`, `"es"`, `"fr"`, `"de"`, `"ar"`).
+    /// Sets the active UI language locale code (`"en"`, `"es"`, `"fr"`, `"de"`, `"bn"`, `"ar"`, `"hi"`, `"ja"`, `"zh"`).
     SetLocale { locale_code: String },
+
+    /// Enables or disables opt-in real-time E2EE clipboard synchronization (`TrustLevel::MyDevice` only).
+    SetClipboardSyncEnabled { enabled: bool },
+
+    /// Pushes a clipboard text update to all online `TrustLevel::MyDevice` peers.
+    PushClipboardToMyDevices { text_content: String },
+
+    /// Incrementally synchronizes only new/modified files in `folder_path` to `target_device_id`.
+    SyncFolderDelta {
+        target_device_id: DeviceId,
+        folder_path: String,
+    },
+
+    /// Sends one or more files/folders across networks via an E2EE Relay Wormhole code.
+    SendViaRelayWormhole {
+        wormhole_code: String,
+        paths: Vec<String>,
+    },
+
+    /// Receives an incoming cross-network transfer via an E2EE Relay Wormhole code.
+    ReceiveViaRelayWormhole { wormhole_code: String },
+
+    /// Queues files/folders for automatic delivery as soon as a paired (`Trusted` / `MyDevice`) peer comes online.
+    QueueForOfflinePeer {
+        target_device_id: DeviceId,
+        paths: Vec<String>,
+    },
 }
 
 /// Events emitted from `nexsend-core` to subscribed UI shells.
@@ -293,6 +340,13 @@ pub enum CoreEvent {
     /// Self-service diagnostic report completed.
     DiagnosticReportReady { report: DiagnosticReport },
 
+    /// An authenticated `MyDevice` peer synchronized its clipboard text end-to-end encrypted.
+    ClipboardSynced {
+        sender_id: DeviceId,
+        sender_name: String,
+        text_content: String,
+    },
+
     /// Friendly error notification for the UI banner/toast.
     ErrorBanner { user_message: String },
 }
@@ -300,6 +354,8 @@ pub enum CoreEvent {
 /// Full atomic state snapshot so any UI screen can render immediately on mount or resume.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CoreStateSnapshot {
+    #[serde(default)]
+    pub revision: u64,
     pub local_profile: DeviceProfile,
     pub effective_visibility: VisibilityMode,
     pub visibility_timer_remaining_secs: Option<u64>,

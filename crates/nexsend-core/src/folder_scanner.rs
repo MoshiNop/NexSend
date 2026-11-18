@@ -6,6 +6,7 @@ use crate::net_transport::OutgoingFileSpec;
 use crate::transfer::{
     is_executable_or_risky, sanitize_relative_path, TransferContentKind, TransferItemManifest,
 };
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,6 +14,13 @@ use std::sync::{Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 use tokio::fs;
 use tokio::io::AsyncReadExt;
+
+/// Maximum raw file size (`24 KiB`) eligible for automatic inline Base64 thumbnail embedding.
+pub const MAX_THUMBNAIL_SOURCE_BYTES: u64 = 24 * 1024;
+/// Maximum number of visual items per transfer offer carrying inline thumbnails.
+pub const MAX_OFFER_THUMBNAILS_COUNT: usize = 4;
+/// Maximum cumulative Base64 payload (`32 KiB`) across all thumbnails in one transfer offer.
+pub const MAX_OFFER_THUMBNAILS_TOTAL_B64_BYTES: usize = 32 * 1024;
 
 static NEXT_ITEM_SEQ: AtomicU64 = AtomicU64::new(1);
 type FileHashCacheKey = (PathBuf, u64, u128);
@@ -109,6 +117,7 @@ where
                 // Deterministic alphabetical ordering across platforms
                 dir_children.sort_by_key(|e| e.file_name());
 
+                let mut non_ignored_children = 0usize;
                 for entry in dir_children {
                     if should_cancel() {
                         return Err(CoreError::IoError {
@@ -123,8 +132,10 @@ where
                     })?;
 
                     if ft.is_dir() {
+                        non_ignored_children += 1;
                         stack.push((child_path, child_rel));
                     } else if ft.is_file() {
+                        non_ignored_children += 1;
                         let clean_rel = sanitize_relative_path(&child_rel)?;
                         let pair = build_file_entry(
                             next_item_id(),
@@ -138,11 +149,113 @@ where
                         results.push(pair);
                     }
                 }
+
+                if non_ignored_children == 0 {
+                    let clean_rel = sanitize_relative_path(&rel_prefix)?;
+                    let pair = build_empty_dir_entry(clean_rel, current_dir).await;
+                    results.push(pair);
+                }
             }
         }
     }
 
+    let mut thumb_count = 0usize;
+    let mut thumb_total_b64_bytes = 0usize;
+    for (spec, manifest) in &mut results {
+        if thumb_count >= MAX_OFFER_THUMBNAILS_COUNT
+            || thumb_total_b64_bytes >= MAX_OFFER_THUMBNAILS_TOTAL_B64_BYTES
+        {
+            break;
+        }
+        if manifest.thumbnail_base64.is_none() && spec.content_kind != TransferContentKind::Directory
+        {
+            manifest.thumbnail_base64 = maybe_encode_small_image_thumbnail(
+                &spec.local_disk_path,
+                &manifest.relative_path,
+                manifest.size_bytes,
+                &mut thumb_count,
+                &mut thumb_total_b64_bytes,
+            )
+            .await;
+        }
+    }
+
     Ok(results)
+}
+
+/// Returns `true` if `path` has a supported small visual image extension (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`).
+pub fn is_small_visual_image_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
+/// Encodes `path` as Base64 for incoming consent thumbnail previews if it is a small visual image (`<= 24 KiB`)
+/// within the per-offer cap (`<= 4` items and `<= 32 KiB` total Base64).
+pub async fn maybe_encode_small_image_thumbnail(
+    path: &Path,
+    relative_path: &str,
+    size_bytes: u64,
+    thumb_count: &mut usize,
+    thumb_total_b64_bytes: &mut usize,
+) -> Option<String> {
+    if *thumb_count >= MAX_OFFER_THUMBNAILS_COUNT
+        || size_bytes == 0
+        || size_bytes > MAX_THUMBNAIL_SOURCE_BYTES
+        || !is_small_visual_image_path(relative_path)
+    {
+        return None;
+    }
+    let raw = fs::read(path).await.ok()?;
+    if raw.is_empty() || (raw.len() as u64) > MAX_THUMBNAIL_SOURCE_BYTES {
+        return None;
+    }
+    let b64 = BASE64.encode(&raw);
+    if thumb_total_b64_bytes.saturating_add(b64.len()) > MAX_OFFER_THUMBNAILS_TOTAL_B64_BYTES {
+        return None;
+    }
+    *thumb_count += 1;
+    *thumb_total_b64_bytes += b64.len();
+    Some(b64)
+}
+
+async fn build_empty_dir_entry(
+    relative_path: String,
+    local_disk_path: PathBuf,
+) -> (OutgoingFileSpec, TransferItemManifest) {
+    let empty_blake3 = crate::crypto::compute_blake3_hex(&[]);
+    let file_id = format!(
+        "item-{}",
+        &crate::crypto::compute_blake3_hex(format!("dir:{relative_path}").as_bytes())[..16]
+    );
+    let modified_unix_ms = fs::metadata(&local_disk_path)
+        .await
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64);
+    let mime_type = "inode/directory".to_string();
+    let spec = OutgoingFileSpec {
+        file_id: file_id.clone(),
+        relative_path: relative_path.clone(),
+        local_disk_path,
+        mime_type: mime_type.clone(),
+        content_kind: TransferContentKind::Directory,
+    };
+    let manifest = TransferItemManifest {
+        file_id,
+        relative_path,
+        size_bytes: 0,
+        mime_type,
+        content_kind: TransferContentKind::Directory,
+        total_chunks: 0,
+        full_file_blake3_hex: empty_blake3,
+        thumbnail_base64: None,
+        is_executable_warning: false,
+        modified_unix_ms,
+    };
+    (spec, manifest)
 }
 
 async fn build_file_entry<F>(
@@ -193,6 +306,12 @@ where
         content_kind,
     };
 
+    let modified_unix_ms = std::fs::metadata(&spec.local_disk_path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64);
+
     let manifest = TransferItemManifest {
         file_id,
         relative_path,
@@ -203,6 +322,7 @@ where
         full_file_blake3_hex,
         thumbnail_base64: None,
         is_executable_warning: is_exec,
+        modified_unix_ms,
     };
 
     Ok((spec, manifest))
@@ -307,6 +427,8 @@ pub fn guess_mime_type(path: &str) -> String {
         "image/webp".to_string()
     } else if lower.ends_with(".gif") {
         "image/gif".to_string()
+    } else if lower.ends_with(".bmp") {
+        "image/bmp".to_string()
     } else if lower.ends_with(".mp4") || lower.ends_with(".m4v") {
         "video/mp4".to_string()
     } else if lower.ends_with(".mkv") {

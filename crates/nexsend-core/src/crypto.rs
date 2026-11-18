@@ -3,7 +3,9 @@
 use crate::error::{CoreError, CoreResult};
 use crate::identity::{DeviceId, DeviceProfile};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use zeroize::Zeroize;
 
 /// Trust relationship state for a remote device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,7 +41,18 @@ impl TrustStore {
         Self::default()
     }
 
-    pub fn upsert_peer(&mut self, profile: DeviceProfile, now_unix_ms: u64) -> &TrustRecord {
+    /// Inserts a new peer or updates metadata for an existing peer whose Ed25519 public key matches.
+    /// Rejects public-key changes for an existing `DeviceId` to preserve TOFU key pinning.
+    pub fn try_upsert_peer(
+        &mut self,
+        profile: DeviceProfile,
+        now_unix_ms: u64,
+    ) -> CoreResult<&TrustRecord> {
+        if let Some(existing) = self.records.get(&profile.device_id) {
+            if existing.profile.public_key_hex != profile.public_key_hex {
+                return Err(CoreError::AuthenticationFailed);
+            }
+        }
         if self.records.len() >= 4096 && !self.records.contains_key(&profile.device_id) {
             if let Some(evict_id) = self
                 .records
@@ -62,15 +75,21 @@ impl TrustStore {
                 first_seen_unix_ms: now_unix_ms,
                 last_seen_unix_ms: now_unix_ms,
             });
-        // Never allow an identity update with a mismatched public key to inherit existing trust.
-        if entry.profile.public_key_hex != profile.public_key_hex {
-            entry.trust_level = TrustLevel::Unknown;
-            entry.is_favorite = false;
-            entry.auto_accept_max_bytes = None;
-        }
         entry.profile = profile;
         entry.last_seen_unix_ms = now_unix_ms;
-        entry
+        Ok(entry)
+    }
+
+    /// Updates a peer record when its public key matches, or leaves the pinned key intact on mismatch.
+    pub fn upsert_peer(&mut self, profile: DeviceProfile, now_unix_ms: u64) -> &TrustRecord {
+        if let Some(existing) = self.records.get(&profile.device_id) {
+            if existing.profile.public_key_hex != profile.public_key_hex {
+                return self.records.get(&profile.device_id).expect("checked existing");
+            }
+        }
+        let device_id = profile.device_id.clone();
+        let _ = self.try_upsert_peer(profile, now_unix_ms);
+        self.records.get(&device_id).expect("inserted record")
     }
 
     pub fn set_trust_level(&mut self, device_id: &str, level: TrustLevel) -> CoreResult<()> {
@@ -180,4 +199,38 @@ pub fn verify_blake3_hex(data: &[u8], expected_hex: &str) -> bool {
     };
     let actual_hash = blake3::hash(data);
     actual_hash == expected_hash
+}
+
+/// RFC 2104 HMAC-SHA256 with automatic key-material zeroization.
+pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+    let mut padded_key = [0u8; 64];
+    if key.len() > 64 {
+        let hashed = Sha256::digest(key);
+        padded_key[..32].copy_from_slice(&hashed);
+    } else {
+        padded_key[..key.len()].copy_from_slice(key);
+    }
+
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= padded_key[i];
+        opad[i] ^= padded_key[i];
+    }
+
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(data);
+    let mut inner_hash: [u8; 32] = inner.finalize().into();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_hash);
+    let out: [u8; 32] = outer.finalize().into();
+
+    padded_key.zeroize();
+    ipad.zeroize();
+    opad.zeroize();
+    inner_hash.zeroize();
+    out
 }

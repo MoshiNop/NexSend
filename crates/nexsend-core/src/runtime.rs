@@ -11,19 +11,56 @@ use crate::net_discovery::{
     NEXSEND_MULTICAST_IPV4,
 };
 use crate::net_transport::receive_stream_over_lan;
-use crate::net_web_share::{serve_http_stream, BrowserShareHttpServer};
-use std::collections::BTreeMap;
+use crate::net_web_share::{serve_http_stream_with_permit, BrowserShareHttpServer};
+pub use crate::resume_journal::sweep_stale_temp_files;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
 use tokio::sync::{watch, Semaphore};
 use tokio::task::JoinHandle;
 
 const MAX_CONCURRENT_LAN_CONNECTIONS: usize = 64;
+const MAX_CONCURRENT_LAN_PER_IP: usize = 16;
 const MAX_CONCURRENT_WEB_CONNECTIONS: usize = 128;
+
+struct IpSlotGuard {
+    ip: IpAddr,
+    counts: Arc<Mutex<HashMap<IpAddr, usize>>>,
+}
+
+impl IpSlotGuard {
+    fn try_acquire(ip: IpAddr, counts: Arc<Mutex<HashMap<IpAddr, usize>>>, max_per_ip: usize) -> Option<Self> {
+        {
+            let mut guard = counts.lock().unwrap_or_else(|e| e.into_inner());
+            let cur = guard.get(&ip).copied().unwrap_or(0);
+            if cur >= max_per_ip {
+                return None;
+            }
+            guard.insert(ip, cur + 1);
+        }
+        Some(Self { ip, counts })
+    }
+}
+
+impl Drop for IpSlotGuard {
+    fn drop(&mut self) {
+        let mut guard = self.counts.lock().unwrap_or_else(|e| e.into_inner());
+        let remove = match guard.get_mut(&self.ip) {
+            Some(c) => {
+                *c = c.saturating_sub(1);
+                *c == 0
+            }
+            None => false,
+        };
+        if remove {
+            guard.remove(&self.ip);
+        }
+    }
+}
 
 /// Configuration for launching a live `NexSendRuntime`.
 #[derive(Debug, Clone)]
@@ -53,7 +90,8 @@ pub struct NexSendRuntime {
     pub transfer_addr: SocketAddr,
     pub browser_share_addr: SocketAddr,
     core: NexSendCore,
-    udp_node: Arc<UdpDiscoveryNode>,
+    udp_node: Arc<RwLock<Arc<UdpDiscoveryNode>>>,
+    live_tx_port: Arc<AtomicU16>,
     shutdown_tx: watch::Sender<bool>,
     tasks: Vec<JoinHandle<()>>,
 }
@@ -61,6 +99,7 @@ pub struct NexSendRuntime {
 impl NexSendRuntime {
     /// Binds all local sockets and spawns the discovery, concurrent transfer receiver, and concurrent browser share loops.
     pub async fn start(core: NexSendCore, config: RuntimeConfig) -> CoreResult<Self> {
+        let _ = sweep_stale_temp_files(&config.download_dir, Duration::from_secs(7 * 24 * 3600)).await;
         let snap = core.state_snapshot(now_ms());
         let multicast_ip = snap
             .settings
@@ -96,18 +135,46 @@ impl NexSendRuntime {
         );
         let discovery_addr = udp_node.local_addr()?;
 
-        let web_server = Arc::new(
-            BrowserShareHttpServer::bind(
-                config.browser_share_bind_addr,
+        let web_server = if core.desired_browser_share_running() {
+            match bind_browser_share_with_fallback(
+                config.browser_share_bind_addr.ip(),
+                config.browser_share_bind_addr.port(),
                 config.download_dir.clone(),
+                true,
             )
-            .await?,
-        );
-        let browser_share_addr = web_server.local_addr()?;
+            .await
+            {
+                Ok((srv, fallback_note)) => {
+                    let bound_port = srv.local_addr().map(|a| a.port()).ok();
+                    if let Some(msg) = fallback_note {
+                        core.sync_browser_share_listener_state(true, bound_port, Some(msg), now_ms());
+                    } else if let Some(port) = bound_port {
+                        core.sync_browser_share_listener_state(true, Some(port), None, now_ms());
+                    }
+                    Some(Arc::new(srv))
+                }
+                Err(e) => {
+                    core.sync_browser_share_listener_state(
+                        false,
+                        None,
+                        Some(format!("Web Share server could not start: {}", e.user_message())),
+                        now_ms(),
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let browser_share_addr = web_server
+            .as_ref()
+            .and_then(|srv| srv.local_addr().ok())
+            .unwrap_or(config.browser_share_bind_addr);
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let live_tx_port = Arc::new(AtomicU16::new(transfer_addr.port()));
-        let mut tasks = Vec::with_capacity(3);
+        let udp_slot = Arc::new(RwLock::new(udp_node.clone()));
+        let mut tasks = Vec::with_capacity(4);
 
         udp_node.join_multicast_on_ips(multicast_ip, &snap.local_ips);
         let mdns_sock = if config.discovery_bind_addr.ip().is_loopback() {
@@ -120,6 +187,7 @@ impl NexSendRuntime {
         {
             let core_disc = core.clone();
             let mut active_udp = udp_node.clone();
+            let udp_slot_disc = udp_slot.clone();
             let base_bind_ip = config.discovery_bind_addr.ip();
             let mut last_cfg_disc_port = snap.settings.discovery_port;
             let mut active_disc_port = discovery_addr.port();
@@ -153,7 +221,9 @@ impl NexSendRuntime {
                                 let _ = active_udp.send_beacon_with_identity(BeaconKind::Goodbye, bcast_target, &cur_id, cur_tx_port, None).await;
                             }
                             let new_mcast = s.settings.multicast_address.parse::<Ipv4Addr>().unwrap_or(NEXSEND_MULTICAST_IPV4);
-                            if s.settings.discovery_port != last_cfg_disc_port || new_mcast != active_mcast {
+                            let disc_port_changed = s.settings.discovery_port != last_cfg_disc_port
+                                && s.settings.discovery_port != active_disc_port;
+                            if disc_port_changed || new_mcast != active_mcast {
                                 let requested_port = s.settings.discovery_port;
                                 let new_bind = SocketAddr::new(base_bind_ip, requested_port);
                                 match UdpDiscoveryNode::bind_with_multicast(
@@ -165,6 +235,9 @@ impl NexSendRuntime {
                                     Ok(rebound) => {
                                         rebound.join_multicast_on_ips(new_mcast, &s.local_ips);
                                         active_udp = Arc::new(rebound);
+                                        if let Ok(mut slot) = udp_slot_disc.write() {
+                                            *slot = active_udp.clone();
+                                        }
                                         if let Ok(bound_addr) = active_udp.local_addr() {
                                             active_disc_port = bound_addr.port();
                                         }
@@ -192,7 +265,10 @@ impl NexSendRuntime {
                             tick_count = tick_count.wrapping_add(1);
                             let now = now_ms();
                             core_disc.prune_stale_peers(now);
-                            if core_disc.is_server_running() && !base_bind_ip.is_loopback() {
+                            if core_disc.is_server_running()
+                                && core_disc.is_lan_discovery_enabled()
+                                && !base_bind_ip.is_loopback()
+                            {
                                 let s = core_disc.state_snapshot(now);
                                 if s.effective_visibility != VisibilityMode::Hidden {
                                     let room = core_disc.active_room_code();
@@ -213,9 +289,19 @@ impl NexSendRuntime {
                                                 active_disc_port,
                                                 host_ip,
                                             );
-                                            let _ = msock.send_to(&ann, mdns_mcast_addr).await;
                                             let q = build_mdns_ptr_query(true);
-                                            let _ = msock.send_to(&q, mdns_mcast_addr).await;
+                                            let mcast_targets = crate::net_discovery::enumerate_os_ipv4_broadcast_targets(true);
+                                            for (iface_ip, _) in &mcast_targets {
+                                                let _ = socket2::SockRef::from(msock).set_multicast_if_v4(iface_ip);
+                                                let _ = msock.send_to(&ann, mdns_mcast_addr).await;
+                                                let _ = msock.send_to(&q, mdns_mcast_addr).await;
+                                            }
+                                            if !mcast_targets.is_empty() {
+                                                let _ = socket2::SockRef::from(msock).set_multicast_if_v4(&Ipv4Addr::UNSPECIFIED);
+                                            } else {
+                                                let _ = msock.send_to(&ann, mdns_mcast_addr).await;
+                                                let _ = msock.send_to(&q, mdns_mcast_addr).await;
+                                            }
                                         }
                                     }
                                 }
@@ -233,11 +319,16 @@ impl NexSendRuntime {
                             if let Some((len, src_addr)) = mdns_res {
                                 let pkt = &mdns_buf[..len];
                                 let cur_id = core_disc.local_identity();
-                                if is_mdns_nexsend_ptr_query(pkt) && core_disc.is_server_running() {
-                                    let s = core_disc.state_snapshot(now_ms());
-                                    if s.effective_visibility != VisibilityMode::Hidden {
+                                let s = core_disc.state_snapshot(now_ms());
+                                if core_disc.is_server_running()
+                                    && s.effective_visibility != VisibilityMode::Hidden
+                                {
+                                    if is_mdns_nexsend_ptr_query(pkt) {
                                         let cur_tx_port = tx_port_ref.load(Ordering::Relaxed);
-                                        let host_ip = s.local_ips.iter().find_map(|ip| ip.parse::<Ipv4Addr>().ok());
+                                        let host_ip = s
+                                            .local_ips
+                                            .iter()
+                                            .find_map(|ip| ip.parse::<Ipv4Addr>().ok());
                                         let ann = build_mdns_announcement(
                                             &cur_id.profile.device_id,
                                             &cur_id.profile.display_name,
@@ -249,23 +340,27 @@ impl NexSendRuntime {
                                             let _ = msock.send_to(&ann, src_addr).await;
                                         }
                                     }
-                                }
-                                for hint in parse_mdns_nexsend_hints(pkt) {
-                                    if hint.device_id != cur_id.profile.device_id && hint.discovery_port > 0 {
-                                        let probe_addr = SocketAddr::new(src_addr.ip(), hint.discovery_port);
-                                        let cur_tx_port = tx_port_ref.load(Ordering::Relaxed);
-                                        let room = core_disc.active_room_code();
-                                        let short_code = Some(core_disc.local_short_access_code());
-                                        let _ = active_udp
-                                            .send_beacon_with_identity_and_code(
-                                                BeaconKind::Probe,
-                                                probe_addr,
-                                                &cur_id,
-                                                cur_tx_port,
-                                                room,
-                                                short_code,
-                                            )
-                                            .await;
+                                    for hint in parse_mdns_nexsend_hints(pkt) {
+                                        if hint.device_id != cur_id.profile.device_id
+                                            && hint.discovery_port > 0
+                                        {
+                                            let probe_addr =
+                                                SocketAddr::new(src_addr.ip(), hint.discovery_port);
+                                            let cur_tx_port = tx_port_ref.load(Ordering::Relaxed);
+                                            let room = core_disc.active_room_code();
+                                            let short_code =
+                                                Some(core_disc.local_short_access_code());
+                                            let _ = active_udp
+                                                .send_beacon_with_identity_and_code(
+                                                    BeaconKind::Probe,
+                                                    probe_addr,
+                                                    &cur_id,
+                                                    cur_tx_port,
+                                                    room,
+                                                    short_code,
+                                                )
+                                                .await;
+                                        }
                                     }
                                 }
                             }
@@ -284,11 +379,12 @@ impl NexSendRuntime {
             let mut last_cfg_tx_port = snap.settings.transfer_port;
             let mut active_tx_port = transfer_addr.port();
             let tx_port_ref = live_tx_port.clone();
-            let udp_port_sync = udp_node.clone();
+            let udp_port_sync = udp_slot.clone();
             let mut listener = tcp_listener;
             let mut rx = shutdown_rx.clone();
             let mut reconfig_rx = core.subscribe_reconfig();
             let lan_conn_limit = Arc::new(Semaphore::new(MAX_CONCURRENT_LAN_CONNECTIONS));
+            let lan_ip_counts: Arc<Mutex<HashMap<IpAddr, usize>>> = Arc::new(Mutex::new(HashMap::new()));
 
             tasks.push(tokio::spawn(async move {
                 loop {
@@ -307,7 +403,9 @@ impl NexSendRuntime {
                                         if let Ok(addr) = new_l.local_addr() {
                                             active_tx_port = addr.port();
                                             tx_port_ref.store(active_tx_port, Ordering::Relaxed);
-                                            udp_port_sync.set_transfer_port(active_tx_port);
+                                            if let Ok(cur_udp) = udp_port_sync.read() {
+                                                cur_udp.set_transfer_port(active_tx_port);
+                                            }
                                         }
                                         listener = new_l;
                                         last_cfg_tx_port = new_port;
@@ -333,19 +431,34 @@ impl NexSendRuntime {
                             }
                         }
                         accept_res = listener.accept() => {
-                            if let Ok((stream, _peer)) = accept_res {
+                            if let Ok((stream, peer_addr)) = accept_res {
                                 if !core_tx.is_server_running() {
                                     drop(stream);
                                     continue;
                                 }
+                                let ip_limit = if peer_addr.ip().is_loopback() {
+                                    MAX_CONCURRENT_LAN_CONNECTIONS
+                                } else {
+                                    MAX_CONCURRENT_LAN_PER_IP
+                                };
+                                let Some(ip_guard) = IpSlotGuard::try_acquire(
+                                    peer_addr.ip(),
+                                    lan_ip_counts.clone(),
+                                    ip_limit,
+                                ) else {
+                                    drop(stream);
+                                    continue;
+                                };
                                 let Ok(permit) = lan_conn_limit.clone().try_acquire_owned() else {
                                     drop(stream);
+                                    drop(ip_guard);
                                     continue;
                                 };
                                 let c = core_tx.clone();
                                 let dir = save_dir.clone();
                                 tokio::spawn(async move {
                                     let _permit = permit;
+                                    let _ip_guard = ip_guard;
                                     if let Err(err) = receive_stream_over_lan(&c, stream, &dir, BTreeMap::new()).await {
                                         tracing::warn!(%err, "Incoming encrypted LAN transfer failed");
                                     }
@@ -357,13 +470,15 @@ impl NexSendRuntime {
             }));
         }
 
-        // 3. Concurrent Embedded Browser Sharing HTTP Server Loop
+        // 3. Concurrent Embedded Browser Sharing HTTP Server Loop (Lifecycle-Managed Start/Stop/Restart)
         {
             let core_web = core.clone();
-            let mut web_srv = web_server;
+            let mut web_srv: Option<Arc<BrowserShareHttpServer>> = web_server;
             let base_bind_ip = config.browser_share_bind_addr.ip();
-            let mut last_cfg_web_port = snap.settings.browser_share_port;
-            let mut active_web_port = browser_share_addr.port();
+            let mut active_web_port = web_srv
+                .as_ref()
+                .and_then(|s| s.local_addr().ok().map(|a| a.port()))
+                .unwrap_or(snap.settings.browser_share_port);
             let mut save_dir = config.download_dir.clone();
             let mut last_cfg_dl_dir = snap.settings.save_rules.default_download_dir.clone();
             let mut rx = shutdown_rx;
@@ -375,65 +490,166 @@ impl NexSendRuntime {
                     tokio::select! {
                         _ = rx.changed() => {
                             if *rx.borrow() {
+                                drop(web_srv);
                                 break;
                             }
                         }
                         _ = reconfig_rx.changed() => {
                             let s = core_web.state_snapshot(now_ms());
-                            let cur_dl = s.settings.save_rules.default_download_dir;
-                            if !cur_dl.trim().is_empty() && cur_dl != last_cfg_dl_dir {
+                            let cur_dl = s.settings.save_rules.default_download_dir.clone();
+                            let dl_changed = !cur_dl.trim().is_empty() && cur_dl != last_cfg_dl_dir;
+                            if dl_changed {
                                 save_dir = PathBuf::from(&cur_dl);
                                 last_cfg_dl_dir = cur_dl;
-                                if let Ok(new_srv) = BrowserShareHttpServer::bind(
-                                    SocketAddr::new(base_bind_ip, active_web_port),
-                                    save_dir.clone(),
-                                ).await {
-                                    web_srv = Arc::new(new_srv);
-                                }
                             }
-                            let new_port = s.settings.browser_share_port;
-                            if new_port != last_cfg_web_port && new_port != active_web_port {
-                                match BrowserShareHttpServer::bind(
-                                    SocketAddr::new(base_bind_ip, new_port),
+
+                            let desired_running = core_web.desired_browser_share_running();
+                            let target_port = s.settings.browser_share_port;
+                            let port_changed = target_port != active_web_port;
+
+                            if !desired_running {
+                                // Drop listener cleanly to close port and avoid stale/duplicate servers.
+                                if web_srv.take().is_some() {
+                                    tracing::info!("Browser Share HTTP listener stopped");
+                                }
+                            } else if web_srv.is_none() || port_changed || dl_changed {
+                                let prev_port = active_web_port;
+                                // Only drop the old listener first when rebinding the same port or directory;
+                                // when switching to a different port, keep the existing listener alive until the new bind succeeds.
+                                let had_listener = web_srv.is_some();
+                                let must_release_first = web_srv.is_some() && !port_changed;
+                                if must_release_first {
+                                    web_srv = None;
+                                    tokio::time::sleep(Duration::from_millis(25)).await;
+                                }
+                                let allow_fallback = !(had_listener && port_changed);
+                                match bind_browser_share_with_fallback(
+                                    base_bind_ip,
+                                    target_port,
                                     save_dir.clone(),
-                                ).await {
-                                    Ok(new_srv) => {
-                                        if let Ok(addr) = new_srv.local_addr() {
-                                            active_web_port = addr.port();
-                                        }
-                                        web_srv = Arc::new(new_srv);
-                                        last_cfg_web_port = new_port;
+                                    allow_fallback,
+                                )
+                                .await
+                                {
+                                    Ok((new_srv, fallback_note)) => {
+                                        let bound_port = new_srv
+                                            .local_addr()
+                                            .map(|a| a.port())
+                                            .unwrap_or(target_port);
+                                        active_web_port = bound_port;
+                                        web_srv = Some(Arc::new(new_srv));
+                                        core_web.sync_browser_share_listener_state(
+                                            true,
+                                            Some(bound_port),
+                                            fallback_note,
+                                            now_ms(),
+                                        );
                                     }
                                     Err(e) => {
-                                        last_cfg_web_port = active_web_port;
-                                        core_web.revert_failed_port_rebind(
+                                        if had_listener && port_changed && prev_port != 0 {
+                                            core_web.revert_failed_port_rebind(
+                                                None,
+                                                None,
+                                                Some(prev_port),
+                                                format!(
+                                                    "Could not bind Browser Share port {target_port}: {}. Reverted to active port {prev_port}.",
+                                                    e.user_message()
+                                                ),
+                                                now_ms(),
+                                            );
+                                            continue;
+                                        }
+                                        web_srv = None;
+                                        core_web.sync_browser_share_listener_state(
+                                            false,
                                             None,
-                                            None,
-                                            Some(active_web_port),
-                                            format!(
-                                                "Could not bind Browser Share port {new_port}: {e}. Reverted to active port {active_web_port}."
-                                            ),
+                                            Some(format!(
+                                                "Could not start Web Share server: {}",
+                                                e.user_message()
+                                            )),
                                             now_ms(),
                                         );
                                     }
                                 }
                             }
                         }
-                        accept_res = web_srv.accept_connection() => {
-                            if let Ok((stream, peer_addr, dir)) = accept_res {
-                                if !core_web.is_server_running() {
-                                    drop(stream);
-                                    continue;
+                        accept_res = async {
+                            match web_srv.as_ref() {
+                                Some(srv) => Some(srv.accept_connection().await),
+                                None => std::future::pending().await,
+                            }
+                        } => {
+                            let Some(res) = accept_res else {
+                                continue;
+                            };
+                            match res {
+                                Ok((stream, peer_addr, dir)) => {
+                                    if !core_web.desired_browser_share_running() {
+                                        drop(stream);
+                                        web_srv = None;
+                                        continue;
+                                    }
+                                    let Ok(permit) = web_conn_limit.clone().try_acquire_owned() else {
+                                        drop(stream);
+                                        continue;
+                                    };
+                                    let c = core_web.clone();
+                                    tokio::spawn(async move {
+                                        let _ = serve_http_stream_with_permit(
+                                            stream,
+                                            peer_addr,
+                                            c,
+                                            dir,
+                                            Some(permit),
+                                        )
+                                        .await;
+                                    });
                                 }
-                                let Ok(permit) = web_conn_limit.clone().try_acquire_owned() else {
-                                    drop(stream);
-                                    continue;
-                                };
-                                let c = core_web.clone();
-                                tokio::spawn(async move {
-                                    let _permit = permit;
-                                    let _ = serve_http_stream(stream, peer_addr, c, dir).await;
-                                });
+                                Err(err) => {
+                                    tracing::warn!(%err, "Browser Share accept error; resetting listener");
+                                    web_srv = None;
+                                    tokio::time::sleep(Duration::from_millis(120)).await;
+                                    if core_web.desired_browser_share_running() {
+                                        let desired_port = core_web
+                                            .state_snapshot(now_ms())
+                                            .settings
+                                            .browser_share_port;
+                                        match bind_browser_share_with_fallback(
+                                            base_bind_ip,
+                                            desired_port,
+                                            save_dir.clone(),
+                                            true,
+                                        )
+                                        .await
+                                        {
+                                            Ok((new_srv, fallback_note)) => {
+                                                let bound_port = new_srv
+                                                    .local_addr()
+                                                    .map(|a| a.port())
+                                                    .unwrap_or(desired_port);
+                                                active_web_port = bound_port;
+                                                web_srv = Some(Arc::new(new_srv));
+                                                core_web.sync_browser_share_listener_state(
+                                                    true,
+                                                    Some(bound_port),
+                                                    fallback_note,
+                                                    now_ms(),
+                                                );
+                                            }
+                                            Err(rebind_err) => {
+                                                core_web.sync_browser_share_listener_state(
+                                                    false,
+                                                    None,
+                                                    Some(format!(
+                                                        "Web Share server stopped after listener error: {}",
+                                                        rebind_err.user_message()
+                                                    )),
+                                                    now_ms(),
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -441,9 +657,10 @@ impl NexSendRuntime {
             }));
         }
 
-        // Task #4: Outbound text snippet & Group Room drop dispatcher
+        // Task #4: Outbound text, room manifest, clipboard, delta sync, wormhole, and offline-queue dispatcher
         if let Some(mut outbound_rx) = core.take_outbound_rx() {
             let core_out = core.clone();
+            let default_dl_dir = config.download_dir.clone();
             let mut rx_shutdown = shutdown_tx.subscribe();
             tasks.push(tokio::spawn(async move {
                 loop {
@@ -458,25 +675,227 @@ impl NexSendRuntime {
                                 break;
                             };
                             let task_core = core_out.clone();
+                            let task_dl_dir = default_dl_dir.clone();
                             tokio::spawn(async move {
                                 match task {
                                     crate::engine::RuntimeOutboundTask::SendText {
                                         transfer_id,
                                         target_addr,
                                         text_content,
-                                    }
-                                    | crate::engine::RuntimeOutboundTask::BroadcastRoomDrop {
-                                        transfer_id,
-                                        target_addr,
-                                        payload_text: text_content,
                                     } => {
                                         if let Err(err) = crate::net_transport::send_text_over_lan(
                                             &task_core,
                                             target_addr,
                                             &transfer_id,
                                             &text_content,
-                                        ).await {
+                                        )
+                                        .await
+                                        {
                                             task_core.fail_transfer(&transfer_id, err.to_string());
+                                        }
+                                    }
+                                    crate::engine::RuntimeOutboundTask::BroadcastRoomDrop {
+                                        transfer_id,
+                                        target_addr,
+                                        room_code,
+                                        dropped_items,
+                                        payload_text,
+                                    } => {
+                                        if let Err(err) =
+                                            crate::net_transport::send_room_drop_and_sync_over_lan(
+                                                &task_core,
+                                                target_addr,
+                                                &transfer_id,
+                                                &room_code,
+                                                dropped_items,
+                                                &payload_text,
+                                            )
+                                            .await
+                                        {
+                                            task_core.fail_transfer(&transfer_id, err.to_string());
+                                        }
+                                    }
+                                    crate::engine::RuntimeOutboundTask::SyncRoomManifest {
+                                        target_addr,
+                                        room_code,
+                                        dropped_items,
+                                    } => {
+                                        let _ =
+                                            crate::net_transport::send_room_manifest_sync_over_lan(
+                                                &task_core,
+                                                target_addr,
+                                                &room_code,
+                                                dropped_items,
+                                            )
+                                            .await;
+                                    }
+                                    crate::engine::RuntimeOutboundTask::SendClipboardPush {
+                                        target_addr,
+                                        text_content,
+                                        timestamp_unix_ms,
+                                    } => {
+                                        let _ =
+                                            crate::net_transport::send_clipboard_push_over_lan(
+                                                &task_core,
+                                                target_addr,
+                                                &text_content,
+                                                timestamp_unix_ms,
+                                            )
+                                            .await;
+                                    }
+                                    crate::engine::RuntimeOutboundTask::SyncFolderDelta {
+                                        transfer_id,
+                                        target_addr,
+                                        folder_path,
+                                    } => {
+                                        if let Err(err) =
+                                            crate::folder_sync::sync_folder_delta_over_lan(
+                                                &task_core,
+                                                target_addr,
+                                                &transfer_id,
+                                                std::path::Path::new(&folder_path),
+                                            )
+                                            .await
+                                        {
+                                            task_core.fail_transfer(&transfer_id, err.to_string());
+                                        }
+                                    }
+                                    crate::engine::RuntimeOutboundTask::SendViaRelayWormhole {
+                                        transfer_id,
+                                        relay_addr,
+                                        wormhole_code,
+                                        paths,
+                                    } => {
+                                        let path_bufs: Vec<PathBuf> =
+                                            paths.into_iter().map(PathBuf::from).collect();
+                                        if let Err(err) = crate::relay_net::send_via_wormhole(
+                                            &task_core,
+                                            relay_addr,
+                                            &wormhole_code,
+                                            &transfer_id,
+                                            &path_bufs,
+                                        )
+                                        .await
+                                        {
+                                            task_core
+                                                .fail_transfer(&transfer_id, err.user_message());
+                                        }
+                                    }
+                                    crate::engine::RuntimeOutboundTask::ReceiveViaRelayWormhole {
+                                        transfer_id,
+                                        relay_addr,
+                                        wormhole_code,
+                                    } => {
+                                        let s = task_core.state_snapshot(now_ms());
+                                        let cfg_dl =
+                                            s.settings.save_rules.default_download_dir.trim();
+                                        let rx_dir = if cfg_dl.is_empty()
+                                            || cfg_dl == "Downloads/NexSend"
+                                        {
+                                            task_dl_dir
+                                        } else {
+                                            PathBuf::from(cfg_dl)
+                                        };
+                                        if let Err(err) = crate::relay_net::receive_via_wormhole(
+                                            &task_core,
+                                            relay_addr,
+                                            &wormhole_code,
+                                            &rx_dir,
+                                        )
+                                        .await
+                                        {
+                                            task_core
+                                                .fail_transfer(&transfer_id, err.user_message());
+                                        }
+                                    }
+                                    crate::engine::RuntimeOutboundTask::SendOfflineQueuedFiles {
+                                        queue_id,
+                                        target_device_id,
+                                        target_addr,
+                                        paths,
+                                    } => {
+                                        let path_bufs: Vec<PathBuf> =
+                                            paths.iter().map(PathBuf::from).collect();
+                                        let chunk_sz = task_core
+                                            .transport_kind_for_addr(target_addr)
+                                            .recommended_chunk_bytes();
+                                        match crate::folder_scanner::scan_paths_for_transfer(
+                                            &path_bufs, chunk_sz,
+                                        )
+                                        .await
+                                        {
+                                            Ok(scanned) if !scanned.is_empty() => {
+                                                let specs: Vec<_> = scanned
+                                                    .into_iter()
+                                                    .map(|(spec, _)| spec)
+                                                    .collect();
+                                                if let Err(err) =
+                                                    crate::net_transport::send_files_over_lan(
+                                                        &task_core,
+                                                        target_addr,
+                                                        &queue_id,
+                                                        &specs,
+                                                        chunk_sz,
+                                                    )
+                                                    .await
+                                                {
+                                                    if matches!(
+                                                        err,
+                                                        CoreError::ConnectionFailed { .. }
+                                                            | CoreError::ConnectionTimedOut
+                                                    ) {
+                                                        task_core.requeue_offline_delivery(
+                                                            crate::queue::PendingOfflineDelivery {
+                                                                queue_id,
+                                                                target_device_id,
+                                                                paths,
+                                                                created_unix_ms: now_ms(),
+                                                            },
+                                                        );
+                                                    } else {
+                                                        task_core.fail_transfer(
+                                                            &queue_id,
+                                                            err.user_message(),
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                            Ok(_) => {}
+                                            Err(err) => {
+                                                task_core
+                                                    .fail_transfer(&queue_id, err.user_message());
+                                            }
+                                        }
+                                    }
+                                    crate::engine::RuntimeOutboundTask::ProbeManualPeer {
+                                        target_addr,
+                                        placeholder_device_id,
+                                        alias,
+                                        is_favorite,
+                                    } => {
+                                        match crate::net_transport::probe_peer_profile_over_lan(
+                                            &task_core,
+                                            target_addr,
+                                        )
+                                        .await
+                                        {
+                                            Ok(real_profile) => {
+                                                let _ = task_core.resolve_probed_manual_peer(
+                                                    &placeholder_device_id,
+                                                    real_profile,
+                                                    target_addr,
+                                                    alias,
+                                                    is_favorite,
+                                                    now_ms(),
+                                                );
+                                            }
+                                            Err(CoreError::ActionUnavailable { message }) => {
+                                                task_core.reject_probed_self_peer(
+                                                    &placeholder_device_id,
+                                                    message,
+                                                );
+                                            }
+                                            Err(_) => {}
                                         }
                                     }
                                 }
@@ -487,54 +906,96 @@ impl NexSendRuntime {
             }));
         }
 
+        // Task #5: Opt-in E2EE Internet Relay Presence & Channel Rendezvous Loop
+        tasks.push(crate::relay_net::spawn_runtime_relay_presence_loop(
+            core.clone(),
+            shutdown_tx.subscribe(),
+            core.subscribe_reconfig(),
+            config.download_dir.clone(),
+            config.heartbeat_interval,
+        ));
+
+        // Task #6: Opt-in LocalSend v2.1 Multicast + HTTP v2 Compatibility Bridge
+        tasks.push(crate::localsend_compat::spawn_runtime_localsend_loop(
+            core.clone(),
+            config.transfer_bind_addr.ip(),
+            config.download_dir.clone(),
+            config.heartbeat_interval,
+            shutdown_tx.subscribe(),
+            core.subscribe_reconfig(),
+        ));
+
         Ok(Self {
             discovery_addr,
             transfer_addr,
             browser_share_addr,
             core,
-            udp_node,
+            udp_node: udp_slot,
+            live_tx_port,
             shutdown_tx,
             tasks,
         })
     }
 
-    /// Returns a cloned handle to the underlying UDP discovery socket for lock-free probes.
+    /// Returns a cloned handle to the currently bound UDP discovery socket for lock-free probes.
     pub fn udp_node(&self) -> Arc<UdpDiscoveryNode> {
-        self.udp_node.clone()
+        self.udp_node
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Returns the currently bound TCP LAN transfer listening port (reflecting any live rebinds).
+    pub fn active_transfer_port(&self) -> u16 {
+        self.live_tx_port.load(Ordering::Relaxed)
     }
 
     /// Sends a signed UDP discovery beacon (`Presence`, `Probe`, or `Goodbye`) to `target`.
     pub async fn send_beacon(&self, kind: BeaconKind, target: SocketAddr) -> CoreResult<()> {
+        let s = self.core.state_snapshot(now_ms());
         let room = self.core.active_room_code();
         let identity = self.core.local_identity();
-        let short_code = Some(self.core.local_short_access_code());
-        self.udp_node
-            .send_beacon_with_identity_and_code(
-                kind,
-                target,
-                &identity,
-                self.transfer_addr.port(),
-                room,
-                short_code,
-            )
-            .await
+        let short_code = if s.effective_visibility == VisibilityMode::Hidden
+            || kind == BeaconKind::Goodbye
+        {
+            None
+        } else {
+            Some(self.core.local_short_access_code())
+        };
+        let udp = self.udp_node();
+        let tx_port = self.active_transfer_port();
+        udp.send_beacon_with_identity_and_code(
+            kind,
+            target,
+            &identity,
+            tx_port,
+            room,
+            short_code,
+        )
+        .await
     }
 
     /// Reuses `UdpDiscoveryNode::scan_subnet_with_identity_and_code` to probe `a.b.c.1..=254` on `discovery_port`.
     pub async fn scan_subnet(&self, base_subnet: [u8; 3], discovery_port: u16) {
+        let s = self.core.state_snapshot(now_ms());
         let identity = self.core.local_identity();
         let room = self.core.active_room_code();
-        let short_code = Some(self.core.local_short_access_code());
-        self.udp_node
-            .scan_subnet_with_identity_and_code(
-                &identity,
-                self.transfer_addr.port(),
-                base_subnet,
-                discovery_port,
-                room,
-                short_code,
-            )
-            .await;
+        let short_code = if s.effective_visibility == VisibilityMode::Hidden {
+            None
+        } else {
+            Some(self.core.local_short_access_code())
+        };
+        let udp = self.udp_node();
+        let tx_port = self.active_transfer_port();
+        udp.scan_subnet_with_identity_and_code(
+            &identity,
+            tx_port,
+            base_subnet,
+            discovery_port,
+            room,
+            short_code,
+        )
+        .await;
     }
 
     /// Broadcasts `Goodbye` on LAN discovery channels and stops all background tasks.
@@ -542,6 +1003,8 @@ impl NexSendRuntime {
         if !self.discovery_addr.ip().is_loopback() {
             let s = self.core.state_snapshot(now_ms());
             let identity = self.core.local_identity();
+            let udp = self.udp_node();
+            let tx_port = self.active_transfer_port();
             let mcast = s
                 .settings
                 .multicast_address
@@ -550,23 +1013,21 @@ impl NexSendRuntime {
             let mcast_target = SocketAddr::new(IpAddr::V4(mcast), s.settings.discovery_port);
             let bcast_target =
                 SocketAddr::new(IpAddr::V4(Ipv4Addr::BROADCAST), s.settings.discovery_port);
-            let _ = self
-                .udp_node
+            let _ = udp
                 .send_beacon_with_identity(
                     BeaconKind::Goodbye,
                     mcast_target,
                     &identity,
-                    self.transfer_addr.port(),
+                    tx_port,
                     None,
                 )
                 .await;
-            let _ = self
-                .udp_node
+            let _ = udp
                 .send_beacon_with_identity(
                     BeaconKind::Goodbye,
                     bcast_target,
                     &identity,
-                    self.transfer_addr.port(),
+                    tx_port,
                     None,
                 )
                 .await;
@@ -575,6 +1036,38 @@ impl NexSendRuntime {
         for handle in self.tasks {
             handle.abort();
         }
+    }
+}
+
+async fn bind_browser_share_with_fallback(
+    bind_ip: IpAddr,
+    preferred_port: u16,
+    save_dir: PathBuf,
+    allow_ephemeral_fallback: bool,
+) -> CoreResult<(BrowserShareHttpServer, Option<String>)> {
+    let preferred_addr = SocketAddr::new(bind_ip, preferred_port);
+    match BrowserShareHttpServer::bind(preferred_addr, save_dir.clone()).await {
+        Ok(srv) => Ok((srv, None)),
+        Err(CoreError::PortInUse { .. }) if allow_ephemeral_fallback => {
+            // Briefly wait in case an immediately stopped listener is still releasing on the OS.
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            match BrowserShareHttpServer::bind(preferred_addr, save_dir.clone()).await {
+                Ok(srv) => Ok((srv, None)),
+                Err(CoreError::PortInUse { .. }) if preferred_port != 0 => {
+                    let fallback_addr = SocketAddr::new(bind_ip, 0);
+                    let srv = BrowserShareHttpServer::bind(fallback_addr, save_dir).await?;
+                    let actual_port = srv.local_addr().map(|a| a.port()).unwrap_or(0);
+                    Ok((
+                        srv,
+                        Some(format!(
+                            "Port {preferred_port} was already in use; Web Share moved to port {actual_port}."
+                        )),
+                    ))
+                }
+                Err(e) => Err(e),
+            }
+        }
+        Err(e) => Err(e),
     }
 }
 
