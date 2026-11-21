@@ -856,8 +856,8 @@ pub async fn send_files_over_stream(
     .await
 }
 
-/// Sends one or more files from disk to a remote NexSend peer over an encrypted LAN connection,
-/// supporting live progress/pause/cancel, chunk-level resume, and full BLAKE3 integrity verification.
+/// Sends one or more files from disk to a peer (routing through `ProtocolRegistry` if the
+/// endpoint belongs to an external compatibility protocol, or native encrypted LAN otherwise).
 pub async fn send_files_over_lan(
     sender_core: &NexSendCore,
     target_addr: SocketAddr,
@@ -866,37 +866,27 @@ pub async fn send_files_over_lan(
     chunk_size_bytes: u32,
 ) -> CoreResult<CompletedLanTransfer> {
     let tid = transfer_id.into();
-    if crate::localsend_compat::is_registered_localsend_peer(target_addr) {
-        let summary = crate::localsend_compat::send_to_localsend_v2_peer(
-            sender_core,
-            target_addr,
-            &tid,
-            files,
-        )
-        .await?;
-        let peer_profile = sender_core
-            .peer_profile_for_addr(target_addr)
-            .unwrap_or_else(|| DeviceProfile {
-                device_id: format!("LS-{}", target_addr.port()),
-                display_name: format!("LocalSend ({target_addr})"),
-                avatar_icon: "devices".to_string(),
-                form_factor: crate::identity::DeviceFormFactor::Desktop,
-                platform: crate::identity::DevicePlatform::Linux,
-                public_key_hex: String::new(),
-            });
-        let sas = derive_sas_verification(
-            &sender_core.local_identity().profile.public_key_hex,
-            &peer_profile.public_key_hex,
-            summary.session_id.as_bytes(),
-        );
-        return Ok(CompletedLanTransfer {
-            transfer_id: tid,
-            peer_profile,
-            sas,
-            saved_files: files.iter().map(|f| f.local_disk_path.clone()).collect(),
-            total_bytes: summary.total_bytes,
-        });
-    }
+    let endpoint = target_addr.to_string();
+    crate::protocol_adapter::send_files_to_peer_endpoint(
+        sender_core,
+        &endpoint,
+        &tid,
+        files,
+        chunk_size_bytes,
+    )
+    .await
+}
+
+/// Sends one or more files from disk to a remote native NexSend peer over an encrypted LAN connection,
+/// supporting live progress/pause/cancel, chunk-level resume, and full BLAKE3 integrity verification.
+pub(crate) async fn send_files_over_native_lan(
+    sender_core: &NexSendCore,
+    target_addr: SocketAddr,
+    transfer_id: impl Into<String>,
+    files: &[OutgoingFileSpec],
+    chunk_size_bytes: u32,
+) -> CoreResult<CompletedLanTransfer> {
+    let tid = transfer_id.into();
     let transport_kind = sender_core.transport_kind_for_addr(target_addr);
     let effective_chunk_size =
         resolve_effective_chunk_size(sender_core, transport_kind, chunk_size_bytes);
@@ -1485,8 +1475,22 @@ pub(crate) async fn send_files_over_established_channel(
     }
 }
 
-/// Sends an instant text/URL snippet over an encrypted LAN peer connection.
+/// Sends an instant text/URL snippet over an encrypted LAN peer connection (routing external
+/// compatibility endpoints cleanly via `ProtocolRegistry`).
 pub async fn send_text_over_lan(
+    sender_core: &NexSendCore,
+    target_addr: SocketAddr,
+    transfer_id: impl Into<String>,
+    text_content: &str,
+) -> CoreResult<CompletedLanTransfer> {
+    let tid = transfer_id.into();
+    let endpoint = target_addr.to_string();
+    crate::protocol_adapter::send_text_to_peer_endpoint(sender_core, &endpoint, &tid, text_content)
+        .await
+}
+
+/// Sends an instant text/URL snippet over a native encrypted NexSend LAN peer connection.
+pub(crate) async fn send_text_over_native_lan(
     sender_core: &NexSendCore,
     target_addr: SocketAddr,
     transfer_id: impl Into<String>,

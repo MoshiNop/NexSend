@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 /// Commands sent from a native UI shell (Android Compose, Windows/Linux Tauri) into `nexsend-core`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum CoreCommand {
     /// Changes the permanent visibility mode (`Everyone`, `ContactsOnly`, `Hidden`).
     SetVisibilityMode { mode: VisibilityMode },
@@ -268,6 +269,47 @@ pub enum CoreCommand {
         target_device_id: DeviceId,
         paths: Vec<String>,
     },
+
+    /// Configures LocalSend v2/HTTPS interoperability and optional PIN verification.
+    #[serde(rename = "set_localsend_compat", alias = "set_local_send_compat")]
+    SetLocalSendCompat {
+        enabled: bool,
+        pin: Option<String>,
+    },
+
+    /// Enables or configures PairDrop signaling / WebRTC interoperability.
+    #[serde(rename = "set_pairdrop_compat", alias = "set_pair_drop_compat")]
+    SetPairDropCompat {
+        enabled: bool,
+        server_url: Option<String>,
+    },
+
+    /// Generates a 6-digit PairDrop pairing key to trust a PairDrop browser or peer.
+    #[serde(rename = "pairdrop_initiate_pair", alias = "pair_drop_initiate_pair")]
+    PairDropInitiatePair,
+
+    /// Joins a 6-digit PairDrop pairing key shown on another PairDrop device.
+    #[serde(rename = "pairdrop_join_pair_key", alias = "pair_drop_join_pair_key")]
+    PairDropJoinPairKey { pair_key: String },
+
+    /// Cancels an active pending PairDrop 6-digit pairing request.
+    #[serde(rename = "pairdrop_cancel_pair", alias = "pair_drop_cancel_pair")]
+    PairDropCancelPair,
+
+    /// Creates or joins a 5-letter PairDrop temporary public room.
+    #[serde(rename = "pairdrop_join_public_room", alias = "pair_drop_join_public_room")]
+    PairDropJoinPublicRoom { room_id: Option<String> },
+
+    /// Leaves the active PairDrop public room.
+    #[serde(rename = "pairdrop_leave_public_room", alias = "pair_drop_leave_public_room")]
+    PairDropLeavePublicRoom,
+
+    /// Removes a persisted PairDrop paired room secret.
+    #[serde(rename = "pairdrop_unpair_secret", alias = "pair_drop_unpair_secret")]
+    PairDropUnpairSecret { room_secret: String },
+
+    /// Triggers an immediate compatibility peer refresh/scan (LocalSend multicast + subnet fallback & PairDrop).
+    ScanCompatPeers,
 }
 
 /// Events emitted from `nexsend-core` to subscribed UI shells.
@@ -349,6 +391,32 @@ pub enum CoreEvent {
 
     /// Friendly error notification for the UI banner/toast.
     ErrorBanner { user_message: String },
+
+    /// Live PairDrop interoperability status (signaling connection, room, 6-digit pairing key).
+    #[serde(rename = "pairdrop_status_updated", alias = "pair_drop_status_updated")]
+    PairDropStatusUpdated { status: PairDropStatusSnapshot },
+}
+
+/// Live status of the PairDrop WebSocket signaling + WebRTC/WS compatibility adapter.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairDropStatusSnapshot {
+    pub enabled: bool,
+    pub connected: bool,
+    pub server_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_pair_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_room_id: Option<String>,
+    pub paired_room_count: usize,
+    pub ws_fallback: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
 }
 
 /// Full atomic state snapshot so any UI screen can render immediately on mount or resume.
@@ -373,6 +441,8 @@ pub struct CoreStateSnapshot {
     pub local_pairing_uri: String,
     pub staged_send_items: Vec<TransferItemManifest>,
     pub localized_bundle: LocalizedBundle,
+    #[serde(default)]
+    pub pairdrop_status: PairDropStatusSnapshot,
 }
 
 /// Hotspot credentials created by the OS hardware adapter when entering Guided Hotspot Mode.

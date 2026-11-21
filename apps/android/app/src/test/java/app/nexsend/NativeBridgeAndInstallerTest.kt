@@ -425,4 +425,45 @@ class NativeBridgeAndInstallerTest {
         assertEquals("الرئيسية", NexSendAndroidBridge.localizedNavLabel("HOME", "ar"))
         assertEquals("সেটিংস", NexSendAndroidBridge.localizedNavLabel("SETTINGS", "bn"))
     }
+
+    @Test
+    fun compatibilityCommandBuildersAndNullSafeJsonStringSanitizerWorkAccurately() {
+        assertEquals(
+            """{"command":"set_localsend_compat","enabled":true,"pin":"4242"}""",
+            NexSendAndroidBridge.buildSetLocalSendCompatCommandJson(true, " 4242 ")
+        )
+        assertEquals(
+            """{"command":"set_localsend_compat","enabled":false,"pin":null}""",
+            NexSendAndroidBridge.buildSetLocalSendCompatCommandJson(false, "   ")
+        )
+        assertEquals(
+            """{"command":"set_pairdrop_compat","enabled":true,"server_url":"https://pairdrop.net"}""",
+            NexSendAndroidBridge.buildSetPairDropCompatCommandJson(true, "   ")
+        )
+        assertEquals(
+            """{"command":"set_pairdrop_compat","enabled":true,"server_url":"http://127.0.0.1:3000"}""",
+            NexSendAndroidBridge.buildSetPairDropCompatCommandJson(true, " http://127.0.0.1:3000 ")
+        )
+        assertEquals(
+            """{"command":"pairdrop_join_pair_key","pair_key":"739204"}""",
+            NexSendAndroidBridge.buildPairDropJoinPairKeyCommandJson(" 739204 ")
+        )
+        assertEquals(
+            """{"command":"pairdrop_join_public_room","room_id":null}""",
+            NexSendAndroidBridge.buildPairDropJoinPublicRoomCommandJson("  ")
+        )
+        assertEquals(
+            """{"command":"pairdrop_join_public_room","room_id":"abcde"}""",
+            NexSendAndroidBridge.buildPairDropJoinPublicRoomCommandJson(" AbCdE ")
+        )
+
+        // Ensure JSON `null` (which Android JSONObject.optString turns into `"null"`) never leaks through
+        assertNull(NexSendAndroidBridge.sanitizeJsonStringValue(hasKey = false, isNullValue = false, rawOptValue = "null"))
+        assertNull(NexSendAndroidBridge.sanitizeJsonStringValue(hasKey = true, isNullValue = true, rawOptValue = "null"))
+        assertNull(NexSendAndroidBridge.sanitizeJsonStringValue(hasKey = true, isNullValue = false, rawOptValue = "   "))
+        assertEquals(
+            "4242",
+            NexSendAndroidBridge.sanitizeJsonStringValue(hasKey = true, isNullValue = false, rawOptValue = " 4242 ")
+        )
+    }
 }

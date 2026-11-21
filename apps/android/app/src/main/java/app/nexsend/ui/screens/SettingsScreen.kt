@@ -105,9 +105,19 @@ fun SettingsScreen(
     var ignoringBattery by remember { mutableStateOf(hwAdapter.isIgnoringBatteryOptimizations()) }
     var trustDialogDevice by remember { mutableStateOf<TrustedDeviceUiModel?>(null) }
     var relayUrlDraft by remember(state.relayServerUrl) { mutableStateOf(state.relayServerUrl) }
+    var localSendPinDraft by remember(state.localSendPin) { mutableStateOf(state.localSendPin) }
+    var pairDropUrlDraft by remember(state.pairDropServerUrl) { mutableStateOf(state.pairDropServerUrl) }
+    var pairDropKeyDraft by remember { mutableStateOf("") }
+    var pairDropRoomDraft by remember { mutableStateOf("") }
 
     LaunchedEffect(state.relayServerUrl) {
         relayUrlDraft = state.relayServerUrl
+    }
+    LaunchedEffect(state.localSendPin) {
+        localSendPinDraft = state.localSendPin
+    }
+    LaunchedEffect(state.pairDropServerUrl) {
+        pairDropUrlDraft = state.pairDropServerUrl
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -621,10 +631,133 @@ fun SettingsScreen(
                             icon = LucideIcons.Globe,
                             iconTint = Candy.InkBlue,
                             title = "LocalSend v2 Compatibility",
-                            subtitle = "Discover and receive from LocalSend v2 peers on port 53317",
+                            subtitle = "Discover and exchange files with LocalSend v2 peers on port 53317",
                             checked = state.enableLocalSendCompat,
-                            onCheckedChange = { bridge.setLocalSendCompatEnabled(it) },
+                            onCheckedChange = { bridge.setLocalSendCompatEnabled(it, localSendPinDraft) },
                         )
+
+                        if (state.enableLocalSendCompat) {
+                            Text("Optional LocalSend PIN (blank = no PIN)", style = ClearType.label, color = c.muted)
+                            GlassTextField(
+                                value = localSendPinDraft,
+                                onValueChange = { localSendPinDraft = it.take(32) },
+                                placeholder = "Optional PIN",
+                            )
+                            GlassPill(
+                                label = "Save LocalSend PIN",
+                                onClick = { bridge.setLocalSendCompatEnabled(true, localSendPinDraft) },
+                                accent = Candy.Sky,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+
+                        ToggleRow(
+                            icon = LucideIcons.Share2,
+                            iconTint = Candy.Sky,
+                            title = "PairDrop Compatibility (WebRTC)",
+                            subtitle = if (state.pairDropConnected) {
+                                "Connected to ${state.pairDropServerUrl}" +
+                                    (state.pairDropDisplayName?.let { " as $it" } ?: "")
+                            } else {
+                                "Exchange files & text with PairDrop web and mobile peers"
+                            },
+                            checked = state.enablePairDropCompat,
+                            onCheckedChange = { bridge.setPairDropCompat(it, pairDropUrlDraft) },
+                        )
+
+                        if (state.enablePairDropCompat) {
+                            state.pairDropLastError?.let { errTxt ->
+                                Text(errTxt, style = ClearType.sub, color = Candy.Tomato)
+                            }
+                            Text("PairDrop Server URL", style = ClearType.label, color = c.muted)
+                            GlassTextField(
+                                value = pairDropUrlDraft,
+                                onValueChange = { pairDropUrlDraft = it.take(128) },
+                                placeholder = "https://pairdrop.net",
+                            )
+                            GlassPill(
+                                label = "Connect PairDrop Server",
+                                onClick = { bridge.setPairDropCompat(true, pairDropUrlDraft) },
+                                accent = Candy.Sky,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            if (state.pairDropActivePairKey != null) {
+                                Text(
+                                    "Active PairDrop 6-Digit Key: ${state.pairDropActivePairKey}",
+                                    style = ClearType.item,
+                                    color = Candy.Lime,
+                                )
+                                GlassPill(
+                                    label = "Cancel Pairing Key",
+                                    onClick = { bridge.pairDropCancelPair() },
+                                    accent = Candy.Tomato,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            } else {
+                                GlassPill(
+                                    label = "Generate 6-Digit Pair Key (${state.pairDropPairedRoomCount} paired)",
+                                    onClick = { bridge.pairDropInitiatePair() },
+                                    accent = Candy.Lime,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            GlassTextField(
+                                value = pairDropKeyDraft,
+                                onValueChange = { pairDropKeyDraft = it.filter(Char::isDigit).take(6) },
+                                placeholder = "Enter 6-digit Pair Key",
+                            )
+                            if (pairDropKeyDraft.length == 6) {
+                                GlassPill(
+                                    label = "Join PairDrop Key",
+                                    onClick = {
+                                        val k = pairDropKeyDraft
+                                        pairDropKeyDraft = ""
+                                        bridge.pairDropJoinPairKey(k)
+                                    },
+                                    accent = Candy.Sky,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            if (state.pairDropPublicRoomId != null) {
+                                Text(
+                                    "Public Room Code: ${state.pairDropPublicRoomId}",
+                                    style = ClearType.item,
+                                    color = Candy.Sky,
+                                )
+                                GlassPill(
+                                    label = "Leave Public Room",
+                                    onClick = { bridge.pairDropLeavePublicRoom() },
+                                    accent = Candy.Tomato,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            } else {
+                                GlassPill(
+                                    label = "Create 5-Char Public Room",
+                                    onClick = { bridge.pairDropJoinPublicRoom(null) },
+                                    accent = Candy.Grape,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                GlassTextField(
+                                    value = pairDropRoomDraft,
+                                    onValueChange = {
+                                        pairDropRoomDraft = it.lowercase().filter { ch -> ch in 'a'..'z' }.take(5)
+                                    },
+                                    placeholder = "Join 5-letter Public Room",
+                                )
+                                if (pairDropRoomDraft.length == 5) {
+                                    GlassPill(
+                                        label = "Join Public Room",
+                                        onClick = {
+                                            val r = pairDropRoomDraft
+                                            pairDropRoomDraft = ""
+                                            bridge.pairDropJoinPublicRoom(r)
+                                        },
+                                        accent = Candy.Grape,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                        }
 
                         ToggleRow(
                             icon = LucideIcons.Link2,

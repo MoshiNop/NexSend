@@ -658,9 +658,11 @@ impl NexSendRuntime {
         }
 
         // Task #4: Outbound text, room manifest, clipboard, delta sync, wormhole, and offline-queue dispatcher
+        let (compat_scan_tx, compat_scan_rx) = watch::channel(0u64);
         if let Some(mut outbound_rx) = core.take_outbound_rx() {
             let core_out = core.clone();
             let default_dl_dir = config.download_dir.clone();
+            let scan_tx_out = compat_scan_tx.clone();
             let mut rx_shutdown = shutdown_tx.subscribe();
             tasks.push(tokio::spawn(async move {
                 loop {
@@ -676,23 +678,50 @@ impl NexSendRuntime {
                             };
                             let task_core = core_out.clone();
                             let task_dl_dir = default_dl_dir.clone();
+                            let task_scan_tx = scan_tx_out.clone();
                             tokio::spawn(async move {
                                 match task {
                                     crate::engine::RuntimeOutboundTask::SendText {
                                         transfer_id,
-                                        target_addr,
+                                        target_device_id,
+                                        endpoint,
                                         text_content,
                                     } => {
-                                        if let Err(err) = crate::net_transport::send_text_over_lan(
-                                            &task_core,
-                                            target_addr,
-                                            &transfer_id,
-                                            &text_content,
-                                        )
-                                        .await
-                                        {
+                                        let reg = crate::protocol_adapter::ProtocolRegistry::with_default_adapters();
+                                        let res = match reg.resolve_target_for_device(&task_core, &target_device_id) {
+                                            Ok(target) => {
+                                                reg.send_text_to_target(
+                                                    &task_core,
+                                                    &target,
+                                                    &transfer_id,
+                                                    &text_content,
+                                                )
+                                                .await
+                                            }
+                                            Err(_) => {
+                                                crate::protocol_adapter::send_text_to_peer_endpoint(
+                                                    &task_core,
+                                                    &endpoint,
+                                                    &transfer_id,
+                                                    &text_content,
+                                                )
+                                                .await
+                                            }
+                                        };
+                                        if let Err(err) = res {
                                             task_core.fail_transfer(&transfer_id, err.to_string());
                                         }
+                                    }
+                                    crate::engine::RuntimeOutboundTask::ScanLocalSendCompat => {
+                                        task_scan_tx.send_modify(|v| *v = v.wrapping_add(1));
+                                    }
+                                    crate::engine::RuntimeOutboundTask::PairDropControl {
+                                        action,
+                                    } => {
+                                        crate::pairdrop_compat::dispatch_pairdrop_control(
+                                            &task_core,
+                                            action,
+                                        );
                                     }
                                     crate::engine::RuntimeOutboundTask::BroadcastRoomDrop {
                                         transfer_id,
@@ -915,14 +944,17 @@ impl NexSendRuntime {
             config.heartbeat_interval,
         ));
 
-        // Task #6: Opt-in LocalSend v2.1 Multicast + HTTP v2 Compatibility Bridge
-        tasks.push(crate::localsend_compat::spawn_runtime_localsend_loop(
+        // Task #6+: Modular Protocol Adapter services (LocalSend v2.2, PairDrop WebRTC/WSPeer, ...)
+        let adapter_registry = crate::protocol_adapter::ProtocolRegistry::with_default_adapters();
+        let reconfig_rx = core.subscribe_reconfig();
+        tasks.extend(adapter_registry.spawn_all_services(
             core.clone(),
             config.transfer_bind_addr.ip(),
             config.download_dir.clone(),
             config.heartbeat_interval,
-            shutdown_tx.subscribe(),
-            core.subscribe_reconfig(),
+            &shutdown_tx,
+            &reconfig_rx,
+            &compat_scan_rx,
         ));
 
         Ok(Self {

@@ -10,6 +10,7 @@ export type ConflictResolutionPolicy = "Rename" | "Overwrite" | "SkipIdentical";
 export type SendMode = "SingleRecipient" | "MultipleRecipients" | "ShareViaLink";
 export type TrustLevel = "Unknown" | "Trusted" | "MyDevice" | "Blocked";
 export type TransportKind = "Lan" | "WifiDirect" | "Hotspot" | "Relay" | "Bluetooth";
+export type PeerProtocolKind = "NexSend" | "LocalSend" | "PairDrop";
 export type DeviceFormFactor = "Phone" | "Tablet" | "Laptop" | "Desktop" | "Browser" | "Tv";
 export type DevicePlatform = "Android" | "Windows" | "Linux" | "Browser" | "MacOs" | "Ios" | "ChromeOs";
 export type BrowserShareStatus = "Running" | "Paused" | "Stopped";
@@ -68,8 +69,24 @@ export interface DiscoveredDevice {
   endpoints: TransportEndpoint[];
   best_transport: TransportKind | null;
   discovery_methods?: string[];
+  protocol_kind?: PeerProtocolKind;
+  protocol_label?: string | null;
   connection_quality_label: string;
   last_seen_unix_ms: number;
+}
+
+export interface PairDropStatusSnapshot {
+  enabled: boolean;
+  connected: boolean;
+  server_url: string;
+  peer_id: string | null;
+  display_name: string | null;
+  device_name: string | null;
+  active_pair_key: string | null;
+  public_room_id: string | null;
+  paired_room_count: number;
+  ws_fallback: boolean;
+  last_error: string | null;
 }
 
 export interface TransferItemManifest {
@@ -245,6 +262,9 @@ export interface AppSettings {
   enable_internet_relay_opt_in?: boolean;
   enable_clipboard_sync?: boolean;
   enable_localsend_compat?: boolean;
+  localsend_pin?: string | null;
+  enable_pairdrop_compat?: boolean;
+  pairdrop_server_url?: string;
   locale_code?: string;
   theme: ThemePreference;
 }
@@ -272,6 +292,7 @@ export interface CoreStateSnapshot {
   local_ips: string[];
   local_pairing_uri?: string;
   staged_send_items: TransferItemManifest[];
+  pairdrop_status?: PairDropStatusSnapshot | null;
   localized_bundle?: LocalizedBundle;
 }
 
@@ -366,7 +387,8 @@ export type CoreEvent =
   | { event: "settings_updated"; settings: AppSettings }
   | { event: "diagnostic_report_ready"; report: unknown }
   | { event: "error_banner"; user_message: string }
-  | { event: "visibility_timer_tick"; remaining_seconds: number | null };
+  | { event: "visibility_timer_tick"; remaining_seconds: number | null }
+  | { event: "pairdrop_status_updated"; status: PairDropStatusSnapshot };
 
 export type CoreCommand =
   | { command: "set_visibility_mode"; mode: VisibilityMode }
@@ -426,6 +448,15 @@ export type CoreCommand =
   | { command: "leave_room" }
   | { command: "drop_room_item"; title: string; size_bytes: number }
   | { command: "send_text_snippet"; target_device_ids: string[]; text_content: string }
+  | { command: "set_localsend_compat"; enabled: boolean; pin: string | null }
+  | { command: "set_pairdrop_compat"; enabled: boolean; server_url: string }
+  | { command: "pairdrop_initiate_pair" }
+  | { command: "pairdrop_join_pair_key"; pair_key: string }
+  | { command: "pairdrop_cancel_pair" }
+  | { command: "pairdrop_join_public_room"; room_id: string | null }
+  | { command: "pairdrop_leave_public_room" }
+  | { command: "pairdrop_unpair_secret"; room_secret: string }
+  | { command: "scan_compat_peers" }
   | { command: "remove_history_entry"; transfer_id: string }
   | { command: "clear_history" };
 

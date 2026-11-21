@@ -911,6 +911,17 @@ fun ConnectScreen(
                                             .background(statusTint.copy(alpha = if (c.isDark) 0.22f else 0.12f))
                                             .padding(horizontal = 8.dp, vertical = 2.dp),
                                     )
+                                    if (peer.protocolKind != "NexSend") {
+                                        Text(
+                                            text = peer.protocolKind,
+                                            style = ClearType.hint.copy(fontWeight = FontWeight.Bold),
+                                            color = Candy.Sky,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(Candy.Sky.copy(alpha = if (c.isDark) 0.22f else 0.12f))
+                                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                                        )
+                                    }
                                 }
                                 Text(
                                     text = "${peer.platform} • ${peer.ipPort} • ${peer.transportLabel}",

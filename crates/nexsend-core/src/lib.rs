@@ -6,6 +6,7 @@
 //! Android, Windows, Linux, and the Browser Sharing web portal.
 
 pub mod boundary;
+pub mod compat_io;
 pub mod compression;
 pub mod crypto;
 pub mod diagnostics;
@@ -21,8 +22,10 @@ pub mod localsend_compat;
 pub mod net_discovery;
 pub mod net_transport;
 pub mod net_web_share;
+pub mod pairdrop_compat;
 pub mod persistence;
 pub mod protocol;
+pub mod protocol_adapter;
 pub mod qr;
 pub mod queue;
 pub mod radio_coordinator;
@@ -37,6 +40,9 @@ pub mod transport;
 pub mod vault;
 pub mod web_share;
 pub mod zip_stream;
+
+#[cfg(test)]
+mod compat_tests;
 
 pub use boundary::{
     CoreCommand, CoreEvent, CoreStateSnapshot, HotspotCredentials, NoopHardwareAdapter,
@@ -8682,7 +8688,7 @@ mod tests {
             s.read_to_end(&mut raw).await.unwrap();
             let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
             let dto: LocalSendPeerDto = serde_json::from_slice(&raw[split + 4..]).unwrap();
-            assert_eq!(dto.version, "2.1");
+            assert_eq!(dto.version, "2.2");
             assert_eq!(dto.alias, "NexSend Bridge Host");
         }
 

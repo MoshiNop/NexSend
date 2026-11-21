@@ -3,13 +3,13 @@
 
 use crate::boundary::{
     CoreCommand, CoreEvent, CoreStateSnapshot, HotspotCredentials, NoopHardwareAdapter,
-    PlatformHardwareAdapter,
+    PairDropStatusSnapshot, PlatformHardwareAdapter,
 };
 use crate::crypto::{compute_blake3_hex, PeerRateLimiter, TrustLevel, TrustStore};
 use crate::diagnostics::analyze_diagnostics;
 use crate::discovery::{
     is_safe_local_interface, is_self_endpoint, self_pairing_error, DiscoveredDevice,
-    DiscoveryMethod, DiscoveryRegistry,
+    DiscoveryMethod, DiscoveryRegistry, PeerProtocolKind,
 };
 use crate::error::{CoreError, CoreResult};
 use crate::history::{HistoryEntry, HistoryQuery, HistoryStore};
@@ -65,6 +65,18 @@ struct CoreInner {
     sse_active_total: usize,
     sse_active_by_ip: HashMap<std::net::IpAddr, usize>,
     state_revision: u64,
+    pairdrop_status: PairDropStatusSnapshot,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum PairDropControlAction {
+    InitiatePair,
+    JoinPairKey(String),
+    CancelPair,
+    JoinPublicRoom(Option<String>),
+    LeavePublicRoom,
+    UnpairSecret(String),
+    RefreshRooms,
 }
 
 /// Outbound network tasks enqueued by `NexSendCore::dispatch` for execution by `NexSendRuntime`.
@@ -72,9 +84,14 @@ struct CoreInner {
 pub(crate) enum RuntimeOutboundTask {
     SendText {
         transfer_id: String,
-        target_addr: SocketAddr,
+        target_device_id: String,
+        endpoint: String,
         text_content: String,
     },
+    PairDropControl {
+        action: PairDropControlAction,
+    },
+    ScanLocalSendCompat,
     BroadcastRoomDrop {
         transfer_id: String,
         target_addr: SocketAddr,
@@ -132,6 +149,7 @@ pub struct NexSendCore {
     reconfig_tx: watch::Sender<u64>,
     outbound_tx: mpsc::UnboundedSender<RuntimeOutboundTask>,
     outbound_rx: Arc<Mutex<Option<mpsc::UnboundedReceiver<RuntimeOutboundTask>>>>,
+    pairdrop_hub_tx: Arc<Mutex<Option<mpsc::UnboundedSender<crate::pairdrop_compat::PairDropHubCommand>>>>,
 }
 
 impl NexSendCore {
@@ -196,6 +214,20 @@ impl NexSendCore {
         sync_transport_manager_from_settings(&mut transport_manager, &settings);
         let clipboard_sync = ClipboardSyncManager::new(settings.enable_clipboard_sync);
 
+        let initial_pd_status = PairDropStatusSnapshot {
+            enabled: settings.enable_pairdrop_compat,
+            connected: false,
+            server_url: settings.pairdrop_server_url.clone(),
+            peer_id: None,
+            display_name: None,
+            device_name: None,
+            active_pair_key: None,
+            public_room_id: None,
+            paired_room_count: settings.pairdrop_room_secrets.len(),
+            ws_fallback: false,
+            last_error: None,
+        };
+
         let mut inner = CoreInner {
             identity,
             settings,
@@ -220,6 +252,7 @@ impl NexSendCore {
             sse_active_total: 0,
             sse_active_by_ip: HashMap::new(),
             state_revision: 1,
+            pairdrop_status: initial_pd_status,
         };
         let created_ms = inner.browser_share.created_unix_ms;
         sync_local_pairing_ticket(&mut inner, created_ms);
@@ -234,7 +267,27 @@ impl NexSendCore {
             reconfig_tx,
             outbound_tx,
             outbound_rx: Arc::new(Mutex::new(Some(outbound_rx))),
+            pairdrop_hub_tx: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub(crate) fn set_pairdrop_hub_tx(
+        &self,
+        tx: Option<mpsc::UnboundedSender<crate::pairdrop_compat::PairDropHubCommand>>,
+    ) {
+        *self
+            .pairdrop_hub_tx
+            .lock()
+            .expect("pairdrop_hub_tx mutex poisoned") = tx;
+    }
+
+    pub(crate) fn pairdrop_hub_tx(
+        &self,
+    ) -> Option<mpsc::UnboundedSender<crate::pairdrop_compat::PairDropHubCommand>> {
+        self.pairdrop_hub_tx
+            .lock()
+            .expect("pairdrop_hub_tx mutex poisoned")
+            .clone()
     }
 
     /// Creates a new `NexSendCore` instance with default or restored settings and a hardware adapter.
@@ -443,6 +496,7 @@ impl NexSendCore {
         let history = guard.history.query(&HistoryQuery::default());
         let localized_bundle = crate::i18n::get_localized_bundle(&guard.settings.locale_code);
         let local_pairing_uri = format_pairing_uri(&guard);
+        let pairdrop_status = guard.pairdrop_status.clone();
 
         guard.state_revision = guard.state_revision.wrapping_add(1);
         let revision = guard.state_revision;
@@ -465,6 +519,7 @@ impl NexSendCore {
             local_pairing_uri,
             staged_send_items: guard.staged_send_items.clone(),
             localized_bundle,
+            pairdrop_status,
         }
     }
 
@@ -687,10 +742,7 @@ impl NexSendCore {
                             device_id: target_id.clone(),
                         })?;
 
-                    let best_ep = guard
-                        .transport_manager
-                        .select_best_endpoint(&peer.endpoints)?;
-                    let best_kind = best_ep.kind;
+                    let (best_kind, _) = resolve_peer_endpoint(&peer, &guard.transport_manager)?;
 
                     guard.transfer_counter += 1;
                     let transfer_id = format!("tx-{}-{now_unix_ms}", guard.transfer_counter);
@@ -1006,6 +1058,8 @@ impl NexSendCore {
             }
 
             CoreCommand::UpdateSettings { mut settings } => {
+                let prev_localsend = guard.settings.enable_localsend_compat;
+                let prev_pairdrop = guard.settings.enable_pairdrop_compat;
                 let reconfig_needed = guard.settings.discovery_port != settings.discovery_port
                     || guard.settings.transfer_port != settings.transfer_port
                     || guard.settings.browser_share_port != settings.browser_share_port
@@ -1020,7 +1074,10 @@ impl NexSendCore {
                     || guard.settings.enable_internet_relay_opt_in
                         != settings.enable_internet_relay_opt_in
                     || guard.settings.relay_server_url != settings.relay_server_url
-                    || guard.settings.enable_localsend_compat != settings.enable_localsend_compat
+                    || prev_localsend != settings.enable_localsend_compat
+                    || guard.settings.localsend_pin != settings.localsend_pin
+                    || prev_pairdrop != settings.enable_pairdrop_compat
+                    || guard.settings.pairdrop_server_url != settings.pairdrop_server_url
                     || guard.settings.preferred_network_interface
                         != settings.preferred_network_interface;
 
@@ -1030,6 +1087,38 @@ impl NexSendCore {
                 guard.discovery.set_visibility_mode(settings.visibility_mode);
                 sync_transport_manager_from_settings(&mut guard.transport_manager, &settings);
                 guard.clipboard_sync.enabled_opt_in = settings.enable_clipboard_sync;
+                if prev_localsend && !settings.enable_localsend_compat {
+                    crate::localsend_compat::clear_localsend_endpoints();
+                    remove_peers_by_protocol_locked(
+                        &mut guard.discovery,
+                        PeerProtocolKind::LocalSend,
+                        &mut events,
+                    );
+                }
+                guard.pairdrop_status.enabled = settings.enable_pairdrop_compat;
+                guard.pairdrop_status.server_url = settings.pairdrop_server_url.clone();
+                guard.pairdrop_status.paired_room_count = settings.pairdrop_room_secrets.len();
+                if !settings.enable_pairdrop_compat {
+                    guard.pairdrop_status.connected = false;
+                    guard.pairdrop_status.peer_id = None;
+                    guard.pairdrop_status.display_name = None;
+                    guard.pairdrop_status.device_name = None;
+                    guard.pairdrop_status.active_pair_key = None;
+                    guard.pairdrop_status.public_room_id = None;
+                    guard.pairdrop_status.last_error = None;
+                    if prev_pairdrop {
+                        remove_peers_by_protocol_locked(
+                            &mut guard.discovery,
+                            PeerProtocolKind::PairDrop,
+                            &mut events,
+                        );
+                    }
+                }
+                if prev_pairdrop != settings.enable_pairdrop_compat {
+                    events.push(CoreEvent::PairDropStatusUpdated {
+                        status: guard.pairdrop_status.clone(),
+                    });
+                }
 
                 let peer_ids: Vec<String> = guard
                     .discovery
@@ -1224,11 +1313,11 @@ impl NexSendCore {
                         .ok_or_else(|| CoreError::DeviceNotFound {
                             device_id: target_id.clone(),
                         })?;
-                    let (best_kind, target_addr) =
-                        resolve_peer_socket_addr(&peer, &guard.transport_manager)?;
-                    resolved_targets.push((peer, best_kind, target_addr));
+                    let (best_kind, endpoint) =
+                        resolve_peer_endpoint(&peer, &guard.transport_manager)?;
+                    resolved_targets.push((peer, best_kind, endpoint));
                 }
-                for (peer, best_kind, target_addr) in resolved_targets {
+                for (peer, best_kind, endpoint) in resolved_targets {
                     guard.transfer_counter += 1;
                     let transfer_id = format!("tx-{}-{now_unix_ms}", guard.transfer_counter);
                     let mut session = TransferSession::new(
@@ -1245,7 +1334,8 @@ impl NexSendCore {
                     events.push(CoreEvent::TransferProgressUpdated { progress: snap });
                     outbound_tasks.push(RuntimeOutboundTask::SendText {
                         transfer_id,
-                        target_addr,
+                        target_device_id: peer.profile.device_id,
+                        endpoint,
                         text_content: text_content.clone(),
                     });
                 }
@@ -1800,6 +1890,145 @@ impl NexSendCore {
                     );
                 }
             }
+
+            CoreCommand::SetLocalSendCompat { enabled, pin } => {
+                guard.settings.enable_localsend_compat = enabled;
+                guard.settings.localsend_pin = pin;
+                guard.settings.normalize_consistency();
+                if !enabled {
+                    crate::localsend_compat::clear_localsend_endpoints();
+                    remove_peers_by_protocol_locked(
+                        &mut guard.discovery,
+                        PeerProtocolKind::LocalSend,
+                        &mut events,
+                    );
+                }
+                events.push(CoreEvent::SettingsUpdated {
+                    settings: guard.settings.clone(),
+                });
+                notify_reconfig = true;
+            }
+
+            CoreCommand::SetPairDropCompat {
+                enabled,
+                server_url,
+            } => {
+                guard.settings.enable_pairdrop_compat = enabled;
+                if let Some(url) = server_url {
+                    guard.settings.pairdrop_server_url = url;
+                }
+                guard.settings.normalize_consistency();
+                guard.pairdrop_status.enabled = guard.settings.enable_pairdrop_compat;
+                guard.pairdrop_status.server_url = guard.settings.pairdrop_server_url.clone();
+                if !enabled {
+                    guard.pairdrop_status.connected = false;
+                    guard.pairdrop_status.peer_id = None;
+                    guard.pairdrop_status.display_name = None;
+                    guard.pairdrop_status.device_name = None;
+                    guard.pairdrop_status.active_pair_key = None;
+                    guard.pairdrop_status.public_room_id = None;
+                    guard.pairdrop_status.last_error = None;
+                    remove_peers_by_protocol_locked(
+                        &mut guard.discovery,
+                        PeerProtocolKind::PairDrop,
+                        &mut events,
+                    );
+                }
+                events.push(CoreEvent::SettingsUpdated {
+                    settings: guard.settings.clone(),
+                });
+                events.push(CoreEvent::PairDropStatusUpdated {
+                    status: guard.pairdrop_status.clone(),
+                });
+                notify_reconfig = true;
+            }
+
+            CoreCommand::PairDropInitiatePair => {
+                if !guard.settings.enable_pairdrop_compat {
+                    return Err(CoreError::ActionUnavailable {
+                        message: "Enable PairDrop compatibility first.".to_string(),
+                    });
+                }
+                outbound_tasks.push(RuntimeOutboundTask::PairDropControl {
+                    action: PairDropControlAction::InitiatePair,
+                });
+            }
+
+            CoreCommand::PairDropJoinPairKey { pair_key } => {
+                if !guard.settings.enable_pairdrop_compat {
+                    return Err(CoreError::ActionUnavailable {
+                        message: "Enable PairDrop compatibility first.".to_string(),
+                    });
+                }
+                let digits: String = pair_key.chars().filter(|c| c.is_ascii_digit()).collect();
+                if digits.len() != 6 {
+                    return Err(CoreError::InvalidPairingCode);
+                }
+                outbound_tasks.push(RuntimeOutboundTask::PairDropControl {
+                    action: PairDropControlAction::JoinPairKey(digits),
+                });
+            }
+
+            CoreCommand::PairDropCancelPair => {
+                outbound_tasks.push(RuntimeOutboundTask::PairDropControl {
+                    action: PairDropControlAction::CancelPair,
+                });
+            }
+
+            CoreCommand::PairDropJoinPublicRoom { room_id } => {
+                if !guard.settings.enable_pairdrop_compat {
+                    return Err(CoreError::ActionUnavailable {
+                        message: "Enable PairDrop compatibility first.".to_string(),
+                    });
+                }
+                let clean = room_id
+                    .as_deref()
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty());
+                if let Some(ref id) = clean {
+                    if id.len() != 5 || !id.chars().all(|c| c.is_ascii_lowercase()) {
+                        return Err(CoreError::InvalidPairingCode);
+                    }
+                }
+                outbound_tasks.push(RuntimeOutboundTask::PairDropControl {
+                    action: PairDropControlAction::JoinPublicRoom(clean),
+                });
+            }
+
+            CoreCommand::PairDropLeavePublicRoom => {
+                outbound_tasks.push(RuntimeOutboundTask::PairDropControl {
+                    action: PairDropControlAction::LeavePublicRoom,
+                });
+            }
+
+            CoreCommand::PairDropUnpairSecret { room_secret } => {
+                guard
+                    .settings
+                    .pairdrop_room_secrets
+                    .retain(|s| s != &room_secret);
+                guard.pairdrop_status.paired_room_count =
+                    guard.settings.pairdrop_room_secrets.len();
+                events.push(CoreEvent::SettingsUpdated {
+                    settings: guard.settings.clone(),
+                });
+                events.push(CoreEvent::PairDropStatusUpdated {
+                    status: guard.pairdrop_status.clone(),
+                });
+                outbound_tasks.push(RuntimeOutboundTask::PairDropControl {
+                    action: PairDropControlAction::UnpairSecret(room_secret),
+                });
+            }
+
+            CoreCommand::ScanCompatPeers => {
+                if guard.settings.enable_localsend_compat {
+                    outbound_tasks.push(RuntimeOutboundTask::ScanLocalSendCompat);
+                }
+                if guard.settings.enable_pairdrop_compat {
+                    outbound_tasks.push(RuntimeOutboundTask::PairDropControl {
+                        action: PairDropControlAction::RefreshRooms,
+                    });
+                }
+            }
         }
 
         drop(guard);
@@ -1826,13 +2055,32 @@ impl NexSendCore {
         Ok(events)
     }
 
-    /// Records a discovered peer from any discovery method (mDNS, UDP broadcast, subnet scan, BLE)
-    /// and broadcasts `DeviceDiscoveredOrUpdated`.
+    /// Records a discovered peer from any discovery method and broadcasts `DeviceDiscoveredOrUpdated`.
     pub fn notify_peer_discovered(
         &self,
         profile: DeviceProfile,
         method: DiscoveryMethod,
         endpoints: Vec<TransportEndpoint>,
+        now_unix_ms: u64,
+    ) -> Option<DiscoveredDevice> {
+        self.notify_compat_peer_discovered(
+            profile,
+            method,
+            endpoints,
+            PeerProtocolKind::NexSend,
+            None,
+            now_unix_ms,
+        )
+    }
+
+    /// Records a discovered native or compatibility peer (`LocalSend` / `PairDrop`) with protocol metadata.
+    pub fn notify_compat_peer_discovered(
+        &self,
+        profile: DeviceProfile,
+        method: DiscoveryMethod,
+        endpoints: Vec<TransportEndpoint>,
+        protocol_kind: PeerProtocolKind,
+        protocol_label: Option<String>,
         now_unix_ms: u64,
     ) -> Option<DiscoveredDevice> {
         let mut upgrade_events = Vec::new();
@@ -1849,13 +2097,25 @@ impl NexSendCore {
                     ref mut trust_store,
                     ..
                 } = *guard;
-                discovery.record_peer_observation(
-                    profile,
-                    method,
-                    endpoints,
-                    trust_store,
-                    now_unix_ms,
-                )?
+                if protocol_kind == PeerProtocolKind::NexSend {
+                    discovery.record_peer_observation(
+                        profile,
+                        method,
+                        endpoints,
+                        trust_store,
+                        now_unix_ms,
+                    )?
+                } else {
+                    discovery.record_compat_peer_observation(
+                        profile,
+                        method,
+                        endpoints,
+                        protocol_kind,
+                        protocol_label,
+                        trust_store,
+                        now_unix_ms,
+                    )?
+                }
             };
 
             let upgraded_ep = {
@@ -1922,6 +2182,119 @@ impl NexSendCore {
             let _ = self.outbound_tx.send(task);
         }
         Some(dev)
+    }
+
+    /// Returns the discovered `DiscoveredDevice` entry for `device_id`, if present.
+    pub fn discovered_peer(&self, device_id: &str) -> Option<DiscoveredDevice> {
+        self.inner
+            .lock()
+            .expect("core mutex poisoned")
+            .discovery
+            .get_peer(device_id)
+            .cloned()
+    }
+
+    /// Returns the discovered protocol kind (`NexSend`, `LocalSend`, or `PairDrop`) for `device_id`.
+    pub fn peer_protocol_kind_for_id(&self, device_id: &str) -> Option<PeerProtocolKind> {
+        self.discovered_peer(device_id).map(|d| d.protocol_kind)
+    }
+
+    /// Removes all discovered peers matching `protocol` and emits `DeviceLost` events.
+    pub fn remove_peers_by_protocol(&self, protocol: PeerProtocolKind) {
+        let mut events = Vec::new();
+        {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            remove_peers_by_protocol_locked(&mut guard.discovery, protocol, &mut events);
+        }
+        for ev in events {
+            let _ = self.event_tx.send(ev);
+        }
+    }
+
+    /// Updates live PairDrop adapter status and emits `PairDropStatusUpdated`.
+    pub fn update_pairdrop_status(&self, mut status: PairDropStatusSnapshot) {
+        {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            status.paired_room_count = guard.settings.pairdrop_room_secrets.len();
+            guard.pairdrop_status = status.clone();
+        }
+        let _ = self
+            .event_tx
+            .send(CoreEvent::PairDropStatusUpdated { status });
+    }
+
+    /// Atomically updates live PairDrop status fields under lock and emits `PairDropStatusUpdated`.
+    pub fn patch_pairdrop_status(&self, f: impl FnOnce(&mut PairDropStatusSnapshot)) {
+        let status = {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            f(&mut guard.pairdrop_status);
+            guard.pairdrop_status.paired_room_count = guard.settings.pairdrop_room_secrets.len();
+            guard.pairdrop_status.clone()
+        };
+        let _ = self
+            .event_tx
+            .send(CoreEvent::PairDropStatusUpdated { status });
+    }
+
+    /// Adds a persisted PairDrop paired `roomSecret` if valid (`64..=256` ASCII chars).
+    pub fn add_pairdrop_room_secret(&self, secret: String) {
+        let mut guard = self.inner.lock().expect("core mutex poisoned");
+        let trimmed = secret.trim().to_string();
+        if (64..=256).contains(&trimmed.len())
+            && trimmed.is_ascii()
+            && !guard.settings.pairdrop_room_secrets.contains(&trimmed)
+        {
+            guard.settings.pairdrop_room_secrets.push(trimmed);
+            guard.pairdrop_status.paired_room_count = guard.settings.pairdrop_room_secrets.len();
+            let _ = self.event_tx.send(CoreEvent::SettingsUpdated {
+                settings: guard.settings.clone(),
+            });
+            let _ = self.event_tx.send(CoreEvent::PairDropStatusUpdated {
+                status: guard.pairdrop_status.clone(),
+            });
+        }
+    }
+
+    /// Replaces a rotated PairDrop `roomSecret` when `room-secret-regenerated` arrives.
+    pub fn replace_pairdrop_room_secret(&self, old_secret: &str, new_secret: String) {
+        let mut guard = self.inner.lock().expect("core mutex poisoned");
+        let clean_new = new_secret.trim().to_string();
+        if (64..=256).contains(&clean_new.len()) && clean_new.is_ascii() {
+            guard.settings.pairdrop_room_secrets.retain(|s| s != old_secret);
+            if !guard.settings.pairdrop_room_secrets.contains(&clean_new) {
+                guard.settings.pairdrop_room_secrets.push(clean_new);
+            }
+            guard.pairdrop_status.paired_room_count = guard.settings.pairdrop_room_secrets.len();
+            let _ = self.event_tx.send(CoreEvent::SettingsUpdated {
+                settings: guard.settings.clone(),
+            });
+        }
+    }
+
+    /// Removes a deleted PairDrop `roomSecret` when unpaired or evicted.
+    pub fn remove_pairdrop_room_secret(&self, secret: &str) {
+        let mut guard = self.inner.lock().expect("core mutex poisoned");
+        let prev = guard.settings.pairdrop_room_secrets.len();
+        guard.settings.pairdrop_room_secrets.retain(|s| s != secret);
+        if guard.settings.pairdrop_room_secrets.len() != prev {
+            guard.pairdrop_status.paired_room_count = guard.settings.pairdrop_room_secrets.len();
+            let _ = self.event_tx.send(CoreEvent::SettingsUpdated {
+                settings: guard.settings.clone(),
+            });
+            let _ = self.event_tx.send(CoreEvent::PairDropStatusUpdated {
+                status: guard.pairdrop_status.clone(),
+            });
+        }
+    }
+
+    /// Returns the configured LocalSend PIN if enabled.
+    pub fn localsend_pin(&self) -> Option<String> {
+        self.inner
+            .lock()
+            .expect("core mutex poisoned")
+            .settings
+            .localsend_pin
+            .clone()
     }
 
     /// Verifies that `target_dir` has enough free space for `required_bytes` without holding `inner`.
@@ -2379,7 +2752,8 @@ impl NexSendCore {
             guard.transfers.insert(tid, session);
             events.push(CoreEvent::TransferProgressUpdated { progress: snap });
         } else {
-            let sas = if guard.settings.require_sas_verification_on_first_connect
+            let sas = if !session_nonce.is_empty()
+                && guard.settings.require_sas_verification_on_first_connect
                 && trust_level == TrustLevel::Unknown
             {
                 Some(derive_sas_verification(
@@ -3306,6 +3680,35 @@ impl NexSendCore {
         Ok(vec![ev])
     }
 
+    /// Records byte-stream progress for compatibility protocols (LocalSend / PairDrop) and emits
+    /// `TransferProgressUpdated`.
+    pub fn set_transfer_live_bytes(
+        &self,
+        transfer_id: &str,
+        file_id: &str,
+        transferred_bytes: u64,
+        now_unix_ms: u64,
+    ) {
+        let snap = {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            let Some(session) = guard.transfers.get_mut(transfer_id) else {
+                return;
+            };
+            session.set_live_bytes(file_id, transferred_bytes);
+            session.snapshot(now_unix_ms)
+        };
+        let _ = self
+            .event_tx
+            .send(CoreEvent::TransferProgressUpdated { progress: snap });
+    }
+
+    /// Returns a snapshot mapping staged `file_id`s to their on-disk paths (used by LocalSend
+    /// `prepare-download` / `download` endpoints and PairDrop exports).
+    pub fn staged_disk_paths_snapshot(&self) -> BTreeMap<String, PathBuf> {
+        let guard = self.inner.lock().expect("core mutex poisoned");
+        guard.browser_share.shared_item_disk_paths()
+    }
+
     /// Awaits a receiver decision (`Accept`, `AlwaysAcceptFromDevice`, or `Decline`) for `transfer_id`.
     /// Times out and declines after 90 seconds if the user does not respond.
     pub async fn wait_for_incoming_transfer_decision(
@@ -4151,6 +4554,40 @@ fn promote_queued_sessions(
             }
         }
     }
+}
+
+fn remove_peers_by_protocol_locked(
+    discovery: &mut DiscoveryRegistry,
+    protocol: PeerProtocolKind,
+    events: &mut Vec<CoreEvent>,
+) {
+    let ids: Vec<String> = discovery
+        .sorted_peers()
+        .into_iter()
+        .filter(|d| d.protocol_kind == protocol)
+        .map(|d| d.profile.device_id)
+        .collect();
+    for id in ids {
+        discovery.remove_peer(&id);
+        events.push(CoreEvent::DeviceLost { device_id: id });
+    }
+}
+
+fn resolve_peer_endpoint(
+    peer: &DiscoveredDevice,
+    transport_manager: &TransportManager,
+) -> CoreResult<(TransportKind, String)> {
+    if peer.protocol_kind != PeerProtocolKind::NexSend {
+        if let Ok(ep) = transport_manager.select_best_endpoint(&peer.endpoints) {
+            return Ok((ep.kind, ep.address.clone()));
+        }
+        if let Some(ep) = peer.endpoints.first() {
+            return Ok((ep.kind, ep.address.clone()));
+        }
+        return Err(CoreError::NoTransportAvailable);
+    }
+    let (kind, addr) = resolve_peer_socket_addr(peer, transport_manager)?;
+    Ok((kind, addr.to_string()))
 }
 
 fn resolve_peer_socket_addr(

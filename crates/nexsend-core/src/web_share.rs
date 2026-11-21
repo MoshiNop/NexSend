@@ -274,6 +274,15 @@ impl BrowserShareController {
         }
     }
 
+    /// Returns a map of staged shared `item_id -> local_path` on disk.
+    pub fn shared_item_disk_paths(&self) -> std::collections::BTreeMap<String, std::path::PathBuf> {
+        self.shared_items
+            .iter()
+            .filter(|i| !i.local_path.trim().is_empty())
+            .map(|i| (i.item_id.clone(), std::path::PathBuf::from(&i.local_path)))
+            .collect()
+    }
+
     /// Configures link expiration mode (`1h`, `24h`, `7d`, `one-time`, `unlimited`) and resets timers.
     pub fn set_link_expiry(&mut self, mode: impl Into<String>, now_unix_ms: u64) {
         self.expiry_mode = mode.into();

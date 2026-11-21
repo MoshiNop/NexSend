@@ -206,6 +206,8 @@ pub struct TransferSession {
     pub verified_chunks: BTreeMap<String, BTreeSet<u32>>,
     pub paused_files: BTreeSet<String>,
     pub speed_estimator: SpeedEstimator,
+    #[serde(default)]
+    pub live_bytes_by_file: BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub override_save_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -261,9 +263,26 @@ impl TransferSession {
             verified_chunks,
             paused_files: BTreeSet::new(),
             speed_estimator: SpeedEstimator::default(),
+            live_bytes_by_file: BTreeMap::new(),
             override_save_dir: None,
             accepted_file_ids: None,
         }
+    }
+
+    /// Updates stream-level byte progress for protocols (LocalSend, PairDrop) that transfer byte streams
+    /// rather than discrete BLAKE3-verified fixed chunks.
+    pub fn set_live_bytes(&mut self, file_id: &str, transferred_bytes: u64) {
+        let cap = self
+            .items
+            .iter()
+            .find(|i| i.file_id == file_id)
+            .map(|i| i.size_bytes)
+            .unwrap_or(transferred_bytes);
+        let entry = self
+            .live_bytes_by_file
+            .entry(file_id.to_string())
+            .or_insert(0);
+        *entry = (*entry).max(transferred_bytes.min(cap));
     }
 
     /// Marks an incoming chunk whose BLAKE3 digest was already verified by the caller.
@@ -338,7 +357,7 @@ impl TransferSession {
             .collect()
     }
 
-    /// Computes total verified bytes across all items in the session.
+    /// Computes total verified or streamed bytes across all items in the session.
     pub fn bytes_transferred(&self) -> u64 {
         let mut sum = 0u64;
         for item in &self.items {
@@ -346,11 +365,17 @@ impl TransferSession {
                 .verified_chunks
                 .get(&item.file_id)
                 .map_or(0, |s| s.len() as u32);
+            let live_bytes = self
+                .live_bytes_by_file
+                .get(&item.file_id)
+                .copied()
+                .unwrap_or(0)
+                .min(item.size_bytes);
             if done_count >= item.total_chunks {
                 sum += item.size_bytes;
             } else {
                 let approx = (done_count as u64) * (self.chunk_size_bytes as u64);
-                sum += approx.min(item.size_bytes);
+                sum += approx.max(live_bytes).min(item.size_bytes);
             }
         }
         sum
@@ -402,6 +427,12 @@ impl TransferSession {
                 .verified_chunks
                 .get(&item.file_id)
                 .map_or(0, |s| s.len() as u32);
+            let live_bytes = self
+                .live_bytes_by_file
+                .get(&item.file_id)
+                .copied()
+                .unwrap_or(0)
+                .min(item.size_bytes);
             let is_item_done = session_completed
                 || (item.total_chunks > 0 && done_chunks >= item.total_chunks)
                 || (item.total_chunks == 0
@@ -409,7 +440,9 @@ impl TransferSession {
             let bytes_done = if is_item_done {
                 item.size_bytes
             } else {
-                ((done_chunks as u64) * (self.chunk_size_bytes as u64)).min(item.size_bytes)
+                ((done_chunks as u64) * (self.chunk_size_bytes as u64))
+                    .max(live_bytes)
+                    .min(item.size_bytes)
             };
             let pct = if is_item_done {
                 100.0
@@ -433,7 +466,10 @@ impl TransferSession {
                 TransferItemStatus::Paused
             } else if session_verifying {
                 TransferItemStatus::Verifying
-            } else if done_chunks > 0 || (session_in_progress && !active_item_assigned) {
+            } else if done_chunks > 0
+                || live_bytes > 0
+                || (session_in_progress && !active_item_assigned)
+            {
                 active_item_assigned = true;
                 TransferItemStatus::Transferring
             } else {

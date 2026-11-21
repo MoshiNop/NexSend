@@ -835,3 +835,84 @@ test("Clear theme system exposes Candy tokens, 7 bento tones & wallpaper backdro
   assert.match(html, /Switch background wallpaper \(Aurora \/ Liquid\)/);
   assert.match(html, /viewBox="0 0 24 24"/);
 });
+
+test("UtilitiesScreen renders LocalSend PIN, PairDrop status, and StartScreen keeps compat peers in unified list", () => {
+  const base = makeMockSnapshot();
+  const pdPeer: DiscoveredDevice = {
+    profile: {
+      device_id: "PD-ALPHA1",
+      display_name: "Silver Otter",
+      avatar_icon: "pairdrop_compat",
+      form_factor: "Browser",
+      platform: "Browser",
+      public_key_hex: "",
+    },
+    trust_level: "Unknown",
+    is_favorite: false,
+    endpoints: [{ kind: "Relay", address: "pairdrop://peer-alpha-1", rtt_ms: 25 }],
+    best_transport: "Relay",
+    connection_quality_label: "PairDrop WebRTC",
+    protocol_kind: "PairDrop",
+    protocol_label: "PairDrop WebRTC",
+    last_seen_unix_ms: 1_794_981_600_000,
+  };
+  const lsPeer: DiscoveredDevice = {
+    profile: {
+      device_id: "LS-BETA2",
+      display_name: "Pixel LocalSend",
+      avatar_icon: "localsend_compat",
+      form_factor: "Phone",
+      platform: "Android",
+      public_key_hex: "de".repeat(32),
+    },
+    trust_level: "Unknown",
+    is_favorite: false,
+    endpoints: [{ kind: "Lan", address: "192.168.1.77:53317", rtt_ms: 3 }],
+    best_transport: "Lan",
+    connection_quality_label: "LocalSend HTTPS",
+    protocol_kind: "LocalSend",
+    protocol_label: "LocalSend 2.2 (Pixel 9)",
+    last_seen_unix_ms: 1_794_981_600_000,
+  };
+
+  const utilProps = makeScreenProps({
+    settings: {
+      ...base.settings,
+      enable_localsend_compat: true,
+      localsend_pin: "4242",
+      enable_pairdrop_compat: true,
+      pairdrop_server_url: "http://127.0.0.1:3000",
+    },
+    pairdrop_status: {
+      enabled: true,
+      connected: true,
+      server_url: "http://127.0.0.1:3000",
+      peer_id: "local-pd-1",
+      display_name: "Azure Fox",
+      device_name: "Windows Edge",
+      active_pair_key: "739204",
+      public_room_id: "abcde",
+      paired_room_count: 2,
+      ws_fallback: true,
+      last_error: null,
+    },
+  });
+
+  const utilHtml = renderToStaticMarkup(<UtilitiesScreen {...utilProps} />);
+  assert.match(utilHtml, /Optional LocalSend PIN:/);
+  assert.match(utilHtml, /value="4242"/);
+  assert.match(utilHtml, /PairDrop Compatibility \(WebRTC \+ Signaling\)/);
+  assert.match(utilHtml, /Connected to http:\/\/127\.0\.0\.1:3000 as Azure Fox/);
+  assert.match(utilHtml, /Pair Code: 739204/);
+  assert.match(utilHtml, /Public Room: abcde/);
+
+  const startProps = makeScreenProps({
+    nearby_devices: [makeMockPeer(1), lsPeer, pdPeer],
+  });
+  const startHtml = renderToStaticMarkup(<StartScreen {...startProps} />);
+  assert.match(startHtml, /Device 1 Workstation/);
+  assert.match(startHtml, /Pixel LocalSend/);
+  assert.match(startHtml, /Silver Otter/);
+  assert.match(startHtml, /LocalSend/);
+  assert.match(startHtml, /PairDrop/);
+});

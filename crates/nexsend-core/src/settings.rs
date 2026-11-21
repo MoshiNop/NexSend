@@ -199,6 +199,14 @@ pub struct AppSettings {
     pub enable_clipboard_sync: bool,
     #[serde(default)]
     pub enable_localsend_compat: bool,
+    #[serde(default)]
+    pub localsend_pin: Option<String>,
+    #[serde(default)]
+    pub enable_pairdrop_compat: bool,
+    #[serde(default = "default_pairdrop_server_url")]
+    pub pairdrop_server_url: String,
+    #[serde(default)]
+    pub pairdrop_room_secrets: Vec<String>,
 }
 
 impl AppSettings {
@@ -241,7 +249,37 @@ impl AppSettings {
         self.browser_share_pin = normalized_pin.clone();
         self.large_file_link_password_enabled = normalized_pin.is_some();
         self.large_file_link_password = normalized_pin.unwrap_or_default();
+
+        self.localsend_pin = self
+            .localsend_pin
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(32).collect());
+
+        let trimmed_pd = self.pairdrop_server_url.trim();
+        self.pairdrop_server_url = if trimmed_pd.is_empty() {
+            default_pairdrop_server_url()
+        } else {
+            trimmed_pd.trim_end_matches('/').to_string()
+        };
+
+        let mut dedup_secrets = Vec::new();
+        for sec in &self.pairdrop_room_secrets {
+            let clean = sec.trim();
+            if (64..=256).contains(&clean.len())
+                && clean.is_ascii()
+                && !dedup_secrets.iter().any(|s: &String| s == clean)
+            {
+                dedup_secrets.push(clean.to_string());
+            }
+        }
+        self.pairdrop_room_secrets = dedup_secrets;
     }
+}
+
+fn default_pairdrop_server_url() -> String {
+    "https://pairdrop.net".to_string()
 }
 
 impl Default for AppSettings {
@@ -299,6 +337,10 @@ impl Default for AppSettings {
             relay_server_url: String::new(),
             enable_clipboard_sync: false,
             enable_localsend_compat: false,
+            localsend_pin: None,
+            enable_pairdrop_compat: false,
+            pairdrop_server_url: default_pairdrop_server_url(),
+            pairdrop_room_secrets: Vec::new(),
         }
     }
 }

@@ -395,6 +395,10 @@ export function NexSendDesktopApp({
         void refreshSnapshot();
         return;
       }
+      if (ev.event === "pairdrop_status_updated") {
+        setSnapshot((prev) => (prev ? { ...prev, pairdrop_status: ev.status } : prev));
+        return;
+      }
       void refreshSnapshot();
     })
       .then((fn) => {

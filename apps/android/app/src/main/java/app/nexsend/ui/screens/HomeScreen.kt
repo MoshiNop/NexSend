@@ -419,6 +419,7 @@ fun HomeScreen(
                                     style = ClearType.item.copy(fontWeight = FontWeight.ExtraBold),
                                 )
                             }
+                            val protoSuffix = if (peer.protocolKind != "NexSend") " • ${peer.protocolKind}" else ""
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     text = peer.displayName + if (peer.isFavorite) " ★" else "",
@@ -428,7 +429,7 @@ fun HomeScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = "${peer.platform} • ${peer.ipPort} • ${peer.transportLabel}",
+                                    text = "${peer.platform} • ${peer.ipPort}$protoSuffix • ${peer.transportLabel}",
                                     style = ClearType.sub,
                                     color = c.muted,
                                     maxLines = 1,

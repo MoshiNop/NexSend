@@ -19,8 +19,20 @@ pub const DEFAULT_TRANSFER_PORT: u16 = 53319;
 /// Duration of the "Visible to everyone for 10 minutes" mode in milliseconds.
 pub const TEN_MINUTES_MS: u64 = 10 * 60 * 1_000;
 
-/// Stale device timeout in milliseconds (devices silent longer than 6s are pruned).
+/// Stale device timeout in milliseconds (native NexSend devices silent longer than 6s are pruned).
 pub const STALE_DEVICE_TIMEOUT_MS: u64 = 6_000;
+
+/// Longer refresh window for LocalSend peers (which announce in bursts rather than 2s heartbeats).
+pub const LOCALSEND_STALE_TIMEOUT_MS: u64 = 120_000;
+
+/// Underlying interoperability protocol spoken by a discovered peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum PeerProtocolKind {
+    #[default]
+    NexSend,
+    LocalSend,
+    PairDrop,
+}
 
 /// User-controlled discovery visibility modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +53,7 @@ pub enum DiscoveryMethod {
     SubnetScan,
     BluetoothLe,
     ManualCodeOrQr,
+    PairDrop,
 }
 
 /// Network interface metadata supplied by the OS / runtime.
@@ -92,7 +105,7 @@ pub fn is_safe_local_interface(iface: &NetworkInterfaceInfo) -> bool {
     true
 }
 
-/// Representation of a nearby NexSend device surfaced to the UI.
+/// Representation of a nearby device surfaced to the UI (native NexSend or compatible peer).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoveredDevice {
     pub profile: DeviceProfile,
@@ -103,6 +116,12 @@ pub struct DiscoveredDevice {
     pub best_transport: Option<TransportKind>,
     pub connection_quality_label: String,
     pub last_seen_unix_ms: u64,
+    #[serde(default)]
+    pub protocol_kind: PeerProtocolKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_label: Option<String>,
+    #[serde(default)]
+    pub capabilities: crate::protocol_adapter::ProtocolCapabilities,
 }
 
 /// Payload encoded inside a manual QR code or short pairing ticket when multicast discovery is blocked.
@@ -205,7 +224,7 @@ impl DiscoveryRegistry {
         }
     }
 
-    /// Records or updates a discovered peer, computing its best transport and UI quality label.
+    /// Records or updates a discovered native NexSend peer, computing its best transport and quality label.
     pub fn record_peer_observation(
         &mut self,
         profile: DeviceProfile,
@@ -214,8 +233,88 @@ impl DiscoveryRegistry {
         trust_store: &mut TrustStore,
         now_unix_ms: u64,
     ) -> Option<DiscoveredDevice> {
+        let dev = self.record_compat_peer_observation(
+            profile,
+            method,
+            endpoints,
+            PeerProtocolKind::NexSend,
+            None,
+            trust_store,
+            now_unix_ms,
+        )?;
+        // Deduplicate: if a native NexSend peer announces at IP X, drop any redundant LocalSend mirror
+        // originating from another NexSend instance at the same IP.
+        let ips: HashSet<IpAddr> = dev
+            .endpoints
+            .iter()
+            .filter_map(|ep| ep.address.parse::<SocketAddr>().ok().map(|sa| sa.ip()))
+            .collect();
+        if !ips.is_empty() {
+            let dup_ids: Vec<DeviceId> = self
+                .peers
+                .iter()
+                .filter_map(|(id, d)| {
+                    if d.protocol_kind == PeerProtocolKind::LocalSend
+                        && d.protocol_label
+                            .as_deref()
+                            .is_some_and(|lbl| lbl.contains("NexSend"))
+                        && d.endpoints.iter().any(|ep| {
+                            ep.address
+                                .parse::<SocketAddr>()
+                                .ok()
+                                .is_some_and(|sa| ips.contains(&sa.ip()))
+                        })
+                    {
+                        Some(id.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            for dup_id in dup_ids {
+                self.peers.remove(&dup_id);
+            }
+        }
+        Some(dev)
+    }
+
+    /// Records or updates a discovered peer for a specific protocol (`NexSend`, `LocalSend`, or `PairDrop`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_compat_peer_observation(
+        &mut self,
+        profile: DeviceProfile,
+        method: DiscoveryMethod,
+        endpoints: Vec<TransportEndpoint>,
+        protocol_kind: PeerProtocolKind,
+        protocol_label: Option<String>,
+        trust_store: &mut TrustStore,
+        now_unix_ms: u64,
+    ) -> Option<DiscoveredDevice> {
         if trust_store.is_blocked(&profile.device_id) {
             return None;
+        }
+        // Skip duplicate LocalSend entries for hosts already discovered via native NexSend protocol.
+        if protocol_kind == PeerProtocolKind::LocalSend
+            && protocol_label
+                .as_deref()
+                .is_some_and(|lbl| lbl.contains("NexSend"))
+        {
+            let incoming_ips: HashSet<IpAddr> = endpoints
+                .iter()
+                .filter_map(|ep| ep.address.parse::<SocketAddr>().ok().map(|sa| sa.ip()))
+                .collect();
+            let already_native = self.peers.values().any(|d| {
+                d.protocol_kind == PeerProtocolKind::NexSend
+                    && d.endpoints.iter().any(|ep| {
+                        ep.address
+                            .parse::<SocketAddr>()
+                            .ok()
+                            .is_some_and(|sa| incoming_ips.contains(&sa.ip()))
+                    })
+            });
+            if already_native {
+                return None;
+            }
         }
 
         let Ok(trust_rec) = trust_store.try_upsert_peer(profile.clone(), now_unix_ms) else {
@@ -237,11 +336,19 @@ impl DiscoveryRegistry {
                 best_transport: None,
                 connection_quality_label: String::new(),
                 last_seen_unix_ms: now_unix_ms,
+                protocol_kind,
+                protocol_label: protocol_label.clone(),
+                capabilities: crate::protocol_adapter::ProtocolCapabilities::for_protocol(protocol_kind),
             });
 
         entry.profile = profile;
         entry.trust_level = trust_level;
         entry.is_favorite = is_favorite;
+        entry.protocol_kind = protocol_kind;
+        entry.capabilities = crate::protocol_adapter::ProtocolCapabilities::for_protocol(protocol_kind);
+        if protocol_label.is_some() {
+            entry.protocol_label = protocol_label;
+        }
         entry.discovery_methods.insert(method);
         for ep in endpoints {
             if !entry.endpoints.contains(&ep) {
@@ -250,9 +357,19 @@ impl DiscoveryRegistry {
         }
         entry.endpoints.sort_by_key(|b| std::cmp::Reverse(b.kind.speed_rank()));
         entry.best_transport = entry.endpoints.first().map(|ep| ep.kind);
-        entry.connection_quality_label = match entry.best_transport {
-            Some(kind) => kind.plain_status_description(false),
-            None => "Nearby — negotiating connection".to_string(),
+        entry.connection_quality_label = match entry.protocol_kind {
+            PeerProtocolKind::LocalSend => entry
+                .protocol_label
+                .clone()
+                .unwrap_or_else(|| "LocalSend".to_string()),
+            PeerProtocolKind::PairDrop => entry
+                .protocol_label
+                .clone()
+                .unwrap_or_else(|| "PairDrop".to_string()),
+            PeerProtocolKind::NexSend => match entry.best_transport {
+                Some(kind) => kind.plain_status_description(false),
+                None => "Nearby — negotiating connection".to_string(),
+            },
         };
         entry.last_seen_unix_ms = now_unix_ms;
 
@@ -279,9 +396,19 @@ impl DiscoveryRegistry {
         let is_upgrading_from_slow = previous_best
             .is_some_and(|prev| matches!(prev, TransportKind::Bluetooth | TransportKind::Relay))
             && upgraded.is_some();
-        entry.connection_quality_label = match entry.best_transport {
-            Some(kind) => kind.plain_status_description(is_upgrading_from_slow),
-            None => "No enabled transport available".to_string(),
+        entry.connection_quality_label = match entry.protocol_kind {
+            PeerProtocolKind::LocalSend => entry
+                .protocol_label
+                .clone()
+                .unwrap_or_else(|| "LocalSend".to_string()),
+            PeerProtocolKind::PairDrop => entry
+                .protocol_label
+                .clone()
+                .unwrap_or_else(|| "PairDrop".to_string()),
+            PeerProtocolKind::NexSend => match entry.best_transport {
+                Some(kind) => kind.plain_status_description(is_upgrading_from_slow),
+                None => "No enabled transport available".to_string(),
+            },
         };
         Some((entry.clone(), upgraded))
     }
@@ -321,15 +448,23 @@ impl DiscoveryRegistry {
         true
     }
 
-    /// Evicts stale peers that have not sent a heartbeat within `STALE_DEVICE_TIMEOUT_MS`.
-    /// Returns the list of evicted device IDs so the core can emit `DeviceLost` events.
+    /// Evicts stale peers based on their protocol's heartbeat semantics:
+    /// - Native `NexSend` peers prune after `STALE_DEVICE_TIMEOUT_MS` (6s).
+    /// - `LocalSend` peers prune after `LOCALSEND_STALE_TIMEOUT_MS` (120s without refresh).
+    /// - `PairDrop` peers are lifecycle-managed by WebSocket presence and never UDP-timeout pruned.
     pub fn prune_stale_peers(&mut self, now_unix_ms: u64) -> Vec<DeviceId> {
-        let cutoff = now_unix_ms.saturating_sub(STALE_DEVICE_TIMEOUT_MS);
+        let native_cutoff = now_unix_ms.saturating_sub(STALE_DEVICE_TIMEOUT_MS);
+        let localsend_cutoff = now_unix_ms.saturating_sub(LOCALSEND_STALE_TIMEOUT_MS);
         let stale_ids: Vec<DeviceId> = self
             .peers
             .iter()
             .filter_map(|(id, dev)| {
-                if dev.last_seen_unix_ms < cutoff {
+                let expired = match dev.protocol_kind {
+                    PeerProtocolKind::NexSend => dev.last_seen_unix_ms < native_cutoff,
+                    PeerProtocolKind::LocalSend => dev.last_seen_unix_ms < localsend_cutoff,
+                    PeerProtocolKind::PairDrop => false,
+                };
+                if expired {
                     Some(id.clone())
                 } else {
                     None
@@ -607,6 +742,11 @@ impl DiscoveryRegistry {
             best_transport: Some(TransportKind::Lan),
             connection_quality_label: TransportKind::Lan.plain_status_description(false),
             last_seen_unix_ms: now_unix_ms,
+            protocol_kind: PeerProtocolKind::NexSend,
+            protocol_label: None,
+            capabilities: crate::protocol_adapter::ProtocolCapabilities::for_protocol(
+                PeerProtocolKind::NexSend,
+            ),
         };
         self.peers.insert(placeholder_id.clone(), dev.clone());
         (dev, sock, placeholder_id)

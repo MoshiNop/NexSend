@@ -918,9 +918,29 @@ export function StartScreen(p: ScreenSharedProps) {
                               overflow: "hidden",
                               textOverflow: "ellipsis",
                               whiteSpace: "nowrap",
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 6,
                             }}
                           >
-                            {peer.profile.display_name} {peer.is_favorite ? "★" : ""}
+                            <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+                              {peer.profile.display_name} {peer.is_favorite ? "★" : ""}
+                            </span>
+                            {peer.protocol_kind && peer.protocol_kind !== "NexSend" && (
+                              <span
+                                style={{
+                                  fontSize: 10,
+                                  fontWeight: 700,
+                                  padding: "1px 6px",
+                                  borderRadius: 999,
+                                  background: theme.brandBlueSoft,
+                                  color: theme.accentText,
+                                  flexShrink: 0,
+                                }}
+                              >
+                                {peer.protocol_kind}
+                              </span>
+                            )}
                           </div>
                           <div style={{ fontSize: 11, color: theme.textMuted }}>
                             {peer.profile.platform} • {peer.endpoints[0]?.address ?? "no IP"} •{" "}
@@ -2887,6 +2907,9 @@ export function TransferScreen(p: ScreenSharedProps) {
                     >
                       {isMulti ? (chosen ? "☑ " : "☐ ") : ""}
                       {peer.profile.display_name} ({peer.profile.platform})
+                      {peer.protocol_kind && peer.protocol_kind !== "NexSend"
+                        ? ` • ${peer.protocol_kind}`
+                        : ""}
                     </button>
                   );
                 })}
@@ -3956,6 +3979,14 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
   const [relayUrlInput, setRelayUrlInput] = useState(
     () => snapshot.settings.relay_server_url ?? "",
   );
+  const [lsPinInput, setLsPinInput] = useState(
+    () => snapshot.settings.localsend_pin ?? "",
+  );
+  const [pairDropUrlInput, setPairDropUrlInput] = useState(
+    () => snapshot.settings.pairdrop_server_url ?? "https://pairdrop.net",
+  );
+  const [pdPairKeyInput, setPdPairKeyInput] = useState("");
+  const [pdPublicRoomInput, setPdPublicRoomInput] = useState("");
 
   useEffect(() => {
     setUploadLimitMbps(bytesPerSecToMbpsInput(snapshot.settings.max_upload_bytes_per_sec));
@@ -3965,6 +3996,14 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
   useEffect(() => {
     setRelayUrlInput(snapshot.settings.relay_server_url ?? "");
   }, [snapshot.settings.relay_server_url]);
+
+  useEffect(() => {
+    setLsPinInput(snapshot.settings.localsend_pin ?? "");
+  }, [snapshot.settings.localsend_pin]);
+
+  useEffect(() => {
+    setPairDropUrlInput(snapshot.settings.pairdrop_server_url ?? "https://pairdrop.net");
+  }, [snapshot.settings.pairdrop_server_url]);
 
   const saveRules = snapshot.settings.save_rules;
   const q = p.searchQuery.trim().toLowerCase();
@@ -4503,8 +4542,253 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
               label="LocalSend v2 Compatibility (:53317)"
               hint="Discover and transfer files with LocalSend v2 devices on port 53317"
               checked={Boolean(snapshot.settings.enable_localsend_compat)}
-              onChange={(checked) => void p.onSetLocalSendCompat?.(checked)}
+              onChange={(checked) =>
+                void p.onDispatch({
+                  command: "set_localsend_compat",
+                  enabled: checked,
+                  pin: lsPinInput.trim() || null,
+                })
+              }
             />
+
+            {snapshot.settings.enable_localsend_compat && (
+              <div
+                style={{
+                  background: theme.bgCardAlt,
+                  border: `1px solid ${theme.borderSubtle}`,
+                  borderRadius: 14,
+                  padding: 10,
+                  display: "flex",
+                  gap: 8,
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                }}
+              >
+                <span style={{ fontSize: 11.5, color: theme.textMuted, fontWeight: 600 }}>
+                  Optional LocalSend PIN:
+                </span>
+                <input
+                  className="ns-input"
+                  placeholder="Blank = no PIN"
+                  value={lsPinInput}
+                  onChange={(e) => setLsPinInput(e.target.value.slice(0, 32))}
+                  style={{
+                    flex: "1 1 120px",
+                    borderRadius: 10,
+                    border: `1px solid ${theme.borderSubtle}`,
+                    background: theme.glassFrost,
+                    color: theme.textPrimary,
+                    padding: "6px 10px",
+                    fontSize: 12,
+                  }}
+                />
+                <button
+                  type="button"
+                  className="ns-pressable"
+                  style={btnStyle(theme, "soft")}
+                  onClick={() =>
+                    void p.onDispatch({
+                      command: "set_localsend_compat",
+                      enabled: true,
+                      pin: lsPinInput.trim() || null,
+                    })
+                  }
+                >
+                  Save PIN
+                </button>
+              </div>
+            )}
+
+            <SwitchToggle
+              theme={theme}
+              label="PairDrop Compatibility (WebRTC + Signaling)"
+              hint={
+                snapshot.pairdrop_status?.connected
+                  ? `Connected to ${snapshot.pairdrop_status.server_url}${
+                      snapshot.pairdrop_status.display_name
+                        ? ` as ${snapshot.pairdrop_status.display_name}`
+                        : ""
+                    }`
+                  : "Discover and transfer files directly with PairDrop web and mobile users"
+              }
+              checked={Boolean(snapshot.settings.enable_pairdrop_compat)}
+              onChange={(checked) =>
+                void p.onDispatch({
+                  command: "set_pairdrop_compat",
+                  enabled: checked,
+                  server_url: pairDropUrlInput.trim() || "https://pairdrop.net",
+                })
+              }
+            />
+
+            {snapshot.settings.enable_pairdrop_compat && (
+              <div
+                style={{
+                  background: theme.bgCardAlt,
+                  border: `1px solid ${theme.borderSubtle}`,
+                  borderRadius: 16,
+                  padding: 12,
+                  display: "grid",
+                  gap: 8,
+                }}
+              >
+                {snapshot.pairdrop_status?.last_error && (
+                  <div style={{ fontSize: 11.5, color: "#ef4444", fontWeight: 600 }}>
+                    {snapshot.pairdrop_status.last_error}
+                  </div>
+                )}
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                  <input
+                    className="ns-input"
+                    aria-label="PairDrop Server URL"
+                    placeholder="https://pairdrop.net"
+                    value={pairDropUrlInput}
+                    onChange={(e) => setPairDropUrlInput(e.target.value)}
+                    style={{
+                      flex: "1 1 200px",
+                      borderRadius: 10,
+                      border: `1px solid ${theme.borderSubtle}`,
+                      background: theme.glassFrost,
+                      color: theme.textPrimary,
+                      padding: "6px 10px",
+                      fontSize: 12,
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="ns-pressable"
+                    style={btnStyle(theme, "soft")}
+                    onClick={() =>
+                      void p.onDispatch({
+                        command: "set_pairdrop_compat",
+                        enabled: true,
+                        server_url: pairDropUrlInput.trim() || "https://pairdrop.net",
+                      })
+                    }
+                  >
+                    Connect
+                  </button>
+                </div>
+
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                  {snapshot.pairdrop_status?.active_pair_key ? (
+                    <>
+                      <span style={{ fontSize: 12, fontWeight: 700, color: theme.accentText }}>
+                        Pair Code: {snapshot.pairdrop_status.active_pair_key}
+                      </span>
+                      <button
+                        type="button"
+                        className="ns-pressable"
+                        style={btnStyle(theme, "neutral")}
+                        onClick={() => void p.onDispatch({ command: "pairdrop_cancel_pair" })}
+                      >
+                        Cancel Key
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="ns-pressable"
+                      style={btnStyle(theme, "soft")}
+                      onClick={() => void p.onDispatch({ command: "pairdrop_initiate_pair" })}
+                    >
+                      Pair New Device ({snapshot.pairdrop_status?.paired_room_count ?? 0} paired)
+                    </button>
+                  )}
+                  <input
+                    className="ns-input"
+                    placeholder="6-digit key"
+                    value={pdPairKeyInput}
+                    onChange={(e) => setPdPairKeyInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    style={{
+                      width: 105,
+                      borderRadius: 10,
+                      border: `1px solid ${theme.borderSubtle}`,
+                      background: theme.glassFrost,
+                      color: theme.textPrimary,
+                      padding: "6px 10px",
+                      fontSize: 12,
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="ns-pressable"
+                    style={btnStyle(theme, "neutral")}
+                    disabled={pdPairKeyInput.length !== 6}
+                    onClick={() => {
+                      const code = pdPairKeyInput;
+                      setPdPairKeyInput("");
+                      void p.onDispatch({ command: "pairdrop_join_pair_key", pair_key: code });
+                    }}
+                  >
+                    Join Key
+                  </button>
+                </div>
+
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                  {snapshot.pairdrop_status?.public_room_id ? (
+                    <>
+                      <span style={{ fontSize: 12, fontWeight: 700, color: theme.accentText }}>
+                        Public Room: {snapshot.pairdrop_status.public_room_id}
+                      </span>
+                      <button
+                        type="button"
+                        className="ns-pressable"
+                        style={btnStyle(theme, "neutral")}
+                        onClick={() => void p.onDispatch({ command: "pairdrop_leave_public_room" })}
+                      >
+                        Leave Room
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="ns-pressable"
+                        style={btnStyle(theme, "soft")}
+                        onClick={() =>
+                          void p.onDispatch({ command: "pairdrop_join_public_room", room_id: null })
+                        }
+                      >
+                        Create Public Room
+                      </button>
+                      <input
+                        className="ns-input"
+                        placeholder="5-char room"
+                        value={pdPublicRoomInput}
+                        onChange={(e) =>
+                          setPdPublicRoomInput(
+                            e.target.value.toLowerCase().replace(/[^a-z]/g, "").slice(0, 5),
+                          )
+                        }
+                        style={{
+                          width: 105,
+                          borderRadius: 10,
+                          border: `1px solid ${theme.borderSubtle}`,
+                          background: theme.glassFrost,
+                          color: theme.textPrimary,
+                          padding: "6px 10px",
+                          fontSize: 12,
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="ns-pressable"
+                        style={btnStyle(theme, "neutral")}
+                        disabled={pdPublicRoomInput.length !== 5}
+                        onClick={() => {
+                          const code = pdPublicRoomInput;
+                          setPdPublicRoomInput("");
+                          void p.onDispatch({ command: "pairdrop_join_public_room", room_id: code });
+                        }}
+                      >
+                        Join Room
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
 
             <SwitchToggle
               theme={theme}

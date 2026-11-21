@@ -1,0 +1,3044 @@
+//! Bidirectional PairDrop (v1.11.2+) Interoperability Bridge.
+//!
+//! Implements the complete PairDrop wire protocol:
+//! - `GET <base>/config` discovery + `wss|ws://<signalingServer>/server` WebSocket client
+//!   with PairDrop-compatible `User-Agent`, `1s` `ping`/`pong` keepalive, and reconnect backoff
+//! - IP room (`join-ip-room`), persistent paired secret rooms (`room-secrets`, `pair-device-*`,
+//!   `room-secret-regenerated`, `secret-room-deleted`), and 5-char public rooms (`*-public-room`)
+//! - Real WebRTC DataChannel transport powered by `str0m` (ICE host + RFC 5389 STUN srflx
+//!   candidates, trickle ICE `signal` relay, DTLS + SCTP ordered `"data-channel"`, and exact
+//!   16-digit `cyrb53` DTLS SDP fingerprint verification code)
+//! - `WSPeer` WebSocket relay fallback (`signal { connected }`, `ws-chunk` base64 framing)
+//!   when the remote peer lacks WebRTC (`!rtcSupported`) and `wsConfig.wsFallback == true`
+//! - Exact PairDrop transfer framing: `request`, `files-transfer-response`, `header`,
+//!   `64,000`-byte binary / `ws-chunk` chunks, `1,000,000`-byte stop-and-wait `partition` /
+//!   `partition-received`, `progress`, `file-transfer-complete`, `text` (base64 UTF-8),
+//!   `message-transfer-complete`, and `display-name-changed`.
+
+use crate::compat_io::{
+    decode_http_chunked, finalize_incoming_part_file, prepare_incoming_part_file, StagedIncomingFile,
+};
+use crate::crypto::compute_blake3_hex;
+use crate::discovery::{DiscoveryMethod, PeerProtocolKind};
+use crate::engine::{NexSendCore, PairDropControlAction};
+use crate::error::{CoreError, CoreResult};
+use crate::identity::{DeviceFormFactor, DevicePlatform, DeviceProfile};
+use crate::net_transport::{CompletedLanTransfer, OutgoingFileSpec};
+use crate::protocol::ReceiverDecisionChoice;
+use crate::transfer::{
+    is_executable_or_risky, sanitize_relative_path, TransferContentKind, TransferItemManifest,
+    TransferStatus,
+};
+use crate::transport::{TransportEndpoint, TransportKind};
+use base64::Engine as _;
+use futures_util::{SinkExt, StreamExt};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use str0m::change::SdpOffer;
+use str0m::channel::ChannelId;
+use str0m::net::{Protocol, Receive};
+use str0m::{Candidate, Event as RtcEvent, Input, Output, Rtc};
+use tokio::fs::{self, File};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpStream, UdpSocket};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+use tokio_rustls::TlsConnector;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_tungstenite::Connector;
+
+pub const PAIRDROP_ENDPOINT_PREFIX: &str = "pairdrop://";
+pub const PAIRDROP_CHUNK_SIZE: usize = 64_000;
+pub const PAIRDROP_PARTITION_SIZE: u64 = 1_000_000;
+const PAIRDROP_PROGRESS_MIN_DELTA: f64 = 0.005;
+const PAIRDROP_HTTP_TIMEOUT: Duration = Duration::from_secs(8);
+const PAIRDROP_CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
+const PAIRDROP_CONTROL_TIMEOUT: Duration = Duration::from_secs(20);
+const PAIRDROP_TRANSFER_RESPONSE_TIMEOUT: Duration = Duration::from_secs(95);
+
+/// Extracts raw PairDrop `peer_id` from a `"pairdrop://<uuid>"` endpoint address.
+pub fn parse_pairdrop_endpoint(endpoint: &str) -> Option<&str> {
+    endpoint
+        .trim()
+        .strip_prefix(PAIRDROP_ENDPOINT_PREFIX)
+        .filter(|id| !id.trim().is_empty())
+}
+
+/// Returns `true` when `endpoint` targets a PairDrop peer.
+pub fn is_pairdrop_endpoint(endpoint: &str) -> bool {
+    parse_pairdrop_endpoint(endpoint).is_some()
+}
+
+fn pairdrop_device_id(peer_id: &str) -> String {
+    let clean: String = peer_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(12)
+        .collect();
+    if clean.is_empty() {
+        "PD-PEER".to_string()
+    } else {
+        format!("PD-{}", clean.to_ascii_uppercase())
+    }
+}
+
+/// Exact emulation of PairDrop's JavaScript `cyrb53(str, seed)` hash using UTF-16 code units and
+/// `Math.imul`-equivalent 32-bit wrapping multiplications, returning the 53-bit integer.
+pub fn cyrb53(input: &str, seed: u32) -> u64 {
+    let mut h1: u32 = 0xdead_beef ^ seed;
+    let mut h2: u32 = 0x41c6_ce57 ^ seed;
+    for ch in input.encode_utf16() {
+        let code = ch as u32;
+        h1 = (h1 ^ code).wrapping_mul(2_654_435_761);
+        h2 = (h2 ^ code).wrapping_mul(1_597_334_677);
+    }
+    h1 = (h1 ^ (h1 >> 16)).wrapping_mul(2_246_822_507)
+        ^ (h2 ^ (h2 >> 13)).wrapping_mul(3_266_489_909);
+    h2 = (h2 ^ (h2 >> 16)).wrapping_mul(2_246_822_507)
+        ^ (h1 ^ (h1 >> 13)).wrapping_mul(3_266_489_909);
+    4_294_967_296u64 * ((2_097_151u32 & h2) as u64) + (h1 as u64)
+}
+
+fn extract_sdp_fingerprint(sdp: &str) -> Option<String> {
+    for raw_line in sdp.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if let Some(fp) = line.strip_prefix("a=fingerprint:") {
+            return Some(fp.to_string());
+        }
+    }
+    None
+}
+
+/// Computes PairDrop's 16-digit zero-padded DTLS fingerprint verification hash.
+pub fn pairdrop_connection_hash(is_caller: bool, local_sdp: &str, remote_sdp: &str) -> String {
+    let local_fp = extract_sdp_fingerprint(local_sdp).unwrap_or_default();
+    let remote_fp = extract_sdp_fingerprint(remote_sdp).unwrap_or_default();
+    let combined = if is_caller {
+        format!("{local_fp}{remote_fp}")
+    } else {
+        format!("{remote_fp}{local_fp}")
+    };
+    format!("{:016}", cyrb53(&combined, 0))
+}
+
+pub(crate) enum PairDropHubCommand {
+    Control(PairDropControlAction),
+    SendFiles {
+        transfer_id: String,
+        peer_id: String,
+        files: Vec<OutgoingFileSpec>,
+        reply_tx: oneshot::Sender<CoreResult<CompletedLanTransfer>>,
+    },
+    SendText {
+        transfer_id: String,
+        peer_id: String,
+        text_content: String,
+        reply_tx: oneshot::Sender<CoreResult<()>>,
+    },
+}
+
+pub(crate) fn dispatch_pairdrop_control(core: &NexSendCore, action: PairDropControlAction) {
+    if let Some(tx) = core.pairdrop_hub_tx() {
+        let _ = tx.send(PairDropHubCommand::Control(action));
+    }
+}
+
+/// Sends files to a discovered PairDrop peer via WebRTC DataChannel (or WSPeer ws-chunk fallback).
+pub async fn send_files_to_pairdrop_peer(
+    sender_core: &NexSendCore,
+    peer_id: &str,
+    transfer_id: &str,
+    files: &[OutgoingFileSpec],
+) -> CoreResult<CompletedLanTransfer> {
+    if files.is_empty() {
+        return Err(CoreError::ActionUnavailable {
+            message: "No files selected to send.".to_string(),
+        });
+    }
+    let tx = sender_core
+        .pairdrop_hub_tx()
+        .ok_or_else(|| CoreError::ActionUnavailable {
+            message: "PairDrop bridge is not running. Enable PairDrop compatibility in Settings."
+                .to_string(),
+        })?;
+    let (reply_tx, reply_rx) = oneshot::channel();
+    tx.send(PairDropHubCommand::SendFiles {
+        transfer_id: transfer_id.to_string(),
+        peer_id: peer_id.to_string(),
+        files: files.to_vec(),
+        reply_tx,
+    })
+    .map_err(|_| CoreError::ConnectionFailed {
+        detail: "PairDrop signaling hub stopped".to_string(),
+    })?;
+
+    match reply_rx.await {
+        Ok(res) => res,
+        Err(_) => {
+            let msg = "PairDrop transfer channel closed unexpectedly".to_string();
+            sender_core.fail_transfer(transfer_id, &msg);
+            Err(CoreError::ConnectionFailed { detail: msg })
+        }
+    }
+}
+
+/// Sends an instant text snippet to a discovered PairDrop peer.
+pub async fn send_text_to_pairdrop_peer(
+    sender_core: &NexSendCore,
+    peer_id: &str,
+    transfer_id: &str,
+    text_content: &str,
+) -> CoreResult<()> {
+    let tx = sender_core
+        .pairdrop_hub_tx()
+        .ok_or_else(|| CoreError::ActionUnavailable {
+            message: "PairDrop bridge is not running. Enable PairDrop compatibility in Settings."
+                .to_string(),
+        })?;
+    let (reply_tx, reply_rx) = oneshot::channel();
+    tx.send(PairDropHubCommand::SendText {
+        transfer_id: transfer_id.to_string(),
+        peer_id: peer_id.to_string(),
+        text_content: text_content.to_string(),
+        reply_tx,
+    })
+    .map_err(|_| CoreError::ConnectionFailed {
+        detail: "PairDrop signaling hub stopped".to_string(),
+    })?;
+
+    match reply_rx.await {
+        Ok(res) => res,
+        Err(_) => {
+            let msg = "PairDrop text channel closed".to_string();
+            sender_core.fail_transfer(transfer_id, &msg);
+            Err(CoreError::ConnectionFailed { detail: msg })
+        }
+    }
+}
+
+fn deserialize_optional_string_or_bool<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match val {
+        Some(serde_json::Value::String(s)) if !s.trim().is_empty() => Some(s),
+        _ => None,
+    })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PairDropHttpConfig {
+    #[serde(default, deserialize_with = "deserialize_optional_string_or_bool")]
+    signaling_server: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PairDropRtcIceServer {
+    #[serde(default)]
+    urls: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PairDropRtcConfig {
+    #[serde(default)]
+    ice_servers: Vec<PairDropRtcIceServer>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PairDropWsConfig {
+    #[serde(default)]
+    rtc_config: PairDropRtcConfig,
+    #[serde(default)]
+    ws_fallback: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PairDropPeerName {
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    os: Option<String>,
+    #[serde(default, rename = "type")]
+    device_type: Option<String>,
+    #[serde(default)]
+    device_name: String,
+    #[serde(default)]
+    display_name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PairDropWirePeer {
+    id: String,
+    name: PairDropPeerName,
+    #[serde(default)]
+    rtc_supported: bool,
+}
+
+impl PairDropWirePeer {
+    fn to_device_profile(&self) -> DeviceProfile {
+        let dev_id = pairdrop_device_id(&self.id);
+        let os_lower = self.name.os.as_deref().unwrap_or("").to_ascii_lowercase();
+        let type_lower = self
+            .name
+            .device_type
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let model_lower = self
+            .name
+            .model
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let dev_lower = self.name.device_name.to_ascii_lowercase();
+
+        let platform = if os_lower.contains("ios")
+            || model_lower.contains("iphone")
+            || model_lower.contains("ipad")
+        {
+            DevicePlatform::Ios
+        } else if os_lower.contains("android") || dev_lower.contains("android") {
+            DevicePlatform::Android
+        } else if os_lower.contains("windows") {
+            DevicePlatform::Windows
+        } else if os_lower.contains("mac") {
+            DevicePlatform::MacOs
+        } else if os_lower.contains("chromium") || os_lower.contains("chrome os") {
+            DevicePlatform::ChromeOs
+        } else {
+            DevicePlatform::Linux
+        };
+
+        let form_factor = if type_lower == "tablet" || model_lower.contains("ipad") {
+            DeviceFormFactor::Tablet
+        } else if type_lower == "mobile" {
+            DeviceFormFactor::Phone
+        } else {
+            DeviceFormFactor::Desktop
+        };
+
+        let disp = if !self.name.display_name.trim().is_empty() {
+            if self.name.device_name.trim().is_empty()
+                || self.name.display_name.contains(&self.name.device_name)
+            {
+                self.name.display_name.trim().to_string()
+            } else {
+                format!(
+                    "{} ({})",
+                    self.name.display_name.trim(),
+                    self.name.device_name.trim()
+                )
+            }
+        } else if !self.name.device_name.trim().is_empty() {
+            self.name.device_name.trim().to_string()
+        } else {
+            "PairDrop Peer".to_string()
+        };
+
+        let pk_hex = hex::encode(Sha256::digest(format!("NEXSEND-PD-ID:{}", self.id).as_bytes()));
+        DeviceProfile {
+            device_id: dev_id,
+            display_name: disp,
+            avatar_icon: "pairdrop_compat".to_string(),
+            form_factor,
+            platform,
+            public_key_hex: pk_hex,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PairDropFileHeaderItem {
+    name: String,
+    #[serde(default)]
+    mime: String,
+    size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PairDropRequestMsg {
+    header: Vec<PairDropFileHeaderItem>,
+    total_size: u64,
+    #[serde(default)]
+    images_only: bool,
+    #[serde(default)]
+    thumbnail_data_url: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PairDropFileHeaderMsg {
+    name: String,
+    #[serde(default)]
+    mime: String,
+    size: u64,
+}
+
+fn build_user_agent(platform: DevicePlatform) -> &'static str {
+    match platform {
+        DevicePlatform::Windows => {
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+        }
+        DevicePlatform::MacOs => {
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+        }
+        DevicePlatform::Android => {
+            "Mozilla/5.0 (Linux; Android 14; Pixel) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36"
+        }
+        DevicePlatform::Ios => {
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+        }
+        _ => {
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+        }
+    }
+}
+
+fn build_webpki_tls_client_config() -> Arc<rustls::ClientConfig> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let root_store = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("valid tls protocol versions")
+    .with_root_certificates(root_store)
+    .with_no_client_auth();
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Arc::new(cfg)
+}
+
+struct ParsedUrl {
+    scheme: String,
+    host: String,
+    port: u16,
+    base_path: String,
+}
+
+fn parse_pairdrop_base_url(raw: &str) -> CoreResult<ParsedUrl> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::InvalidPairingCode);
+    }
+    let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        ("https".to_string(), r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        ("http".to_string(), r)
+    } else if let Some(r) = trimmed.strip_prefix("wss://") {
+        ("https".to_string(), r)
+    } else if let Some(r) = trimmed.strip_prefix("ws://") {
+        ("http".to_string(), r)
+    } else {
+        ("https".to_string(), trimmed)
+    };
+    let (authority, path_raw) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    let authority = authority.trim_end_matches('/');
+    let (host, port) = if authority.starts_with('[') {
+        if let Some(end_bracket) = authority.find(']') {
+            let h = authority[..=end_bracket].to_string();
+            let p = authority[end_bracket + 1..]
+                .strip_prefix(':')
+                .and_then(|s| s.parse::<u16>().ok())
+                .unwrap_or(if scheme == "https" { 443 } else { 80 });
+            (h, p)
+        } else {
+            return Err(CoreError::InvalidPairingCode);
+        }
+    } else if let Some((h, p_str)) = authority.rsplit_once(':') {
+        let p = p_str.parse::<u16>().map_err(|_| CoreError::InvalidPairingCode)?;
+        (h.to_string(), p)
+    } else {
+        (
+            authority.to_string(),
+            if scheme == "https" { 443 } else { 80 },
+        )
+    };
+
+    let clean_path = path_raw.split('?').next().unwrap_or("/");
+    let clean_path = clean_path.strip_suffix("/server").unwrap_or(clean_path);
+    let mut base_path = if clean_path.is_empty() {
+        "/".to_string()
+    } else {
+        clean_path.to_string()
+    };
+    if !base_path.ends_with('/') {
+        base_path.push('/');
+    }
+
+    Ok(ParsedUrl {
+        scheme,
+        host,
+        port,
+        base_path,
+    })
+}
+
+async fn fetch_pairdrop_config(
+    parsed: &ParsedUrl,
+    tls_cfg: Arc<rustls::ClientConfig>,
+    user_agent: &str,
+) -> Option<PairDropHttpConfig> {
+    let connect_host = parsed.host.trim_start_matches('[').trim_end_matches(']');
+    let addr_str = format!("{connect_host}:{}", parsed.port);
+    let tcp = tokio::time::timeout(PAIRDROP_HTTP_TIMEOUT, TcpStream::connect(&addr_str))
+        .await
+        .ok()?
+        .ok()?;
+    let host_hdr = if (parsed.scheme == "https" && parsed.port == 443)
+        || (parsed.scheme == "http" && parsed.port == 80)
+    {
+        parsed.host.clone()
+    } else {
+        format!("{}:{}", parsed.host, parsed.port)
+    };
+    let req_bytes = format!(
+        "GET {}config HTTP/1.1\r\nHost: {host_hdr}\r\nUser-Agent: {user_agent}\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
+        parsed.base_path
+    );
+
+    let raw_resp = if parsed.scheme == "https" {
+        let server_name =
+            rustls::pki_types::ServerName::try_from(connect_host.to_string()).ok()?;
+        let connector = TlsConnector::from(tls_cfg);
+        let mut tls = tokio::time::timeout(PAIRDROP_HTTP_TIMEOUT, connector.connect(server_name, tcp))
+            .await
+            .ok()?
+            .ok()?;
+        tls.write_all(req_bytes.as_bytes()).await.ok()?;
+        tls.flush().await.ok()?;
+        let mut buf = Vec::new();
+        let _ = tokio::time::timeout(PAIRDROP_HTTP_TIMEOUT, tls.read_to_end(&mut buf)).await;
+        buf
+    } else {
+        let mut tcp = tcp;
+        tcp.write_all(req_bytes.as_bytes()).await.ok()?;
+        tcp.flush().await.ok()?;
+        let mut buf = Vec::new();
+        let _ = tokio::time::timeout(PAIRDROP_HTTP_TIMEOUT, tcp.read_to_end(&mut buf)).await;
+        buf
+    };
+
+    let split = raw_resp.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head_str = String::from_utf8_lossy(&raw_resp[..split]);
+    if !head_str.starts_with("HTTP/1.") || !head_str.contains(" 200") {
+        return None;
+    }
+    let body = &raw_resp[split + 4..];
+    let decoded_body = if head_str.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        decode_http_chunked(body)
+    } else {
+        body.to_vec()
+    };
+    serde_json::from_slice::<PairDropHttpConfig>(&decoded_body).ok()
+}
+
+fn build_ws_endpoint_url(
+    parsed: &ParsedUrl,
+    cfg: Option<&PairDropHttpConfig>,
+    cached_peer_id: Option<&str>,
+    cached_peer_hash: Option<&str>,
+) -> String {
+    let ws_proto = if parsed.scheme == "https" {
+        "wss"
+    } else {
+        "ws"
+    };
+    let host_port = if (parsed.scheme == "https" && parsed.port == 443)
+        || (parsed.scheme == "http" && parsed.port == 80)
+    {
+        parsed.host.clone()
+    } else {
+        format!("{}:{}", parsed.host, parsed.port)
+    };
+    let domain_part = cfg
+        .and_then(|c| c.signaling_server.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            if s.ends_with('/') {
+                s.to_string()
+            } else {
+                format!("{s}/")
+            }
+        })
+        .unwrap_or_else(|| format!("{host_port}{}", parsed.base_path));
+    let clean_domain = domain_part
+        .trim_start_matches("wss://")
+        .trim_start_matches("ws://")
+        .trim_start_matches("https://")
+        .trim_start_matches("http://");
+    let mut url = format!("{ws_proto}://{clean_domain}server?webrtc_supported=true");
+    if let (Some(pid), Some(phash)) = (cached_peer_id, cached_peer_hash) {
+        url.push_str("&peer_id=");
+        url.push_str(pid);
+        url.push_str("&peer_id_hash=");
+        url.push_str(phash);
+    }
+    url
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn parse_stun_server_urls(ice_servers: &[PairDropRtcIceServer]) -> Vec<String> {
+    let mut out = Vec::new();
+    for entry in ice_servers {
+        let Some(ref val) = entry.urls else {
+            continue;
+        };
+        let push_if_stun = |s: &str, vec: &mut Vec<String>| {
+            let trimmed = s.trim();
+            if let Some(rest) = trimmed.strip_prefix("stun:") {
+                let host_port = if rest.contains(':') {
+                    rest.to_string()
+                } else {
+                    format!("{rest}:3478")
+                };
+                if !vec.contains(&host_port) {
+                    vec.push(host_port);
+                }
+            }
+        };
+        match val {
+            serde_json::Value::String(s) => push_if_stun(s, &mut out),
+            serde_json::Value::Array(arr) => {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        push_if_stun(s, &mut out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn build_stun_binding_request(tx_id: [u8; 12]) -> [u8; 20] {
+    let mut pkt = [0u8; 20];
+    pkt[0..2].copy_from_slice(&0x0001u16.to_be_bytes());
+    pkt[2..4].copy_from_slice(&0u16.to_be_bytes());
+    pkt[4..8].copy_from_slice(&0x2112_A442u32.to_be_bytes());
+    pkt[8..20].copy_from_slice(&tx_id);
+    pkt
+}
+
+fn parse_stun_binding_response(buf: &[u8], expected_tx: &[u8; 12]) -> Option<SocketAddr> {
+    if buf.len() < 20 || buf[0..2] != [0x01, 0x01] || buf[4..8] != 0x2112_A442u32.to_be_bytes() {
+        return None;
+    }
+    if &buf[8..20] != expected_tx {
+        return None;
+    }
+    let msg_len = u16::from_be_bytes([buf[2], buf[3]]) as usize;
+    let end = (20 + msg_len).min(buf.len());
+    let mut pos = 20usize;
+    let mut mapped_fallback = None;
+    while pos + 4 <= end {
+        let attr_type = u16::from_be_bytes([buf[pos], buf[pos + 1]]);
+        let attr_len = u16::from_be_bytes([buf[pos + 2], buf[pos + 3]]) as usize;
+        pos += 4;
+        if pos + attr_len > end {
+            break;
+        }
+        let val = &buf[pos..pos + attr_len];
+        if attr_type == 0x0020 && val.len() >= 8 {
+            // XOR-MAPPED-ADDRESS
+            let port = u16::from_be_bytes([val[2], val[3]]) ^ 0x2112;
+            match val[1] {
+                0x01 if val.len() >= 8 => {
+                    let ip = Ipv4Addr::new(
+                        val[4] ^ 0x21,
+                        val[5] ^ 0x12,
+                        val[6] ^ 0xA4,
+                        val[7] ^ 0x42,
+                    );
+                    return Some(SocketAddr::new(IpAddr::V4(ip), port));
+                }
+                0x02 if val.len() >= 20 => {
+                    let mut mask = [0u8; 16];
+                    mask[0..4].copy_from_slice(&0x2112_A442u32.to_be_bytes());
+                    mask[4..16].copy_from_slice(expected_tx);
+                    let mut oct = [0u8; 16];
+                    for i in 0..16 {
+                        oct[i] = val[4 + i] ^ mask[i];
+                    }
+                    return Some(SocketAddr::new(
+                        IpAddr::V6(std::net::Ipv6Addr::from(oct)),
+                        port,
+                    ));
+                }
+                _ => {}
+            }
+        } else if attr_type == 0x0001 && val.len() >= 8 && mapped_fallback.is_none() {
+            let port = u16::from_be_bytes([val[2], val[3]]);
+            if val[1] == 0x01 {
+                mapped_fallback = Some(SocketAddr::new(
+                    IpAddr::V4(Ipv4Addr::new(val[4], val[5], val[6], val[7])),
+                    port,
+                ));
+            }
+        }
+        let padded = (attr_len + 3) & !3;
+        pos += padded;
+    }
+    mapped_fallback
+}
+
+enum PeerTaskMsg {
+    ServerSignal(serde_json::Value),
+    WsRelayedMessage(serde_json::Value, Option<Vec<u8>>),
+    StartSendFiles {
+        transfer_id: String,
+        files: Vec<OutgoingFileSpec>,
+        reply_tx: oneshot::Sender<CoreResult<CompletedLanTransfer>>,
+    },
+    StartSendText {
+        transfer_id: String,
+        text_content: String,
+        reply_tx: oneshot::Sender<CoreResult<()>>,
+    },
+    ConsentResolved {
+        session_id: String,
+        accepted: bool,
+        save_dir: PathBuf,
+    },
+    Shutdown,
+}
+
+#[allow(dead_code)]
+#[derive(Clone)]
+struct PeerRoomTracker {
+    handle_tx: mpsc::UnboundedSender<PeerTaskMsg>,
+    room_ids: BTreeMap<String, String>,
+    shared_room: Arc<Mutex<(String, String)>>,
+    use_ws: bool,
+    display_name: String,
+    device_name: String,
+    base_profile: DeviceProfile,
+}
+
+impl PeerRoomTracker {
+    fn primary_room(&self) -> Option<(String, String)> {
+        if let Some(sec) = self.room_ids.get("secret") {
+            return Some(("secret".to_string(), sec.clone()));
+        }
+        if let Some(pub_id) = self.room_ids.get("public-id") {
+            return Some(("public-id".to_string(), pub_id.clone()));
+        }
+        self.room_ids
+            .iter()
+            .next()
+            .map(|(k, v)| (k.clone(), v.clone()))
+    }
+}
+
+struct OutgoingTransferJob {
+    transfer_id: String,
+    files: Vec<OutgoingFileSpec>,
+    file_sizes: Vec<u64>,
+    reply_tx: oneshot::Sender<CoreResult<CompletedLanTransfer>>,
+    stage: OutgoingStage,
+    sent_bytes_total: u64,
+}
+
+enum OutgoingStage {
+    AwaitingResponse,
+    Sending {
+        file_idx: usize,
+        file: Option<File>,
+        file_offset: u64,
+        file_size: u64,
+        partition_sent: u64,
+        awaiting_partition_ack: bool,
+        awaiting_file_complete: bool,
+        pending_buf: Option<Vec<u8>>,
+    },
+}
+
+struct OutgoingTextJob {
+    transfer_id: String,
+    reply_tx: oneshot::Sender<CoreResult<()>>,
+}
+
+struct IncomingBatchPending {
+    session_id: String,
+    headers: VecDeque<PairDropFileHeaderItem>,
+    total_size: u64,
+    total_bytes_received: u64,
+    saved_paths: Vec<String>,
+    save_dir: Option<PathBuf>,
+    accepted: bool,
+    current_file: Option<IncomingActiveFile>,
+}
+
+struct IncomingActiveFile {
+    file_id: String,
+    expected_size: u64,
+    received_bytes: u64,
+    last_reported_progress: f64,
+    staged: StagedIncomingFile,
+    writer: File,
+    mime: String,
+}
+
+#[derive(Clone)]
+struct WsRelaySender {
+    peer_id: String,
+    room_shared: Arc<Mutex<(String, String)>>,
+    ws_out_tx: mpsc::UnboundedSender<String>,
+}
+
+impl WsRelaySender {
+    fn send_json(&self, mut msg: serde_json::Value) {
+        let (rtype, rid) = self
+            .room_shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(obj) = msg.as_object_mut() {
+            obj.insert("to".to_string(), serde_json::json!(self.peer_id));
+            obj.insert("roomType".to_string(), serde_json::json!(rtype));
+            obj.insert("roomId".to_string(), serde_json::json!(rid));
+        }
+        let _ = self.ws_out_tx.send(msg.to_string());
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_peer_actor(
+    core: NexSendCore,
+    peer_id: String,
+    peer_profile: DeviceProfile,
+    is_caller: bool,
+    use_ws: bool,
+    room_shared: Arc<Mutex<(String, String)>>,
+    ws_out_tx: mpsc::UnboundedSender<String>,
+    ice_servers: Vec<PairDropRtcIceServer>,
+    local_ips: Vec<String>,
+    default_save_dir: PathBuf,
+    loopback_mode: bool,
+) -> (mpsc::UnboundedSender<PeerTaskMsg>, JoinHandle<()>) {
+    let (msg_tx, mut msg_rx) = mpsc::unbounded_channel::<PeerTaskMsg>();
+    let self_tx = msg_tx.clone();
+    let handle = tokio::spawn(async move {
+        let relay = WsRelaySender {
+            peer_id: peer_id.clone(),
+            room_shared,
+            ws_out_tx,
+        };
+        let local_display_name = core.state_snapshot(now_unix_ms()).local_profile.display_name;
+
+        if use_ws {
+            run_ws_peer_actor(
+                core,
+                peer_id,
+                peer_profile,
+                is_caller,
+                relay,
+                local_display_name,
+                default_save_dir,
+                self_tx,
+                &mut msg_rx,
+            )
+            .await;
+        } else {
+            run_rtc_peer_actor(
+                core,
+                peer_id,
+                peer_profile,
+                is_caller,
+                relay,
+                ice_servers,
+                local_ips,
+                local_display_name,
+                default_save_dir,
+                loopback_mode,
+                self_tx,
+                &mut msg_rx,
+            )
+            .await;
+        }
+    });
+    (msg_tx, handle)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_ws_peer_actor(
+    core: NexSendCore,
+    peer_id: String,
+    mut peer_profile: DeviceProfile,
+    is_caller: bool,
+    relay: WsRelaySender,
+    local_display_name: String,
+    default_save_dir: PathBuf,
+    self_tx: mpsc::UnboundedSender<PeerTaskMsg>,
+    msg_rx: &mut mpsc::UnboundedReceiver<PeerTaskMsg>,
+) {
+    let mut connected = false;
+    if is_caller {
+        relay.send_json(serde_json::json!({
+            "type": "signal",
+            "connected": false,
+        }));
+    }
+
+    let mut outgoing_file: Option<OutgoingTransferJob> = None;
+    let mut outgoing_text: Option<OutgoingTextJob> = None;
+    let mut incoming: Option<IncomingBatchPending> = None;
+
+    while let Some(msg) = msg_rx.recv().await {
+        match msg {
+            PeerTaskMsg::Shutdown => {
+                abort_peer_jobs(
+                    &core,
+                    &mut outgoing_file,
+                    &mut outgoing_text,
+                    &mut incoming,
+                    "PairDrop peer disconnected",
+                )
+                .await;
+                break;
+            }
+            PeerTaskMsg::ServerSignal(sig) => {
+                let remote_connected = sig
+                    .get("connected")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if !connected {
+                    connected = true;
+                    relay.send_json(serde_json::json!({
+                        "type": "display-name-changed",
+                        "displayName": local_display_name,
+                    }));
+                }
+                if !remote_connected {
+                    relay.send_json(serde_json::json!({
+                        "type": "signal",
+                        "connected": true,
+                    }));
+                }
+            }
+            PeerTaskMsg::WsRelayedMessage(val, bin_chunk) => {
+                handle_pairdrop_app_message(
+                    &core,
+                    &peer_id,
+                    &mut peer_profile,
+                    &default_save_dir,
+                    &self_tx,
+                    &mut outgoing_file,
+                    &mut outgoing_text,
+                    &mut incoming,
+                    val,
+                    bin_chunk,
+                    &mut |kind| match kind {
+                        OutboundTransportFrame::Json(v) => {
+                            relay.send_json(v);
+                            true
+                        }
+                        OutboundTransportFrame::Binary(bytes) => {
+                            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                            relay.send_json(serde_json::json!({
+                                "type": "ws-chunk",
+                                "chunk": b64,
+                            }));
+                            true
+                        }
+                    },
+                )
+                .await;
+            }
+            PeerTaskMsg::StartSendFiles {
+                transfer_id,
+                files,
+                reply_tx,
+            } => {
+                start_outgoing_files(
+                    &core,
+                    &peer_profile,
+                    transfer_id,
+                    files,
+                    reply_tx,
+                    &mut outgoing_file,
+                    &mut |v| {
+                        relay.send_json(v);
+                        true
+                    },
+                )
+                .await;
+            }
+            PeerTaskMsg::StartSendText {
+                transfer_id,
+                text_content,
+                reply_tx,
+            } => {
+                start_outgoing_text(
+                    &core,
+                    &peer_profile,
+                    transfer_id,
+                    text_content,
+                    reply_tx,
+                    &mut outgoing_text,
+                    &mut |v| {
+                        relay.send_json(v);
+                        true
+                    },
+                );
+            }
+            PeerTaskMsg::ConsentResolved {
+                session_id,
+                accepted,
+                save_dir,
+            } => {
+                handle_consent_resolved(
+                    &session_id,
+                    accepted,
+                    save_dir,
+                    &mut incoming,
+                    &mut |v| {
+                        relay.send_json(v);
+                        true
+                    },
+                );
+            }
+        }
+        pump_outgoing_file(
+            &core,
+            &peer_profile,
+            &mut outgoing_file,
+            &mut |frame| match frame {
+                OutboundTransportFrame::Json(v) => {
+                    relay.send_json(v);
+                    true
+                }
+                OutboundTransportFrame::Binary(bytes) => {
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                    relay.send_json(serde_json::json!({
+                        "type": "ws-chunk",
+                        "chunk": b64,
+                    }));
+                    true
+                }
+            },
+        )
+        .await;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_rtc_peer_actor(
+    core: NexSendCore,
+    peer_id: String,
+    mut peer_profile: DeviceProfile,
+    is_caller: bool,
+    relay: WsRelaySender,
+    ice_servers: Vec<PairDropRtcIceServer>,
+    local_ips: Vec<String>,
+    local_display_name: String,
+    default_save_dir: PathBuf,
+    loopback_mode: bool,
+    self_tx: mpsc::UnboundedSender<PeerTaskMsg>,
+    msg_rx: &mut mpsc::UnboundedReceiver<PeerTaskMsg>,
+) {
+    let bind_ip: IpAddr = if loopback_mode {
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
+    } else {
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+    };
+    let Ok(udp_sock) = UdpSocket::bind(SocketAddr::new(bind_ip, 0)).await else {
+        return;
+    };
+    let Ok(local_udp_addr) = udp_sock.local_addr() else {
+        return;
+    };
+    let udp_port = local_udp_addr.port();
+
+    let mut rtc = Rtc::builder().build(Instant::now());
+    let mut primary_host_addr = None;
+    let mut candidate_addrs = Vec::new();
+    if loopback_mode {
+        candidate_addrs.push(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), udp_port));
+    } else {
+        for ip_s in &local_ips {
+            if let Ok(ip) = ip_s.parse::<IpAddr>() {
+                if ip.is_ipv4() && !ip.is_loopback() && !ip.is_unspecified() {
+                    candidate_addrs.push(SocketAddr::new(ip, udp_port));
+                }
+            }
+        }
+        if candidate_addrs.is_empty() {
+            if let Some((_, ip4)) =
+                crate::net_discovery::enumerate_os_ipv4_interfaces_with_mask()
+                    .into_iter()
+                    .next()
+            {
+                candidate_addrs.push(SocketAddr::new(IpAddr::V4(ip4), udp_port));
+            }
+        }
+    }
+    for cand_addr in &candidate_addrs {
+        if primary_host_addr.is_none() {
+            primary_host_addr = Some(*cand_addr);
+        }
+        if let Ok(cand) = Candidate::host(*cand_addr, "udp") {
+            let _ = rtc.add_local_candidate(cand);
+        }
+    }
+
+    let mut stun_tx_ids: Vec<[u8; 12]> = Vec::new();
+    if !loopback_mode {
+        let stun_hosts = parse_stun_server_urls(&ice_servers);
+        for host_port in stun_hosts.into_iter().take(2) {
+            if let Ok(addrs) = tokio::net::lookup_host(&host_port).await {
+                if let Some(target) = addrs.into_iter().find(|a| a.is_ipv4()) {
+                    let mut tx_id = [0u8; 12];
+                    rand::rngs::OsRng.fill_bytes(&mut tx_id);
+                    let pkt = build_stun_binding_request(tx_id);
+                    if udp_sock.send_to(&pkt, target).await.is_ok() {
+                        stun_tx_ids.push(tx_id);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut local_sdp_str = String::new();
+    let mut remote_sdp_str = String::new();
+    let mut pending_offer = None;
+    let mut open_channel_id: Option<ChannelId> = None;
+
+    if is_caller {
+        let mut changes = rtc.sdp_api();
+        changes.add_channel("data-channel".to_string());
+        if let Some((offer, pending)) = changes.apply() {
+            let sdp_str = offer.to_sdp_string();
+            local_sdp_str = sdp_str.clone();
+            pending_offer = Some(pending);
+            relay.send_json(serde_json::json!({
+                "type": "signal",
+                "sdp": {
+                    "type": "offer",
+                    "sdp": sdp_str,
+                }
+            }));
+            for cand_addr in &candidate_addrs {
+                if let Ok(cand) = Candidate::host(*cand_addr, "udp") {
+                    relay.send_json(serde_json::json!({
+                        "type": "signal",
+                        "ice": {
+                            "candidate": cand.to_sdp_string(),
+                            "sdpMid": "0",
+                            "sdpMLineIndex": 0
+                        }
+                    }));
+                }
+            }
+        }
+    }
+
+    let mut udp_buf = vec![0u8; 65535];
+    let mut outgoing_file: Option<OutgoingTransferJob> = None;
+    let mut outgoing_text: Option<OutgoingTextJob> = None;
+    let mut incoming: Option<IncomingBatchPending> = None;
+    let mut queued_sends: VecDeque<PeerTaskMsg> = VecDeque::new();
+    let mut queued_since: Option<Instant> = None;
+    let mut sctp_backpressure = false;
+    let mut closed = false;
+
+    while !closed && rtc.is_alive() {
+        let next_timeout = loop {
+            match rtc.poll_output() {
+                Ok(Output::Timeout(t)) => break t,
+                Ok(Output::Transmit(tx_pkt)) => {
+                    let _ = udp_sock.send_to(&tx_pkt.contents, tx_pkt.destination).await;
+                }
+                Ok(Output::Event(ev)) => match ev {
+                    RtcEvent::ChannelOpen(cid, _label) => {
+                        open_channel_id = Some(cid);
+                        if let Some(mut ch) = rtc.channel(cid) {
+                            ch.set_buffered_amount_low_threshold(65_536);
+                            let dn = serde_json::json!({
+                                "type": "display-name-changed",
+                                "displayName": local_display_name,
+                            })
+                            .to_string();
+                            let _ = ch.write(false, dn.as_bytes());
+                        }
+                        if !local_sdp_str.is_empty() && !remote_sdp_str.is_empty() {
+                            let hash = pairdrop_connection_hash(
+                                is_caller,
+                                &local_sdp_str,
+                                &remote_sdp_str,
+                            );
+                            let mut prof = peer_profile.clone();
+                            if prof.display_name.trim().is_empty() {
+                                prof.display_name = format!("PairDrop ({})", &hash[..4]);
+                            }
+                            core.notify_compat_peer_discovered(
+                                prof,
+                                DiscoveryMethod::PairDrop,
+                                vec![TransportEndpoint {
+                                    kind: TransportKind::Relay,
+                                    address: format!("{PAIRDROP_ENDPOINT_PREFIX}{peer_id}"),
+                                    rtt_ms: Some(15),
+                                }],
+                                PeerProtocolKind::PairDrop,
+                                Some(format!("PairDrop RTC • {}", &hash[..6])),
+                                now_unix_ms(),
+                            );
+                        }
+                        queued_since = None;
+                        while let Some(queued) = queued_sends.pop_front() {
+                            let _ = self_tx.send(queued);
+                        }
+                    }
+                    RtcEvent::ChannelBufferedAmountLow(_cid) => {
+                        sctp_backpressure = false;
+                    }
+                    RtcEvent::ChannelClose(_) => {
+                        open_channel_id = None;
+                    }
+                    RtcEvent::ChannelData(cdata) => {
+                        if !cdata.binary {
+                            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&cdata.data)
+                            {
+                                handle_pairdrop_app_message(
+                                    &core,
+                                    &peer_id,
+                                    &mut peer_profile,
+                                    &default_save_dir,
+                                    &self_tx,
+                                    &mut outgoing_file,
+                                    &mut outgoing_text,
+                                    &mut incoming,
+                                    val,
+                                    None,
+                                    &mut |frame| write_rtc_frame(&mut rtc, open_channel_id, frame),
+                                )
+                                .await;
+                            }
+                        } else {
+                            handle_pairdrop_app_message(
+                                &core,
+                                &peer_id,
+                                &mut peer_profile,
+                                &default_save_dir,
+                                &self_tx,
+                                &mut outgoing_file,
+                                &mut outgoing_text,
+                                &mut incoming,
+                                serde_json::Value::Null,
+                                Some(cdata.data),
+                                &mut |frame| write_rtc_frame(&mut rtc, open_channel_id, frame),
+                            )
+                            .await;
+                        }
+                    }
+                    _ => {}
+                },
+                Err(_) => {
+                    closed = true;
+                    break Instant::now() + Duration::from_secs(1);
+                }
+            }
+        };
+
+        if open_channel_id.is_none()
+            && queued_since.is_some_and(|started| started.elapsed() >= PAIRDROP_CONNECT_TIMEOUT)
+        {
+            queued_since = None;
+            while let Some(q) = queued_sends.pop_front() {
+                match q {
+                    PeerTaskMsg::StartSendFiles {
+                        transfer_id,
+                        reply_tx,
+                        ..
+                    } => {
+                        let msg = "PairDrop WebRTC data channel connection timed out".to_string();
+                        core.fail_transfer(&transfer_id, &msg);
+                        let _ = reply_tx.send(Err(CoreError::ConnectionTimedOut));
+                    }
+                    PeerTaskMsg::StartSendText {
+                        transfer_id,
+                        reply_tx,
+                        ..
+                    } => {
+                        let msg = "PairDrop WebRTC data channel connection timed out".to_string();
+                        core.fail_transfer(&transfer_id, &msg);
+                        let _ = reply_tx.send(Err(CoreError::ConnectionTimedOut));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some(ref job) = outgoing_file {
+            if core.is_transfer_stopped(&job.transfer_id) {
+                if let Some(j) = outgoing_file.take() {
+                    let msg = "Cancelled by sender".to_string();
+                    core.fail_transfer(&j.transfer_id, &msg);
+                    let _ = j.reply_tx.send(Err(CoreError::IoError { message: msg }));
+                }
+            }
+        }
+        if !sctp_backpressure && open_channel_id.is_some() {
+            let (wrote_any, bp) = pump_outgoing_file(
+                &core,
+                &peer_profile,
+                &mut outgoing_file,
+                &mut |frame| write_rtc_frame(&mut rtc, open_channel_id, frame),
+            )
+            .await;
+            if bp {
+                sctp_backpressure = true;
+            }
+            if wrote_any {
+                // Drain newly queued SCTP packets before sleeping in select!.
+                continue;
+            }
+        }
+
+        if closed {
+            break;
+        }
+        let now = Instant::now();
+        let wait_dur = if sctp_backpressure {
+            Duration::from_millis(2).min(next_timeout.saturating_duration_since(now))
+        } else {
+            next_timeout
+                .saturating_duration_since(now)
+                .clamp(Duration::from_millis(1), Duration::from_millis(500))
+        };
+
+        tokio::select! {
+            _ = tokio::time::sleep(wait_dur) => {
+                if sctp_backpressure {
+                    sctp_backpressure = false;
+                }
+                let _ = rtc.handle_input(Input::Timeout(Instant::now()));
+            }
+            recv_res = udp_sock.recv_from(&mut udp_buf) => {
+                if let Ok((n, src)) = recv_res {
+                    let pkt = &udp_buf[..n];
+                    let mut handled_stun = false;
+                    for tx_id in &stun_tx_ids {
+                        if let Some(srflx) = parse_stun_binding_response(pkt, tx_id) {
+                            handled_stun = true;
+                            let base = primary_host_addr.unwrap_or_else(|| {
+                                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), udp_port)
+                            });
+                            if let Ok(cand) = Candidate::server_reflexive(srflx, base, "udp") {
+                                let _ = rtc.add_local_candidate(cand.clone());
+                                relay.send_json(serde_json::json!({
+                                    "type": "signal",
+                                    "ice": {
+                                        "candidate": cand.to_sdp_string(),
+                                        "sdpMid": "0",
+                                        "sdpMLineIndex": 0
+                                    }
+                                }));
+                            }
+                            break;
+                        }
+                    }
+                    if !handled_stun {
+                        let dest = primary_host_addr.unwrap_or(local_udp_addr);
+                        if let Ok(contents) = pkt.try_into() {
+                            let _ = rtc.handle_input(Input::Receive(
+                                Instant::now(),
+                                Receive {
+                                    proto: Protocol::Udp,
+                                    source: src,
+                                    destination: dest,
+                                    contents,
+                                },
+                            ));
+                        }
+                    }
+                }
+            }
+            maybe_msg = msg_rx.recv() => {
+                let Some(msg) = maybe_msg else {
+                    closed = true;
+                    continue;
+                };
+                match msg {
+                    PeerTaskMsg::Shutdown => {
+                        closed = true;
+                        rtc.disconnect();
+                    }
+                    PeerTaskMsg::ServerSignal(sig) => {
+                        if let Some(sdp_obj) = sig.get("sdp").and_then(|v| v.as_object()) {
+                            let stype = sdp_obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                            let sdp_txt = sdp_obj.get("sdp").and_then(|v| v.as_str()).unwrap_or("");
+                            if stype == "offer" {
+                                if let Ok(offer) = SdpOffer::from_sdp_string(sdp_txt) {
+                                    remote_sdp_str = sdp_txt.to_string();
+                                    if let Ok(answer) = rtc.sdp_api().accept_offer(offer) {
+                                        let ans_str = answer.to_sdp_string();
+                                        local_sdp_str = ans_str.clone();
+                                        relay.send_json(serde_json::json!({
+                                            "type": "signal",
+                                            "sdp": {
+                                                "type": "answer",
+                                                "sdp": ans_str,
+                                            }
+                                        }));
+                                        for cand_addr in &candidate_addrs {
+                                            if let Ok(cand) = Candidate::host(*cand_addr, "udp") {
+                                                relay.send_json(serde_json::json!({
+                                                    "type": "signal",
+                                                    "ice": {
+                                                        "candidate": cand.to_sdp_string(),
+                                                        "sdpMid": "0",
+                                                        "sdpMLineIndex": 0
+                                                    }
+                                                }));
+                                            }
+                                        }
+                                    }
+                                }
+                            } else if stype == "answer" {
+                                if let (Some(pending), Ok(answer)) =
+                                    (pending_offer.take(), str0m::change::SdpAnswer::from_sdp_string(sdp_txt))
+                                {
+                                    remote_sdp_str = sdp_txt.to_string();
+                                    let _ = rtc.sdp_api().accept_answer(pending, answer);
+                                }
+                            }
+                        } else if let Some(ice_obj) = sig.get("ice").and_then(|v| v.as_object()) {
+                            if let Some(cand_str) = ice_obj.get("candidate").and_then(|v| v.as_str()) {
+                                let clean = cand_str.strip_prefix("a=").unwrap_or(cand_str).trim();
+                                if !clean.is_empty() {
+                                    if let Ok(cand) = Candidate::from_sdp_string(clean) {
+                                        rtc.add_remote_candidate(cand);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    PeerTaskMsg::WsRelayedMessage(val, bin) => {
+                        handle_pairdrop_app_message(
+                            &core,
+                            &peer_id,
+                            &mut peer_profile,
+                            &default_save_dir,
+                            &self_tx,
+                            &mut outgoing_file,
+                            &mut outgoing_text,
+                            &mut incoming,
+                            val,
+                            bin,
+                            &mut |frame| write_rtc_frame(&mut rtc, open_channel_id, frame),
+                        )
+                        .await;
+                    }
+                    PeerTaskMsg::StartSendFiles { .. } | PeerTaskMsg::StartSendText { .. }
+                        if open_channel_id.is_none() =>
+                    {
+                        if queued_since.is_none() {
+                            queued_since = Some(Instant::now());
+                        }
+                        queued_sends.push_back(msg);
+                    }
+                    PeerTaskMsg::StartSendFiles { transfer_id, files, reply_tx } => {
+                        start_outgoing_files(
+                            &core,
+                            &peer_profile,
+                            transfer_id,
+                            files,
+                            reply_tx,
+                            &mut outgoing_file,
+                            &mut |v| write_rtc_frame(&mut rtc, open_channel_id, OutboundTransportFrame::Json(v)),
+                        )
+                        .await;
+                    }
+                    PeerTaskMsg::StartSendText { transfer_id, text_content, reply_tx } => {
+                        start_outgoing_text(
+                            &core,
+                            &peer_profile,
+                            transfer_id,
+                            text_content,
+                            reply_tx,
+                            &mut outgoing_text,
+                            &mut |v| write_rtc_frame(&mut rtc, open_channel_id, OutboundTransportFrame::Json(v)),
+                        );
+                    }
+                    PeerTaskMsg::ConsentResolved { session_id, accepted, save_dir } => {
+                        handle_consent_resolved(
+                            &session_id,
+                            accepted,
+                            save_dir,
+                            &mut incoming,
+                            &mut |v| write_rtc_frame(&mut rtc, open_channel_id, OutboundTransportFrame::Json(v)),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    abort_peer_jobs(
+        &core,
+        &mut outgoing_file,
+        &mut outgoing_text,
+        &mut incoming,
+        "PairDrop WebRTC peer disconnected",
+    )
+    .await;
+}
+
+enum OutboundTransportFrame {
+    Json(serde_json::Value),
+    Binary(Vec<u8>),
+}
+
+fn write_rtc_frame(
+    rtc: &mut Rtc,
+    channel_id: Option<ChannelId>,
+    frame: OutboundTransportFrame,
+) -> bool {
+    let Some(cid) = channel_id else {
+        return false;
+    };
+    let Some(mut ch) = rtc.channel(cid) else {
+        return false;
+    };
+    match frame {
+        OutboundTransportFrame::Json(v) => ch.write(false, v.to_string().as_bytes()).unwrap_or(false),
+        OutboundTransportFrame::Binary(b) => ch.write(true, &b).unwrap_or(false),
+    }
+}
+
+async fn abort_peer_jobs(
+    core: &NexSendCore,
+    outgoing_file: &mut Option<OutgoingTransferJob>,
+    outgoing_text: &mut Option<OutgoingTextJob>,
+    incoming: &mut Option<IncomingBatchPending>,
+    reason: &str,
+) {
+    if let Some(job) = outgoing_file.take() {
+        core.fail_transfer(&job.transfer_id, reason);
+        let _ = job.reply_tx.send(Err(CoreError::ConnectionFailed {
+            detail: reason.to_string(),
+        }));
+    }
+    if let Some(job) = outgoing_text.take() {
+        core.fail_transfer(&job.transfer_id, reason);
+        let _ = job.reply_tx.send(Err(CoreError::ConnectionFailed {
+            detail: reason.to_string(),
+        }));
+    }
+    if let Some(mut inc) = incoming.take() {
+        if let Some(cur) = inc.current_file.take() {
+            drop(cur.writer);
+            let _ = fs::remove_file(&cur.staged.part_path).await;
+        }
+        core.fail_transfer(&inc.session_id, reason);
+    }
+}
+
+async fn start_outgoing_files(
+    core: &NexSendCore,
+    peer_profile: &DeviceProfile,
+    transfer_id: String,
+    files: Vec<OutgoingFileSpec>,
+    reply_tx: oneshot::Sender<CoreResult<CompletedLanTransfer>>,
+    slot: &mut Option<OutgoingTransferJob>,
+    send_json: &mut (dyn FnMut(serde_json::Value) -> bool + Send),
+) {
+    if slot.is_some() {
+        let msg = "Another PairDrop transfer is already active with this peer".to_string();
+        core.fail_transfer(&transfer_id, &msg);
+        let _ = reply_tx.send(Err(CoreError::ActionUnavailable { message: msg }));
+        return;
+    }
+
+    let now = now_unix_ms();
+    let empty_hash = compute_blake3_hex(&[]);
+    let mut manifests = Vec::with_capacity(files.len());
+    let mut header = Vec::with_capacity(files.len());
+    let mut file_sizes = Vec::with_capacity(files.len());
+    let mut total_size = 0u64;
+    let mut images_only = true;
+    for f in &files {
+        if !f.mime_type.starts_with("image/") {
+            images_only = false;
+        }
+        let sz = fs::metadata(&f.local_disk_path)
+            .await
+            .map(|m| m.len())
+            .unwrap_or(0);
+        file_sizes.push(sz);
+        total_size = total_size.saturating_add(sz);
+        let file_name = Path::new(&f.relative_path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&f.relative_path)
+            .to_string();
+        manifests.push(TransferItemManifest {
+            file_id: f.file_id.clone(),
+            relative_path: f.relative_path.clone(),
+            size_bytes: sz,
+            mime_type: f.mime_type.clone(),
+            content_kind: f.content_kind,
+            total_chunks: 1,
+            full_file_blake3_hex: empty_hash.clone(),
+            thumbnail_base64: core.staged_thumbnail_for_item(&f.file_id, &f.relative_path),
+            is_executable_warning: is_executable_or_risky(&f.relative_path),
+            modified_unix_ms: Some(now),
+        });
+        header.push(PairDropFileHeaderItem {
+            name: file_name,
+            mime: f.mime_type.clone(),
+            size: sz,
+        });
+    }
+
+    if !core
+        .state_snapshot(now)
+        .active_transfers
+        .iter()
+        .any(|t| t.transfer_id == transfer_id)
+    {
+        core.register_queued_outgoing_transfer(
+            &transfer_id,
+            &peer_profile.device_id,
+            &peer_profile.display_name,
+            TransportKind::Relay,
+            manifests,
+            now,
+        );
+    }
+
+    let thumb_url = files
+        .first()
+        .filter(|f| f.mime_type.starts_with("image/"))
+        .and_then(|f| core.staged_thumbnail_for_item(&f.file_id, &f.relative_path))
+        .map(|b64| {
+            if b64.starts_with("data:") {
+                b64
+            } else {
+                format!("data:image/jpeg;base64,{b64}")
+            }
+        })
+        .unwrap_or_default();
+
+    let req_msg = serde_json::json!({
+        "type": "request",
+        "header": header,
+        "totalSize": total_size,
+        "imagesOnly": images_only,
+        "thumbnailDataUrl": thumb_url,
+    });
+    if !send_json(req_msg) {
+        let msg = "PairDrop peer transport channel is not open".to_string();
+        core.fail_transfer(&transfer_id, &msg);
+        let _ = reply_tx.send(Err(CoreError::ConnectionFailed { detail: msg }));
+        return;
+    }
+
+    *slot = Some(OutgoingTransferJob {
+        transfer_id,
+        files,
+        file_sizes,
+        reply_tx,
+        stage: OutgoingStage::AwaitingResponse,
+        sent_bytes_total: 0,
+    });
+}
+
+fn start_outgoing_text(
+    core: &NexSendCore,
+    peer_profile: &DeviceProfile,
+    transfer_id: String,
+    text_content: String,
+    reply_tx: oneshot::Sender<CoreResult<()>>,
+    slot: &mut Option<OutgoingTextJob>,
+    send_json: &mut (dyn FnMut(serde_json::Value) -> bool + Send),
+) {
+    if slot.is_some() {
+        let msg = "Another PairDrop message is already awaiting delivery".to_string();
+        core.fail_transfer(&transfer_id, &msg);
+        let _ = reply_tx.send(Err(CoreError::ActionUnavailable { message: msg }));
+        return;
+    }
+    let now = now_unix_ms();
+    if !core
+        .state_snapshot(now)
+        .active_transfers
+        .iter()
+        .any(|t| t.transfer_id == transfer_id)
+    {
+        let raw_bytes = text_content.as_bytes();
+        let manifest = TransferItemManifest {
+            file_id: format!("txt-{now}"),
+            relative_path: format!("Received_Note_{now}.txt"),
+            size_bytes: raw_bytes.len() as u64,
+            mime_type: "text/plain".to_string(),
+            content_kind: TransferContentKind::TextOrLink,
+            total_chunks: 1,
+            full_file_blake3_hex: compute_blake3_hex(raw_bytes),
+            thumbnail_base64: None,
+            is_executable_warning: false,
+            modified_unix_ms: Some(now),
+        };
+        core.register_queued_outgoing_transfer(
+            &transfer_id,
+            &peer_profile.device_id,
+            &peer_profile.display_name,
+            TransportKind::Relay,
+            vec![manifest],
+            now,
+        );
+    }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(text_content.as_bytes());
+    if !send_json(serde_json::json!({
+        "type": "text",
+        "text": encoded,
+    })) {
+        let msg = "PairDrop peer transport channel is not open".to_string();
+        core.fail_transfer(&transfer_id, &msg);
+        let _ = reply_tx.send(Err(CoreError::ConnectionFailed { detail: msg }));
+        return;
+    }
+    *slot = Some(OutgoingTextJob {
+        transfer_id,
+        reply_tx,
+    });
+}
+
+fn handle_consent_resolved(
+    session_id: &str,
+    accepted: bool,
+    save_dir: PathBuf,
+    incoming: &mut Option<IncomingBatchPending>,
+    send_json: &mut (dyn FnMut(serde_json::Value) -> bool + Send),
+) {
+    let Some(inc) = incoming.as_mut() else {
+        return;
+    };
+    if inc.session_id != session_id {
+        return;
+    }
+    let _ = send_json(serde_json::json!({
+        "type": "files-transfer-response",
+        "accepted": accepted,
+    }));
+    if accepted {
+        inc.accepted = true;
+        inc.save_dir = Some(save_dir);
+    } else {
+        *incoming = None;
+    }
+}
+
+async fn open_next_outgoing_file(
+    core: &NexSendCore,
+    job: &mut OutgoingTransferJob,
+    idx: usize,
+    send_frame: &mut (dyn FnMut(OutboundTransportFrame) -> bool + Send),
+) -> Result<(), String> {
+    let spec = &job.files[idx];
+    let file = File::open(&spec.local_disk_path)
+        .await
+        .map_err(|e| format!("Failed opening {}: {e}", spec.relative_path))?;
+    let meta = file
+        .metadata()
+        .await
+        .map_err(|e| format!("Failed reading metadata: {e}"))?;
+    let file_size = meta.len();
+    let file_name = Path::new(&spec.relative_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&spec.relative_path)
+        .to_string();
+    if !send_frame(OutboundTransportFrame::Json(serde_json::json!({
+        "type": "header",
+        "size": file_size,
+        "name": file_name,
+        "mime": spec.mime_type,
+    }))) {
+        return Err("Failed sending PairDrop file header".to_string());
+    }
+    core.set_transfer_live_bytes(&job.transfer_id, &spec.file_id, 0, now_unix_ms());
+    job.stage = OutgoingStage::Sending {
+        file_idx: idx,
+        file: Some(file),
+        file_offset: 0,
+        file_size,
+        partition_sent: 0,
+        awaiting_partition_ack: false,
+        awaiting_file_complete: file_size == 0,
+        pending_buf: None,
+    };
+    Ok(())
+}
+
+/// Pumps outgoing 64,000-byte chunks up to the 1MB partition boundary.
+/// Returns `(wrote_any, sctp_backpressure)`.
+async fn pump_outgoing_file(
+    core: &NexSendCore,
+    peer_profile: &DeviceProfile,
+    slot: &mut Option<OutgoingTransferJob>,
+    send_frame: &mut (dyn FnMut(OutboundTransportFrame) -> bool + Send),
+) -> (bool, bool) {
+    let Some(mut job) = slot.take() else {
+        return (false, false);
+    };
+
+    if core.is_transfer_stopped(&job.transfer_id) {
+        let msg = "Cancelled by sender".to_string();
+        core.fail_transfer(&job.transfer_id, &msg);
+        let _ = job.reply_tx.send(Err(CoreError::IoError { message: msg }));
+        return (false, false);
+    }
+
+    let finish_err = |j: OutgoingTransferJob, msg: String| {
+        core.fail_transfer(&j.transfer_id, &msg);
+        let _ = j.reply_tx.send(Err(CoreError::IoError { message: msg }));
+    };
+
+    let mut wrote_any = false;
+    for _ in 0..8 {
+        match &mut job.stage {
+            OutgoingStage::AwaitingResponse => {
+                *slot = Some(job);
+                return (wrote_any, false);
+            }
+            OutgoingStage::Sending {
+                file_idx,
+                file,
+                file_offset,
+                file_size,
+                partition_sent,
+                awaiting_partition_ack,
+                awaiting_file_complete,
+                pending_buf,
+            } => {
+                if *awaiting_partition_ack || *awaiting_file_complete {
+                    *slot = Some(job);
+                    return (wrote_any, false);
+                }
+                let file_id = job.files[*file_idx].file_id.clone();
+
+                if let Some(buf) = pending_buf.take() {
+                    let len = buf.len() as u64;
+                    if !send_frame(OutboundTransportFrame::Binary(buf.clone())) {
+                        *pending_buf = Some(buf);
+                        *slot = Some(job);
+                        return (wrote_any, true);
+                    }
+                    wrote_any = true;
+                    *file_offset += len;
+                    *partition_sent += len;
+                    job.sent_bytes_total += len;
+                    core.set_transfer_live_bytes(
+                        &job.transfer_id,
+                        &file_id,
+                        *file_offset,
+                        now_unix_ms(),
+                    );
+                } else {
+                    let Some(ref mut f) = file else {
+                        *awaiting_file_complete = true;
+                        *slot = Some(job);
+                        return (wrote_any, false);
+                    };
+                    let mut buf = vec![0u8; PAIRDROP_CHUNK_SIZE];
+                    match f.read(&mut buf).await {
+                        Ok(0) => {
+                            *awaiting_file_complete = true;
+                            *slot = Some(job);
+                            return (wrote_any, false);
+                        }
+                        Ok(n) => {
+                            buf.truncate(n);
+                            if !send_frame(OutboundTransportFrame::Binary(buf.clone())) {
+                                *pending_buf = Some(buf);
+                                *slot = Some(job);
+                                return (wrote_any, true);
+                            }
+                            wrote_any = true;
+                            *file_offset += n as u64;
+                            *partition_sent += n as u64;
+                            job.sent_bytes_total += n as u64;
+                            core.set_transfer_live_bytes(
+                                &job.transfer_id,
+                                &file_id,
+                                *file_offset,
+                                now_unix_ms(),
+                            );
+                        }
+                        Err(e) => {
+                            finish_err(job, format!("Read error: {e}"));
+                            return (wrote_any, false);
+                        }
+                    }
+                }
+
+                if *file_offset >= *file_size {
+                    *awaiting_file_complete = true;
+                    *slot = Some(job);
+                    return (wrote_any, false);
+                }
+                if *partition_sent >= PAIRDROP_PARTITION_SIZE {
+                    *awaiting_partition_ack = true;
+                    let _ = send_frame(OutboundTransportFrame::Json(serde_json::json!({
+                        "type": "partition",
+                        "offset": *file_offset,
+                    })));
+                    wrote_any = true;
+                    *slot = Some(job);
+                    return (wrote_any, false);
+                }
+            }
+        }
+    }
+
+    let _ = peer_profile;
+    *slot = Some(job);
+    (wrote_any, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_pairdrop_app_message(
+    core: &NexSendCore,
+    peer_id: &str,
+    peer_profile: &mut DeviceProfile,
+    default_save_dir: &Path,
+    self_tx: &mpsc::UnboundedSender<PeerTaskMsg>,
+    outgoing_file: &mut Option<OutgoingTransferJob>,
+    outgoing_text: &mut Option<OutgoingTextJob>,
+    incoming: &mut Option<IncomingBatchPending>,
+    val: serde_json::Value,
+    bin_chunk: Option<Vec<u8>>,
+    send_frame: &mut (dyn FnMut(OutboundTransportFrame) -> bool + Send),
+) {
+    if let Some(chunk) = bin_chunk {
+        if let Some(ref mut inc) = incoming {
+            if core.is_transfer_stopped(&inc.session_id) {
+                let mut stopped_inc = incoming.take().unwrap();
+                if let Some(cur) = stopped_inc.current_file.take() {
+                    drop(cur.writer);
+                    let _ = fs::remove_file(&cur.staged.part_path).await;
+                }
+                return;
+            }
+            if let Some(ref mut cur) = inc.current_file {
+                if cur.writer.write_all(&chunk).await.is_err() {
+                    let part = cur.staged.part_path.clone();
+                    let sid = inc.session_id.clone();
+                    *incoming = None;
+                    let _ = fs::remove_file(&part).await;
+                    core.fail_transfer(&sid, "Disk write error receiving PairDrop file");
+                    return;
+                }
+                cur.received_bytes += chunk.len() as u64;
+                core.set_transfer_live_bytes(
+                    &inc.session_id,
+                    &cur.file_id,
+                    cur.received_bytes,
+                    now_unix_ms(),
+                );
+                let prog = if inc.total_size > 0 {
+                    ((inc.total_bytes_received + cur.received_bytes) as f64
+                        / inc.total_size as f64)
+                        .min(1.0)
+                } else {
+                    1.0
+                };
+                if prog - cur.last_reported_progress >= PAIRDROP_PROGRESS_MIN_DELTA
+                    || cur.received_bytes >= cur.expected_size
+                {
+                    cur.last_reported_progress = prog;
+                    let _ = send_frame(OutboundTransportFrame::Json(serde_json::json!({
+                        "type": "progress",
+                        "progress": prog,
+                    })));
+                }
+                if cur.received_bytes >= cur.expected_size {
+                    let finished = inc.current_file.take().unwrap();
+                    let ok = finalize_incoming_pairdrop_file(
+                        core,
+                        &peer_profile.display_name,
+                        inc,
+                        finished,
+                        send_frame,
+                    )
+                    .await;
+                    if !ok {
+                        *incoming = None;
+                        return;
+                    }
+                    if inc.headers.is_empty() && inc.current_file.is_none() {
+                        let completed = incoming.take().unwrap();
+                        core.finalize_received_transfer(
+                            &completed.session_id,
+                            completed.saved_paths,
+                            now_unix_ms(),
+                        );
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    let msg_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    match msg_type {
+        "display-name-changed" => {
+            if let Some(dn) = val.get("displayName").and_then(|v| v.as_str()) {
+                let clean = dn.trim();
+                if !clean.is_empty() {
+                    peer_profile.display_name = clean.to_string();
+                    core.notify_compat_peer_discovered(
+                        peer_profile.clone(),
+                        DiscoveryMethod::PairDrop,
+                        vec![TransportEndpoint {
+                            kind: TransportKind::Relay,
+                            address: format!("{PAIRDROP_ENDPOINT_PREFIX}{peer_id}"),
+                            rtt_ms: Some(25),
+                        }],
+                        PeerProtocolKind::PairDrop,
+                        Some("PairDrop".to_string()),
+                        now_unix_ms(),
+                    );
+                }
+            }
+        }
+        "request" => {
+            let Ok(req) = serde_json::from_value::<PairDropRequestMsg>(val.clone()) else {
+                let _ = send_frame(OutboundTransportFrame::Json(serde_json::json!({
+                    "type": "files-transfer-response",
+                    "accepted": false,
+                })));
+                return;
+            };
+            if incoming.is_some() || req.header.is_empty() {
+                let _ = send_frame(OutboundTransportFrame::Json(serde_json::json!({
+                    "type": "files-transfer-response",
+                    "accepted": false,
+                })));
+                return;
+            }
+            let snap = core.state_snapshot(now_unix_ms());
+            let cfg_dl = snap.settings.save_rules.default_download_dir.trim();
+            let effective_save_dir = if cfg_dl.is_empty() || cfg_dl == "Downloads/NexSend" {
+                default_save_dir.to_path_buf()
+            } else {
+                PathBuf::from(cfg_dl)
+            };
+            if core
+                .verify_sufficient_storage(&effective_save_dir, req.total_size)
+                .is_err()
+            {
+                let _ = send_frame(OutboundTransportFrame::Json(serde_json::json!({
+                    "type": "files-transfer-response",
+                    "accepted": false,
+                })));
+                return;
+            }
+
+            let now = now_unix_ms();
+            let mut manifests = Vec::with_capacity(req.header.len());
+            let empty_hash = compute_blake3_hex(&[]);
+            for (i, item) in req.header.iter().enumerate() {
+                let clean_rel = sanitize_relative_path(&item.name)
+                    .unwrap_or_else(|_| format!("pairdrop_file_{i}.bin"));
+                let kind = if item.mime.starts_with("image/") || item.mime.starts_with("video/") {
+                    TransferContentKind::PhotoOrVideo
+                } else {
+                    TransferContentKind::File
+                };
+                let thumb = if i == 0 {
+                    req.thumbnail_data_url
+                        .strip_prefix("data:image/jpeg;base64,")
+                        .or_else(|| req.thumbnail_data_url.strip_prefix("data:image/png;base64,"))
+                        .map(ToString::to_string)
+                } else {
+                    None
+                };
+                manifests.push(TransferItemManifest {
+                    file_id: format!("pd-{i}"),
+                    relative_path: clean_rel.clone(),
+                    size_bytes: item.size,
+                    mime_type: if item.mime.trim().is_empty() {
+                        "application/octet-stream".to_string()
+                    } else {
+                        item.mime.clone()
+                    },
+                    content_kind: kind,
+                    total_chunks: 1,
+                    full_file_blake3_hex: empty_hash.clone(),
+                    thumbnail_base64: thumb,
+                    is_executable_warning: is_executable_or_risky(&clean_rel),
+                    modified_unix_ms: Some(now),
+                });
+            }
+
+            let session_id = core.next_transfer_id("pd-rx", now);
+            if core
+                .handle_incoming_transfer_offer_with_options(
+                    &session_id,
+                    peer_profile.clone(),
+                    manifests,
+                    None,
+                    TransportKind::Relay,
+                    PAIRDROP_CHUNK_SIZE as u32,
+                    b"",
+                    false,
+                    Some(&effective_save_dir),
+                    now,
+                )
+                .is_err()
+            {
+                let _ = send_frame(OutboundTransportFrame::Json(serde_json::json!({
+                    "type": "files-transfer-response",
+                    "accepted": false,
+                })));
+                return;
+            }
+
+            let initial_status = core
+                .state_snapshot(now)
+                .active_transfers
+                .into_iter()
+                .find(|t| t.transfer_id == session_id)
+                .map(|t| t.status)
+                .unwrap_or(TransferStatus::AwaitingReceiverApproval);
+
+            let auto_accepted = initial_status == TransferStatus::InProgress;
+            let batch = IncomingBatchPending {
+                session_id: session_id.clone(),
+                headers: req.header.into_iter().collect(),
+                total_size: req.total_size,
+                total_bytes_received: 0,
+                saved_paths: Vec::new(),
+                save_dir: auto_accepted.then_some(effective_save_dir.clone()),
+                accepted: auto_accepted,
+                current_file: None,
+            };
+
+            if auto_accepted {
+                let _ = send_frame(OutboundTransportFrame::Json(serde_json::json!({
+                    "type": "files-transfer-response",
+                    "accepted": true,
+                })));
+            } else {
+                let c = core.clone();
+                let sid = session_id.clone();
+                let tx = self_tx.clone();
+                let sd = effective_save_dir.clone();
+                tokio::spawn(async move {
+                    let choice = c.wait_for_incoming_transfer_decision(&sid).await;
+                    let _ = tx.send(PeerTaskMsg::ConsentResolved {
+                        session_id: sid,
+                        accepted: choice != ReceiverDecisionChoice::Decline,
+                        save_dir: sd,
+                    });
+                });
+            }
+            *incoming = Some(batch);
+        }
+        "files-transfer-response" => {
+            let accepted = val
+                .get("accepted")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let Some(mut job) = outgoing_file.take() else {
+                return;
+            };
+            if !accepted {
+                let reason = val
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Declined by PairDrop peer");
+                core.fail_transfer(&job.transfer_id, reason);
+                let _ = job.reply_tx.send(Err(CoreError::ActionUnavailable {
+                    message: format!("{} declined the transfer.", peer_profile.display_name),
+                }));
+                return;
+            }
+            if let Err(err) = open_next_outgoing_file(core, &mut job, 0, send_frame).await {
+                core.fail_transfer(&job.transfer_id, &err);
+                let _ = job.reply_tx.send(Err(CoreError::IoError { message: err }));
+                return;
+            }
+            *outgoing_file = Some(job);
+        }
+        "header" => {
+            let Some(ref mut inc) = incoming else {
+                return;
+            };
+            if !inc.accepted {
+                return;
+            }
+            let Ok(hdr) = serde_json::from_value::<PairDropFileHeaderMsg>(val) else {
+                return;
+            };
+            let idx = inc.saved_paths.len();
+            let file_id = format!("pd-{idx}");
+            let base_dir = inc
+                .save_dir
+                .clone()
+                .unwrap_or_else(|| default_save_dir.to_path_buf());
+            let Ok(staged) = prepare_incoming_part_file(
+                core,
+                &base_dir,
+                Some(base_dir.clone()),
+                &peer_profile.display_name,
+                &hdr.mime,
+                &hdr.name,
+                "pd",
+            )
+            .await
+            else {
+                let sid = inc.session_id.clone();
+                *incoming = None;
+                core.fail_transfer(&sid, "Invalid incoming file path in PairDrop header");
+                return;
+            };
+            let Ok(writer) = File::create(&staged.part_path).await else {
+                let sid = inc.session_id.clone();
+                *incoming = None;
+                core.fail_transfer(&sid, "Cannot create destination file for PairDrop transfer");
+                return;
+            };
+            let active = IncomingActiveFile {
+                file_id,
+                expected_size: hdr.size,
+                received_bytes: 0,
+                last_reported_progress: 0.0,
+                staged,
+                writer,
+                mime: hdr.mime,
+            };
+            if hdr.size == 0 {
+                let ok = finalize_incoming_pairdrop_file(
+                    core,
+                    &peer_profile.display_name,
+                    inc,
+                    active,
+                    send_frame,
+                )
+                .await;
+                if !ok {
+                    *incoming = None;
+                    return;
+                }
+                if inc.headers.is_empty() && inc.current_file.is_none() {
+                    let completed = incoming.take().unwrap();
+                    core.finalize_received_transfer(
+                        &completed.session_id,
+                        completed.saved_paths,
+                        now_unix_ms(),
+                    );
+                }
+            } else {
+                inc.current_file = Some(active);
+            }
+        }
+        "partition" => {
+            let offset = val
+                .get("offset")
+                .cloned()
+                .unwrap_or(serde_json::json!(0));
+            let _ = send_frame(OutboundTransportFrame::Json(serde_json::json!({
+                "type": "partition-received",
+                "offset": offset,
+            })));
+        }
+        "partition-received" => {
+            if let Some(ref mut job) = outgoing_file {
+                if let OutgoingStage::Sending {
+                    ref mut partition_sent,
+                    ref mut awaiting_partition_ack,
+                    ..
+                } = job.stage
+                {
+                    *partition_sent = 0;
+                    *awaiting_partition_ack = false;
+                }
+            }
+        }
+        "progress" => {
+            if let Some(ref mut job) = outgoing_file {
+                if let OutgoingStage::Sending {
+                    file_idx,
+                    file_size,
+                    ..
+                } = job.stage
+                {
+                    if let Some(p) = val.get("progress").and_then(|v| v.as_f64()) {
+                        let total_all: u64 = job.file_sizes.iter().sum();
+                        let prev_done: u64 = job.file_sizes[..file_idx].iter().sum();
+                        let reported_cur =
+                            ((total_all as f64) * p.clamp(0.0, 1.0)) as u64;
+                        let approx_file =
+                            reported_cur.saturating_sub(prev_done).min(file_size);
+                        core.set_transfer_live_bytes(
+                            &job.transfer_id,
+                            &job.files[file_idx].file_id,
+                            approx_file,
+                            now_unix_ms(),
+                        );
+                    }
+                }
+            }
+        }
+        "file-transfer-complete" => {
+            let Some(mut job) = outgoing_file.take() else {
+                return;
+            };
+            let next_idx = match &job.stage {
+                OutgoingStage::Sending { file_idx, .. } => {
+                    let fid = job.files[*file_idx].file_id.clone();
+                    let _ = core.ingest_transfer_chunk_preverified(
+                        &job.transfer_id,
+                        &fid,
+                        0,
+                        now_unix_ms(),
+                    );
+                    *file_idx + 1
+                }
+                _ => job.files.len(),
+            };
+            if next_idx < job.files.len() {
+                if let Err(err) = open_next_outgoing_file(core, &mut job, next_idx, send_frame).await
+                {
+                    core.fail_transfer(&job.transfer_id, &err);
+                    let _ = job.reply_tx.send(Err(CoreError::IoError { message: err }));
+                    return;
+                }
+                *outgoing_file = Some(job);
+            } else {
+                let total_bytes: u64 = job.file_sizes.iter().sum();
+                let sas = crate::identity::derive_sas_verification(
+                    &core.local_identity().profile.public_key_hex,
+                    &peer_profile.public_key_hex,
+                    job.transfer_id.as_bytes(),
+                );
+                core.complete_outgoing_transfer(&job.transfer_id, now_unix_ms());
+                let _ = job.reply_tx.send(Ok(CompletedLanTransfer {
+                    transfer_id: job.transfer_id,
+                    peer_profile: peer_profile.clone(),
+                    sas,
+                    saved_files: job.files.iter().map(|f| f.local_disk_path.clone()).collect(),
+                    total_bytes,
+                }));
+            }
+        }
+        "text" => {
+            if let Some(encoded) = val.get("text").and_then(|v| v.as_str()) {
+                if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded.trim()) {
+                    if let Ok(txt) = String::from_utf8(bytes) {
+                        core.notify_incoming_text_received(
+                            peer_profile.display_name.clone(),
+                            txt,
+                            None,
+                            now_unix_ms(),
+                        );
+                        let _ = send_frame(OutboundTransportFrame::Json(serde_json::json!({
+                            "type": "message-transfer-complete"
+                        })));
+                    }
+                }
+            }
+        }
+        "message-transfer-complete" => {
+            if let Some(job) = outgoing_text.take() {
+                core.complete_outgoing_transfer(&job.transfer_id, now_unix_ms());
+                let _ = job.reply_tx.send(Ok(()));
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn finalize_incoming_pairdrop_file(
+    core: &NexSendCore,
+    sender_display_name: &str,
+    inc: &mut IncomingBatchPending,
+    mut file: IncomingActiveFile,
+    send_frame: &mut (dyn FnMut(OutboundTransportFrame) -> bool + Send),
+) -> bool {
+    let _ = file.writer.flush().await;
+    drop(file.writer);
+
+    let accepted_header = inc.headers.pop_front();
+    inc.total_bytes_received = inc.total_bytes_received.saturating_add(file.received_bytes);
+
+    let size_ok = file.received_bytes == file.expected_size
+        && accepted_header
+            .as_ref()
+            .is_none_or(|h| h.size == file.received_bytes);
+    if !size_ok {
+        let _ = fs::remove_file(&file.staged.part_path).await;
+        core.fail_transfer(
+            &inc.session_id,
+            "Received file size differed from PairDrop header declaration.",
+        );
+        return false;
+    }
+
+    let Ok(final_path) =
+        finalize_incoming_part_file(core, &file.staged, file.received_bytes, None).await
+    else {
+        core.fail_transfer(&inc.session_id, "Failed to finalize PairDrop incoming file.");
+        return false;
+    };
+
+    let _ = core.ingest_transfer_chunk_preverified(&inc.session_id, &file.file_id, 0, now_unix_ms());
+    if file.mime.starts_with("text/") && file.received_bytes <= 1024 * 1024 {
+        if let Ok(txt) = fs::read_to_string(&final_path).await {
+            let sender_lbl = if sender_display_name.trim().is_empty() {
+                "PairDrop Peer".to_string()
+            } else {
+                sender_display_name.to_string()
+            };
+            core.notify_incoming_text_received(
+                sender_lbl,
+                txt,
+                Some(final_path.display().to_string()),
+                now_unix_ms(),
+            );
+        }
+    }
+    inc.saved_paths.push(final_path.display().to_string());
+    let _ = send_frame(OutboundTransportFrame::Json(serde_json::json!({
+        "type": "file-transfer-complete"
+    })));
+    true
+}
+
+/// Spawns the persistent background PairDrop signaling + WebRTC/WSPeer runtime loop.
+pub(crate) fn spawn_runtime_pairdrop_loop(
+    core: NexSendCore,
+    default_save_dir: PathBuf,
+    mut shutdown_rx: watch::Receiver<bool>,
+    mut reconfig_rx: watch::Receiver<u64>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let (hub_tx, mut hub_rx) = mpsc::unbounded_channel::<PairDropHubCommand>();
+        core.set_pairdrop_hub_tx(Some(hub_tx));
+
+        let tls_cfg = build_webpki_tls_client_config();
+        let mut cached_peer_id: Option<String> = None;
+        let mut cached_peer_hash: Option<String> = None;
+        let mut last_server_url = String::new();
+
+        loop {
+            if *shutdown_rx.borrow() {
+                break;
+            }
+            let snap = core.state_snapshot(now_unix_ms());
+            let should_run = core.is_server_running() && snap.settings.enable_pairdrop_compat;
+            if !should_run {
+                core.remove_peers_by_protocol(PeerProtocolKind::PairDrop);
+                core.patch_pairdrop_status(|st| {
+                    st.enabled = snap.settings.enable_pairdrop_compat;
+                    st.connected = false;
+                    st.active_pair_key = None;
+                    st.public_room_id = None;
+                    st.paired_room_count = snap.settings.pairdrop_room_secrets.len();
+                    st.last_error = None;
+                });
+                // Drain pending commands cleanly while stopped
+                while let Ok(cmd) = hub_rx.try_recv() {
+                    match cmd {
+                        PairDropHubCommand::SendFiles { transfer_id, reply_tx, .. } => {
+                            core.fail_transfer(&transfer_id, "PairDrop disabled");
+                            let _ = reply_tx.send(Err(CoreError::ActionUnavailable {
+                                message: "PairDrop compatibility is disabled.".to_string(),
+                            }));
+                        }
+                        PairDropHubCommand::SendText { transfer_id, reply_tx, .. } => {
+                            core.fail_transfer(&transfer_id, "PairDrop disabled");
+                            let _ = reply_tx.send(Err(CoreError::ActionUnavailable {
+                                message: "PairDrop compatibility is disabled.".to_string(),
+                            }));
+                        }
+                        PairDropHubCommand::Control(_) => {}
+                    }
+                }
+                tokio::select! {
+                    _ = shutdown_rx.changed() => {
+                        if *shutdown_rx.borrow() { break; }
+                    }
+                    _ = reconfig_rx.changed() => continue,
+                }
+                continue;
+            }
+
+            if snap.settings.pairdrop_server_url != last_server_url {
+                cached_peer_id = None;
+                cached_peer_hash = None;
+                last_server_url = snap.settings.pairdrop_server_url.clone();
+            }
+
+            let parsed = match parse_pairdrop_base_url(&snap.settings.pairdrop_server_url) {
+                Ok(p) => p,
+                Err(_) => {
+                    core.patch_pairdrop_status(|st| {
+                        st.enabled = true;
+                        st.connected = false;
+                        st.last_error = Some("Invalid PairDrop server URL".to_string());
+                    });
+                    tokio::select! {
+                        _ = shutdown_rx.changed() => break,
+                        _ = reconfig_rx.changed() => continue,
+                        _ = tokio::time::sleep(Duration::from_secs(5)) => continue,
+                    }
+                }
+            };
+
+            let loopback_mode = parsed.host == "127.0.0.1"
+                || parsed.host.eq_ignore_ascii_case("localhost")
+                || parsed.host == "::1";
+            let ua = build_user_agent(snap.local_profile.platform);
+            let http_cfg = fetch_pairdrop_config(&parsed, tls_cfg.clone(), ua).await;
+            let ws_url = build_ws_endpoint_url(
+                &parsed,
+                http_cfg.as_ref(),
+                cached_peer_id.as_deref(),
+                cached_peer_hash.as_deref(),
+            );
+
+            let Ok(mut req) = ws_url.clone().into_client_request() else {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                continue;
+            };
+            if let Ok(ua_hv) = ua.parse() {
+                req.headers_mut()
+                    .insert(tokio_tungstenite::tungstenite::http::header::USER_AGENT, ua_hv);
+            }
+            let origin_str = if (parsed.scheme == "https" && parsed.port == 443)
+                || (parsed.scheme == "http" && parsed.port == 80)
+            {
+                format!("{}://{}", parsed.scheme, parsed.host)
+            } else {
+                format!("{}://{}:{}", parsed.scheme, parsed.host, parsed.port)
+            };
+            if let Ok(origin_hv) = origin_str.parse() {
+                req.headers_mut()
+                    .insert(tokio_tungstenite::tungstenite::http::header::ORIGIN, origin_hv);
+            }
+
+            let ws_res = tokio::time::timeout(
+                PAIRDROP_CONNECT_TIMEOUT,
+                tokio_tungstenite::connect_async_tls_with_config(
+                    req,
+                    None,
+                    false,
+                    Some(Connector::Rustls(tls_cfg.clone())),
+                ),
+            )
+            .await;
+
+            let (ws_stream, _) = match ws_res {
+                Ok(Ok(conn)) => conn,
+                Ok(Err(err)) => {
+                    core.patch_pairdrop_status(|st| {
+                        st.enabled = true;
+                        st.connected = false;
+                        st.server_url = snap.settings.pairdrop_server_url.clone();
+                        st.last_error = Some(format!("PairDrop signaling error: {err}"));
+                    });
+                    tokio::select! {
+                        _ = shutdown_rx.changed() => break,
+                        _ = reconfig_rx.changed() => continue,
+                        _ = tokio::time::sleep(Duration::from_secs(4)) => continue,
+                    }
+                }
+                Err(_) => {
+                    core.patch_pairdrop_status(|st| {
+                        st.enabled = true;
+                        st.connected = false;
+                        st.last_error = Some("PairDrop signaling connection timed out".to_string());
+                    });
+                    tokio::select! {
+                        _ = shutdown_rx.changed() => break,
+                        _ = reconfig_rx.changed() => continue,
+                        _ = tokio::time::sleep(Duration::from_secs(4)) => continue,
+                    }
+                }
+            };
+
+            let (mut ws_sink, mut ws_read) = ws_stream.split();
+            let (ws_out_tx, mut ws_out_rx) = mpsc::unbounded_channel::<String>();
+            let mut ws_config = PairDropWsConfig::default();
+            let mut peers: HashMap<String, PeerRoomTracker> = HashMap::new();
+            let bound_local_ips = snap.local_ips.clone();
+
+            core.patch_pairdrop_status(|st| {
+                st.enabled = true;
+                st.connected = true;
+                st.server_url = snap.settings.pairdrop_server_url.clone();
+                st.last_error = None;
+            });
+
+            loop {
+                tokio::select! {
+                    _ = shutdown_rx.changed() => {
+                        if *shutdown_rx.borrow() {
+                            let _ = ws_sink.send(WsMessage::Text(r#"{"type":"disconnect"}"#.into())).await;
+                            break;
+                        }
+                    }
+                    _ = reconfig_rx.changed() => {
+                        let cur = core.state_snapshot(now_unix_ms());
+                        if !core.is_server_running()
+                            || !cur.settings.enable_pairdrop_compat
+                            || cur.settings.pairdrop_server_url != snap.settings.pairdrop_server_url
+                            || cur.local_ips != bound_local_ips
+                        {
+                            let _ = ws_sink.send(WsMessage::Text(r#"{"type":"disconnect"}"#.into())).await;
+                            break;
+                        }
+                    }
+                    Some(out_txt) = ws_out_rx.recv() => {
+                        if ws_sink.send(WsMessage::Text(out_txt.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(cmd) = hub_rx.recv() => {
+                        match cmd {
+                            PairDropHubCommand::Control(action) => match action {
+                                PairDropControlAction::InitiatePair => {
+                                    let _ = ws_out_tx.send(r#"{"type":"pair-device-initiate"}"#.to_string());
+                                }
+                                PairDropControlAction::JoinPairKey(pair_key) => {
+                                    let msg = serde_json::json!({
+                                        "type": "pair-device-join",
+                                        "pairKey": pair_key,
+                                    }).to_string();
+                                    let _ = ws_out_tx.send(msg);
+                                }
+                                PairDropControlAction::CancelPair => {
+                                    let _ = ws_out_tx.send(r#"{"type":"pair-device-cancel"}"#.to_string());
+                                }
+                                PairDropControlAction::JoinPublicRoom(maybe_id) => {
+                                    match maybe_id {
+                                        Some(room_id) => {
+                                            let msg = serde_json::json!({
+                                                "type": "join-public-room",
+                                                "publicRoomId": room_id,
+                                                "createIfInvalid": false,
+                                            }).to_string();
+                                            let _ = ws_out_tx.send(msg);
+                                        }
+                                        None => {
+                                            let _ = ws_out_tx.send(r#"{"type":"create-public-room"}"#.to_string());
+                                        }
+                                    }
+                                }
+                                PairDropControlAction::LeavePublicRoom => {
+                                    let _ = ws_out_tx.send(r#"{"type":"leave-public-room"}"#.to_string());
+                                    core.patch_pairdrop_status(|st| st.public_room_id = None);
+                                }
+                                PairDropControlAction::UnpairSecret(secret) => {
+                                    let msg = serde_json::json!({
+                                        "type": "room-secrets-deleted",
+                                        "roomSecrets": [secret],
+                                    }).to_string();
+                                    let _ = ws_out_tx.send(msg);
+                                }
+                                PairDropControlAction::RefreshRooms => {
+                                    let cur = core.state_snapshot(now_unix_ms());
+                                    let _ = ws_out_tx.send(r#"{"type":"join-ip-room"}"#.to_string());
+                                    if !cur.settings.pairdrop_room_secrets.is_empty() {
+                                        let msg = serde_json::json!({
+                                            "type": "room-secrets",
+                                            "roomSecrets": cur.settings.pairdrop_room_secrets,
+                                        }).to_string();
+                                        let _ = ws_out_tx.send(msg);
+                                    }
+                                }
+                            },
+                            PairDropHubCommand::SendFiles { transfer_id, peer_id, files, reply_tx } => {
+                                if let Some(tracker) = peers.get(&peer_id) {
+                                    let _ = tracker.handle_tx.send(PeerTaskMsg::StartSendFiles {
+                                        transfer_id,
+                                        files,
+                                        reply_tx,
+                                    });
+                                } else {
+                                    let msg = "PairDrop peer is offline or no longer in room".to_string();
+                                    core.fail_transfer(&transfer_id, &msg);
+                                    let _ = reply_tx.send(Err(CoreError::ConnectionFailed { detail: msg }));
+                                }
+                            }
+                            PairDropHubCommand::SendText { transfer_id, peer_id, text_content, reply_tx } => {
+                                if let Some(tracker) = peers.get(&peer_id) {
+                                    let _ = tracker.handle_tx.send(PeerTaskMsg::StartSendText {
+                                        transfer_id,
+                                        text_content,
+                                        reply_tx,
+                                    });
+                                } else {
+                                    let msg = "PairDrop peer is offline".to_string();
+                                    core.fail_transfer(&transfer_id, &msg);
+                                    let _ = reply_tx.send(Err(CoreError::ConnectionFailed { detail: msg }));
+                                }
+                            }
+                        }
+                    }
+                    maybe_ws = ws_read.next() => {
+                        let Some(Ok(ws_msg)) = maybe_ws else {
+                            break;
+                        };
+                        let text_payload = match ws_msg {
+                            WsMessage::Text(t) => t.to_string(),
+                            WsMessage::Binary(b) => String::from_utf8_lossy(&b).to_string(),
+                            WsMessage::Close(_) => break,
+                            WsMessage::Ping(p) => {
+                                let _ = ws_sink.send(WsMessage::Pong(p)).await;
+                                continue;
+                            }
+                            _ => continue,
+                        };
+                        let Ok(val) = serde_json::from_str::<serde_json::Value>(&text_payload) else {
+                            continue;
+                        };
+                        let mtype = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                        match mtype {
+                            "ping" => {
+                                let _ = ws_out_tx.send(r#"{"type":"pong"}"#.to_string());
+                            }
+                            "ws-config" => {
+                                if let Ok(cfg) = serde_json::from_value::<PairDropWsConfig>(val["wsConfig"].clone()) {
+                                    ws_config = cfg;
+                                    let fallback = ws_config.ws_fallback;
+                                    core.patch_pairdrop_status(|st| st.ws_fallback = fallback);
+                                }
+                            }
+                            "display-name" => {
+                                let pid = val.get("peerId").and_then(|v| v.as_str()).map(ToString::to_string);
+                                let phash = val.get("peerIdHash").and_then(|v| {
+                                    v.as_str()
+                                        .map(ToString::to_string)
+                                        .or_else(|| v.as_i64().map(|n| n.to_string()))
+                                        .or_else(|| v.as_u64().map(|n| n.to_string()))
+                                });
+                                let dname = val.get("displayName").and_then(|v| v.as_str()).map(ToString::to_string);
+                                let devname = val.get("deviceName").and_then(|v| v.as_str()).map(ToString::to_string);
+                                cached_peer_id = pid.clone();
+                                cached_peer_hash = phash;
+                                core.patch_pairdrop_status(|st| {
+                                    st.connected = true;
+                                    st.peer_id = pid;
+                                    st.display_name = dname;
+                                    st.device_name = devname;
+                                });
+                                let cur = core.state_snapshot(now_unix_ms());
+                                let _ = ws_out_tx.send(r#"{"type":"join-ip-room"}"#.to_string());
+                                if !cur.settings.pairdrop_room_secrets.is_empty() {
+                                    let msg = serde_json::json!({
+                                        "type": "room-secrets",
+                                        "roomSecrets": cur.settings.pairdrop_room_secrets,
+                                    }).to_string();
+                                    let _ = ws_out_tx.send(msg);
+                                }
+                            }
+                            "peers" => {
+                                let rtype = val.get("roomType").and_then(|v| v.as_str()).unwrap_or("ip").to_string();
+                                let rid = val.get("roomId").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                if let Ok(arr) = serde_json::from_value::<Vec<PairDropWirePeer>>(val["peers"].clone()) {
+                                    for peer in arr {
+                                        register_or_update_pairdrop_peer(
+                                            &core,
+                                            &mut peers,
+                                            peer,
+                                            true,
+                                            &rtype,
+                                            &rid,
+                                            &ws_config,
+                                            &ws_out_tx,
+                                            &snap.local_ips,
+                                            &default_save_dir,
+                                            loopback_mode,
+                                        );
+                                    }
+                                }
+                            }
+                            "peer-joined" => {
+                                let rtype = val.get("roomType").and_then(|v| v.as_str()).unwrap_or("ip").to_string();
+                                let rid = val.get("roomId").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                if let Ok(peer) = serde_json::from_value::<PairDropWirePeer>(val["peer"].clone()) {
+                                    register_or_update_pairdrop_peer(
+                                        &core,
+                                        &mut peers,
+                                        peer,
+                                        false,
+                                        &rtype,
+                                        &rid,
+                                        &ws_config,
+                                        &ws_out_tx,
+                                        &snap.local_ips,
+                                        &default_save_dir,
+                                        loopback_mode,
+                                    );
+                                }
+                            }
+                            "peer-left" => {
+                                let pid = val.get("peerId").and_then(|v| v.as_str()).unwrap_or("");
+                                let rtype = val.get("roomType").and_then(|v| v.as_str()).unwrap_or("");
+                                if let Some(tracker) = peers.get_mut(pid) {
+                                    tracker.room_ids.remove(rtype);
+                                    if let Some(next_primary) = tracker.primary_room() {
+                                        if let Ok(mut g) = tracker.shared_room.lock() {
+                                            *g = next_primary;
+                                        }
+                                    } else {
+                                        let removed = peers.remove(pid).unwrap();
+                                        let _ = removed.handle_tx.send(PeerTaskMsg::Shutdown);
+                                        core.notify_peer_lost(&pairdrop_device_id(pid));
+                                    }
+                                }
+                            }
+                            "pair-device-initiated" => {
+                                let pair_key = val.get("pairKey").and_then(|v| v.as_str()).map(ToString::to_string);
+                                if let Some(sec) = val.get("roomSecret").and_then(|v| v.as_str()) {
+                                    core.add_pairdrop_room_secret(sec.to_string());
+                                }
+                                core.patch_pairdrop_status(|st| {
+                                    st.active_pair_key = pair_key;
+                                    st.last_error = None;
+                                });
+                            }
+                            "pair-device-joined" => {
+                                if let Some(sec) = val.get("roomSecret").and_then(|v| v.as_str()) {
+                                    core.add_pairdrop_room_secret(sec.to_string());
+                                }
+                                core.patch_pairdrop_status(|st| {
+                                    st.active_pair_key = None;
+                                    st.last_error = None;
+                                });
+                            }
+                            "pair-device-canceled" => {
+                                core.patch_pairdrop_status(|st| {
+                                    st.active_pair_key = None;
+                                });
+                            }
+                            "pair-device-join-key-invalid" => {
+                                core.patch_pairdrop_status(|st| {
+                                    st.last_error = Some("PairDrop pairing key is invalid or expired.".to_string());
+                                });
+                            }
+                            "join-key-rate-limit" => {
+                                core.patch_pairdrop_status(|st| {
+                                    st.last_error = Some("PairDrop rate limit reached. Wait 10 seconds.".to_string());
+                                });
+                            }
+                            "room-secret-regenerated" => {
+                                if let (Some(old_s), Some(new_s)) = (
+                                    val.get("oldRoomSecret").and_then(|v| v.as_str()),
+                                    val.get("newRoomSecret").and_then(|v| v.as_str()),
+                                ) {
+                                    core.replace_pairdrop_room_secret(old_s, new_s.to_string());
+                                    let msg = serde_json::json!({
+                                        "type": "room-secrets",
+                                        "roomSecrets": [new_s],
+                                    }).to_string();
+                                    let _ = ws_out_tx.send(msg);
+                                }
+                            }
+                            "secret-room-deleted" => {
+                                if let Some(sec) = val.get("roomSecret").and_then(|v| v.as_str()) {
+                                    core.remove_pairdrop_room_secret(sec);
+                                }
+                            }
+                            "public-room-created" => {
+                                let rid = val.get("roomId").and_then(|v| v.as_str()).map(ToString::to_string);
+                                core.patch_pairdrop_status(|st| {
+                                    st.public_room_id = rid;
+                                    st.last_error = None;
+                                });
+                            }
+                            "public-room-id-invalid" => {
+                                core.patch_pairdrop_status(|st| {
+                                    st.public_room_id = None;
+                                    st.last_error = Some("PairDrop public room code not found.".to_string());
+                                });
+                            }
+                            "public-room-left" => {
+                                core.patch_pairdrop_status(|st| st.public_room_id = None);
+                            }
+                            "signal" => {
+                                if let Some(sender_id) = val.pointer("/sender/id").and_then(|v| v.as_str()) {
+                                    if let Some(tracker) = peers.get(sender_id) {
+                                        let _ = tracker.handle_tx.send(PeerTaskMsg::ServerSignal(val));
+                                    }
+                                }
+                            }
+                            "request"
+                            | "header"
+                            | "partition"
+                            | "partition-received"
+                            | "progress"
+                            | "files-transfer-response"
+                            | "file-transfer-complete"
+                            | "message-transfer-complete"
+                            | "text"
+                            | "display-name-changed"
+                            | "ws-chunk"
+                                if ws_config.ws_fallback =>
+                            {
+                                if let Some(sender_id) = val.pointer("/sender/id").and_then(|v| v.as_str()) {
+                                    if let Some(tracker) = peers.get(sender_id) {
+                                        if mtype == "ws-chunk" {
+                                            if let Some(b64) = val.get("chunk").and_then(|v| v.as_str()) {
+                                                if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(b64) {
+                                                    let _ = tracker.handle_tx.send(PeerTaskMsg::WsRelayedMessage(
+                                                        serde_json::Value::Null,
+                                                        Some(raw),
+                                                    ));
+                                                }
+                                            }
+                                        } else {
+                                            let _ = tracker.handle_tx.send(PeerTaskMsg::WsRelayedMessage(val, None));
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+
+            for (pid, tracker) in peers.drain() {
+                let _ = tracker.handle_tx.send(PeerTaskMsg::Shutdown);
+                core.notify_peer_lost(&pairdrop_device_id(&pid));
+            }
+            core.patch_pairdrop_status(|st| {
+                st.connected = false;
+                st.active_pair_key = None;
+            });
+
+            if *shutdown_rx.borrow() {
+                break;
+            }
+            tokio::select! {
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() { break; }
+                }
+                _ = tokio::time::sleep(Duration::from_millis(800)) => {}
+            }
+        }
+
+        core.set_pairdrop_hub_tx(None);
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn register_or_update_pairdrop_peer(
+    core: &NexSendCore,
+    peers: &mut HashMap<String, PeerRoomTracker>,
+    peer: PairDropWirePeer,
+    is_caller: bool,
+    room_type: &str,
+    room_id: &str,
+    ws_config: &PairDropWsConfig,
+    ws_out_tx: &mpsc::UnboundedSender<String>,
+    local_ips: &[String],
+    default_save_dir: &Path,
+    loopback_mode: bool,
+) {
+    let profile = peer.to_device_profile();
+    let use_ws = !peer.rtc_supported && ws_config.ws_fallback;
+    if !peer.rtc_supported && !ws_config.ws_fallback {
+        return;
+    }
+
+    if let Some(existing) = peers.get_mut(&peer.id) {
+        existing
+            .room_ids
+            .insert(room_type.to_string(), room_id.to_string());
+        if let Some(primary) = existing.primary_room() {
+            if let Ok(mut g) = existing.shared_room.lock() {
+                *g = primary;
+            }
+        }
+        return;
+    }
+
+    let mut room_ids = BTreeMap::new();
+    room_ids.insert(room_type.to_string(), room_id.to_string());
+    let shared_room = Arc::new(Mutex::new((room_type.to_string(), room_id.to_string())));
+
+    let (handle_tx, _jh) = spawn_peer_actor(
+        core.clone(),
+        peer.id.clone(),
+        profile.clone(),
+        is_caller,
+        use_ws,
+        shared_room.clone(),
+        ws_out_tx.clone(),
+        ws_config.rtc_config.ice_servers.clone(),
+        local_ips.to_vec(),
+        default_save_dir.to_path_buf(),
+        loopback_mode,
+    );
+
+    let label = if use_ws {
+        "PairDrop WS"
+    } else {
+        "PairDrop WebRTC"
+    };
+    core.notify_compat_peer_discovered(
+        profile.clone(),
+        DiscoveryMethod::PairDrop,
+        vec![TransportEndpoint {
+            kind: TransportKind::Relay,
+            address: format!("{PAIRDROP_ENDPOINT_PREFIX}{}", peer.id),
+            rtt_ms: Some(30),
+        }],
+        PeerProtocolKind::PairDrop,
+        Some(label.to_string()),
+        now_unix_ms(),
+    );
+
+    peers.insert(
+        peer.id,
+        PeerRoomTracker {
+            handle_tx,
+            room_ids,
+            shared_room,
+            use_ws,
+            display_name: peer.name.display_name,
+            device_name: peer.name.device_name,
+            base_profile: profile,
+        },
+    );
+}
+
+#[allow(dead_code)]
+fn _unused_const_guard() {
+    let _ = PAIRDROP_CONTROL_TIMEOUT;
+    let _ = PAIRDROP_TRANSFER_RESPONSE_TIMEOUT;
+}

@@ -15,9 +15,10 @@ use nexsend_core::folder_scanner::scan_paths_for_transfer;
 use nexsend_core::identity::{DeviceFormFactor, DevicePlatform};
 use nexsend_core::net_discovery::{probe_resolved_events, BeaconKind, UdpDiscoveryNode};
 use nexsend_core::net_transport::{
-    send_files_over_lan, send_text_over_lan, CompletedLanTransfer, OutgoingFileSpec,
+    send_files_over_lan, CompletedLanTransfer, OutgoingFileSpec,
 };
 use nexsend_core::net_web_share::generate_qr_svg;
+use nexsend_core::protocol_adapter::{PeerTransferTarget, ProtocolRegistry};
 use nexsend_core::runtime::{NexSendRuntime, RuntimeConfig};
 use nexsend_core::settings::{AppSettings, SaveLocationRules};
 use nexsend_core::transfer::{is_executable_or_risky, TransferContentKind, TransferStatus};
@@ -630,6 +631,16 @@ impl DesktopShellState {
                 },
                 now_ms(),
             );
+        }
+
+        if let Some((_, target)) = target_device_id
+            .as_deref()
+            .and_then(|id| resolve_peer_target(&self.core, id).ok())
+            .filter(|(_, tgt)| tgt.socket_addr().is_err())
+        {
+            return ProtocolRegistry::with_default_adapters()
+                .send_files_to_target(&self.core, &target, &transfer_id, &specs, 0)
+                .await;
         }
 
         match send_files_over_lan(&self.core, initial_addr, transfer_id.clone(), &specs, 0).await {
@@ -2018,9 +2029,11 @@ fn cmd_set_localsend_compat(
     state: tauri::State<'_, Arc<DesktopShellState>>,
     enabled: bool,
 ) -> Result<SnapshotWithQr, String> {
-    let mut settings = state.core.state_snapshot(now_ms()).settings;
-    settings.enable_localsend_compat = enabled;
-    state.dispatch(CoreCommand::UpdateSettings { settings })?;
+    let current_pin = state.core.state_snapshot(now_ms()).settings.localsend_pin;
+    state.dispatch(CoreCommand::SetLocalSendCompat {
+        enabled,
+        pin: current_pin,
+    })?;
     Ok(state.snapshot_with_qr())
 }
 
@@ -2090,6 +2103,7 @@ async fn cmd_scan_network(
     } else {
         node.probe_local_subnets_for_core(&state.core).await;
     }
+    let _ = state.dispatch(CoreCommand::ScanCompatPeers);
     Ok(true)
 }
 
@@ -2176,10 +2190,13 @@ async fn cmd_send_files(
     target_device_id: String,
     paths: Vec<String>,
 ) -> Result<TransferStartReceipt, String> {
-    let (peer, addr) = resolve_peer_socket_addr(&state.core, &target_device_id)?;
+    let (peer, target) = resolve_peer_target(&state.core, &target_device_id)?;
     let (specs, total_bytes) = state.resolve_staged_or_scan_specs(&paths).await?;
     let transfer_id = state.core.next_transfer_id("tx", now_ms());
     let peer_name = peer.profile.display_name.clone();
+    let addr = target
+        .socket_addr()
+        .unwrap_or_else(|_| SocketAddr::from(([0, 0, 0, 0], 0)));
 
     state.record_outgoing_transfer_specs(
         &transfer_id,
@@ -2334,17 +2351,19 @@ async fn cmd_send_text(
     target_device_id: String,
     text: String,
 ) -> Result<TransferStartReceipt, String> {
-    let (_, addr) = resolve_peer_socket_addr(&state.core, &target_device_id)?;
+    let (_peer, target) = resolve_peer_target(&state.core, &target_device_id)?;
     let tx_id = state.core.next_transfer_id("tx-txt", now_ms());
-    let done = send_text_over_lan(&state.core, addr, tx_id, &text)
+    let done = ProtocolRegistry::with_default_adapters()
+        .send_text_to_target(&state.core, &target, &tx_id, &text)
         .await
         .map_err(|e| e.user_message())?;
-    state.inner().schedule_debounced_save();
-    Ok(TransferStartReceipt {
+    let receipt = TransferStartReceipt {
         transfer_id: done.transfer_id,
         total_bytes: done.total_bytes,
         peer_name: done.peer_profile.display_name,
-    })
+    };
+    state.inner().schedule_debounced_save();
+    Ok(receipt)
 }
 
 #[tauri::command]
@@ -2886,24 +2905,25 @@ fn cmd_quit_app(app: tauri::AppHandle, state: tauri::State<'_, Arc<DesktopShellS
     spawn_graceful_quit(app, state.inner().clone());
 }
 
+fn resolve_peer_target(
+    core: &NexSendCore,
+    device_id: &str,
+) -> Result<(DiscoveredDevice, PeerTransferTarget), String> {
+    let peer = core
+        .discovered_peer(device_id)
+        .ok_or_else(|| format!("Device '{device_id}' is not currently reachable."))?;
+    let target = ProtocolRegistry::with_default_adapters()
+        .resolve_target_for_device(core, device_id)
+        .map_err(|e| e.user_message())?;
+    Ok((peer, target))
+}
+
 fn resolve_peer_socket_addr(
     core: &NexSendCore,
     device_id: &str,
 ) -> Result<(DiscoveredDevice, SocketAddr), String> {
-    let snap = core.state_snapshot(now_ms());
-    let peer = snap
-        .nearby_devices
-        .into_iter()
-        .find(|d| d.profile.device_id == device_id)
-        .ok_or_else(|| format!("Device '{device_id}' is not currently reachable."))?;
-    let ep = peer
-        .endpoints
-        .first()
-        .ok_or_else(|| "No network endpoint advertised for selected peer.".to_string())?;
-    let addr = ep
-        .address
-        .parse::<SocketAddr>()
-        .map_err(|e| format!("Invalid peer endpoint '{}': {e}", ep.address))?;
+    let (peer, target) = resolve_peer_target(core, device_id)?;
+    let addr = target.socket_addr().map_err(|e| e.user_message())?;
     Ok((peer, addr))
 }
 
@@ -4129,7 +4149,7 @@ mod tests {
         // Still None because no `MyDevice` peer exists yet
         assert!(shell.evaluate_clipboard_poll_text("copied otp 482910").is_none());
 
-        // Add a peer and promote it to `MyDevice`
+        // Add a peer, verify its identity via resolve_probed_manual_peer, and promote to `MyDevice`
         shell
             .dispatch(CoreCommand::AddManualPeer {
                 ip_address: "192.168.1.91".to_string(),
@@ -4138,7 +4158,7 @@ mod tests {
                 is_favorite: true,
             })
             .unwrap();
-        let peer_id = shell
+        let pending_id = shell
             .core
             .state_snapshot(now_ms())
             .nearby_devices
@@ -4147,6 +4167,24 @@ mod tests {
             .profile
             .device_id
             .clone();
+        let phone_id = nexsend_core::identity::LocalDeviceIdentity::generate(
+            "My Phone",
+            "phone",
+            DeviceFormFactor::Phone,
+            DevicePlatform::Android,
+        );
+        let resolved_peer = shell
+            .core
+            .resolve_probed_manual_peer(
+                &pending_id,
+                phone_id.profile.clone(),
+                "192.168.1.91:53319".parse().unwrap(),
+                Some("My Phone".to_string()),
+                true,
+                now_ms(),
+            )
+            .unwrap();
+        let peer_id = resolved_peer.profile.device_id.clone();
         shell
             .execute_json_command(serde_json::json!({
                 "command": "set_peer_trust",
@@ -4189,7 +4227,7 @@ mod tests {
         assert_eq!(updated.relay_server_url, "127.0.0.1:53325");
         assert!(updated.enable_localsend_compat);
 
-        // 4. Wormhole, offline queue, folder delta, and locale JSON contracts validate cleanly
+        // 4. Wormhole, offline queue, folder delta, locale & compatibility JSON contracts validate cleanly
         for cmd in [
             serde_json::json!({
                 "command": "sync_folder_delta",
@@ -4214,9 +4252,71 @@ mod tests {
                 "command": "set_locale",
                 "locale_code": "ar",
             }),
+            serde_json::json!({
+                "command": "set_localsend_compat",
+                "enabled": true,
+                "pin": "4242",
+            }),
+            serde_json::json!({
+                "command": "set_pairdrop_compat",
+                "enabled": true,
+                "server_url": "https://pairdrop.net",
+            }),
+            serde_json::json!({
+                "command": "pairdrop_initiate_pair",
+            }),
+            serde_json::json!({
+                "command": "pairdrop_join_pair_key",
+                "pair_key": "123456",
+            }),
+            serde_json::json!({
+                "command": "pairdrop_cancel_pair",
+            }),
+            serde_json::json!({
+                "command": "pairdrop_join_public_room",
+                "room_id": "abcde",
+            }),
+            serde_json::json!({
+                "command": "pairdrop_leave_public_room",
+            }),
+            serde_json::json!({
+                "command": "pairdrop_unpair_secret",
+                "room_secret": "secret-123",
+            }),
+            serde_json::json!({
+                "command": "scan_compat_peers",
+            }),
         ] {
-            assert!(parse_or_adapt_core_command(cmd).is_ok());
+            assert!(
+                parse_or_adapt_core_command(cmd.clone()).is_ok(),
+                "failed parsing command: {cmd}"
+            );
         }
+
+        shell
+            .execute_json_command(serde_json::json!({
+                "command": "set_localsend_compat",
+                "enabled": true,
+                "pin": "4242",
+            }))
+            .await
+            .unwrap();
+        shell
+            .execute_json_command(serde_json::json!({
+                "command": "set_pairdrop_compat",
+                "enabled": true,
+                "server_url": "http://127.0.0.1:8080",
+            }))
+            .await
+            .unwrap();
+        let compat_snap = shell.core.state_snapshot(now_ms());
+        assert!(compat_snap.settings.enable_localsend_compat);
+        assert_eq!(compat_snap.settings.localsend_pin.as_deref(), Some("4242"));
+        assert!(compat_snap.settings.enable_pairdrop_compat);
+        assert_eq!(
+            compat_snap.settings.pairdrop_server_url,
+            "http://127.0.0.1:8080"
+        );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

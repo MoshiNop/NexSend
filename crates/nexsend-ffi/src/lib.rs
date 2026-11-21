@@ -16,7 +16,8 @@ use nexsend_core::error::{CoreError, CoreResult};
 use nexsend_core::folder_scanner::scan_paths_for_transfer_cancellable;
 use nexsend_core::identity::{DeviceFormFactor, DevicePlatform};
 use nexsend_core::net_discovery::{BeaconKind, UdpDiscoveryNode};
-use nexsend_core::net_transport::{send_files_over_lan, send_text_over_lan, OutgoingFileSpec};
+use nexsend_core::net_transport::OutgoingFileSpec;
+use nexsend_core::protocol_adapter::ProtocolRegistry;
 use nexsend_core::radio_coordinator::BleFastBeacon;
 use nexsend_core::runtime::{NexSendRuntime, RuntimeConfig};
 use nexsend_core::settings::AppSettings;
@@ -1165,13 +1166,13 @@ impl NexSendFfiHandle {
         let now = current_unix_ms();
         let snap = self.core.state_snapshot(now);
         let locale = snap.settings.locale_code.clone();
-        let target_addr: SocketAddr = target_addr_str.parse().map_err(|e| {
-            eprintln!("nexsend-ffi invalid target address '{target_addr_str}': {e}");
-            CoreError::ConnectionFailed {
-                detail: "invalid address".to_string(),
-            }
-            .user_message_localized(&locale)
-        })?;
+        let reg = ProtocolRegistry::with_default_adapters();
+        let target = reg
+            .resolve_target_for_endpoint(&self.core, target_addr_str)
+            .map_err(|e| {
+                eprintln!("nexsend-ffi invalid target address '{target_addr_str}': {e}");
+                e.user_message_localized(&locale)
+            })?;
         if paths.is_empty() {
             return Err(CoreError::ActionUnavailable {
                 message: "Select at least one file or folder to send.".to_string(),
@@ -1181,7 +1182,20 @@ impl NexSendFfiHandle {
 
         let seq = self.transfer_seq.fetch_add(1, Ordering::Relaxed);
         let tx_id = format!("tx-{}-{seq}", current_unix_ms());
-        let (peer_id, peer_name) = resolve_peer_for_addr(&snap, target_addr_str, &target_addr);
+        let is_socket_target = target.socket_addr().is_ok();
+        let peer_id = target
+            .device_id
+            .clone()
+            .unwrap_or_else(|| target_addr_str.to_string());
+        let peer_name = target
+            .display_name
+            .clone()
+            .unwrap_or_else(|| target.endpoint.clone());
+        let transport_kind = if is_socket_target {
+            TransportKind::Lan
+        } else {
+            TransportKind::Relay
+        };
 
         let rel_map = staged_relative_path_map(&self.core);
         let placeholder_manifests: Vec<TransferItemManifest> = paths
@@ -1217,7 +1231,7 @@ impl NexSendFfiHandle {
             &tx_id,
             &peer_id,
             &peer_name,
-            TransportKind::Lan,
+            transport_kind,
             placeholder_manifests,
             now,
         );
@@ -1228,7 +1242,9 @@ impl NexSendFfiHandle {
         let paths_vec = paths.to_vec();
         let tx_spawn = tx_id.clone();
         let err_locale = locale;
-        let scan_chunk = if snap.settings.speed_boost_enabled {
+        let scan_chunk = if !is_socket_target {
+            64 * 1024
+        } else if snap.settings.speed_boost_enabled {
             TransportKind::Lan.recommended_chunk_bytes()
         } else {
             64 * 1024
@@ -1248,8 +1264,12 @@ impl NexSendFfiHandle {
             };
             let mut specs: Vec<OutgoingFileSpec> = scanned.into_iter().map(|(s, _)| s).collect();
             apply_staged_relative_paths(&mut specs, &rel_map);
-            match send_files_over_lan(&core_clone, target_addr, &tx_spawn, &specs, 0).await {
-                Ok(_) => {
+            let send_res = reg
+                .send_files_to_target(&core_clone, &target, &tx_spawn, &specs, 0)
+                .await
+                .map(|_| ());
+            match send_res {
+                Ok(()) => {
                     dirty_clone.store(true, Ordering::Release);
                     notify_clone.notify_one();
                 }
@@ -1275,13 +1295,13 @@ impl NexSendFfiHandle {
         let now = current_unix_ms();
         let snap = self.core.state_snapshot(now);
         let locale = snap.settings.locale_code.clone();
-        let target_addr: SocketAddr = target_addr_str.parse().map_err(|e| {
-            eprintln!("nexsend-ffi invalid target address '{target_addr_str}': {e}");
-            CoreError::ConnectionFailed {
-                detail: "invalid address".to_string(),
-            }
-            .user_message_localized(&locale)
-        })?;
+        let reg = ProtocolRegistry::with_default_adapters();
+        let target = reg
+            .resolve_target_for_endpoint(&self.core, target_addr_str)
+            .map_err(|e| {
+                eprintln!("nexsend-ffi invalid target address '{target_addr_str}': {e}");
+                e.user_message_localized(&locale)
+            })?;
         if text_content.trim().is_empty() {
             return Err(CoreError::ActionUnavailable {
                 message: "Provide non-empty text to send.".to_string(),
@@ -1291,7 +1311,20 @@ impl NexSendFfiHandle {
 
         let seq = self.transfer_seq.fetch_add(1, Ordering::Relaxed);
         let tx_id = format!("tx-txt-{}-{seq}", current_unix_ms());
-        let (peer_id, peer_name) = resolve_peer_for_addr(&snap, target_addr_str, &target_addr);
+        let is_socket_target = target.socket_addr().is_ok();
+        let peer_id = target
+            .device_id
+            .clone()
+            .unwrap_or_else(|| target_addr_str.to_string());
+        let peer_name = target
+            .display_name
+            .clone()
+            .unwrap_or_else(|| target.endpoint.clone());
+        let transport_kind = if is_socket_target {
+            TransportKind::Lan
+        } else {
+            TransportKind::Relay
+        };
 
         let raw_bytes = text_content.as_bytes();
         let manifest = TransferItemManifest {
@@ -1310,7 +1343,7 @@ impl NexSendFfiHandle {
             &tx_id,
             &peer_id,
             &peer_name,
-            TransportKind::Lan,
+            transport_kind,
             vec![manifest],
             now,
         );
@@ -1322,8 +1355,12 @@ impl NexSendFfiHandle {
         let tx_spawn = tx_id.clone();
         let err_locale = locale;
         self.tokio_rt.spawn(async move {
-            match send_text_over_lan(&core_clone, target_addr, &tx_spawn, &msg).await {
-                Ok(_) => {
+            let send_res = reg
+                .send_text_to_target(&core_clone, &target, &tx_spawn, &msg)
+                .await
+                .map(|_| ());
+            match send_res {
+                Ok(()) => {
                     dirty_clone.store(true, Ordering::Release);
                     notify_clone.notify_one();
                 }
@@ -1491,25 +1528,6 @@ fn apply_staged_relative_paths(
         if let Some(rel) = rel_map.get(key.as_ref()) {
             spec.relative_path = rel.clone();
         }
-    }
-}
-
-fn resolve_peer_for_addr(
-    snap: &nexsend_core::boundary::CoreStateSnapshot,
-    target_addr_str: &str,
-    target_addr: &SocketAddr,
-) -> (String, String) {
-    if let Some(peer) = snap
-        .nearby_devices
-        .iter()
-        .find(|p| p.endpoints.iter().any(|ep| ep.address == target_addr_str))
-    {
-        (
-            peer.profile.device_id.clone(),
-            peer.profile.display_name.clone(),
-        )
-    } else {
-        (target_addr_str.to_string(), target_addr.to_string())
     }
 }
 

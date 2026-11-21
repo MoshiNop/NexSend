@@ -189,7 +189,9 @@ data class PeerUiModel(
     val ipPort: String,
     val transportLabel: String,
     val isFavorite: Boolean,
-    val trustLevel: String
+    val trustLevel: String,
+    val protocolKind: String = "NexSend",
+    val protocolLabel: String? = null
 )
 
 data class StagedFileUiModel(
@@ -508,6 +510,15 @@ data class AndroidUiState(
     val activeWormholeCode: String = "",
     val enableClipboardSync: Boolean = false,
     val enableLocalSendCompat: Boolean = false,
+    val localSendPin: String = "",
+    val enablePairDropCompat: Boolean = false,
+    val pairDropServerUrl: String = "https://pairdrop.net",
+    val pairDropConnected: Boolean = false,
+    val pairDropDisplayName: String? = null,
+    val pairDropActivePairKey: String? = null,
+    val pairDropPublicRoomId: String? = null,
+    val pairDropPairedRoomCount: Int = 0,
+    val pairDropLastError: String? = null,
     val enableBluetoothDiscovery: Boolean = true,
     val bleDiscoveryActive: Boolean = false,
     val wifiDirectActive: Boolean = false,
@@ -588,6 +599,9 @@ private data class PendingBatchStageItem(
     val kind: String,
     val shareOnWeb: Boolean = true
 )
+
+private fun JSONObject.optCleanString(key: String): String? =
+    NexSendAndroidBridge.extractCleanJsonString(this, key)
 
 class NexSendAndroidBridge(
     private val context: Context,
@@ -1120,6 +1134,23 @@ class NexSendAndroidBridge(
                             perTransferAcceptedRelPaths.remove(completedId)
                         }
                         refreshFromRustSuspend("Transfer complete ✓")
+                    }
+
+                    "pairdrop_status_updated" -> {
+                        val pdObj = obj.optJSONObject("status")
+                        if (pdObj != null) {
+                            _uiState.update { state ->
+                                val isConn = pdObj.optBoolean("connected", false)
+                                state.copy(
+                                    pairDropConnected = isConn,
+                                    pairDropDisplayName = if (isConn) pdObj.optCleanString("display_name") else null,
+                                    pairDropActivePairKey = pdObj.optCleanString("active_pair_key"),
+                                    pairDropPublicRoomId = pdObj.optCleanString("public_room_id"),
+                                    pairDropPairedRoomCount = pdObj.optInt("paired_room_count", state.pairDropPairedRoomCount),
+                                    pairDropLastError = pdObj.optCleanString("last_error")
+                                )
+                            }
+                        }
                     }
 
                     "transfer_failed" -> {
@@ -2145,8 +2176,12 @@ class NexSendAndroidBridge(
         val firstIp = currentIps.firstOrNull() ?: primaryIp
         primaryIp = firstIp
         val subnetPrefix = firstIp.substringBeforeLast('.', "192.168.1")
+        val compatActive = _uiState.value.enableLocalSendCompat || _uiState.value.enablePairDropCompat
         withNativeHandle { h ->
             NexSendNative.nativeScanNetwork(h, subnetPrefix)
+            if (compatActive) {
+                NexSendNative.nativeDispatchCommandJson(h, """{"command":"scan_compat_peers"}""")
+            }
         }
         delay(500)
         refreshFromRustSuspend("Scanned $subnetPrefix.1–254 on UDP ${_uiState.value.discoveryPort}")
@@ -5018,7 +5053,9 @@ class NexSendAndroidBridge(
                             ipPort = firstEp,
                             transportLabel = pObj.optString("connection_quality_label", "Local Wi-Fi"),
                             isFavorite = pObj.optBoolean("is_favorite", false),
-                            trustLevel = pObj.optString("trust_level", "Unknown")
+                            trustLevel = pObj.optString("trust_level", "Unknown"),
+                            protocolKind = pObj.optString("protocol_kind", "NexSend"),
+                            protocolLabel = pObj.optCleanString("protocol_label")
                         )
                     )
                 }
@@ -5247,6 +5284,15 @@ class NexSendAndroidBridge(
                     "enable_localsend_compat",
                     syncPrefs.getBoolean(KEY_LOCALSEND_COMPAT_MIRROR, false)
                 ) ?: syncPrefs.getBoolean(KEY_LOCALSEND_COMPAT_MIRROR, false)
+                val localSendPinVal = settings?.optCleanString("localsend_pin").orEmpty()
+                val pairDropCompat = settings?.optBoolean(
+                    "enable_pairdrop_compat",
+                    syncPrefs.getBoolean(KEY_PAIRDROP_COMPAT_MIRROR, false)
+                ) ?: syncPrefs.getBoolean(KEY_PAIRDROP_COMPAT_MIRROR, false)
+                val pairDropUrl = settings?.optCleanString("pairdrop_server_url")
+                    ?: "https://pairdrop.net"
+                val pdStatusObj = root.optJSONObject("pairdrop_status")
+                val pdConnected = pairDropCompat && (pdStatusObj?.optBoolean("connected", false) ?: false)
 
                 _uiState.update { prev ->
                     val mergedVisitorApprovals = (prev.browserVisitorApprovals + parsedPendingVisitors)
@@ -5288,6 +5334,15 @@ class NexSendAndroidBridge(
                         relayServerUrl = relayUrl,
                         enableClipboardSync = clipboardSync,
                         enableLocalSendCompat = localSendCompat,
+                        localSendPin = localSendPinVal,
+                        enablePairDropCompat = pairDropCompat,
+                        pairDropServerUrl = pairDropUrl,
+                        pairDropConnected = pdConnected,
+                        pairDropDisplayName = if (pdConnected) pdStatusObj?.optCleanString("display_name") else null,
+                        pairDropActivePairKey = if (pairDropCompat) pdStatusObj?.optCleanString("active_pair_key") else null,
+                        pairDropPublicRoomId = if (pairDropCompat) pdStatusObj?.optCleanString("public_room_id") else null,
+                        pairDropPairedRoomCount = pdStatusObj?.optInt("paired_room_count", prev.pairDropPairedRoomCount) ?: prev.pairDropPairedRoomCount,
+                        pairDropLastError = if (pairDropCompat) pdStatusObj?.optCleanString("last_error") else null,
                         enableBluetoothDiscovery = enableBluetooth,
                         bleDiscoveryActive = isBleLive,
                         largeFileLinkExpiry = settings?.optString("large_file_link_expiry", "Never") ?: "Never",
@@ -5690,17 +5745,69 @@ class NexSendAndroidBridge(
     }
 
     // =========================================================================
-    // LocalSend v2 Interop, Multi-Language & 5 GHz Wi-Fi Direct
+    // LocalSend v2 + PairDrop Interop, Multi-Language & 5 GHz Wi-Fi Direct
     // =========================================================================
-    fun setLocalSendCompatEnabled(enabled: Boolean) {
+    fun setLocalSendCompatEnabled(enabled: Boolean, pin: String? = null) {
         syncPrefs.edit().putBoolean(KEY_LOCALSEND_COMPAT_MIRROR, enabled).apply()
-        _uiState.update { it.copy(enableLocalSendCompat = enabled) }
-        updateCoreSettings(
+        val effectivePin = (pin ?: _uiState.value.localSendPin).trim()
+        _uiState.update { it.copy(enableLocalSendCompat = enabled, localSendPin = effectivePin) }
+        dispatchCommand(
+            buildSetLocalSendCompatCommandJson(enabled, effectivePin),
             if (enabled) "LocalSend v2 compatibility enabled (:53317)"
             else "LocalSend v2 compatibility disabled"
-        ) { settings ->
-            settings.put("enable_localsend_compat", enabled)
+        )
+    }
+
+    fun setPairDropCompat(enabled: Boolean, serverUrl: String = _uiState.value.pairDropServerUrl) {
+        val cleanUrl = serverUrl.trim().ifBlank { "https://pairdrop.net" }
+        syncPrefs.edit().putBoolean(KEY_PAIRDROP_COMPAT_MIRROR, enabled).apply()
+        _uiState.update {
+            it.copy(
+                enablePairDropCompat = enabled,
+                pairDropServerUrl = cleanUrl,
+                pairDropConnected = if (enabled) it.pairDropConnected else false,
+                pairDropDisplayName = if (enabled) it.pairDropDisplayName else null,
+                pairDropActivePairKey = if (enabled) it.pairDropActivePairKey else null,
+                pairDropPublicRoomId = if (enabled) it.pairDropPublicRoomId else null,
+                pairDropLastError = if (enabled) it.pairDropLastError else null
+            )
         }
+        dispatchCommand(
+            buildSetPairDropCompatCommandJson(enabled, cleanUrl),
+            if (enabled) "PairDrop compatibility connecting ($cleanUrl)"
+            else "PairDrop compatibility disabled"
+        )
+    }
+
+    fun pairDropInitiatePair() {
+        dispatchCommand("""{"command":"pairdrop_initiate_pair"}""", "Requesting 6-digit PairDrop key...")
+    }
+
+    fun pairDropJoinPairKey(pairKey: String) {
+        dispatchCommand(
+            buildPairDropJoinPairKeyCommandJson(pairKey),
+            "Joining PairDrop pair key..."
+        )
+    }
+
+    fun pairDropCancelPair() {
+        dispatchCommand("""{"command":"pairdrop_cancel_pair"}""", "Cancelled PairDrop pairing")
+    }
+
+    fun pairDropJoinPublicRoom(roomId: String?) {
+        val clean = roomId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        dispatchCommand(
+            buildPairDropJoinPublicRoomCommandJson(clean),
+            if (clean == null) "Creating PairDrop public room..." else "Joining PairDrop room $clean..."
+        )
+    }
+
+    fun pairDropLeavePublicRoom() {
+        dispatchCommand("""{"command":"pairdrop_leave_public_room"}""", "Left PairDrop public room")
+    }
+
+    fun scanCompatPeers() {
+        dispatchCommand("""{"command":"scan_compat_peers"}""", "Scanning LocalSend & PairDrop peers...")
     }
 
     fun setLocale(localeCode: String) {
@@ -6023,6 +6130,7 @@ class NexSendAndroidBridge(
         private const val KEY_RELAY_URL_MIRROR = "relay_server_url_mirror"
         private const val KEY_CLIPBOARD_SYNC_MIRROR = "clipboard_sync_mirror"
         private const val KEY_LOCALSEND_COMPAT_MIRROR = "localsend_compat_mirror"
+        private const val KEY_PAIRDROP_COMPAT_MIRROR = "pairdrop_compat_mirror"
         const val SYNC_PREF_PREFIX = "synced_"
         const val EXPORTED_URI_PREFIX = "exported_uri_"
         const val EXPORTED_ABS_PREFIX = "exported_abs_"
@@ -6242,6 +6350,52 @@ class NexSendAndroidBridge(
         fun buildSetLocaleCommandJson(localeCode: String): String = buildString {
             append("""{"command":"set_locale","locale_code":""")
             append(escapeJsonString(normalizeLocaleCode(localeCode)))
+            append('}')
+        }
+
+        fun sanitizeJsonStringValue(
+            hasKey: Boolean,
+            isNullValue: Boolean,
+            rawOptValue: String?
+        ): String? {
+            if (!hasKey || isNullValue) return null
+            val trimmed = rawOptValue?.trim().orEmpty()
+            return trimmed.takeIf { it.isNotEmpty() }
+        }
+
+        fun extractCleanJsonString(obj: JSONObject?, key: String): String? {
+            if (obj == null) return null
+            return sanitizeJsonStringValue(
+                hasKey = obj.has(key),
+                isNullValue = obj.isNull(key),
+                rawOptValue = obj.optString(key, "")
+            )
+        }
+
+        fun buildSetLocalSendCompatCommandJson(enabled: Boolean, pin: String?): String = buildString {
+            val cleanPin = pin?.trim()?.takeIf { it.isNotEmpty() }
+            append("""{"command":"set_localsend_compat","enabled":$enabled,"pin":""")
+            if (cleanPin == null) append("null") else append(escapeJsonString(cleanPin))
+            append('}')
+        }
+
+        fun buildSetPairDropCompatCommandJson(enabled: Boolean, serverUrl: String): String = buildString {
+            val cleanUrl = serverUrl.trim().ifBlank { "https://pairdrop.net" }
+            append("""{"command":"set_pairdrop_compat","enabled":$enabled,"server_url":""")
+            append(escapeJsonString(cleanUrl))
+            append('}')
+        }
+
+        fun buildPairDropJoinPairKeyCommandJson(pairKey: String): String = buildString {
+            append("""{"command":"pairdrop_join_pair_key","pair_key":""")
+            append(escapeJsonString(pairKey.trim()))
+            append('}')
+        }
+
+        fun buildPairDropJoinPublicRoomCommandJson(roomId: String?): String = buildString {
+            val clean = roomId?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() }
+            append("""{"command":"pairdrop_join_public_room","room_id":""")
+            if (clean == null) append("null") else append(escapeJsonString(clean))
             append('}')
         }
 
