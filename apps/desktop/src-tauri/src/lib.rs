@@ -3159,6 +3159,15 @@ fn notification_summary_for_event(ev: &CoreEvent) -> Option<(String, String)> {
                 sas.digits, peer_profile.display_name
             ),
         )),
+        CoreEvent::LocalSendPinRequired {
+            peer_display_name, ..
+        } => Some((
+            "LocalSend PIN Required".to_string(),
+            format!(
+                "Enter the PIN shown on {} to continue sending",
+                peer_display_name
+            ),
+        )),
         CoreEvent::BrowserVisitorApprovalRequested { request } => Some((
             "Web Share Access Request".to_string(),
             format!("{} wants to open your Web Share portal", request.visitor_label),

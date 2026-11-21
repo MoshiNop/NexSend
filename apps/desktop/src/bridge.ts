@@ -293,6 +293,7 @@ export interface CoreStateSnapshot {
   local_pairing_uri?: string;
   staged_send_items: TransferItemManifest[];
   pairdrop_status?: PairDropStatusSnapshot | null;
+  pending_localsend_pin_prompts?: LocalSendPinPrompt[];
   localized_bundle?: LocalizedBundle;
 }
 
@@ -361,6 +362,13 @@ export type SasPairingPrompt = {
   sas: SasVerification;
 };
 
+export type LocalSendPinPrompt = {
+  transfer_id: string;
+  peer_device_id: string;
+  peer_display_name: string;
+  invalid_attempt: boolean;
+};
+
 export type IncomingTransferPrompt = {
   transfer_id: string;
   sender: DeviceProfile;
@@ -388,7 +396,14 @@ export type CoreEvent =
   | { event: "diagnostic_report_ready"; report: unknown }
   | { event: "error_banner"; user_message: string }
   | { event: "visibility_timer_tick"; remaining_seconds: number | null }
-  | { event: "pairdrop_status_updated"; status: PairDropStatusSnapshot };
+  | { event: "pairdrop_status_updated"; status: PairDropStatusSnapshot }
+  | {
+      event: "localsend_pin_required";
+      transfer_id: string;
+      peer_device_id: string;
+      peer_display_name: string;
+      invalid_attempt: boolean;
+    };
 
 export type CoreCommand =
   | { command: "set_visibility_mode"; mode: VisibilityMode }
@@ -457,6 +472,7 @@ export type CoreCommand =
   | { command: "pairdrop_leave_public_room" }
   | { command: "pairdrop_unpair_secret"; room_secret: string }
   | { command: "scan_compat_peers" }
+  | { command: "respond_to_localsend_pin"; transfer_id: string; pin: string | null }
   | { command: "remove_history_entry"; transfer_id: string }
   | { command: "clear_history" };
 

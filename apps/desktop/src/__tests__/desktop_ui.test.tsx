@@ -1,7 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import {
+  renderToStaticMarkup,
+} from "react-dom/server";
+import jsQR from "jsqr";
 import type {
   CoreStateSnapshot,
   DesktopFileEntry,
@@ -11,7 +14,9 @@ import type {
 import {
   BrowserVisitorApprovalModal,
   IncomingConsentModal,
+  LocalSendPinModal,
   QrConnectModal,
+  UtilityModals,
 } from "../components/Modals";
 import { NexSendDesktopApp } from "../App";
 import {
@@ -836,7 +841,7 @@ test("Clear theme system exposes Candy tokens, 7 bento tones & wallpaper backdro
   assert.match(html, /viewBox="0 0 24 24"/);
 });
 
-test("UtilitiesScreen renders LocalSend PIN, PairDrop status, and StartScreen keeps compat peers in unified list", () => {
+test("UtilitiesScreen hides LocalSend PIN by default, moves PairDrop settings to dialog, and reveals incoming PIN when configured", () => {
   const base = makeMockSnapshot();
   const pdPeer: DiscoveredDevice = {
     profile: {
@@ -875,11 +880,13 @@ test("UtilitiesScreen renders LocalSend PIN, PairDrop status, and StartScreen ke
     last_seen_unix_ms: 1_794_981_600_000,
   };
 
-  const utilProps = makeScreenProps({
+  // When localsend_pin is null/unset, the incoming PIN input MUST be hidden in Settings;
+  // PairDrop fields MUST NOT expand inline inside Settings.
+  const cleanProps = makeScreenProps({
     settings: {
       ...base.settings,
       enable_localsend_compat: true,
-      localsend_pin: "4242",
+      localsend_pin: null,
       enable_pairdrop_compat: true,
       pairdrop_server_url: "http://127.0.0.1:3000",
     },
@@ -898,13 +905,113 @@ test("UtilitiesScreen renders LocalSend PIN, PairDrop status, and StartScreen ke
     },
   });
 
-  const utilHtml = renderToStaticMarkup(<UtilitiesScreen {...utilProps} />);
-  assert.match(utilHtml, /Optional LocalSend PIN:/);
-  assert.match(utilHtml, /value="4242"/);
-  assert.match(utilHtml, /PairDrop Compatibility \(WebRTC \+ Signaling\)/);
-  assert.match(utilHtml, /Connected to http:\/\/127\.0\.0\.1:3000 as Azure Fox/);
-  assert.match(utilHtml, /Pair Code: 739204/);
-  assert.match(utilHtml, /Public Room: abcde/);
+  const cleanHtml = renderToStaticMarkup(<UtilitiesScreen {...cleanProps} />);
+  assert.match(cleanHtml, /Require PIN for incoming LocalSend transfers/);
+  assert.doesNotMatch(cleanHtml, /aria-label="Incoming LocalSend PIN"/);
+  assert.match(cleanHtml, /PairDrop Compatibility \(WebRTC \+ Signaling\)/);
+  assert.match(cleanHtml, /Connected to http:\/\/127\.0\.0\.1:3000 as Azure Fox/);
+  assert.match(cleanHtml, />PairDrop Settings</);
+  assert.doesNotMatch(cleanHtml, /aria-label="PairDrop Server URL"/);
+
+  // When an incoming LocalSend PIN IS configured, the incoming PIN input appears
+  const withPinProps = makeScreenProps({
+    settings: {
+      ...base.settings,
+      enable_localsend_compat: true,
+      localsend_pin: "4242",
+      enable_pairdrop_compat: true,
+      pairdrop_server_url: "http://127.0.0.1:3000",
+    },
+  });
+  const withPinHtml = renderToStaticMarkup(<UtilitiesScreen {...withPinProps} />);
+  assert.match(withPinHtml, /aria-label="Incoming LocalSend PIN"[^>]*value="4242"/);
+
+  // PairDrop Settings floating dialog renders full controls separately from SettingsScreen
+  const pdDialogHtml = renderToStaticMarkup(
+    <UtilityModals
+      modal={{ type: "pairdrop_settings" }}
+      theme={resolveDesktopTheme("Dark")}
+      snapshot={cleanProps.snapshot}
+      qrSvg=""
+      pairingQrSvg=""
+      pairingUri=""
+      downloads={[]}
+      storageReport={null}
+      vaultStatus={{ initialized: false, unlocked: false }}
+      vaultItems={[]}
+      trashItems={[]}
+      firewallCommand=""
+      diagnosticReport={null}
+      diagnosticLoading={false}
+      onClose={() => {}}
+      onDispatch={async () => true}
+      onSendText={async () => true}
+      onVaultUnlock={async () => ({ ok: true })}
+      onVaultLockVault={async () => {}}
+      onVaultLockPick={async () => {}}
+      onVaultLockPath={async () => {}}
+      onVaultRestore={async () => {}}
+      onTrashRestore={async () => {}}
+      onTrashEmpty={async () => {}}
+      onRunDiagnostics={async () => {}}
+      onCopy={() => {}}
+    />,
+  );
+  assert.match(pdDialogHtml, /role="dialog"/);
+  assert.match(pdDialogHtml, /PairDrop Settings/);
+  assert.match(pdDialogHtml, /aria-label="PairDrop Server URL"[^>]*value="http:\/\/127\.0\.0\.1:3000"/);
+  assert.match(pdDialogHtml, /Pair Code: 739204/);
+  assert.match(pdDialogHtml, /Public Room: abcde/);
+
+  // Dynamic LocalSend PIN modal & modal priority queue
+  const pinHtmlInitial = renderToStaticMarkup(
+    <LocalSendPinModal
+      theme={resolveDesktopTheme("Dark")}
+      prompt={{
+        transfer_id: "tx-ls-1",
+        peer_device_id: "LS-BETA2",
+        peer_display_name: "Pixel LocalSend",
+        invalid_attempt: false,
+      }}
+      onRespond={() => {}}
+    />,
+  );
+  assert.match(pinHtmlInitial, /LocalSend PIN for Pixel LocalSend/);
+  assert.match(pinHtmlInitial, /aria-label="LocalSend receiver PIN"/);
+  assert.doesNotMatch(pinHtmlInitial, /Incorrect PIN rejected/);
+
+  const pinHtmlRetry = renderToStaticMarkup(
+    <LocalSendPinModal
+      theme={resolveDesktopTheme("Dark")}
+      prompt={{
+        transfer_id: "tx-ls-1",
+        peer_device_id: "LS-BETA2",
+        peer_display_name: "Pixel LocalSend",
+        invalid_attempt: true,
+      }}
+      onRespond={() => {}}
+    />,
+  );
+  assert.match(pinHtmlRetry, /Incorrect PIN rejected by receiver/);
+
+  const chosen = selectActiveDesktopModal({
+    closeConfirmOpen: false,
+    sasQueue: [],
+    localSendPinQueue: [
+      {
+        transfer_id: "tx-ls-1",
+        peer_device_id: "LS-BETA2",
+        peer_display_name: "Pixel LocalSend",
+        invalid_attempt: false,
+      },
+    ],
+    incomingQueue: [],
+    browserVisitorQueue: [],
+    browserUploadQueue: [],
+    incomingText: null,
+    utilityModal: { type: "pairdrop_settings" },
+  });
+  assert.equal(chosen?.kind, "localsend_pin");
 
   const startProps = makeScreenProps({
     nearby_devices: [makeMockPeer(1), lsPeer, pdPeer],
@@ -915,4 +1022,11 @@ test("UtilitiesScreen renders LocalSend PIN, PairDrop status, and StartScreen ke
   assert.match(startHtml, /Silver Otter/);
   assert.match(startHtml, /LocalSend/);
   assert.match(startHtml, /PairDrop/);
+});
+
+test("parseQrConnectPayload treats clean Connect tab Web Share URL as external_url while keeping jsQR ready", () => {
+  const cleanWebUrl = "http://192.168.0.214:53320";
+  const parsed = parseQrConnectPayload(cleanWebUrl);
+  assert.deepEqual(parsed, { kind: "external_url", url: cleanWebUrl });
+  assert.equal(typeof jsQR, "function");
 });

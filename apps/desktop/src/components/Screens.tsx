@@ -3479,7 +3479,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
             </div>
           )}
           <div style={{ fontSize: 12.5 }}>
-            Scan this QR to open the portal directly (or scan from NexSend to pair natively). Exposed items:{" "}
+            Scan this QR with any phone camera or browser to open the Web Share portal (use Pair QR in header for native pairing). Exposed items:{" "}
             <b>{b.shared_items.length}</b>
           </div>
           {b.link_expired && (
@@ -3982,11 +3982,10 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
   const [lsPinInput, setLsPinInput] = useState(
     () => snapshot.settings.localsend_pin ?? "",
   );
-  const [pairDropUrlInput, setPairDropUrlInput] = useState(
-    () => snapshot.settings.pairdrop_server_url ?? "https://pairdrop.net",
+  const [requireIncomingLsPin, setRequireIncomingLsPin] = useState(
+    () => Boolean(snapshot.settings.localsend_pin),
   );
-  const [pdPairKeyInput, setPdPairKeyInput] = useState("");
-  const [pdPublicRoomInput, setPdPublicRoomInput] = useState("");
+  const [showLsPin, setShowLsPin] = useState(false);
 
   useEffect(() => {
     setUploadLimitMbps(bytesPerSecToMbpsInput(snapshot.settings.max_upload_bytes_per_sec));
@@ -3999,11 +3998,10 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
 
   useEffect(() => {
     setLsPinInput(snapshot.settings.localsend_pin ?? "");
+    if (snapshot.settings.localsend_pin) {
+      setRequireIncomingLsPin(true);
+    }
   }, [snapshot.settings.localsend_pin]);
-
-  useEffect(() => {
-    setPairDropUrlInput(snapshot.settings.pairdrop_server_url ?? "https://pairdrop.net");
-  }, [snapshot.settings.pairdrop_server_url]);
 
   const saveRules = snapshot.settings.save_rules;
   const q = p.searchQuery.trim().toLowerCase();
@@ -4546,7 +4544,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                 void p.onDispatch({
                   command: "set_localsend_compat",
                   enabled: checked,
-                  pin: lsPinInput.trim() || null,
+                  pin: requireIncomingLsPin ? lsPinInput.trim() || null : null,
                 })
               }
             />
@@ -4557,238 +4555,125 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                   background: theme.bgCardAlt,
                   border: `1px solid ${theme.borderSubtle}`,
                   borderRadius: 14,
-                  padding: 10,
-                  display: "flex",
-                  gap: 8,
-                  alignItems: "center",
-                  flexWrap: "wrap",
-                }}
-              >
-                <span style={{ fontSize: 11.5, color: theme.textMuted, fontWeight: 600 }}>
-                  Optional LocalSend PIN:
-                </span>
-                <input
-                  className="ns-input"
-                  placeholder="Blank = no PIN"
-                  value={lsPinInput}
-                  onChange={(e) => setLsPinInput(e.target.value.slice(0, 32))}
-                  style={{
-                    flex: "1 1 120px",
-                    borderRadius: 10,
-                    border: `1px solid ${theme.borderSubtle}`,
-                    background: theme.glassFrost,
-                    color: theme.textPrimary,
-                    padding: "6px 10px",
-                    fontSize: 12,
-                  }}
-                />
-                <button
-                  type="button"
-                  className="ns-pressable"
-                  style={btnStyle(theme, "soft")}
-                  onClick={() =>
-                    void p.onDispatch({
-                      command: "set_localsend_compat",
-                      enabled: true,
-                      pin: lsPinInput.trim() || null,
-                    })
-                  }
-                >
-                  Save PIN
-                </button>
-              </div>
-            )}
-
-            <SwitchToggle
-              theme={theme}
-              label="PairDrop Compatibility (WebRTC + Signaling)"
-              hint={
-                snapshot.pairdrop_status?.connected
-                  ? `Connected to ${snapshot.pairdrop_status.server_url}${
-                      snapshot.pairdrop_status.display_name
-                        ? ` as ${snapshot.pairdrop_status.display_name}`
-                        : ""
-                    }`
-                  : "Discover and transfer files directly with PairDrop web and mobile users"
-              }
-              checked={Boolean(snapshot.settings.enable_pairdrop_compat)}
-              onChange={(checked) =>
-                void p.onDispatch({
-                  command: "set_pairdrop_compat",
-                  enabled: checked,
-                  server_url: pairDropUrlInput.trim() || "https://pairdrop.net",
-                })
-              }
-            />
-
-            {snapshot.settings.enable_pairdrop_compat && (
-              <div
-                style={{
-                  background: theme.bgCardAlt,
-                  border: `1px solid ${theme.borderSubtle}`,
-                  borderRadius: 16,
-                  padding: 12,
+                  padding: "10px 12px",
                   display: "grid",
                   gap: 8,
                 }}
               >
-                {snapshot.pairdrop_status?.last_error && (
-                  <div style={{ fontSize: 11.5, color: "#ef4444", fontWeight: 600 }}>
-                    {snapshot.pairdrop_status.last_error}
-                  </div>
-                )}
-                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                  <input
-                    className="ns-input"
-                    aria-label="PairDrop Server URL"
-                    placeholder="https://pairdrop.net"
-                    value={pairDropUrlInput}
-                    onChange={(e) => setPairDropUrlInput(e.target.value)}
-                    style={{
-                      flex: "1 1 200px",
-                      borderRadius: 10,
-                      border: `1px solid ${theme.borderSubtle}`,
-                      background: theme.glassFrost,
-                      color: theme.textPrimary,
-                      padding: "6px 10px",
-                      fontSize: 12,
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="ns-pressable"
-                    style={btnStyle(theme, "soft")}
-                    onClick={() =>
+                <SwitchToggle
+                  theme={theme}
+                  label="Require PIN for incoming LocalSend transfers"
+                  hint="Outbound transfers prompt dynamically when a LocalSend receiver asks for a PIN"
+                  checked={requireIncomingLsPin || Boolean(snapshot.settings.localsend_pin)}
+                  onChange={(checked) => {
+                    setRequireIncomingLsPin(checked);
+                    if (!checked) {
+                      setLsPinInput("");
                       void p.onDispatch({
-                        command: "set_pairdrop_compat",
+                        command: "set_localsend_compat",
                         enabled: true,
-                        server_url: pairDropUrlInput.trim() || "https://pairdrop.net",
-                      })
+                        pin: null,
+                      });
                     }
-                  >
-                    Connect
-                  </button>
-                </div>
-
-                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                  {snapshot.pairdrop_status?.active_pair_key ? (
-                    <>
-                      <span style={{ fontSize: 12, fontWeight: 700, color: theme.accentText }}>
-                        Pair Code: {snapshot.pairdrop_status.active_pair_key}
-                      </span>
-                      <button
-                        type="button"
-                        className="ns-pressable"
-                        style={btnStyle(theme, "neutral")}
-                        onClick={() => void p.onDispatch({ command: "pairdrop_cancel_pair" })}
-                      >
-                        Cancel Key
-                      </button>
-                    </>
-                  ) : (
+                  }}
+                />
+                {(requireIncomingLsPin || Boolean(snapshot.settings.localsend_pin)) && (
+                  <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                    <input
+                      type={showLsPin ? "text" : "password"}
+                      className="ns-input"
+                      aria-label="Incoming LocalSend PIN"
+                      placeholder="Enter PIN for incoming transfers"
+                      value={lsPinInput}
+                      onChange={(e) => setLsPinInput(e.target.value.slice(0, 32))}
+                      style={{
+                        flex: "1 1 140px",
+                        borderRadius: 10,
+                        border: `1px solid ${theme.borderSubtle}`,
+                        background: theme.glassFrost,
+                        color: theme.textPrimary,
+                        padding: "6px 10px",
+                        fontSize: 12,
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="ns-pressable"
+                      style={btnStyle(theme, "neutral")}
+                      onClick={() => setShowLsPin((v) => !v)}
+                    >
+                      {showLsPin ? "Hide" : "Show"}
+                    </button>
                     <button
                       type="button"
                       className="ns-pressable"
                       style={btnStyle(theme, "soft")}
-                      onClick={() => void p.onDispatch({ command: "pairdrop_initiate_pair" })}
+                      disabled={!lsPinInput.trim()}
+                      onClick={() =>
+                        void p.onDispatch({
+                          command: "set_localsend_compat",
+                          enabled: true,
+                          pin: lsPinInput.trim() || null,
+                        })
+                      }
                     >
-                      Pair New Device ({snapshot.pairdrop_status?.paired_room_count ?? 0} paired)
+                      Save PIN
                     </button>
-                  )}
-                  <input
-                    className="ns-input"
-                    placeholder="6-digit key"
-                    value={pdPairKeyInput}
-                    onChange={(e) => setPdPairKeyInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                    style={{
-                      width: 105,
-                      borderRadius: 10,
-                      border: `1px solid ${theme.borderSubtle}`,
-                      background: theme.glassFrost,
-                      color: theme.textPrimary,
-                      padding: "6px 10px",
-                      fontSize: 12,
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="ns-pressable"
-                    style={btnStyle(theme, "neutral")}
-                    disabled={pdPairKeyInput.length !== 6}
-                    onClick={() => {
-                      const code = pdPairKeyInput;
-                      setPdPairKeyInput("");
-                      void p.onDispatch({ command: "pairdrop_join_pair_key", pair_key: code });
-                    }}
-                  >
-                    Join Key
-                  </button>
-                </div>
-
-                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                  {snapshot.pairdrop_status?.public_room_id ? (
-                    <>
-                      <span style={{ fontSize: 12, fontWeight: 700, color: theme.accentText }}>
-                        Public Room: {snapshot.pairdrop_status.public_room_id}
-                      </span>
-                      <button
-                        type="button"
-                        className="ns-pressable"
-                        style={btnStyle(theme, "neutral")}
-                        onClick={() => void p.onDispatch({ command: "pairdrop_leave_public_room" })}
-                      >
-                        Leave Room
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        className="ns-pressable"
-                        style={btnStyle(theme, "soft")}
-                        onClick={() =>
-                          void p.onDispatch({ command: "pairdrop_join_public_room", room_id: null })
-                        }
-                      >
-                        Create Public Room
-                      </button>
-                      <input
-                        className="ns-input"
-                        placeholder="5-char room"
-                        value={pdPublicRoomInput}
-                        onChange={(e) =>
-                          setPdPublicRoomInput(
-                            e.target.value.toLowerCase().replace(/[^a-z]/g, "").slice(0, 5),
-                          )
-                        }
-                        style={{
-                          width: 105,
-                          borderRadius: 10,
-                          border: `1px solid ${theme.borderSubtle}`,
-                          background: theme.glassFrost,
-                          color: theme.textPrimary,
-                          padding: "6px 10px",
-                          fontSize: 12,
-                        }}
-                      />
-                      <button
-                        type="button"
-                        className="ns-pressable"
-                        style={btnStyle(theme, "neutral")}
-                        disabled={pdPublicRoomInput.length !== 5}
-                        onClick={() => {
-                          const code = pdPublicRoomInput;
-                          setPdPublicRoomInput("");
-                          void p.onDispatch({ command: "pairdrop_join_public_room", room_id: code });
-                        }}
-                      >
-                        Join Room
-                      </button>
-                    </>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
             )}
+
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+                flexWrap: "wrap",
+              }}
+            >
+              <div style={{ flex: "1 1 240px", minWidth: 0 }}>
+                <SwitchToggle
+                  theme={theme}
+                  label="PairDrop Compatibility (WebRTC + Signaling)"
+                  hint={
+                    snapshot.pairdrop_status?.connected
+                      ? `Connected to ${snapshot.pairdrop_status.server_url}${
+                          snapshot.pairdrop_status.display_name
+                            ? ` as ${snapshot.pairdrop_status.display_name}`
+                            : ""
+                        }${
+                          snapshot.pairdrop_status.public_room_id
+                            ? ` • Room: ${snapshot.pairdrop_status.public_room_id}`
+                            : ""
+                        }`
+                      : "Exchange files & text with PairDrop web and mobile users"
+                  }
+                  checked={Boolean(snapshot.settings.enable_pairdrop_compat)}
+                  onChange={(checked) => {
+                    void p.onDispatch({
+                      command: "set_pairdrop_compat",
+                      enabled: checked,
+                      server_url: snapshot.settings.pairdrop_server_url ?? "https://pairdrop.net",
+                    });
+                    if (checked) {
+                      p.onOpenModal({ type: "pairdrop_settings" });
+                    }
+                  }}
+                />
+              </div>
+              {snapshot.settings.enable_pairdrop_compat && (
+                <button
+                  type="button"
+                  className="ns-pressable"
+                  style={btnStyle(theme, "soft")}
+                  onClick={() => p.onOpenModal({ type: "pairdrop_settings" })}
+                >
+                  PairDrop Settings
+                </button>
+              )}
+            </div>
 
             <SwitchToggle
               theme={theme}

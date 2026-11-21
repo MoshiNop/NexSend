@@ -8,6 +8,7 @@ import type {
   DiscoveredDevice,
   HistoryEntry,
   IncomingTransferPrompt,
+  LocalSendPinPrompt,
   ReceiverDecisionChoice,
   SasPairingPrompt,
   TransferStatus,
@@ -376,6 +377,7 @@ export type ActiveModalPresentation =
   | null
   | { kind: "close_confirm" }
   | { kind: "sas_verification"; prompt: SasPairingPrompt }
+  | { kind: "localsend_pin"; prompt: LocalSendPinPrompt }
   | { kind: "incoming_consent"; prompt: IncomingTransferPrompt }
   | { kind: "browser_visitor"; request: BrowserVisitorRequest }
   | { kind: "browser_upload"; request: BrowserUploadRequest }
@@ -389,6 +391,7 @@ export type ActiveModalPresentation =
 export function selectActiveDesktopModal(state: {
   closeConfirmOpen: boolean;
   sasQueue: SasPairingPrompt[];
+  localSendPinQueue?: LocalSendPinPrompt[];
   incomingQueue: IncomingTransferPrompt[];
   browserVisitorQueue: BrowserVisitorRequest[];
   browserUploadQueue: BrowserUploadRequest[];
@@ -400,6 +403,9 @@ export function selectActiveDesktopModal(state: {
   }
   if (state.sasQueue.length > 0) {
     return { kind: "sas_verification", prompt: state.sasQueue[0] };
+  }
+  if (state.localSendPinQueue && state.localSendPinQueue.length > 0) {
+    return { kind: "localsend_pin", prompt: state.localSendPinQueue[0] };
   }
   if (state.incomingQueue.length > 0) {
     return { kind: "incoming_consent", prompt: state.incomingQueue[0] };

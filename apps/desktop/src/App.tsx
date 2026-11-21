@@ -9,6 +9,7 @@ import {
   DesktopStorageReport,
   DiagnosticReport,
   IncomingTransferPrompt,
+  LocalSendPinPrompt,
   SasPairingPrompt,
   SaveLocationRules,
   SnapshotWithQr,
@@ -29,6 +30,7 @@ import {
   IncomingConsentModal,
   IncomingTextModal,
   IncomingTextModalState,
+  LocalSendPinModal,
   SasPairingVerificationModal,
   UtilityModals,
 } from "./components/Modals";
@@ -124,6 +126,7 @@ export function NexSendDesktopApp({
   const [firewallCommand, setFirewallCommand] = useState("");
   const [modal, setModal] = useState<ActiveModal>(null);
   const [sasQueue, setSasQueue] = useState<SasPairingPrompt[]>([]);
+  const [localSendPinQueue, setLocalSendPinQueue] = useState<LocalSendPinPrompt[]>([]);
   const [incomingQueue, setIncomingQueue] = useState<IncomingTransferPrompt[]>([]);
   const [browserUploadQueue, setBrowserUploadQueue] = useState<BrowserUploadRequest[]>([]);
   const [browserVisitorQueue, setBrowserVisitorQueue] = useState<BrowserVisitorRequest[]>([]);
@@ -163,6 +166,7 @@ export function NexSendDesktopApp({
   const activeModalPresentation = selectActiveDesktopModal({
     closeConfirmOpen,
     sasQueue,
+    localSendPinQueue,
     incomingQueue,
     browserVisitorQueue,
     browserUploadQueue,
@@ -174,6 +178,7 @@ export function NexSendDesktopApp({
   anyModalOpenRef.current = anyModalOpen;
   const blockingPromptOpen =
     sasQueue.length > 0 ||
+    localSendPinQueue.length > 0 ||
     incomingQueue.length > 0 ||
     browserUploadQueue.length > 0 ||
     browserVisitorQueue.length > 0 ||
@@ -239,6 +244,8 @@ export function NexSendDesktopApp({
       (v) => v.approved === null,
     );
     setBrowserVisitorQueue(pendingVisitors);
+
+    setLocalSendPinQueue(res.snapshot.pending_localsend_pin_prompts ?? []);
   }, []);
 
   const refreshSnapshot = useCallback(async () => {
@@ -308,6 +315,18 @@ export function NexSendDesktopApp({
         setSasQueue((prev) => [
           ...prev.filter((p) => p.peer_profile.device_id !== ev.peer_profile.device_id),
           { peer_profile: ev.peer_profile, sas: ev.sas },
+        ]);
+        return;
+      }
+      if (ev.event === "localsend_pin_required") {
+        setLocalSendPinQueue((prev) => [
+          ...prev.filter((p) => p.transfer_id !== ev.transfer_id),
+          {
+            transfer_id: ev.transfer_id,
+            peer_device_id: ev.peer_device_id,
+            peer_display_name: ev.peer_display_name,
+            invalid_attempt: ev.invalid_attempt,
+          },
         ]);
         return;
       }
@@ -384,6 +403,7 @@ export function NexSendDesktopApp({
       }
       if (ev.event === "transfer_completed") {
         setIncomingQueue((prev) => prev.filter((p) => p.transfer_id !== ev.transfer_id));
+        setLocalSendPinQueue((prev) => prev.filter((p) => p.transfer_id !== ev.transfer_id));
         notify(`Transfer complete (${ev.history_entry.file_names.join(", ") || "done"})`);
         void refreshSnapshot();
         void refreshFilesAndStorage();
@@ -391,6 +411,7 @@ export function NexSendDesktopApp({
       }
       if (ev.event === "transfer_failed") {
         setIncomingQueue((prev) => prev.filter((p) => p.transfer_id !== ev.transfer_id));
+        setLocalSendPinQueue((prev) => prev.filter((p) => p.transfer_id !== ev.transfer_id));
         notify(`Transfer stopped: ${ev.user_message}`);
         void refreshSnapshot();
         return;
@@ -658,6 +679,20 @@ export function NexSendDesktopApp({
       });
       if (ok) {
         setSasQueue((prev) => prev.filter((item) => item.peer_profile.device_id !== deviceId));
+      }
+    },
+    [dispatchCommand],
+  );
+
+  const handleLocalSendPinResponse = useCallback(
+    async (transferId: string, pin: string | null) => {
+      const ok = await dispatchCommand({
+        command: "respond_to_localsend_pin",
+        transfer_id: transferId,
+        pin,
+      });
+      if (ok) {
+        setLocalSendPinQueue((prev) => prev.filter((item) => item.transfer_id !== transferId));
       }
     },
     [dispatchCommand],
@@ -1805,6 +1840,14 @@ export function NexSendDesktopApp({
           theme={theme}
           prompt={activeModalPresentation.prompt}
           onRespond={handleSasResponse}
+        />
+      )}
+
+      {activeModalPresentation?.kind === "localsend_pin" && (
+        <LocalSendPinModal
+          theme={theme}
+          prompt={activeModalPresentation.prompt}
+          onRespond={handleLocalSendPinResponse}
         />
       )}
 

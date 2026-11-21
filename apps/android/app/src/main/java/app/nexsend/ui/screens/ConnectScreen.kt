@@ -161,18 +161,12 @@ fun ConnectScreen(
         }.sortedByDescending { it.trustLevel.equals("MyDevice", ignoreCase = true) }
     }
 
-    val primaryIp = state.localIps.firstOrNull() ?: "127.0.0.1"
-    val pkParam = if (state.publicKeyHex.isNotBlank()) "&pk=${state.publicKeyHex}" else ""
-    val fallbackPairUri =
-        "nexsend://pair?ip=$primaryIp&port=${state.transferPort}&id=${state.deviceId}$pkParam&name=${Uri.encode(state.alias)}&code=${state.browserShareCode}"
-    val effectivePairUri = state.localPairingUri.ifBlank { fallbackPairUri }
-
     val canRenderWebQr = NexSendAndroidBridge.isWebShareQrRenderable(
         browserShareRunning = state.browserShareRunning,
         browserShareUrl = state.browserShareUrl,
     )
-    val smartWebQrPayload = remember(state.browserShareUrl, effectivePairUri) {
-        NexSendAndroidBridge.buildSmartWebShareQrPayload(state.browserShareUrl, effectivePairUri)
+    val webShareQrPayload = remember(state.browserShareUrl) {
+        state.browserShareUrl.trim().trimEnd('/')
     }
 
     val chromeInsets = app.nexsend.ui.glass.LocalScreenChromeInsets.current
@@ -325,10 +319,10 @@ fun ConnectScreen(
                                 .border(1.5.dp, Candy.Sky.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
                                 .padding(14.dp),
                         ) {
-                            RealQrCodeView(payload = smartWebQrPayload, modifier = Modifier.size(200.dp))
+                            RealQrCodeView(payload = webShareQrPayload, modifier = Modifier.size(200.dp))
                         }
                         Text(
-                            text = "Smart Dual QR: phone cameras open the Web Portal; NexSend's scanner pairs natively app-to-app.",
+                            text = "Scan with any phone camera or browser to open the Web Share portal. Use Pair QR / Show My QR for native device pairing.",
                             style = ClearType.sub,
                             color = c.muted,
                         )

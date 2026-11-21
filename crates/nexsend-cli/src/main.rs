@@ -602,6 +602,49 @@ fn spawn_cli_event_assistant(
                         );
                     }
                 }
+                CoreEvent::LocalSendPinRequired {
+                    transfer_id,
+                    peer_display_name,
+                    invalid_attempt,
+                    ..
+                } => {
+                    if auto_accept {
+                        let _ = core.dispatch(
+                            CoreCommand::RespondToLocalSendPin {
+                                transfer_id,
+                                pin: None,
+                            },
+                            now_ms(),
+                        );
+                    } else {
+                        let pin = tokio::task::spawn_blocking(move || {
+                            eprintln!();
+                            if invalid_attempt {
+                                eprintln!(
+                                    "Incorrect LocalSend PIN rejected by '{peer_display_name}'."
+                                );
+                            }
+                            eprint!(
+                                "Remote LocalSend peer '{peer_display_name}' requires a PIN (leave blank to cancel): "
+                            );
+                            let _ = io::stderr().flush();
+                            let mut line = String::new();
+                            if io::stdin().lock().read_line(&mut line).is_ok() {
+                                let trimmed = line.trim().to_string();
+                                (!trimmed.is_empty()).then_some(trimmed)
+                            } else {
+                                None
+                            }
+                        })
+                        .await
+                        .unwrap_or(None);
+
+                        let _ = core.dispatch(
+                            CoreCommand::RespondToLocalSendPin { transfer_id, pin },
+                            now_ms(),
+                        );
+                    }
+                }
                 CoreEvent::IncomingTransferRequest {
                     transfer_id,
                     sender,

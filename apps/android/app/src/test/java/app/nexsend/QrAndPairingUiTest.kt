@@ -1,5 +1,6 @@
 package app.nexsend
 
+import app.nexsend.bridge.AndroidUiState
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.ui.components.QrEncoderIso18004
 import org.junit.Assert.assertEquals
@@ -118,5 +119,10 @@ class QrAndPairingUiTest {
         assertTrue(NexSendAndroidBridge.isSupportedQrPayload("192.168.1.50"))
         assertFalse(NexSendAndroidBridge.isSupportedQrPayload("hello world"))
         assertFalse(NexSendAndroidBridge.isSupportedQrPayload(""))
+
+        val defaultState = AndroidUiState()
+        assertTrue("LocalSend compat should be enabled by default", defaultState.enableLocalSendCompat)
+        assertTrue("PairDrop compat should be enabled by default", defaultState.enablePairDropCompat)
+        assertTrue("LocalSend PIN should default to empty/hidden", defaultState.localSendPin.isEmpty())
     }
 }

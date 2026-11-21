@@ -310,6 +310,14 @@ pub enum CoreCommand {
 
     /// Triggers an immediate compatibility peer refresh/scan (LocalSend multicast + subnet fallback & PairDrop).
     ScanCompatPeers,
+
+    /// Supplies or cancels the ephemeral PIN requested by a remote LocalSend receiver (HTTP 401).
+    #[serde(rename = "respond_to_localsend_pin", alias = "respond_to_local_send_pin")]
+    RespondToLocalSendPin {
+        transfer_id: String,
+        #[serde(default)]
+        pin: Option<String>,
+    },
 }
 
 /// Events emitted from `nexsend-core` to subscribed UI shells.
@@ -395,6 +403,24 @@ pub enum CoreEvent {
     /// Live PairDrop interoperability status (signaling connection, room, 6-digit pairing key).
     #[serde(rename = "pairdrop_status_updated", alias = "pair_drop_status_updated")]
     PairDropStatusUpdated { status: PairDropStatusSnapshot },
+
+    /// A remote LocalSend receiver returned HTTP 401 and requires a PIN for this transfer.
+    #[serde(rename = "localsend_pin_required", alias = "local_send_pin_required")]
+    LocalSendPinRequired {
+        transfer_id: String,
+        peer_device_id: String,
+        peer_display_name: String,
+        invalid_attempt: bool,
+    },
+}
+
+/// Active outbound LocalSend transfer waiting for the user to enter the receiver's PIN.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingLocalSendPinPrompt {
+    pub transfer_id: String,
+    pub peer_device_id: String,
+    pub peer_display_name: String,
+    pub invalid_attempt: bool,
 }
 
 /// Live status of the PairDrop WebSocket signaling + WebRTC/WS compatibility adapter.
@@ -443,6 +469,8 @@ pub struct CoreStateSnapshot {
     pub localized_bundle: LocalizedBundle,
     #[serde(default)]
     pub pairdrop_status: PairDropStatusSnapshot,
+    #[serde(default)]
+    pub pending_localsend_pin_prompts: Vec<PendingLocalSendPinPrompt>,
 }
 
 /// Hotspot credentials created by the OS hardware adapter when entering Guided Hotspot Mode.

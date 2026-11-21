@@ -5043,10 +5043,8 @@ mod tests {
         .unwrap();
 
         let snap0 = core.state_snapshot(1_002);
-        assert!(snap0
-            .browser_share
-            .qr_payload
-            .starts_with("http://192.168.1.50:53320/#nexsend-pair="));
+        assert_eq!(snap0.browser_share.qr_payload, "http://192.168.1.50:53320");
+        assert!(!snap0.browser_share.qr_payload.contains("#nexsend-pair="));
         assert!(snap0.browser_share.require_visitor_approval);
         assert!(!snap0.browser_share.has_approved_visitor);
 
@@ -7575,16 +7573,29 @@ mod tests {
 
         let web_snap = web_core.state_snapshot(4_003);
         assert_eq!(web_snap.browser_share.url, "http://192.168.50.10:53320");
-        assert!(web_snap
-            .browser_share
-            .qr_payload
-            .starts_with("http://192.168.50.10:53320/#nexsend-pair="));
-        let decoded_pair = parse_pairing_uri(&web_snap.browser_share.qr_payload, 4_003)
-            .expect("smart Web QR must decode embedded nexsend://pair URI");
+        assert_eq!(
+            web_snap.browser_share.qr_payload,
+            "http://192.168.50.10:53320"
+        );
+        let decoded_pair = parse_pairing_uri(&web_snap.local_pairing_uri, 4_003)
+            .expect("dedicated local_pairing_uri must decode as nexsend://pair URI");
         assert_eq!(
             decoded_pair.device_id.as_deref(),
             Some(web_core.local_identity().profile.device_id.as_str())
         );
+        // Legacy `#nexsend-pair=` fragment parser remains backwards-compatible
+        let encoded_legacy_uri: String = web_snap
+            .local_pairing_uri
+            .bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    (b as char).to_string()
+                }
+                _ => format!("%{b:02X}"),
+            })
+            .collect();
+        let legacy_dual = format!("http://192.168.50.10:53320/#nexsend-pair={encoded_legacy_uri}");
+        assert!(parse_pairing_uri(&legacy_dual, 4_003).is_ok());
 
         let web_srv = BrowserShareHttpServer::bind(
             "127.0.0.1:0".parse::<SocketAddr>().unwrap(),

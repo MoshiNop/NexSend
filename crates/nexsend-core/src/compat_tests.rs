@@ -826,6 +826,7 @@ async fn test_pairdrop_signaling_pairing_webrtc_datachannel_and_ws_fallback() {
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let pd_handle = spawn_runtime_pairdrop_loop(
         nx_core.clone(),
+        std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
         rx_dir.clone(),
         shutdown_rx,
         nx_core.subscribe_reconfig(),
@@ -2458,7 +2459,13 @@ async fn test_pairdrop_decline_and_multiroom_peer_left_fallback() {
     )
     .unwrap();
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let pd_handle = spawn_runtime_pairdrop_loop(nx.clone(), rx_dir.clone(), shutdown_rx, nx.subscribe_reconfig());
+    let pd_handle = spawn_runtime_pairdrop_loop(
+        nx.clone(),
+        std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        rx_dir.clone(),
+        shutdown_rx,
+        nx.subscribe_reconfig(),
+    );
 
     for _ in 0..40 {
         if nx
@@ -2553,4 +2560,300 @@ async fn test_pairdrop_decline_and_multiroom_peer_left_fallback() {
     srv_task.abort();
     let _ = tokio::fs::remove_dir_all(&rx_dir).await;
     let _ = tokio::fs::remove_dir_all(&src_dir).await;
+}
+
+#[tokio::test]
+async fn test_compat_enabled_by_default_and_preserves_explicit_false() {
+    let defaults = AppSettings::default();
+    assert!(
+        defaults.enable_localsend_compat,
+        "LocalSend compatibility must be enabled by default on new installs"
+    );
+    assert!(
+        defaults.enable_pairdrop_compat,
+        "PairDrop compatibility must be enabled by default on new installs"
+    );
+    assert!(defaults.localsend_pin.is_none());
+
+    // Deserializing legacy JSON missing compat fields must default them to true
+    let legacy_settings: AppSettings = serde_json::from_str("{}").unwrap();
+    assert!(legacy_settings.enable_localsend_compat);
+    assert!(legacy_settings.enable_pairdrop_compat);
+
+    // Persisted explicit false preferences must NEVER be overwritten on reload
+    let dir = temp_test_dir("nx_compat_defaults_preserve");
+    let custom = NexSendCore::new(
+        AppSettings {
+            device_name: "Custom Off".to_string(),
+            enable_localsend_compat: false,
+            enable_pairdrop_compat: false,
+            ..AppSettings::default()
+        },
+        DeviceFormFactor::Desktop,
+        DevicePlatform::Windows,
+        "127.0.0.1",
+        None,
+    );
+    custom.save_to_dir(&dir).unwrap();
+
+    let reloaded = NexSendCore::load_or_init(
+        &dir,
+        AppSettings::default(),
+        DeviceFormFactor::Desktop,
+        DevicePlatform::Windows,
+        "127.0.0.1",
+        None,
+    )
+    .unwrap();
+    let snap = reloaded.state_snapshot(1_000);
+    assert!(
+        !snap.settings.enable_localsend_compat,
+        "Explicitly disabled LocalSend compat must remain disabled on reload"
+    );
+    assert!(
+        !snap.settings.enable_pairdrop_compat,
+        "Explicitly disabled PairDrop compat must remain disabled on reload"
+    );
+
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+}
+
+#[tokio::test]
+async fn test_localsend_dynamic_pin_prompt_retry_cancel_and_text() {
+    let src_dir = temp_test_dir("nx_ls_dyn_pin_src");
+    let rx_dir = temp_test_dir("nx_ls_dyn_pin_rx");
+    let file_path = src_dir.join("Confidential Report (2026).txt");
+    let payload = b"Verified LocalSend dynamic PIN transfer payload!";
+    tokio::fs::write(&file_path, payload).await.unwrap();
+
+    let rx_core = NexSendCore::new(
+        AppSettings {
+            device_name: "PIN Receiver".to_string(),
+            visibility_mode: VisibilityMode::Everyone,
+            quick_save_mode: QuickSaveMode::On,
+            enable_localsend_compat: true,
+            localsend_pin: Some("7391".to_string()),
+            ..AppSettings::default()
+        },
+        DeviceFormFactor::Phone,
+        DevicePlatform::Android,
+        "127.0.0.1",
+        None,
+    );
+    // Give sender a DIFFERENT local incoming PIN to prove outbound transfers never send local settings.localsend_pin.
+    let tx_core = NexSendCore::new(
+        AppSettings {
+            device_name: "PIN Sender".to_string(),
+            visibility_mode: VisibilityMode::Everyone,
+            quick_save_mode: QuickSaveMode::On,
+            enable_localsend_compat: true,
+            localsend_pin: Some("9999".to_string()),
+            ..AppSettings::default()
+        },
+        DeviceFormFactor::Desktop,
+        DevicePlatform::Windows,
+        "127.0.0.1",
+        None,
+    );
+
+    let server = LocalSendHttpServer::bind(SocketAddr::from(([127, 0, 0, 1], 0)), rx_dir.clone())
+        .await
+        .unwrap();
+    let addr = server.local_addr();
+    let srv_core = rx_core.clone();
+    let srv_task = tokio::spawn(async move {
+        while server.accept_and_serve_once(&srv_core).await.is_ok() {}
+    });
+
+    tx_core.notify_compat_peer_discovered(
+        rx_core.local_identity().profile,
+        DiscoveryMethod::UdpBroadcast,
+        vec![TransportEndpoint {
+            kind: TransportKind::Lan,
+            address: addr.to_string(),
+            rtt_ms: Some(2),
+        }],
+        PeerProtocolKind::LocalSend,
+        Some("LocalSend 2.2".to_string()),
+        1_000,
+    );
+
+    let mut tx_events = tx_core.subscribe_events();
+    let mut rx_events = rx_core.subscribe_events();
+    let spec = OutgoingFileSpec {
+        file_id: "dyn-f1".to_string(),
+        relative_path: "Confidential Report (2026).txt".to_string(),
+        local_disk_path: file_path.clone(),
+        mime_type: "text/plain".to_string(),
+        content_kind: TransferContentKind::File,
+    };
+
+    // 1. Wrong PIN -> invalid_attempt=true -> Correct PIN -> File arrives intact
+    let tx_cl = tx_core.clone();
+    let spec_cl = spec.clone();
+    let file_send_fut =
+        tokio::spawn(async move { send_to_localsend_v2_peer(&tx_cl, addr, "dyn-pin-file-1", &[spec_cl]).await });
+
+    let first_prompt = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(CoreEvent::LocalSendPinRequired {
+                transfer_id,
+                invalid_attempt,
+                peer_display_name,
+                ..
+            }) = tx_events.recv().await
+            {
+                break (transfer_id, invalid_attempt, peer_display_name);
+            }
+        }
+    })
+    .await
+    .expect("Timed out waiting for initial LocalSendPinRequired event");
+    assert_eq!(first_prompt.0, "dyn-pin-file-1");
+    assert!(!first_prompt.1, "Initial 401 prompt must not flag invalid_attempt");
+    assert_eq!(first_prompt.2, "PIN Receiver");
+
+    let snap_mid = tx_core.state_snapshot(1_500);
+    assert_eq!(snap_mid.pending_localsend_pin_prompts.len(), 1);
+    assert_eq!(
+        snap_mid.pending_localsend_pin_prompts[0].transfer_id,
+        "dyn-pin-file-1"
+    );
+
+    tx_core
+        .dispatch(
+            CoreCommand::RespondToLocalSendPin {
+                transfer_id: "dyn-pin-file-1".to_string(),
+                pin: Some("0000".to_string()),
+            },
+            1_600,
+        )
+        .unwrap();
+
+    let second_prompt = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(CoreEvent::LocalSendPinRequired {
+                transfer_id,
+                invalid_attempt,
+                ..
+            }) = tx_events.recv().await
+            {
+                break (transfer_id, invalid_attempt);
+            }
+        }
+    })
+    .await
+    .expect("Timed out waiting for retry LocalSendPinRequired event");
+    assert_eq!(second_prompt.0, "dyn-pin-file-1");
+    assert!(second_prompt.1, "Second prompt after wrong PIN must flag invalid_attempt=true");
+
+    tx_core
+        .dispatch(
+            CoreCommand::RespondToLocalSendPin {
+                transfer_id: "dyn-pin-file-1".to_string(),
+                pin: Some("7391".to_string()),
+            },
+            1_700,
+        )
+        .unwrap();
+
+    let summary = file_send_fut
+        .await
+        .unwrap()
+        .expect("LocalSend upload after dynamic PIN entry should succeed");
+    assert_eq!(summary.uploaded_files_count, 1);
+    let saved = tokio::fs::read(rx_dir.join("Confidential Report (2026).txt"))
+        .await
+        .unwrap();
+    assert_eq!(saved, payload);
+    assert!(tx_core
+        .state_snapshot(1_800)
+        .pending_localsend_pin_prompts
+        .is_empty());
+    assert_eq!(
+        tx_core.state_snapshot(1_800).settings.localsend_pin.as_deref(),
+        Some("9999"),
+        "Outbound dynamic PIN entry must not overwrite local receiver PIN setting"
+    );
+
+    // 2. Dynamic PIN works for text snippets too
+    let tx_cl2 = tx_core.clone();
+    let text_send_fut = tokio::spawn(async move {
+        send_text_to_localsend_peer(&tx_cl2, addr, "dyn-pin-txt-1", "Dynamic PIN text ✓").await
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(CoreEvent::LocalSendPinRequired { transfer_id, .. }) = tx_events.recv().await
+            {
+                if transfer_id == "dyn-pin-txt-1" {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("Timed out waiting for text LocalSendPinRequired");
+    tx_core
+        .dispatch(
+            CoreCommand::RespondToLocalSendPin {
+                transfer_id: "dyn-pin-txt-1".to_string(),
+                pin: Some("7391".to_string()),
+            },
+            1_900,
+        )
+        .unwrap();
+    text_send_fut
+        .await
+        .unwrap()
+        .expect("LocalSend text transfer with dynamic PIN should succeed");
+    let got_txt = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(CoreEvent::IncomingTextReceived { text_content, .. }) = rx_events.recv().await
+            {
+                if text_content == "Dynamic PIN text ✓" {
+                    return true;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap_or(false);
+    assert!(got_txt);
+
+    // 3. Cancelling PIN prompt aborts cleanly without leaving stale pending prompts
+    let tx_cl3 = tx_core.clone();
+    let spec_cl3 = spec.clone();
+    let cancel_fut =
+        tokio::spawn(async move { send_to_localsend_v2_peer(&tx_cl3, addr, "dyn-pin-cancel", &[spec_cl3]).await });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(CoreEvent::LocalSendPinRequired { transfer_id, .. }) = tx_events.recv().await
+            {
+                if transfer_id == "dyn-pin-cancel" {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("Timed out waiting for cancel prompt");
+    tx_core
+        .dispatch(
+            CoreCommand::RespondToLocalSendPin {
+                transfer_id: "dyn-pin-cancel".to_string(),
+                pin: None,
+            },
+            2_000,
+        )
+        .unwrap();
+    let cancel_res = cancel_fut.await.unwrap();
+    assert!(matches!(cancel_res, Err(crate::error::CoreError::AuthenticationFailed)));
+    assert!(tx_core
+        .state_snapshot(2_100)
+        .pending_localsend_pin_prompts
+        .is_empty());
+
+    srv_task.abort();
+    let _ = tokio::fs::remove_dir_all(&src_dir).await;
+    let _ = tokio::fs::remove_dir_all(&rx_dir).await;
 }

@@ -3,7 +3,7 @@
 
 use crate::boundary::{
     CoreCommand, CoreEvent, CoreStateSnapshot, HotspotCredentials, NoopHardwareAdapter,
-    PairDropStatusSnapshot, PlatformHardwareAdapter,
+    PairDropStatusSnapshot, PendingLocalSendPinPrompt, PlatformHardwareAdapter,
 };
 use crate::crypto::{compute_blake3_hex, PeerRateLimiter, TrustLevel, TrustStore};
 use crate::diagnostics::analyze_diagnostics;
@@ -41,6 +41,14 @@ struct PendingSasVerification {
     decision: Option<bool>,
 }
 
+#[derive(Debug, Clone)]
+struct PendingLocalSendPinSlot {
+    prompt: PendingLocalSendPinPrompt,
+    attempt_seq: u64,
+    /// `None` = waiting for user input, `Some(Some(pin))` = submitted PIN, `Some(None)` = cancelled.
+    response: Option<Option<String>>,
+}
+
 struct CoreInner {
     identity: LocalDeviceIdentity,
     settings: AppSettings,
@@ -62,6 +70,8 @@ struct CoreInner {
     local_ips: Vec<String>,
     staged_send_items: Vec<TransferItemManifest>,
     pending_sas_verifications: HashMap<DeviceId, PendingSasVerification>,
+    pending_localsend_pins: HashMap<String, PendingLocalSendPinSlot>,
+    next_localsend_pin_seq: u64,
     sse_active_total: usize,
     sse_active_by_ip: HashMap<std::net::IpAddr, usize>,
     state_revision: u64,
@@ -249,6 +259,8 @@ impl NexSendCore {
             local_ips: vec![initial_lan_ip],
             staged_send_items: Vec::new(),
             pending_sas_verifications: HashMap::new(),
+            pending_localsend_pins: HashMap::new(),
+            next_localsend_pin_seq: 0,
             sse_active_total: 0,
             sse_active_by_ip: HashMap::new(),
             state_revision: 1,
@@ -497,6 +509,13 @@ impl NexSendCore {
         let localized_bundle = crate::i18n::get_localized_bundle(&guard.settings.locale_code);
         let local_pairing_uri = format_pairing_uri(&guard);
         let pairdrop_status = guard.pairdrop_status.clone();
+        let mut pending_localsend_pin_prompts: Vec<PendingLocalSendPinPrompt> = guard
+            .pending_localsend_pins
+            .values()
+            .filter(|slot| slot.response.is_none())
+            .map(|slot| slot.prompt.clone())
+            .collect();
+        pending_localsend_pin_prompts.sort_by(|a, b| a.transfer_id.cmp(&b.transfer_id));
 
         guard.state_revision = guard.state_revision.wrapping_add(1);
         let revision = guard.state_revision;
@@ -520,6 +539,7 @@ impl NexSendCore {
             staged_send_items: guard.staged_send_items.clone(),
             localized_bundle,
             pairdrop_status,
+            pending_localsend_pin_prompts,
         }
     }
 
@@ -860,6 +880,7 @@ impl NexSendCore {
                         ref mut transfers,
                         ref mut queue_scheduler,
                         ref mut history,
+                        ref mut pending_localsend_pins,
                         ..
                     } = *guard;
                     let session = transfers.get_mut(&transfer_id).ok_or_else(|| {
@@ -903,6 +924,7 @@ impl NexSendCore {
                         }
                         TransferControlAction::Cancel { reason } => {
                             session.status = TransferStatus::Cancelled;
+                            pending_localsend_pins.remove(&transfer_id);
                             if !privacy_no_history && !history.contains_transfer(&transfer_id) {
                                 let entry = build_history_entry_with_status(
                                     session,
@@ -2029,6 +2051,24 @@ impl NexSendCore {
                     });
                 }
             }
+
+            CoreCommand::RespondToLocalSendPin { transfer_id, pin } => {
+                let Some(slot) = guard.pending_localsend_pins.get_mut(&transfer_id) else {
+                    return Err(CoreError::ActionUnavailable {
+                        message: "No active LocalSend PIN request for this transfer.".to_string(),
+                    });
+                };
+                if slot.response.is_some() {
+                    return Err(CoreError::ActionUnavailable {
+                        message: "LocalSend PIN response has already been submitted.".to_string(),
+                    });
+                }
+                let normalized_pin = pin
+                    .map(|p| p.trim().to_string())
+                    .filter(|p| !p.is_empty());
+                slot.response = Some(normalized_pin);
+                notify_decision = true;
+            }
         }
 
         drop(guard);
@@ -2583,6 +2623,103 @@ impl NexSendCore {
                 }
                 return false;
             }
+        }
+    }
+
+    /// Emits `LocalSendPinRequired` for an outbound LocalSend transfer receiving HTTP 401 and
+    /// awaits the user's `RespondToLocalSendPin` input (up to 120s). Returns `None` if cancelled or timed out.
+    pub async fn request_and_wait_for_localsend_pin(
+        &self,
+        transfer_id: &str,
+        peer_device_id: &str,
+        peer_display_name: &str,
+        invalid_attempt: bool,
+    ) -> Option<String> {
+        let mut decision_rx = self.decision_tx.subscribe();
+        decision_rx.borrow_and_update();
+
+        let prompt = PendingLocalSendPinPrompt {
+            transfer_id: transfer_id.to_string(),
+            peer_device_id: peer_device_id.to_string(),
+            peer_display_name: peer_display_name.to_string(),
+            invalid_attempt,
+        };
+
+        let attempt_seq = {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            guard.next_localsend_pin_seq = guard.next_localsend_pin_seq.wrapping_add(1);
+            let seq = guard.next_localsend_pin_seq;
+            guard.pending_localsend_pins.insert(
+                transfer_id.to_string(),
+                PendingLocalSendPinSlot {
+                    prompt,
+                    attempt_seq: seq,
+                    response: None,
+                },
+            );
+            seq
+        };
+
+        struct PinSlotDropGuard<'a> {
+            core: &'a NexSendCore,
+            transfer_id: &'a str,
+            attempt_seq: u64,
+        }
+        impl Drop for PinSlotDropGuard<'_> {
+            fn drop(&mut self) {
+                let mut guard = self.core.inner.lock().expect("core mutex poisoned");
+                if guard
+                    .pending_localsend_pins
+                    .get(self.transfer_id)
+                    .is_some_and(|s| s.attempt_seq == self.attempt_seq)
+                {
+                    guard.pending_localsend_pins.remove(self.transfer_id);
+                }
+            }
+        }
+        let _cleanup = PinSlotDropGuard {
+            core: self,
+            transfer_id,
+            attempt_seq,
+        };
+
+        let _ = self.event_tx.send(CoreEvent::LocalSendPinRequired {
+            transfer_id: transfer_id.to_string(),
+            peer_device_id: peer_device_id.to_string(),
+            peer_display_name: peer_display_name.to_string(),
+            invalid_attempt,
+        });
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
+        loop {
+            if self.is_transfer_stopped(transfer_id) {
+                return None;
+            }
+            let resolved = {
+                let mut guard = self.inner.lock().expect("core mutex poisoned");
+                match guard.pending_localsend_pins.get(transfer_id) {
+                    Some(slot) if slot.attempt_seq == attempt_seq => {
+                        if let Some(ref ans) = slot.response {
+                            let out = ans.clone();
+                            guard.pending_localsend_pins.remove(transfer_id);
+                            Some(out)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => Some(None),
+                }
+            };
+            if let Some(ans) = resolved {
+                return ans;
+            }
+            if tokio::time::timeout_at(deadline, decision_rx.changed())
+                .await
+                .is_err()
+            {
+                return None;
+            }
+            decision_rx.borrow_and_update();
         }
     }
 
@@ -3524,6 +3661,7 @@ impl NexSendCore {
         let mut failed_snap_event: Option<CoreEvent> = None;
         {
             let mut guard = self.inner.lock().expect("core mutex poisoned");
+            guard.pending_localsend_pins.remove(transfer_id);
             let privacy_no_history = guard.settings.privacy_no_history_mode;
             let failed_status = TransferStatus::Failed {
                 user_reason: msg.clone(),
@@ -4370,24 +4508,10 @@ fn browser_share_snapshot_with_smart_qr(
     guard: &CoreInner,
     now_unix_ms: u64,
 ) -> crate::web_share::BrowserShareSnapshot {
-    let mut snap = guard.browser_share.snapshot_at(now_unix_ms);
-    let ip_trim = snap.local_ip.trim();
-    if snap.status != BrowserShareStatus::Stopped
-        && !ip_trim.is_empty()
-        && ip_trim != "127.0.0.1"
-        && ip_trim != "::1"
-    {
-        let pairing_uri = format_pairing_uri(guard);
-        let encoded_pair = percent_encode_uri_component(&pairing_uri);
-        let candidate = format!(
-            "{}/#nexsend-pair={encoded_pair}",
-            snap.url.trim_end_matches('/')
-        );
-        if candidate.len() <= 700 {
-            snap.qr_payload = candidate;
-        }
-    }
-    snap
+    // Emit the clean direct Web Share URL (`http://<ip>:<port>`) so any camera or browser opens
+    // the portal directly without an oversized `#nexsend-pair=` fragment breaking compatibility.
+    // Dedicated app-to-app pairing remains on `local_pairing_uri` (`nexsend://pair?...`).
+    guard.browser_share.snapshot_at(now_unix_ms)
 }
 
 fn apply_incoming_transfer_response(

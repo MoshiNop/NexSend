@@ -130,6 +130,8 @@ import app.nexsend.ui.sheets.HotspotAndBluetoothSheet
 import app.nexsend.ui.sheets.IncomingTextDialog
 import app.nexsend.ui.sheets.IncomingTransferConsentDialog
 import app.nexsend.ui.sheets.LanConfigSheet
+import app.nexsend.ui.sheets.LocalSendPinDialog
+import app.nexsend.ui.sheets.PairDropSettingsDialog
 import app.nexsend.ui.sheets.PhoneCloneSheet
 import app.nexsend.ui.sheets.ProfileSheet
 import app.nexsend.ui.sheets.ReceiveRadarSheet
@@ -205,6 +207,7 @@ fun NexSendComposeRoot(
         var showAppsSheet by rememberSaveable { mutableStateOf(false) }
         var showCloneSheet by rememberSaveable { mutableStateOf(false) }
         var showLanSheet by rememberSaveable { mutableStateOf(false) }
+        var showPairDropSettingsDialog by rememberSaveable { mutableStateOf(false) }
         var showAddPeerSheet by rememberSaveable { mutableStateOf(false) }
         var showGroupSheet by rememberSaveable { mutableStateOf(false) }
         var showProfileSheet by rememberSaveable { mutableStateOf(false) }
@@ -213,8 +216,8 @@ fun NexSendComposeRoot(
 
         val anySheetOpen = showSendSheet || showReceiveSheet || showQrScannerSheet ||
             showHotspotSheet || showVaultSheet || showTrashSheet || showAppsSheet ||
-            showCloneSheet || showLanSheet || showAddPeerSheet || showGroupSheet ||
-            showProfileSheet || showInfoDialog || showSearchSheet
+            showCloneSheet || showLanSheet || showPairDropSettingsDialog || showAddPeerSheet ||
+            showGroupSheet || showProfileSheet || showInfoDialog || showSearchSheet
 
         val hasActiveFilesSearch = currentTab == FiveScreenTab.FILES && searchQuery.isNotBlank()
         BackHandler(enabled = hasActiveFilesSearch || currentTab != FiveScreenTab.HOME) {
@@ -497,6 +500,7 @@ fun NexSendComposeRoot(
                                                     bridge = bridge,
                                                     onOpenPhoneClone = { showCloneSheet = true },
                                                     onOpenLanConfig = { showLanSheet = true },
+                                                    onOpenPairDropSettings = { showPairDropSettingsDialog = true },
                                                     onPickCustomDownloadFolder = onPickCustomDownloadFolder,
                                                     onStopServiceAndExit = onStopServiceAndExit,
                                                     reduceMotion = reduceMotion,
@@ -668,6 +672,13 @@ fun NexSendComposeRoot(
             if (showLanSheet) {
                 LanConfigSheet(state = state, bridge = bridge, onDismiss = { showLanSheet = false })
             }
+            if (showPairDropSettingsDialog) {
+                PairDropSettingsDialog(
+                    state = state,
+                    bridge = bridge,
+                    onDismiss = { showPairDropSettingsDialog = false },
+                )
+            }
             if (showAddPeerSheet) {
                 AddManualPeerSheet(state = state, bridge = bridge, onDismiss = { showAddPeerSheet = false })
             }
@@ -703,6 +714,7 @@ fun NexSendComposeRoot(
             // Single Prioritized Modal Queue — renders at most ONE modal dialog at a time.
             val topIncoming = state.incomingPrompts.firstOrNull()
             val topSas = state.sasPrompts.firstOrNull()
+            val topLocalSendPin = state.localSendPinPrompts.firstOrNull()
             val topVisitor = state.browserVisitorApprovals.firstOrNull()
             val topUpload = state.browserUploadApprovals.firstOrNull()
             val topText = state.incomingTextAlert
@@ -739,6 +751,15 @@ fun NexSendComposeRoot(
                         prompt = topSas,
                         onDecision = { confirmed, trustDevice ->
                             bridge.respondToSasVerification(topSas.deviceId, confirmed, trustDevice)
+                        },
+                    )
+                }
+
+                topLocalSendPin != null -> {
+                    LocalSendPinDialog(
+                        prompt = topLocalSendPin,
+                        onRespond = { pin ->
+                            bridge.respondToLocalSendPin(topLocalSendPin.transferId, pin)
                         },
                     )
                 }

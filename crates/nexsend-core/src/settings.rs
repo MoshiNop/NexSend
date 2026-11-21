@@ -197,11 +197,11 @@ pub struct AppSettings {
     pub relay_server_url: String,
     #[serde(default)]
     pub enable_clipboard_sync: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub enable_localsend_compat: bool,
     #[serde(default)]
     pub localsend_pin: Option<String>,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub enable_pairdrop_compat: bool,
     #[serde(default = "default_pairdrop_server_url")]
     pub pairdrop_server_url: String,
@@ -336,9 +336,9 @@ impl Default for AppSettings {
             max_download_bytes_per_sec: 0,
             relay_server_url: String::new(),
             enable_clipboard_sync: false,
-            enable_localsend_compat: false,
+            enable_localsend_compat: true,
             localsend_pin: None,
-            enable_pairdrop_compat: false,
+            enable_pairdrop_compat: true,
             pairdrop_server_url: default_pairdrop_server_url(),
             pairdrop_room_secrets: Vec::new(),
         }

@@ -234,6 +234,13 @@ data class SasPairingPromptUiModel(
     val sasEmojis: List<String>
 )
 
+data class LocalSendPinPromptUiModel(
+    val transferId: String,
+    val peerDeviceId: String,
+    val peerDisplayName: String,
+    val invalidAttempt: Boolean = false
+)
+
 data class IncomingTextUiModel(
     val senderName: String,
     val textContent: String,
@@ -509,9 +516,9 @@ data class AndroidUiState(
     val relayServerUrl: String = "",
     val activeWormholeCode: String = "",
     val enableClipboardSync: Boolean = false,
-    val enableLocalSendCompat: Boolean = false,
+    val enableLocalSendCompat: Boolean = true,
     val localSendPin: String = "",
-    val enablePairDropCompat: Boolean = false,
+    val enablePairDropCompat: Boolean = true,
     val pairDropServerUrl: String = "https://pairdrop.net",
     val pairDropConnected: Boolean = false,
     val pairDropDisplayName: String? = null,
@@ -580,6 +587,7 @@ data class AndroidUiState(
     val receivedFiles: List<RecentFileUiModel> = emptyList(),
     val activeTransfers: List<ActiveTransferUiModel> = emptyList(),
     val sasPrompts: List<SasPairingPromptUiModel> = emptyList(),
+    val localSendPinPrompts: List<LocalSendPinPromptUiModel> = emptyList(),
     val incomingPrompts: List<IncomingTransferPromptUiModel> = emptyList(),
     val incomingTextAlert: IncomingTextUiModel? = null,
     val browserUploadApprovals: List<BrowserUploadApprovalUiModel> = emptyList(),
@@ -995,6 +1003,26 @@ class NexSendAndroidBridge(
                         }
                     }
 
+                    "localsend_pin_required", "local_send_pin_required" -> {
+                        val tid = obj.optString("transfer_id").orEmpty()
+                        val peerId = obj.optString("peer_device_id").orEmpty()
+                        val peerName = obj.optString("peer_display_name").orEmpty().ifBlank { "LocalSend Peer" }
+                        val invalid = obj.optBoolean("invalid_attempt", false)
+                        if (tid.isNotBlank()) {
+                            val prompt = LocalSendPinPromptUiModel(
+                                transferId = tid,
+                                peerDeviceId = peerId,
+                                peerDisplayName = peerName,
+                                invalidAttempt = invalid
+                            )
+                            _uiState.update { state ->
+                                state.copy(
+                                    localSendPinPrompts = state.localSendPinPrompts.filterNot { it.transferId == tid } + prompt
+                                )
+                            }
+                        }
+                    }
+
                     "browser_upload_approval_requested" -> {
                         val reqObj = obj.optJSONObject("request") ?: obj
                         val reqId = reqObj.optString("request_id")
@@ -1122,6 +1150,7 @@ class NexSendAndroidBridge(
                         }
                         _uiState.update { state ->
                             state.copy(
+                                localSendPinPrompts = state.localSendPinPrompts.filterNot { it.transferId == completedId },
                                 isTransferringNow = state.activeTransfers.any { it.transferId != completedId && !it.isTerminal },
                                 activeTransferProgress = 1.0f,
                                 activeTransferRemainingText = "Completed ✓",
@@ -1187,6 +1216,7 @@ class NexSendAndroidBridge(
                         }
                         _uiState.update { state ->
                             state.copy(
+                                localSendPinPrompts = state.localSendPinPrompts.filterNot { it.transferId == failedId },
                                 isTransferringNow = state.activeTransfers.any { it.transferId != failedId && !it.isTerminal },
                                 activeTransferSpeedMbPerSec = 0,
                                 activeTransferRemainingText = reason,
@@ -5550,13 +5580,31 @@ class NexSendAndroidBridge(
                 ) ?: syncPrefs.getBoolean(KEY_CLIPBOARD_SYNC_MIRROR, false)
                 val localSendCompat = settings?.optBoolean(
                     "enable_localsend_compat",
-                    syncPrefs.getBoolean(KEY_LOCALSEND_COMPAT_MIRROR, false)
-                ) ?: syncPrefs.getBoolean(KEY_LOCALSEND_COMPAT_MIRROR, false)
+                    syncPrefs.getBoolean(KEY_LOCALSEND_COMPAT_MIRROR, true)
+                ) ?: syncPrefs.getBoolean(KEY_LOCALSEND_COMPAT_MIRROR, true)
                 val localSendPinVal = settings?.optCleanString("localsend_pin").orEmpty()
                 val pairDropCompat = settings?.optBoolean(
                     "enable_pairdrop_compat",
-                    syncPrefs.getBoolean(KEY_PAIRDROP_COMPAT_MIRROR, false)
-                ) ?: syncPrefs.getBoolean(KEY_PAIRDROP_COMPAT_MIRROR, false)
+                    syncPrefs.getBoolean(KEY_PAIRDROP_COMPAT_MIRROR, true)
+                ) ?: syncPrefs.getBoolean(KEY_PAIRDROP_COMPAT_MIRROR, true)
+                val parsedPendingPinPrompts = root.optJSONArray("pending_localsend_pin_prompts")?.let { arr ->
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val pObj = arr.optJSONObject(i) ?: continue
+                            val tid = pObj.optString("transfer_id")
+                            if (tid.isBlank()) continue
+                            add(
+                                LocalSendPinPromptUiModel(
+                                    transferId = tid,
+                                    peerDeviceId = pObj.optString("peer_device_id"),
+                                    peerDisplayName = pObj.optString("peer_display_name", "LocalSend Peer")
+                                        .ifBlank { "LocalSend Peer" },
+                                    invalidAttempt = pObj.optBoolean("invalid_attempt", false)
+                                )
+                            )
+                        }
+                    }
+                }
                 val pairDropUrl = settings?.optCleanString("pairdrop_server_url")
                     ?: "https://pairdrop.net"
                 val pdStatusObj = root.optJSONObject("pairdrop_status")
@@ -5648,6 +5696,7 @@ class NexSendAndroidBridge(
                         trustedDevices = trustedList,
                         stagedItems = staged,
                         activeTransfers = activeList,
+                        localSendPinPrompts = parsedPendingPinPrompts ?: prev.localSendPinPrompts,
                         isTransferringNow = activeList.any { !it.isTerminal },
                         historyItems = mergedHistory,
                         retryableTransferIds = computeRetryableTransferIds(),
@@ -6015,14 +6064,30 @@ class NexSendAndroidBridge(
     // =========================================================================
     // LocalSend v2 + PairDrop Interop, Multi-Language & 5 GHz Wi-Fi Direct
     // =========================================================================
-    fun setLocalSendCompatEnabled(enabled: Boolean, pin: String? = null) {
+    fun setLocalSendCompatEnabled(enabled: Boolean, pin: String? = null, clearPin: Boolean = false) {
         syncPrefs.edit().putBoolean(KEY_LOCALSEND_COMPAT_MIRROR, enabled).apply()
-        val effectivePin = (pin ?: _uiState.value.localSendPin).trim()
+        val effectivePin = if (clearPin) "" else (pin ?: _uiState.value.localSendPin).trim()
         _uiState.update { it.copy(enableLocalSendCompat = enabled, localSendPin = effectivePin) }
         dispatchCommand(
             buildSetLocalSendCompatCommandJson(enabled, effectivePin),
             if (enabled) "LocalSend v2 compatibility enabled (:53317)"
             else "LocalSend v2 compatibility disabled"
+        )
+    }
+
+    fun respondToLocalSendPin(transferId: String, pin: String?) {
+        val cleanPin = pin?.trim()?.takeIf { it.isNotEmpty() }
+        _uiState.update { state ->
+            state.copy(localSendPinPrompts = state.localSendPinPrompts.filterNot { it.transferId == transferId })
+        }
+        val cmd = JSONObject().apply {
+            put("command", "respond_to_localsend_pin")
+            put("transfer_id", transferId)
+            put("pin", cleanPin ?: JSONObject.NULL)
+        }
+        dispatchCommand(
+            cmd.toString(),
+            if (cleanPin == null) "Cancelled LocalSend PIN prompt" else "Submitted LocalSend PIN"
         )
     }
 

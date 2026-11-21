@@ -375,6 +375,7 @@ impl ProtocolAdapter for PairDropAdapter {
     fn spawn_service(&self, ctx: ProtocolAdapterContext) -> Option<JoinHandle<()>> {
         Some(crate::pairdrop_compat::spawn_runtime_pairdrop_loop(
             ctx.core,
+            ctx.base_bind_ip,
             ctx.download_dir,
             ctx.shutdown_rx,
             ctx.reconfig_rx,

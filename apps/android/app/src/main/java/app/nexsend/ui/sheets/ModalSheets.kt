@@ -96,6 +96,7 @@ import app.nexsend.bridge.BrowserVisitorApprovalUiModel
 import app.nexsend.bridge.IncomingOfferItemUiModel
 import app.nexsend.bridge.IncomingTextUiModel
 import app.nexsend.bridge.IncomingTransferPromptUiModel
+import app.nexsend.bridge.LocalSendPinPromptUiModel
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.PeerUiModel
 import app.nexsend.bridge.SasPairingPromptUiModel
@@ -3214,6 +3215,350 @@ fun AppInfoDialog(
                     horizontalPadding = 12.dp,
                     onClick = { bridge.copyTextToClipboard("Device Fingerprint", state.fingerprintHex) },
                 )
+            }
+        }
+    }
+}
+
+@Composable
+fun LocalSendPinDialog(
+    prompt: LocalSendPinPromptUiModel,
+    onRespond: (String?) -> Unit,
+) {
+    val c = clear
+    var pinDraft by rememberSaveable(prompt.transferId, prompt.invalidAttempt) { mutableStateOf("") }
+    var showPin by rememberSaveable(prompt.transferId) { mutableStateOf(false) }
+
+    GlassDialog(
+        onDismiss = { /* Explicit Submit or Cancel */ },
+        width = 360.dp,
+        dismissible = false,
+        footer = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                GlassPill(
+                    label = "Cancel",
+                    accent = Candy.Tomato,
+                    onClick = { onRespond(null) },
+                    modifier = Modifier.weight(1f),
+                )
+                GlassPill(
+                    label = "Submit PIN",
+                    accent = Candy.Sky,
+                    enabled = pinDraft.isNotBlank(),
+                    onClick = {
+                        val trimmed = pinDraft.trim()
+                        if (trimmed.isNotEmpty()) onRespond(trimmed)
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        },
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(LucideIcons.Lock, contentDescription = null, tint = Candy.Sky, modifier = Modifier.size(22.dp))
+            Text(
+                text = "LocalSend PIN Required",
+                style = ClearType.heading.copy(fontSize = 19.sp),
+                color = c.ink,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "${prompt.peerDisplayName} requires a PIN to accept this transfer.",
+            style = ClearType.sub,
+            color = c.muted,
+        )
+        if (prompt.invalidAttempt) {
+            Spacer(Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Candy.Tomato.copy(alpha = if (c.isDark) 0.24f else 0.14f))
+                    .border(1.dp, Candy.Tomato.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                    .padding(10.dp)
+            ) {
+                Text(
+                    text = "Incorrect PIN rejected by receiver. Check the receiving device and try again.",
+                    style = ClearType.sub.copy(fontWeight = FontWeight.SemiBold),
+                    color = Candy.Tomato,
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        GlassTextField(
+            value = pinDraft,
+            onValueChange = { pinDraft = it.take(32) },
+            placeholder = "Enter receiver PIN",
+            visualTransformation = if (showPin) VisualTransformation.None else PasswordVisualTransformation(),
+            trailing = {
+                IconButton(
+                    onClick = { showPin = !showPin },
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = if (showPin) LucideIcons.EyeOff else LucideIcons.Eye,
+                        contentDescription = if (showPin) "Hide PIN" else "Show PIN",
+                        tint = c.muted,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            },
+        )
+    }
+}
+
+@Composable
+fun PairDropSettingsDialog(
+    state: AndroidUiState,
+    bridge: NexSendAndroidBridge,
+    onDismiss: () -> Unit,
+) {
+    val c = clear
+    var pairDropUrlDraft by remember(state.pairDropServerUrl) { mutableStateOf(state.pairDropServerUrl) }
+    var pairDropKeyDraft by rememberSaveable { mutableStateOf("") }
+    var pairDropRoomDraft by rememberSaveable { mutableStateOf("") }
+    val cleanUrlInput = pairDropUrlDraft.trim().ifBlank { "https://pairdrop.net" }
+
+    GlassDialog(
+        onDismiss = onDismiss,
+        width = 410.dp,
+        dismissible = true,
+        scrollable = true,
+        footer = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                GlassPill(
+                    label = "Refresh Rooms",
+                    horizontalPadding = 12.dp,
+                    onClick = { bridge.scanCompatPeers() },
+                    modifier = Modifier.weight(1f),
+                )
+                GlassPill(
+                    label = "Done",
+                    accent = Candy.Sky,
+                    horizontalPadding = 12.dp,
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        },
+    ) {
+        Text("PairDrop Settings", style = ClearType.heading.copy(fontSize = 20.sp), color = c.ink)
+        Text(
+            text = "WebRTC signaling server, 6-digit device pairing & temporary public rooms",
+            style = ClearType.sub,
+            color = c.muted,
+        )
+        Spacer(Modifier.height(12.dp))
+
+        // Live connection status panel
+        WashPanel(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val statusLabel = when {
+                    !state.enablePairDropCompat -> "Disabled"
+                    state.pairDropConnected -> "Connected • ${state.pairDropDisplayName ?: "Ready"}"
+                    else -> "Connecting to ${state.pairDropServerUrl}..."
+                }
+                val statusColor = when {
+                    !state.enablePairDropCompat -> c.muted
+                    state.pairDropConnected -> Candy.Lime
+                    else -> Candy.Sky
+                }
+                Text(statusLabel, style = ClearType.item, color = statusColor)
+                Text(
+                    text = "${state.pairDropPairedRoomCount} paired device room(s) • ${state.pairDropServerUrl}",
+                    style = ClearType.hint,
+                    color = c.muted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        state.pairDropLastError?.let { errTxt ->
+            Spacer(Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Candy.Tomato.copy(alpha = if (c.isDark) 0.24f else 0.14f))
+                    .border(1.dp, Candy.Tomato.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                    .padding(10.dp)
+            ) {
+                Text(errTxt, style = ClearType.sub, color = Candy.Tomato)
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        WashPanel(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Signaling Server URL", style = ClearType.label, color = c.muted)
+                GlassTextField(
+                    value = pairDropUrlDraft,
+                    onValueChange = { pairDropUrlDraft = it.take(128) },
+                    placeholder = "https://pairdrop.net",
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    GlassPill(
+                        label = "Connect",
+                        accent = Candy.Sky,
+                        onClick = { bridge.setPairDropCompat(true, cleanUrlInput) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (cleanUrlInput != "https://pairdrop.net") {
+                        GlassPill(
+                            label = "Default",
+                            onClick = {
+                                pairDropUrlDraft = "https://pairdrop.net"
+                                bridge.setPairDropCompat(true, "https://pairdrop.net")
+                            },
+                            modifier = Modifier.weight(0.65f),
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        WashPanel(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Pair New Device (6-Digit Key)", style = ClearType.label, color = c.muted)
+                if (state.pairDropActivePairKey != null) {
+                    Text(
+                        text = "Active Pair Key: ${state.pairDropActivePairKey}",
+                        style = ClearType.item,
+                        color = Candy.Lime,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        GlassPill(
+                            label = "Copy Key",
+                            onClick = { bridge.copyTextToClipboard("PairDrop Key", state.pairDropActivePairKey) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        GlassPill(
+                            label = "Cancel Key",
+                            accent = Candy.Tomato,
+                            onClick = { bridge.pairDropCancelPair() },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                } else {
+                    GlassPill(
+                        label = "Generate 6-Digit Pair Key (${state.pairDropPairedRoomCount} paired)",
+                        onClick = { bridge.pairDropInitiatePair() },
+                        accent = Candy.Lime,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                GlassTextField(
+                    value = pairDropKeyDraft,
+                    onValueChange = { pairDropKeyDraft = it.filter(Char::isDigit).take(6) },
+                    placeholder = "Enter 6-digit Pair Key",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+                if (pairDropKeyDraft.length == 6) {
+                    GlassPill(
+                        label = "Join PairDrop Key",
+                        onClick = {
+                            val k = pairDropKeyDraft
+                            pairDropKeyDraft = ""
+                            bridge.pairDropJoinPairKey(k)
+                        },
+                        accent = Candy.Sky,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        WashPanel(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Public Room (5-Letter Code)", style = ClearType.label, color = c.muted)
+                if (state.pairDropPublicRoomId != null) {
+                    Text(
+                        text = "Public Room Code: ${state.pairDropPublicRoomId}",
+                        style = ClearType.item,
+                        color = Candy.Sky,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        GlassPill(
+                            label = "Copy Code",
+                            onClick = { bridge.copyTextToClipboard("PairDrop Public Room", state.pairDropPublicRoomId) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        GlassPill(
+                            label = "Leave Room",
+                            accent = Candy.Tomato,
+                            onClick = { bridge.pairDropLeavePublicRoom() },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                } else {
+                    GlassPill(
+                        label = "Create 5-Char Public Room",
+                        onClick = { bridge.pairDropJoinPublicRoom(null) },
+                        accent = Candy.Grape,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    GlassTextField(
+                        value = pairDropRoomDraft,
+                        onValueChange = {
+                            pairDropRoomDraft = it.lowercase().filter { ch -> ch in 'a'..'z' }.take(5)
+                        },
+                        placeholder = "Join 5-letter Public Room",
+                    )
+                    if (pairDropRoomDraft.length == 5) {
+                        GlassPill(
+                            label = "Join Public Room",
+                            onClick = {
+                                val r = pairDropRoomDraft
+                                pairDropRoomDraft = ""
+                                bridge.pairDropJoinPublicRoom(r)
+                            },
+                            accent = Candy.Grape,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
             }
         }
     }

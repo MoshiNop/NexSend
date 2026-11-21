@@ -10,6 +10,7 @@ import {
   DiagnosticReport,
   DiscoveredDevice,
   IncomingTransferPrompt,
+  LocalSendPinPrompt,
   ReceiverDecisionChoice,
   SasPairingPrompt,
   TrashItem,
@@ -33,6 +34,7 @@ export type ActiveModal =
   | { type: "vault" }
   | { type: "trash" }
   | { type: "lan_config" }
+  | { type: "pairdrop_settings" }
   | { type: "diagnostics" };
 
 const openModalStack: symbol[] = [];
@@ -316,6 +318,89 @@ function InlineError({ theme, message }: { theme: DesktopTheme; message: string 
     >
       {message}
     </div>
+  );
+}
+
+export function LocalSendPinModal({
+  theme,
+  prompt,
+  onRespond,
+}: {
+  theme: DesktopTheme;
+  prompt: LocalSendPinPrompt;
+  onRespond: (transferId: string, pin: string | null) => void;
+}) {
+  const [pinDraft, setPinDraft] = useState("");
+  const [showPin, setShowPin] = useState(false);
+
+  useEffect(() => {
+    setPinDraft("");
+  }, [prompt.transfer_id, prompt.invalid_attempt]);
+
+  return (
+    <ModalShell
+      theme={theme}
+      title={`LocalSend PIN for ${prompt.peer_display_name}`}
+      subtitle="The receiving LocalSend device requested a PIN before accepting this transfer."
+      dismissOnBackdropClick={false}
+      closeOnEscape={false}
+      showCloseButton={false}
+    >
+      {prompt.invalid_attempt && (
+        <InlineError
+          theme={theme}
+          message="Incorrect PIN rejected by receiver. Enter the PIN shown on the receiving device."
+        />
+      )}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          const trimmed = pinDraft.trim();
+          if (!trimmed) return;
+          onRespond(prompt.transfer_id, trimmed);
+        }}
+        style={{ display: "flex", flexDirection: "column", gap: 12 }}
+      >
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <input
+            type={showPin ? "text" : "password"}
+            autoComplete="off"
+            className="ns-input"
+            aria-label="LocalSend receiver PIN"
+            placeholder="Enter receiver PIN"
+            value={pinDraft}
+            onChange={(e) => setPinDraft(e.target.value.slice(0, 32))}
+            style={inputStyle(theme)}
+          />
+          <button
+            type="button"
+            className="ns-modal-btn ns-pressable"
+            style={pillButtonStyle(theme, "secondary")}
+            onClick={() => setShowPin((v) => !v)}
+          >
+            {showPin ? "Hide" : "Show"}
+          </button>
+        </div>
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className="ns-modal-btn ns-pressable"
+            style={pillButtonStyle(theme, "danger")}
+            onClick={() => onRespond(prompt.transfer_id, null)}
+          >
+            Cancel Transfer
+          </button>
+          <button
+            type="submit"
+            className="ns-modal-btn ns-pressable"
+            disabled={!pinDraft.trim()}
+            style={pillButtonStyle(theme, "primary", !pinDraft.trim())}
+          >
+            Submit PIN
+          </button>
+        </div>
+      </form>
+    </ModalShell>
   );
 }
 
@@ -1015,6 +1100,11 @@ export function UtilityModals(props: UtilityModalsProps) {
   const [xferPort, setXferPort] = useState(String(snapshot.settings.transfer_port));
   const [webPort, setWebPort] = useState(String(snapshot.settings.browser_share_port));
   const [ignoreVpn, setIgnoreVpn] = useState(snapshot.settings.ignore_virtual_vpn_interfaces);
+  const [pairDropUrlInput, setPairDropUrlInput] = useState(
+    snapshot.settings.pairdrop_server_url ?? "https://pairdrop.net",
+  );
+  const [pdPairKeyInput, setPdPairKeyInput] = useState("");
+  const [pdPublicRoomInput, setPdPublicRoomInput] = useState("");
 
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
@@ -1045,6 +1135,10 @@ export function UtilityModals(props: UtilityModalsProps) {
       setXferPort(String(cur.settings.transfer_port));
       setWebPort(String(cur.settings.browser_share_port));
       setIgnoreVpn(cur.settings.ignore_virtual_vpn_interfaces);
+    } else if (modalType === "pairdrop_settings") {
+      setPairDropUrlInput(cur.settings.pairdrop_server_url ?? "https://pairdrop.net");
+      setPdPairKeyInput("");
+      setPdPublicRoomInput("");
     } else if (modalType === "vault") {
       setVaultPin("");
       setVaultConfirmPin("");
@@ -1562,6 +1656,312 @@ export function UtilityModals(props: UtilityModalsProps) {
             )}
           </div>
         )}
+      </ModalShell>
+    );
+  }
+
+  if (modal.type === "pairdrop_settings") {
+    const pdEnabled = Boolean(snapshot.settings.enable_pairdrop_compat);
+    const pdStatus = snapshot.pairdrop_status;
+    const isConnected = Boolean(pdStatus?.connected);
+    const cleanInputUrl = pairDropUrlInput.trim() || "https://pairdrop.net";
+
+    return (
+      <ModalShell
+        theme={theme}
+        title="PairDrop Settings"
+        subtitle="Signaling server, 6-digit device pairing & temporary public rooms"
+        onClose={props.onClose}
+      >
+        {/* Live Connection Status Card */}
+        <div
+          style={{
+            background: theme.bgCardAlt,
+            border: `1px solid ${theme.borderSubtle}`,
+            borderRadius: 16,
+            padding: "12px 14px",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 10,
+            flexWrap: "wrap",
+          }}
+        >
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div style={{ fontSize: 13, fontWeight: 700, wordBreak: "break-word" }}>
+              {isConnected
+                ? `Connected to ${pdStatus?.server_url || cleanInputUrl}`
+                : pdEnabled
+                ? `Connecting to ${pdStatus?.server_url || cleanInputUrl}...`
+                : "PairDrop Compatibility Disabled"}
+            </div>
+            <div style={{ fontSize: 11.5, color: theme.textMuted, marginTop: 2 }}>
+              {isConnected && pdStatus?.display_name
+                ? `Visible as ${pdStatus.display_name} • ${pdStatus.paired_room_count ?? 0} paired room(s)`
+                : `${pdStatus?.paired_room_count ?? 0} paired room(s)${
+                    pdStatus?.ws_fallback ? " • WS relay fallback active" : ""
+                  }`}
+            </div>
+          </div>
+          <span
+            style={{
+              padding: "4px 10px",
+              borderRadius: 999,
+              fontSize: 11.5,
+              fontWeight: 700,
+              background: isConnected
+                ? theme.okBg
+                : pdEnabled
+                ? theme.brandBlueSoft
+                : theme.dangerBg,
+              color: isConnected
+                ? theme.okText
+                : pdEnabled
+                ? theme.accentText
+                : theme.dangerText,
+              flexShrink: 0,
+            }}
+          >
+            {isConnected ? "Connected" : pdEnabled ? "Connecting" : "Off"}
+          </span>
+        </div>
+
+        <InlineError theme={theme} message={pdStatus?.last_error ?? null} />
+
+        {/* Signaling Server Configuration */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void props.onDispatch({
+              command: "set_pairdrop_compat",
+              enabled: true,
+              server_url: cleanInputUrl,
+            });
+          }}
+          style={{
+            background: theme.bgCardAlt,
+            border: `1px solid ${theme.borderSubtle}`,
+            borderRadius: 16,
+            padding: 12,
+            display: "grid",
+            gap: 8,
+          }}
+        >
+          <div style={{ fontSize: 12, fontWeight: 700, color: theme.textMuted }}>
+            SIGNALING SERVER URL
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <input
+              className="ns-input"
+              aria-label="PairDrop Server URL"
+              placeholder="https://pairdrop.net"
+              value={pairDropUrlInput}
+              onChange={(e) => setPairDropUrlInput(e.target.value)}
+              style={{ ...inputStyle(theme), flex: "1 1 220px" }}
+            />
+            <button
+              type="submit"
+              className="ns-modal-btn ns-pressable"
+              style={pillButtonStyle(theme, "primary")}
+            >
+              Connect
+            </button>
+            {cleanInputUrl !== "https://pairdrop.net" && (
+              <button
+                type="button"
+                className="ns-modal-btn ns-pressable"
+                style={pillButtonStyle(theme, "secondary")}
+                onClick={() => {
+                  setPairDropUrlInput("https://pairdrop.net");
+                  void props.onDispatch({
+                    command: "set_pairdrop_compat",
+                    enabled: true,
+                    server_url: "https://pairdrop.net",
+                  });
+                }}
+              >
+                Reset
+              </button>
+            )}
+          </div>
+        </form>
+
+        {/* 6-Digit Persistent Pairing */}
+        <div
+          style={{
+            background: theme.bgCardAlt,
+            border: `1px solid ${theme.borderSubtle}`,
+            borderRadius: 16,
+            padding: 12,
+            display: "grid",
+            gap: 10,
+          }}
+        >
+          <div style={{ fontSize: 12, fontWeight: 700, color: theme.textMuted }}>
+            PAIR NEW DEVICE (6-DIGIT KEY)
+          </div>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            {pdStatus?.active_pair_key ? (
+              <>
+                <span style={{ fontSize: 13.5, fontWeight: 800, color: theme.accentText }}>
+                  Pair Code: {pdStatus.active_pair_key}
+                </span>
+                <button
+                  type="button"
+                  className="ns-modal-btn ns-pressable"
+                  style={pillButtonStyle(theme, "secondary")}
+                  onClick={() => props.onCopy(pdStatus.active_pair_key!, "PairDrop Pair Code")}
+                >
+                  Copy
+                </button>
+                <button
+                  type="button"
+                  className="ns-modal-btn ns-pressable"
+                  style={pillButtonStyle(theme, "danger")}
+                  onClick={() => void props.onDispatch({ command: "pairdrop_cancel_pair" })}
+                >
+                  Cancel Key
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="ns-modal-btn ns-pressable"
+                style={pillButtonStyle(theme, "secondary")}
+                onClick={() => void props.onDispatch({ command: "pairdrop_initiate_pair" })}
+              >
+                Generate 6-Digit Key ({pdStatus?.paired_room_count ?? 0} paired)
+              </button>
+            )}
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (pdPairKeyInput.length !== 6) return;
+              const code = pdPairKeyInput;
+              setPdPairKeyInput("");
+              void props.onDispatch({ command: "pairdrop_join_pair_key", pair_key: code });
+            }}
+            style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}
+          >
+            <input
+              className="ns-input"
+              aria-label="PairDrop 6-digit key"
+              placeholder="Enter 6-digit key"
+              value={pdPairKeyInput}
+              onChange={(e) => setPdPairKeyInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
+              style={{ ...inputStyle(theme), flex: "1 1 160px" }}
+            />
+            <button
+              type="submit"
+              className="ns-modal-btn ns-pressable"
+              style={pillButtonStyle(theme, "primary", pdPairKeyInput.length !== 6)}
+              disabled={pdPairKeyInput.length !== 6}
+            >
+              Join Key
+            </button>
+          </form>
+        </div>
+
+        {/* 5-Letter Temporary Public Room */}
+        <div
+          style={{
+            background: theme.bgCardAlt,
+            border: `1px solid ${theme.borderSubtle}`,
+            borderRadius: 16,
+            padding: 12,
+            display: "grid",
+            gap: 10,
+          }}
+        >
+          <div style={{ fontSize: 12, fontWeight: 700, color: theme.textMuted }}>
+            PUBLIC ROOM (CROSS-NETWORK)
+          </div>
+          {pdStatus?.public_room_id ? (
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <span style={{ fontSize: 13.5, fontWeight: 800, color: theme.accentText }}>
+                Public Room: {pdStatus.public_room_id}
+              </span>
+              <button
+                type="button"
+                className="ns-modal-btn ns-pressable"
+                style={pillButtonStyle(theme, "secondary")}
+                onClick={() => props.onCopy(pdStatus.public_room_id!, "PairDrop Public Room")}
+              >
+                Copy Room
+              </button>
+              <button
+                type="button"
+                className="ns-modal-btn ns-pressable"
+                style={pillButtonStyle(theme, "danger")}
+                onClick={() => void props.onDispatch({ command: "pairdrop_leave_public_room" })}
+              >
+                Leave Room
+              </button>
+            </div>
+          ) : (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (pdPublicRoomInput.length !== 5) return;
+                const code = pdPublicRoomInput;
+                setPdPublicRoomInput("");
+                void props.onDispatch({ command: "pairdrop_join_public_room", room_id: code });
+              }}
+              style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}
+            >
+              <button
+                type="button"
+                className="ns-modal-btn ns-pressable"
+                style={pillButtonStyle(theme, "secondary")}
+                onClick={() =>
+                  void props.onDispatch({ command: "pairdrop_join_public_room", room_id: null })
+                }
+              >
+                Create Public Room
+              </button>
+              <input
+                className="ns-input"
+                aria-label="PairDrop 5-letter room code"
+                placeholder="5-char room"
+                value={pdPublicRoomInput}
+                onChange={(e) =>
+                  setPdPublicRoomInput(
+                    e.target.value.toLowerCase().replace(/[^a-z]/g, "").slice(0, 5),
+                  )
+                }
+                style={{ ...inputStyle(theme), width: 128, flex: "1 1 120px" }}
+              />
+              <button
+                type="submit"
+                className="ns-modal-btn ns-pressable"
+                style={pillButtonStyle(theme, "primary", pdPublicRoomInput.length !== 5)}
+                disabled={pdPublicRoomInput.length !== 5}
+              >
+                Join Room
+              </button>
+            </form>
+          )}
+        </div>
+
+        <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className="ns-modal-btn ns-pressable"
+            style={pillButtonStyle(theme, "secondary")}
+            onClick={() => void props.onDispatch({ command: "scan_compat_peers" })}
+          >
+            Refresh Rooms
+          </button>
+          <button
+            type="button"
+            className="ns-modal-btn ns-pressable"
+            style={pillButtonStyle(theme, "primary")}
+            onClick={props.onClose}
+          >
+            Done
+          </button>
+        </div>
       </ModalShell>
     );
   }

@@ -96,6 +96,9 @@ pub struct LocalSendTlsIdentity {
     pub fingerprint: String,
 }
 
+static LOCALSEND_TLS_ID: OnceLock<LocalSendTlsIdentity> = OnceLock::new();
+static LOCALSEND_TLS_INIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 impl LocalSendTlsIdentity {
     fn generate() -> CoreResult<Self> {
         let mut rng = rand::rngs::OsRng;
@@ -131,13 +134,30 @@ impl LocalSendTlsIdentity {
 
     /// Returns the process-wide LocalSend RSA-2048 certificate identity.
     pub fn global() -> CoreResult<&'static LocalSendTlsIdentity> {
-        static ID: OnceLock<LocalSendTlsIdentity> = OnceLock::new();
-        if let Some(existing) = ID.get() {
+        if let Some(existing) = LOCALSEND_TLS_ID.get() {
+            return Ok(existing);
+        }
+        let _init_guard = LOCALSEND_TLS_INIT_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = LOCALSEND_TLS_ID.get() {
             return Ok(existing);
         }
         let generated = Self::generate()?;
-        let _ = ID.set(generated);
-        Ok(ID.get().expect("OnceLock initialized"))
+        let _ = LOCALSEND_TLS_ID.set(generated);
+        Ok(LOCALSEND_TLS_ID.get().expect("OnceLock initialized"))
+    }
+
+    /// Returns the process-wide LocalSend RSA-2048 certificate identity without blocking async workers.
+    pub async fn global_async() -> CoreResult<&'static LocalSendTlsIdentity> {
+        if let Some(existing) = LOCALSEND_TLS_ID.get() {
+            return Ok(existing);
+        }
+        tokio::task::spawn_blocking(Self::global)
+            .await
+            .map_err(|e| CoreError::IoError {
+                message: format!("LocalSend TLS keygen task failed: {e}"),
+            })?
     }
 }
 
@@ -735,7 +755,7 @@ impl LocalSendHttpServer {
             message: e.to_string(),
         })?;
         let (tls_identity, tls_acceptor) = if enable_https {
-            let id = LocalSendTlsIdentity::global()?.clone();
+            let id = LocalSendTlsIdentity::global_async().await?.clone();
             let acc = build_tls_acceptor(&id, false)?;
             (Some(id), Some(acc))
         } else {
@@ -1722,7 +1742,7 @@ pub async fn send_to_localsend_v2_peer(
 
     let local_profile = sender_core.local_identity().profile;
     let tls_id = if use_https {
-        Some(LocalSendTlsIdentity::global()?)
+        Some(LocalSendTlsIdentity::global_async().await?)
     } else {
         None
     };
@@ -1818,18 +1838,14 @@ pub async fn send_to_localsend_v2_peer(
         message: e.to_string(),
     })?;
 
-    let pin_q = sender_core
-        .localsend_pin()
-        .map(|p| format!("?pin={}", percent_encode_query(&p)))
-        .unwrap_or_default();
-    let prep_path = format!("/api/localsend/v2/prepare-upload{pin_q}");
-    let (prep_status, prep_body) = send_localsend_post_bytes(
+    let (prep_status, prep_body) = prepare_localsend_upload_with_dynamic_pin(
+        sender_core,
         target_addr,
-        &prep_path,
-        "application/json",
+        &tid,
         &prep_json,
         use_https,
         expected_fp.clone(),
+        "LocalSend peer rejected prepare-upload",
     )
     .await?;
 
@@ -1840,21 +1856,6 @@ pub async fn send_to_localsend_v2_peer(
             uploaded_files_count: 0,
             total_bytes: 0,
         });
-    }
-    if prep_status == 401 {
-        let msg = "LocalSend receiver requires a PIN (set LocalSend PIN in Settings).".to_string();
-        sender_core.fail_transfer(&tid, &msg);
-        return Err(CoreError::AuthenticationFailed);
-    }
-    if prep_status == 429 {
-        let msg = "LocalSend receiver rejected too many invalid PIN attempts (HTTP 429).".to_string();
-        sender_core.fail_transfer(&tid, &msg);
-        return Err(CoreError::IoError { message: msg });
-    }
-    if prep_status != 200 {
-        let msg = format!("LocalSend peer rejected prepare-upload (HTTP {prep_status})");
-        sender_core.fail_transfer(&tid, &msg);
-        return Err(CoreError::IoError { message: msg });
     }
 
     let prep_resp: LocalSendPrepareUploadResponse =
@@ -1988,7 +1989,7 @@ pub async fn send_text_to_localsend_peer(
     let expected_fp = peer_meta.as_ref().and_then(|m| m.fingerprint.clone());
     let local_profile = sender_core.local_identity().profile;
     let tls_id = if use_https {
-        Some(LocalSendTlsIdentity::global()?)
+        Some(LocalSendTlsIdentity::global_async().await?)
     } else {
         None
     };
@@ -2066,17 +2067,14 @@ pub async fn send_text_to_localsend_peer(
         message: e.to_string(),
     })?;
 
-    let pin_q = sender_core
-        .localsend_pin()
-        .map(|p| format!("?pin={}", percent_encode_query(&p)))
-        .unwrap_or_default();
-    let (status, body) = send_localsend_post_bytes(
+    let (status, body) = prepare_localsend_upload_with_dynamic_pin(
+        sender_core,
         target_addr,
-        &format!("/api/localsend/v2/prepare-upload{pin_q}"),
-        "application/json",
+        &tid,
         &prep_json,
         use_https,
         expected_fp.clone(),
+        "LocalSend text send rejected",
     )
     .await?;
 
@@ -2087,11 +2085,6 @@ pub async fn send_text_to_localsend_peer(
             uploaded_files_count: 0,
             total_bytes: raw.len() as u64,
         });
-    }
-    if status != 200 {
-        let msg = format!("LocalSend text send rejected (HTTP {status})");
-        sender_core.fail_transfer(&tid, &msg);
-        return Err(CoreError::IoError { message: msg });
     }
     let resp: LocalSendPrepareUploadResponse =
         serde_json::from_slice(&body).map_err(|e| CoreError::IoError {
@@ -2125,6 +2118,71 @@ pub async fn send_text_to_localsend_peer(
         uploaded_files_count: 1,
         total_bytes: raw.len() as u64,
     })
+}
+
+async fn prepare_localsend_upload_with_dynamic_pin(
+    sender_core: &NexSendCore,
+    target_addr: SocketAddr,
+    tid: &str,
+    prep_json: &[u8],
+    use_https: bool,
+    expected_fp: Option<String>,
+    rejection_prefix: &str,
+) -> CoreResult<(u16, Vec<u8>)> {
+    let mut query_suffix = String::new();
+    let mut invalid_attempt = false;
+
+    for _attempt in 0..5 {
+        let prep_path = format!("/api/localsend/v2/prepare-upload{query_suffix}");
+        let (status, body) = send_localsend_post_bytes(
+            target_addr,
+            &prep_path,
+            "application/json",
+            prep_json,
+            use_https,
+            expected_fp.clone(),
+        )
+        .await?;
+
+        if status == 200 || status == 204 {
+            return Ok((status, body));
+        }
+        if status == 401 {
+            let (peer_id, peer_name) = sender_core
+                .peer_profile_for_addr(target_addr)
+                .map(|p| (p.device_id, p.display_name))
+                .unwrap_or_else(|| {
+                    (
+                        format!("LS-{}", target_addr.ip()),
+                        format!("LocalSend ({target_addr})"),
+                    )
+                });
+            let Some(entered_pin) = sender_core
+                .request_and_wait_for_localsend_pin(tid, &peer_id, &peer_name, invalid_attempt)
+                .await
+            else {
+                let msg = "LocalSend PIN entry cancelled or timed out.".to_string();
+                sender_core.fail_transfer(tid, &msg);
+                return Err(CoreError::AuthenticationFailed);
+            };
+            query_suffix = format!("?pin={}", percent_encode_query(&entered_pin));
+            invalid_attempt = true;
+            continue;
+        }
+        if status == 429 {
+            let msg = "LocalSend receiver rejected too many invalid PIN attempts (HTTP 429)."
+                .to_string();
+            sender_core.fail_transfer(tid, &msg);
+            return Err(CoreError::AuthenticationFailed);
+        }
+        let msg = format!("{rejection_prefix} (HTTP {status})");
+        sender_core.fail_transfer(tid, &msg);
+        return Err(CoreError::IoError { message: msg });
+    }
+
+    let msg = "LocalSend receiver rejected too many invalid PIN attempts.".to_string();
+    sender_core.fail_transfer(tid, &msg);
+    Err(CoreError::AuthenticationFailed)
 }
 
 async fn resolve_or_probe_peer_meta(target_addr: SocketAddr) -> Option<LocalSendEndpointMeta> {
@@ -2327,19 +2385,24 @@ pub(crate) fn spawn_runtime_localsend_loop(
             };
             let save_dir = resolve_save_dir(&snap.settings);
             let bound_local_ips = snap.local_ips.clone();
+            let initial_port = if base_bind_ip.is_loopback() {
+                0
+            } else {
+                LOCALSEND_DEFAULT_PORT
+            };
 
             let server = match LocalSendHttpServer::bind(
-                SocketAddr::new(base_bind_ip, LOCALSEND_DEFAULT_PORT),
+                SocketAddr::new(base_bind_ip, initial_port),
                 save_dir.clone(),
             )
             .await
             {
                 Ok(s) => s,
-                Err(CoreError::PortInUse { .. }) => {
+                Err(CoreError::PortInUse { .. }) if initial_port != 0 => {
                     // Brief pause handles rapid off->on cycling before falling back to an ephemeral port.
                     tokio::time::sleep(Duration::from_millis(80)).await;
                     match LocalSendHttpServer::bind(
-                        SocketAddr::new(base_bind_ip, LOCALSEND_DEFAULT_PORT),
+                        SocketAddr::new(base_bind_ip, initial_port),
                         save_dir.clone(),
                     )
                     .await
@@ -3192,7 +3255,7 @@ pub(crate) async fn connect_localsend_client_stream(
     if !use_https {
         return Ok((Box::new(tcp), None));
     }
-    let tls_id = LocalSendTlsIdentity::global()?;
+    let tls_id = LocalSendTlsIdentity::global_async().await?;
     let connector = build_tls_connector(tls_id, expected_fp)?;
     let sni = ServerName::try_from("localsend.internal".to_string()).map_err(|e| CoreError::IoError {
         message: e.to_string(),

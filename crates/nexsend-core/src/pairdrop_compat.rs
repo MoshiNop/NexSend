@@ -2438,6 +2438,7 @@ async fn finalize_incoming_pairdrop_file(
 /// Spawns the persistent background PairDrop signaling + WebRTC/WSPeer runtime loop.
 pub(crate) fn spawn_runtime_pairdrop_loop(
     core: NexSendCore,
+    base_bind_ip: IpAddr,
     default_save_dir: PathBuf,
     mut shutdown_rx: watch::Receiver<bool>,
     mut reconfig_rx: watch::Receiver<u64>,
@@ -2450,6 +2451,31 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
         let mut cached_peer_id: Option<String> = None;
         let mut cached_peer_hash: Option<String> = None;
         let mut last_server_url = String::new();
+        let mut backoff_secs: u64 = 4;
+
+        let fail_offline_send = |hub_cmd: PairDropHubCommand, reason: &str| match hub_cmd {
+            PairDropHubCommand::SendFiles {
+                transfer_id,
+                reply_tx,
+                ..
+            } => {
+                core.fail_transfer(&transfer_id, reason);
+                let _ = reply_tx.send(Err(CoreError::ActionUnavailable {
+                    message: reason.to_string(),
+                }));
+            }
+            PairDropHubCommand::SendText {
+                transfer_id,
+                reply_tx,
+                ..
+            } => {
+                core.fail_transfer(&transfer_id, reason);
+                let _ = reply_tx.send(Err(CoreError::ActionUnavailable {
+                    message: reason.to_string(),
+                }));
+            }
+            PairDropHubCommand::Control(_) => {}
+        };
 
         loop {
             if *shutdown_rx.borrow() {
@@ -2458,6 +2484,7 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
             let snap = core.state_snapshot(now_unix_ms());
             let should_run = core.is_server_running() && snap.settings.enable_pairdrop_compat;
             if !should_run {
+                backoff_secs = 4;
                 core.remove_peers_by_protocol(PeerProtocolKind::PairDrop);
                 core.patch_pairdrop_status(|st| {
                     st.enabled = snap.settings.enable_pairdrop_compat;
@@ -2469,27 +2496,18 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
                 });
                 // Drain pending commands cleanly while stopped
                 while let Ok(cmd) = hub_rx.try_recv() {
-                    match cmd {
-                        PairDropHubCommand::SendFiles { transfer_id, reply_tx, .. } => {
-                            core.fail_transfer(&transfer_id, "PairDrop disabled");
-                            let _ = reply_tx.send(Err(CoreError::ActionUnavailable {
-                                message: "PairDrop compatibility is disabled.".to_string(),
-                            }));
-                        }
-                        PairDropHubCommand::SendText { transfer_id, reply_tx, .. } => {
-                            core.fail_transfer(&transfer_id, "PairDrop disabled");
-                            let _ = reply_tx.send(Err(CoreError::ActionUnavailable {
-                                message: "PairDrop compatibility is disabled.".to_string(),
-                            }));
-                        }
-                        PairDropHubCommand::Control(_) => {}
-                    }
+                    fail_offline_send(cmd, "PairDrop compatibility is disabled.");
                 }
                 tokio::select! {
                     _ = shutdown_rx.changed() => {
                         if *shutdown_rx.borrow() { break; }
                     }
                     _ = reconfig_rx.changed() => continue,
+                    maybe_cmd = hub_rx.recv() => {
+                        if let Some(cmd) = maybe_cmd {
+                            fail_offline_send(cmd, "PairDrop compatibility is disabled.");
+                        }
+                    }
                 }
                 continue;
             }
@@ -2498,6 +2516,7 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
                 cached_peer_id = None;
                 cached_peer_hash = None;
                 last_server_url = snap.settings.pairdrop_server_url.clone();
+                backoff_secs = 4;
             }
 
             let parsed = match parse_pairdrop_base_url(&snap.settings.pairdrop_server_url) {
@@ -2519,8 +2538,45 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
             let loopback_mode = parsed.host == "127.0.0.1"
                 || parsed.host.eq_ignore_ascii_case("localhost")
                 || parsed.host == "::1";
+
+            // In loopback test/sandbox runtimes, do not dial external internet PairDrop servers
+            // when enabled by default unless explicitly reconfigured to a loopback URL.
+            if base_bind_ip.is_loopback() && !loopback_mode {
+                core.patch_pairdrop_status(|st| {
+                    st.enabled = true;
+                    st.connected = false;
+                    st.server_url = snap.settings.pairdrop_server_url.clone();
+                    st.last_error = None;
+                });
+                tokio::select! {
+                    _ = shutdown_rx.changed() => {
+                        if *shutdown_rx.borrow() { break; }
+                    }
+                    _ = reconfig_rx.changed() => {
+                        backoff_secs = 4;
+                        continue;
+                    }
+                    maybe_cmd = hub_rx.recv() => {
+                        if let Some(cmd) = maybe_cmd {
+                            fail_offline_send(cmd, "PairDrop signaling skipped on loopback interface.");
+                        }
+                    }
+                }
+                continue;
+            }
+
             let ua = build_user_agent(snap.local_profile.platform);
-            let http_cfg = fetch_pairdrop_config(&parsed, tls_cfg.clone(), ua).await;
+            let http_cfg = tokio::select! {
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() { break; }
+                    continue;
+                }
+                _ = reconfig_rx.changed() => {
+                    backoff_secs = 4;
+                    continue;
+                }
+                cfg = fetch_pairdrop_config(&parsed, tls_cfg.clone(), ua) => cfg,
+            };
             let ws_url = build_ws_endpoint_url(
                 &parsed,
                 http_cfg.as_ref(),
@@ -2529,8 +2585,14 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
             );
 
             let Ok(mut req) = ws_url.clone().into_client_request() else {
-                tokio::time::sleep(Duration::from_secs(3)).await;
-                continue;
+                tokio::select! {
+                    _ = shutdown_rx.changed() => break,
+                    _ = reconfig_rx.changed() => {
+                        backoff_secs = 4;
+                        continue;
+                    }
+                    _ = tokio::time::sleep(Duration::from_secs(3)) => continue,
+                }
             };
             if let Ok(ua_hv) = ua.parse() {
                 req.headers_mut()
@@ -2548,19 +2610,31 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
                     .insert(tokio_tungstenite::tungstenite::http::header::ORIGIN, origin_hv);
             }
 
-            let ws_res = tokio::time::timeout(
-                PAIRDROP_CONNECT_TIMEOUT,
-                tokio_tungstenite::connect_async_tls_with_config(
-                    req,
-                    None,
-                    false,
-                    Some(Connector::Rustls(tls_cfg.clone())),
-                ),
-            )
-            .await;
+            let ws_res = tokio::select! {
+                _ = shutdown_rx.changed() => {
+                    if *shutdown_rx.borrow() { break; }
+                    continue;
+                }
+                _ = reconfig_rx.changed() => {
+                    backoff_secs = 4;
+                    continue;
+                }
+                res = tokio::time::timeout(
+                    PAIRDROP_CONNECT_TIMEOUT,
+                    tokio_tungstenite::connect_async_tls_with_config(
+                        req,
+                        None,
+                        false,
+                        Some(Connector::Rustls(tls_cfg.clone())),
+                    ),
+                ) => res,
+            };
 
             let (ws_stream, _) = match ws_res {
-                Ok(Ok(conn)) => conn,
+                Ok(Ok(conn)) => {
+                    backoff_secs = 4;
+                    conn
+                }
                 Ok(Err(err)) => {
                     core.patch_pairdrop_status(|st| {
                         st.enabled = true;
@@ -2568,11 +2642,34 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
                         st.server_url = snap.settings.pairdrop_server_url.clone();
                         st.last_error = Some(format!("PairDrop signaling error: {err}"));
                     });
-                    tokio::select! {
-                        _ = shutdown_rx.changed() => break,
-                        _ = reconfig_rx.changed() => continue,
-                        _ = tokio::time::sleep(Duration::from_secs(4)) => continue,
+                    let wait = backoff_secs;
+                    backoff_secs = (backoff_secs.saturating_mul(2)).min(60);
+                    let deadline = tokio::time::Instant::now() + Duration::from_secs(wait);
+                    loop {
+                        tokio::select! {
+                            _ = shutdown_rx.changed() => {
+                                if *shutdown_rx.borrow() { return; }
+                            }
+                            _ = reconfig_rx.changed() => {
+                                backoff_secs = 4;
+                                break;
+                            }
+                            maybe_cmd = hub_rx.recv() => {
+                                match maybe_cmd {
+                                    Some(PairDropHubCommand::Control(PairDropControlAction::RefreshRooms)) => {
+                                        backoff_secs = 4;
+                                        break;
+                                    }
+                                    Some(other) => {
+                                        fail_offline_send(other, "PairDrop signaling is reconnecting.");
+                                    }
+                                    None => break,
+                                }
+                            }
+                            _ = tokio::time::sleep_until(deadline) => break,
+                        }
                     }
+                    continue;
                 }
                 Err(_) => {
                     core.patch_pairdrop_status(|st| {
@@ -2580,11 +2677,34 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
                         st.connected = false;
                         st.last_error = Some("PairDrop signaling connection timed out".to_string());
                     });
-                    tokio::select! {
-                        _ = shutdown_rx.changed() => break,
-                        _ = reconfig_rx.changed() => continue,
-                        _ = tokio::time::sleep(Duration::from_secs(4)) => continue,
+                    let wait = backoff_secs;
+                    backoff_secs = (backoff_secs.saturating_mul(2)).min(60);
+                    let deadline = tokio::time::Instant::now() + Duration::from_secs(wait);
+                    loop {
+                        tokio::select! {
+                            _ = shutdown_rx.changed() => {
+                                if *shutdown_rx.borrow() { return; }
+                            }
+                            _ = reconfig_rx.changed() => {
+                                backoff_secs = 4;
+                                break;
+                            }
+                            maybe_cmd = hub_rx.recv() => {
+                                match maybe_cmd {
+                                    Some(PairDropHubCommand::Control(PairDropControlAction::RefreshRooms)) => {
+                                        backoff_secs = 4;
+                                        break;
+                                    }
+                                    Some(other) => {
+                                        fail_offline_send(other, "PairDrop signaling connection timed out.");
+                                    }
+                                    None => break,
+                                }
+                            }
+                            _ = tokio::time::sleep_until(deadline) => break,
+                        }
                     }
+                    continue;
                 }
             };
 
