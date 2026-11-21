@@ -505,6 +505,7 @@ pub struct NexSendFfiHandle {
     dirty_state: Arc<AtomicBool>,
     transfer_seq: AtomicU64,
     startup_warnings: Mutex<Vec<String>>,
+    staged_local_rel_paths: Mutex<HashMap<String, String>>,
 }
 
 impl NexSendFfiHandle {
@@ -560,6 +561,7 @@ impl NexSendFfiHandle {
             dirty_state: Arc::new(AtomicBool::new(false)),
             transfer_seq: AtomicU64::new(0),
             startup_warnings: Mutex::new(Vec::new()),
+            staged_local_rel_paths: Mutex::new(HashMap::new()),
         }
     }
 
@@ -865,6 +867,7 @@ impl NexSendFfiHandle {
             dirty_state,
             transfer_seq: AtomicU64::new(0),
             startup_warnings: Mutex::new(startup_warnings),
+            staged_local_rel_paths: Mutex::new(HashMap::new()),
         }
     }
 
@@ -967,6 +970,7 @@ impl NexSendFfiHandle {
         })?;
 
         let is_start_hotspot = matches!(cmd, CoreCommand::StartGuidedHotspot);
+        let is_clear_staged = matches!(cmd, CoreCommand::ClearStagedItems);
         let syncs_multicast = matches!(
             cmd,
             CoreCommand::SetVisibilityMode { .. }
@@ -1001,6 +1005,13 @@ impl NexSendFfiHandle {
             }
         };
 
+        if is_clear_staged {
+            self.staged_local_rel_paths
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+        }
+
         if syncs_multicast {
             self.sync_multicast_lock();
         }
@@ -1033,9 +1044,15 @@ impl NexSendFfiHandle {
         })?;
 
         let mut staged_count = 0usize;
+        let mut new_rel_paths: Vec<(String, String)> = Vec::new();
         for entry in items {
             if entry.file_id.trim().is_empty() || entry.relative_path.trim().is_empty() {
                 continue;
+            }
+            if !entry.local_path.trim().is_empty() {
+                if let Ok(clean_rel) = sanitize_relative_path(&entry.relative_path) {
+                    new_rel_paths.push((entry.local_path.clone(), clean_rel));
+                }
             }
             let size_bytes = entry.size_bytes.max(1);
             let total_chunks = size_bytes.div_ceil(262_144).max(1) as u32;
@@ -1068,6 +1085,16 @@ impl NexSendFfiHandle {
                     .dispatch(CoreCommand::AddBrowserSharedItem { item: web_item }, now);
             }
             staged_count += 1;
+        }
+
+        if !new_rel_paths.is_empty() {
+            let mut guard = self
+                .staged_local_rel_paths
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for (local_path, clean_rel) in new_rel_paths {
+                insert_path_mapping(&mut guard, &local_path, &clean_rel);
+            }
         }
 
         self.request_debounced_save();
@@ -1197,20 +1224,25 @@ impl NexSendFfiHandle {
             TransportKind::Relay
         };
 
-        let rel_map = staged_relative_path_map(&self.core);
+        let mut rel_map = staged_relative_path_map(&self.core);
+        {
+            let local_map = self
+                .staged_local_rel_paths
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            rel_map.extend(local_map);
+        }
         let placeholder_manifests: Vec<TransferItemManifest> = paths
             .iter()
             .enumerate()
             .map(|(idx, p)| {
-                let name = rel_map
-                    .get(p.to_string_lossy().as_ref())
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        p.file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("Item")
-                            .to_string()
-                    });
+                let name = lookup_rel_path(&rel_map, p).unwrap_or_else(|| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("Item")
+                        .to_string()
+                });
                 let size_bytes = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
                 TransferItemManifest {
                     file_id: format!("pending-{idx}"),
@@ -1502,21 +1534,45 @@ pub fn copy_detached_fd_to_path(raw_fd: i32, _dst_path: &Path) -> Result<u64, St
     ))
 }
 
+fn insert_path_mapping(map: &mut HashMap<String, String>, local_path: &str, clean_rel: &str) {
+    if local_path.trim().is_empty() {
+        return;
+    }
+    map.insert(local_path.to_string(), clean_rel.to_string());
+    if let Ok(canon) = std::fs::canonicalize(local_path) {
+        let canon_str = canon.to_string_lossy().to_string();
+        if canon_str != local_path {
+            map.insert(canon_str, clean_rel.to_string());
+        }
+    }
+}
+
+fn lookup_rel_path(rel_map: &HashMap<String, String>, disk_path: &Path) -> Option<String> {
+    let key = disk_path.to_string_lossy();
+    if let Some(rel) = rel_map.get(key.as_ref()) {
+        return Some(rel.clone());
+    }
+    if let Ok(canon) = std::fs::canonicalize(disk_path) {
+        let canon_key = canon.to_string_lossy();
+        if let Some(rel) = rel_map.get(canon_key.as_ref()) {
+            return Some(rel.clone());
+        }
+    }
+    None
+}
+
 fn staged_relative_path_map(core: &NexSendCore) -> HashMap<String, String> {
     let snap = core.state_snapshot(current_unix_ms());
-    snap.browser_share
-        .shared_items
-        .into_iter()
-        .filter_map(|item| {
-            if item.local_path.is_empty()
-                || (!item.display_name.contains('/') && !item.display_name.contains('\\'))
-            {
-                return None;
-            }
-            let clean = sanitize_relative_path(&item.display_name).ok()?;
-            Some((item.local_path, clean))
-        })
-        .collect()
+    let mut map = HashMap::new();
+    for item in snap.browser_share.shared_items {
+        if item.local_path.is_empty() {
+            continue;
+        }
+        if let Ok(clean) = sanitize_relative_path(&item.display_name) {
+            insert_path_mapping(&mut map, &item.local_path, &clean);
+        }
+    }
+    map
 }
 
 fn apply_staged_relative_paths(
@@ -1524,9 +1580,23 @@ fn apply_staged_relative_paths(
     rel_map: &HashMap<String, String>,
 ) {
     for spec in specs {
-        let key = spec.local_disk_path.to_string_lossy();
-        if let Some(rel) = rel_map.get(key.as_ref()) {
-            spec.relative_path = rel.clone();
+        if let Some(rel) = lookup_rel_path(rel_map, &spec.local_disk_path) {
+            if rel != spec.relative_path {
+                spec.relative_path = rel;
+                if spec.content_kind != TransferContentKind::Directory {
+                    spec.mime_type =
+                        nexsend_core::folder_scanner::guess_mime_type(&spec.relative_path);
+                    spec.content_kind = if spec.relative_path.contains('/') {
+                        TransferContentKind::FolderItem
+                    } else if spec.mime_type.starts_with("image/")
+                        || spec.mime_type.starts_with("video/")
+                    {
+                        TransferContentKind::PhotoOrVideo
+                    } else {
+                        TransferContentKind::File
+                    };
+                }
+            }
         }
     }
 }
@@ -2465,6 +2535,90 @@ mod tests {
         }];
         apply_staged_relative_paths(&mut specs, &rel_map);
         assert_eq!(specs[0].relative_path, "TripDocs/Day1/notes.txt");
+        assert_eq!(specs[0].content_kind, TransferContentKind::FolderItem);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_ffi_preserves_flat_logical_filenames_for_apks_and_non_web_staged_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "nexsend_ffi_flatname_{}_{}",
+            std::process::id(),
+            current_unix_ms()
+        ));
+        let base_apk = dir.join("app_pkg").join("base.apk");
+        let cached_pdf = dir.join("cache").join("report_1.pdf");
+        std::fs::create_dir_all(base_apk.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(cached_pdf.parent().unwrap()).unwrap();
+        std::fs::write(&base_apk, b"fake apk").unwrap();
+        std::fs::write(&cached_pdf, b"fake pdf").unwrap();
+
+        let handle = NexSendFfiHandle::new(
+            "FFI Flat Filename Test".to_string(),
+            false,
+            "127.0.0.1".to_string(),
+            None,
+        );
+        let batch = serde_json::json!([
+            {
+                "file_id": "apk-com.spotify.music",
+                "relative_path": "Spotify.apk",
+                "local_path": base_apk.to_string_lossy().to_string(),
+                "size_bytes": 8,
+                "mime_type": "application/vnd.android.package-archive",
+                "share_on_web": true
+            },
+            {
+                "file_id": "item-report",
+                "relative_path": "report.pdf",
+                "local_path": cached_pdf.to_string_lossy().to_string(),
+                "size_bytes": 8,
+                "mime_type": "application/pdf",
+                "share_on_web": false
+            }
+        ]);
+        handle.stage_items_batch_json(&batch.to_string()).unwrap();
+
+        let mut rel_map = staged_relative_path_map(handle.core());
+        assert_eq!(
+            rel_map.get(base_apk.to_string_lossy().as_ref()).map(String::as_str),
+            Some("Spotify.apk")
+        );
+        {
+            let local = handle.staged_local_rel_paths.lock().unwrap().clone();
+            rel_map.extend(local);
+        }
+
+        let mut specs = vec![
+            OutgoingFileSpec {
+                file_id: "scan-1".to_string(),
+                relative_path: "base.apk".to_string(),
+                local_disk_path: base_apk.clone(),
+                mime_type: "application/octet-stream".to_string(),
+                content_kind: TransferContentKind::File,
+            },
+            OutgoingFileSpec {
+                file_id: "scan-2".to_string(),
+                relative_path: "report_1.pdf".to_string(),
+                local_disk_path: cached_pdf.clone(),
+                mime_type: "application/octet-stream".to_string(),
+                content_kind: TransferContentKind::File,
+            },
+        ];
+        apply_staged_relative_paths(&mut specs, &rel_map);
+        assert_eq!(specs[0].relative_path, "Spotify.apk");
+        assert_eq!(
+            specs[0].mime_type,
+            "application/vnd.android.package-archive"
+        );
+        assert_eq!(specs[1].relative_path, "report.pdf");
+        assert_eq!(specs[1].mime_type, "application/pdf");
+
+        handle
+            .dispatch_command_json(r#"{"command":"clear_staged_items"}"#)
+            .unwrap();
+        assert!(handle.staged_local_rel_paths.lock().unwrap().is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

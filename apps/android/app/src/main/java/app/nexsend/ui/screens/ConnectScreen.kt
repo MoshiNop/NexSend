@@ -325,7 +325,7 @@ fun ConnectScreen(
                                 .border(1.5.dp, Candy.Sky.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
                                 .padding(14.dp),
                         ) {
-                            RealQrCodeView(payload = smartWebQrPayload, modifier = Modifier.size(168.dp))
+                            RealQrCodeView(payload = smartWebQrPayload, modifier = Modifier.size(200.dp))
                         }
                         Text(
                             text = "Smart Dual QR: phone cameras open the Web Portal; NexSend's scanner pairs natively app-to-app.",

@@ -16,7 +16,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -124,9 +123,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Zero-permission Android Photo Picker for Photos & Videos.
+            // Zero-permission SAF document pickers filtered to Photos & Videos preserve exact original filenames & metadata.
             val photoPickerLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.PickMultipleVisualMedia()
+                ActivityResultContracts.OpenMultipleDocuments()
             ) { uris: List<Uri> ->
                 val bridge = viewModel.ensureLiveBridge()
                 if (uris.isNotEmpty()) {
@@ -138,7 +137,7 @@ class MainActivity : ComponentActivity() {
             }
 
             val videoPickerLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.PickMultipleVisualMedia()
+                ActivityResultContracts.OpenMultipleDocuments()
             ) { uris: List<Uri> ->
                 val bridge = viewModel.ensureLiveBridge()
                 if (uris.isNotEmpty()) {
@@ -246,14 +245,10 @@ class MainActivity : ComponentActivity() {
                 onPickFiles = { filePickerLauncher.launch(arrayOf("*/*")) },
                 onPickFolder = { outgoingFolderLauncher.launch(null) },
                 onPickPhotos = {
-                    photoPickerLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    )
+                    photoPickerLauncher.launch(arrayOf("image/*"))
                 },
                 onPickVideos = {
-                    videoPickerLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                    )
+                    videoPickerLauncher.launch(arrayOf("video/*"))
                 },
                 onPickAudio = { audioPickerLauncher.launch(arrayOf("audio/*")) },
                 onPickDocuments = {

@@ -466,4 +466,23 @@ class NativeBridgeAndInstallerTest {
             NexSendAndroidBridge.sanitizeJsonStringValue(hasKey = true, isNullValue = false, rawOptValue = " 4242 ")
         )
     }
+
+    @Test
+    fun uriFallbackDisplayNameRecoversLeafSegmentsAndRejectsBareNumericIds() {
+        assertEquals(
+            "Vacation_Photo.jpg",
+            NexSendAndroidBridge.resolveFallbackDisplayName(
+                rawSegment = "primary:DCIM/Camera/Vacation_Photo.jpg",
+                mimeType = "image/jpeg"
+            )
+        )
+        assertEquals(
+            "shared_file_4321",
+            NexSendAndroidBridge.resolveFallbackDisplayName(
+                rawSegment = "1000012345",
+                mimeType = null,
+                suffixSeed = 4321L
+            )
+        )
+    }
 }

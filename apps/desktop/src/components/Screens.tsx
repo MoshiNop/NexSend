@@ -3417,7 +3417,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
             boxShadow: theme.isDark ? "0 14px 30px rgba(0, 0, 0, 0.36)" : "0 10px 24px rgba(15, 23, 42, 0.08)",
           }}
         >
-          <QrSvgPreview svg={p.qrSvg} size={146} />
+          <QrSvgPreview svg={p.qrSvg} size={188} />
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: 10, minWidth: 0 }}>

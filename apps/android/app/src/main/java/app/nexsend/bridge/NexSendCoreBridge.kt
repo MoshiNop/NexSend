@@ -1694,13 +1694,22 @@ class NexSendAndroidBridge(
         if (fileName.isBlank()) return null
 
         val mime = guessMimeType(fileName)
+        val srcSize = srcFile.length().coerceAtLeast(0L)
+        val srcModifiedMs = srcFile.lastModified().takeIf { it > 0L } ?: 0L
+        val conflictPolicy = _uiState.value.conflictResolutionPolicy
 
         // 1. Per-transfer SAF folder override or global Custom SAF folder overrides default MediaStore routing.
         val customTreeStr = overrideTreeUriStr?.takeIf { it.isNotBlank() }
             ?: syncPrefs.getString(KEY_CUSTOM_TREE_URI, null)
         if (!customTreeStr.isNullOrBlank()) {
             val safUri = safeCatching("CoreBridge", "writeToSafTree") {
-                writeToSafTree(Uri.parse(customTreeStr), subDir, fileName, mime) { os ->
+                writeToSafTree(
+                    treeUri = Uri.parse(customTreeStr),
+                    subDir = subDir,
+                    fileName = fileName,
+                    srcSizeBytes = srcSize,
+                    conflictPolicy = conflictPolicy
+                ) { os ->
                     FileInputStream(srcFile).use { it.copyTo(os) }
                 }
             }
@@ -1716,7 +1725,10 @@ class NexSendAndroidBridge(
                 collectionUri = collectionUri,
                 relativePath = route.relativePath,
                 fileName = fileName,
-                mime = mime
+                mime = mime,
+                srcSizeBytes = srcSize,
+                srcModifiedMs = srcModifiedMs,
+                conflictPolicy = conflictPolicy
             ) { os ->
                 FileInputStream(srcFile).use { it.copyTo(os) }
             } ?: if (route.collectionKind != "downloads") {
@@ -1726,7 +1738,10 @@ class NexSendAndroidBridge(
                     collectionUri = MediaStore.Downloads.EXTERNAL_CONTENT_URI,
                     relativePath = dlFallback.relativePath,
                     fileName = fileName,
-                    mime = mime
+                    mime = mime,
+                    srcSizeBytes = srcSize,
+                    srcModifiedMs = srcModifiedMs,
+                    conflictPolicy = conflictPolicy
                 ) { os ->
                     FileInputStream(srcFile).use { it.copyTo(os) }
                 }
@@ -1736,12 +1751,25 @@ class NexSendAndroidBridge(
             return galleryOrDlUri?.toString()
         }
 
-        // 3. Android 8–9 legacy public Media/Downloads with conflict-safe unique naming.
+        // 3. Android 8–9 legacy public Media/Downloads with configured conflict resolution.
         val baseDir = legacyPublicDownloadsDir ?: rustIncomingDir
         val targetDir = if (subDir.isEmpty()) baseDir else File(baseDir, subDir).apply { mkdirs() }
-        val destFile = resolveUniqueFile(targetDir, fileName)
+        val candidate = File(targetDir, fileName)
+        if (conflictPolicy.equals("SkipIdentical", ignoreCase = true) && candidate.exists() && candidate.length() == srcSize) {
+            return candidate.absolutePath
+        }
+        val destFile = if (conflictPolicy.equals("Overwrite", ignoreCase = true)) {
+            candidate
+        } else {
+            resolveUniqueFile(targetDir, fileName)
+        }
         FileInputStream(srcFile).use { input ->
             FileOutputStream(destFile).use { output -> input.copyTo(output) }
+        }
+        if (srcModifiedMs > 0L) {
+            safeCatching("CoreBridge", "legacy export setLastModified") {
+                destFile.setLastModified(srcModifiedMs)
+            }
         }
         MediaScannerConnection.scanFile(context, arrayOf(destFile.absolutePath), arrayOf(mime), null)
         return destFile.absolutePath
@@ -1758,20 +1786,74 @@ class NexSendAndroidBridge(
         }
     }
 
+    private fun findExistingMediaStoreItem(
+        collectionUri: Uri,
+        relativePath: String,
+        fileName: String
+    ): Pair<Uri, Long>? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val normNoSlash = relativePath.trimEnd('/')
+        val normSlash = "$normNoSlash/"
+        val projection = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.SIZE)
+        val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND (${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} = ?)"
+        val args = arrayOf(fileName, normNoSlash, normSlash)
+        return safeCatching("CoreBridge", "findExistingMediaStoreItem") {
+            context.contentResolver.query(collectionUri, projection, selection, args, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                    val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                    if (idCol >= 0) {
+                        val id = cursor.getLong(idCol)
+                        val size = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) cursor.getLong(sizeCol) else -1L
+                        return@use ContentUris.withAppendedId(collectionUri, id) to size
+                    }
+                }
+                null
+            }
+        }
+    }
+
     private fun writeToMediaStoreCollection(
         collectionUri: Uri,
         relativePath: String,
         fileName: String,
         mime: String,
+        srcSizeBytes: Long,
+        srcModifiedMs: Long,
+        conflictPolicy: String,
         writer: (java.io.OutputStream) -> Unit
     ): Uri? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         val resolver = context.contentResolver
+        val existingMatch = if (!conflictPolicy.equals("Rename", ignoreCase = true)) {
+            findExistingMediaStoreItem(collectionUri, relativePath, fileName)
+        } else {
+            null
+        }
+        if (existingMatch != null) {
+            val (existingUri, existingSize) = existingMatch
+            if (conflictPolicy.equals("SkipIdentical", ignoreCase = true) && existingSize == srcSizeBytes) {
+                return existingUri
+            }
+            if (conflictPolicy.equals("Overwrite", ignoreCase = true)) {
+                safeCatching("CoreBridge", "MediaStore overwrite delete($fileName)") {
+                    resolver.delete(existingUri, null, null)
+                }
+            }
+        }
+
+        val isDownloadsCollection = collectionUri == MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val shouldOmitMime = isDownloadsCollection && mime.equals("application/octet-stream", ignoreCase = true)
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            if (!shouldOmitMime) {
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            }
             put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
+            if (srcModifiedMs > 0L) {
+                put(MediaStore.MediaColumns.DATE_MODIFIED, srcModifiedMs / 1000L)
+            }
         }
         val itemUri = safeCatching("CoreBridge", "MediaStore.insert($relativePath/$fileName)") {
             resolver.insert(collectionUri, values)
@@ -1783,6 +1865,9 @@ class NexSendAndroidBridge(
             } ?: throw IllegalStateException("Cannot open MediaStore output stream")
             val doneValues = ContentValues().apply {
                 put(MediaStore.MediaColumns.IS_PENDING, 0)
+                if (srcModifiedMs > 0L) {
+                    put(MediaStore.MediaColumns.DATE_MODIFIED, srcModifiedMs / 1000L)
+                }
             }
             resolver.update(itemUri, doneValues, null, null)
             itemUri
@@ -1804,7 +1889,8 @@ class NexSendAndroidBridge(
         treeUri: Uri,
         subDir: String,
         fileName: String,
-        mime: String,
+        srcSizeBytes: Long,
+        conflictPolicy: String,
         writer: (java.io.OutputStream) -> Unit
     ): Uri? {
         val resolver = context.contentResolver
@@ -1827,8 +1913,38 @@ class NexSendAndroidBridge(
             }
         }
 
-        val uniqueName = resolveUniqueSafDisplayName(treeUri, currentDirUri, fileName)
-        val docUri = DocumentsContract.createDocument(resolver, currentDirUri, mime, uniqueName)
+        val existingDoc = if (!conflictPolicy.equals("Rename", ignoreCase = true)) {
+            findSafChildWithSize(treeUri, currentDirUri, fileName)
+        } else {
+            null
+        }
+        if (existingDoc != null) {
+            val (existingUri, existingSize) = existingDoc
+            if (conflictPolicy.equals("SkipIdentical", ignoreCase = true) && existingSize == srcSizeBytes) {
+                return existingUri
+            }
+            if (conflictPolicy.equals("Overwrite", ignoreCase = true)) {
+                val overwritten = safeCatching("CoreBridge", "SAF overwrite($fileName)") {
+                    resolver.openOutputStream(existingUri, "wt")?.use { os ->
+                        writer(os)
+                        true
+                    } ?: false
+                } ?: false
+                if (overwritten) return existingUri
+                safeCatching("CoreBridge", "SAF delete before recreate($fileName)") {
+                    DocumentsContract.deleteDocument(resolver, existingUri)
+                }
+            }
+        }
+
+        val uniqueName = if (conflictPolicy.equals("Rename", ignoreCase = true)) {
+            resolveUniqueSafDisplayName(treeUri, currentDirUri, fileName)
+        } else {
+            fileName
+        }
+        val ext = uniqueName.substringAfterLast('.', "").lowercase(Locale.US)
+        val safMime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+        val docUri = DocumentsContract.createDocument(resolver, currentDirUri, safMime, uniqueName)
             ?: return null
         return try {
             resolver.openOutputStream(docUri, "w")?.use { os ->
@@ -1849,21 +1965,27 @@ class NexSendAndroidBridge(
         }
     }
 
-    private fun findSafChildByName(treeUri: Uri, parentDocUri: Uri, targetName: String): Uri? {
+    private fun findSafChildByName(treeUri: Uri, parentDocUri: Uri, targetName: String): Uri? =
+        findSafChildWithSize(treeUri, parentDocUri, targetName)?.first
+
+    private fun findSafChildWithSize(treeUri: Uri, parentDocUri: Uri, targetName: String): Pair<Uri, Long>? {
         val parentDocId = DocumentsContract.getDocumentId(parentDocUri)
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
         val proj = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_SIZE
         )
         context.contentResolver.query(childrenUri, proj, null, null, null)?.use { cursor ->
             val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
             val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
             while (cursor.moveToNext()) {
                 val name = if (nameIdx >= 0) cursor.getString(nameIdx) else null
                 if (name == targetName && idIdx >= 0) {
                     val childId = cursor.getString(idIdx)
-                    return DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                    val sz = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else -1L
+                    return DocumentsContract.buildDocumentUriUsingTree(treeUri, childId) to sz
                 }
             }
         }
@@ -2201,11 +2323,17 @@ class NexSendAndroidBridge(
             try {
                 val batch = mutableListOf<PendingBatchStageItem>()
                 for (uri in uris) {
-                    val (displayName, _) = resolveUriMetadata(uri)
-                    val safeName = sanitizeSingleName(displayName)
-                    val destFile = resolveUniqueFile(stageDir, safeName)
+                    val meta = resolveUriMetadataFull(uri)
+                    val safeName = sanitizeSingleName(meta.displayName)
+                    val itemDir = File(stageDir, "item_${nextUniqueId("f")}")
+                    val destFile = resolveUniqueFile(itemDir, safeName)
                     val ok = copyContentUriToFileFast(uri, destFile)
                     if (ok && destFile.exists()) {
+                        if (meta.lastModifiedMs > 0L) {
+                            safeCatching("CoreBridge", "setLastModified") {
+                                destFile.setLastModified(meta.lastModifiedMs)
+                            }
+                        }
                         batch.add(
                             PendingBatchStageItem(
                                 fileId = nextUniqueId("item"),
@@ -2217,7 +2345,10 @@ class NexSendAndroidBridge(
                             )
                         )
                     } else {
-                        safeCatching("CoreBridge", "delete incomplete staged file") { destFile.delete() }
+                        safeCatching("CoreBridge", "delete incomplete staged file") {
+                            destFile.delete()
+                            pruneEmptyStageParents(itemDir)
+                        }
                     }
                 }
 
@@ -2269,7 +2400,8 @@ class NexSendAndroidBridge(
                     val projection = arrayOf(
                         DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                         DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                        DocumentsContract.Document.COLUMN_MIME_TYPE
+                        DocumentsContract.Document.COLUMN_MIME_TYPE,
+                        DocumentsContract.Document.COLUMN_LAST_MODIFIED
                     )
 
                     while (stack.isNotEmpty()) {
@@ -2280,11 +2412,17 @@ class NexSendAndroidBridge(
                             val idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
                             val nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                             val mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                            val lastModCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
                             while (cursor.moveToNext()) {
                                 val childDocId = if (idCol >= 0) cursor.getString(idCol) else continue
                                 val rawName = if (nameCol >= 0) cursor.getString(nameCol) else null
                                 val childName = sanitizeSingleName(rawName ?: "item")
                                 val childMime = if (mimeCol >= 0) cursor.getString(mimeCol) else null
+                                val childModifiedMs = if (lastModCol >= 0 && !cursor.isNull(lastModCol)) {
+                                    cursor.getLong(lastModCol)
+                                } else {
+                                    0L
+                                }
                                 val childRel = "$relPrefix/$childName"
 
                                 if (childMime == DocumentsContract.Document.MIME_TYPE_DIR) {
@@ -2301,6 +2439,11 @@ class NexSendAndroidBridge(
                                     val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childDocId)
                                     val copiedOk = copyContentUriToFileFast(childUri, destFile)
                                     if (copiedOk && destFile.exists()) {
+                                        if (childModifiedMs > 0L) {
+                                            safeCatching("CoreBridge", "setLastModified folder item") {
+                                                destFile.setLastModified(childModifiedMs)
+                                            }
+                                        }
                                         val fileId = nextUniqueId("fld")
                                         val resolvedMime = childMime?.takeIf { it.isNotBlank() }
                                             ?: context.contentResolver.getType(childUri)
@@ -2401,10 +2544,16 @@ class NexSendAndroidBridge(
                     }
                 }
                 for (uri in contentUris) {
-                    val (displayName, _) = resolveUriMetadata(uri)
-                    val safeName = sanitizeSingleName(displayName)
-                    val destFile = resolveUniqueFile(stageDir, safeName)
+                    val meta = resolveUriMetadataFull(uri)
+                    val safeName = sanitizeSingleName(meta.displayName)
+                    val itemDir = File(stageDir, "item_${nextUniqueId("f")}")
+                    val destFile = resolveUniqueFile(itemDir, safeName)
                     if (copyContentUriToFileFast(uri, destFile) && destFile.exists()) {
+                        if (meta.lastModifiedMs > 0L) {
+                            safeCatching("CoreBridge", "setLastModified recent item") {
+                                destFile.setLastModified(meta.lastModifiedMs)
+                            }
+                        }
                         val mime = context.contentResolver.getType(uri) ?: guessMimeType(safeName)
                         val kind = if (mime.startsWith("image/") || mime.startsWith("video/")) "PhotoOrVideo" else "File"
                         localBatch.add(
@@ -2418,7 +2567,10 @@ class NexSendAndroidBridge(
                             )
                         )
                     } else {
-                        safeCatching("CoreBridge", "delete incomplete recent staged") { destFile.delete() }
+                        safeCatching("CoreBridge", "delete incomplete recent staged") {
+                            destFile.delete()
+                            pruneEmptyStageParents(itemDir)
+                        }
                     }
                 }
                 if (localBatch.isNotEmpty()) {
@@ -3442,9 +3594,18 @@ class NexSendAndroidBridge(
                             val stagedFile: File? = if (directFile != null) {
                                 directFile
                             } else if (rec.contentUriString.isNotBlank()) {
+                                val recUri = Uri.parse(rec.contentUriString)
                                 val fallbackDest = resolveUniqueFile(File(migrationRunDir, rec.category), safeName)
-                                val ok = copyContentUriToFileFast(Uri.parse(rec.contentUriString), fallbackDest)
-                                if (ok && fallbackDest.exists()) fallbackDest else {
+                                val ok = copyContentUriToFileFast(recUri, fallbackDest)
+                                if (ok && fallbackDest.exists()) {
+                                    val meta = resolveUriMetadataFull(recUri)
+                                    if (meta.lastModifiedMs > 0L) {
+                                        safeCatching("CoreBridge", "setLastModified migration item") {
+                                            fallbackDest.setLastModified(meta.lastModifiedMs)
+                                        }
+                                    }
+                                    fallbackDest
+                                } else {
                                     safeCatching("CoreBridge", "delete failed fallback media") { fallbackDest.delete() }
                                     null
                                 }
@@ -4955,20 +5116,127 @@ class NexSendAndroidBridge(
         }
     }
 
-    private fun resolveUriMetadata(uri: Uri): Pair<String, Long> {
-        var name = "shared_file_${System.currentTimeMillis() % 1000}"
-        var size = 0L
-        safeCatching("CoreBridge", "resolveUriMetadata") {
+    private data class UriFileMeta(
+        val displayName: String,
+        val sizeBytes: Long,
+        val lastModifiedMs: Long
+    )
+
+    private fun resolveUriMetadata(uri: Uri): Pair<String, Long> =
+        resolveUriMetadataFull(uri).let { it.displayName to it.sizeBytes }
+
+    private fun resolveUriMetadataFull(uri: Uri): UriFileMeta {
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            uri.path?.let { p ->
+                val f = File(p)
+                if (f.exists()) {
+                    return UriFileMeta(
+                        displayName = f.name.ifBlank { resolveFallbackDisplayName(uri.lastPathSegment, null) },
+                        sizeBytes = f.length().coerceAtLeast(0L),
+                        lastModifiedMs = f.lastModified().coerceAtLeast(0L)
+                    )
+                }
+            }
+        }
+
+        var resolvedName = ""
+        var resolvedSize = 0L
+        var resolvedModifiedMs = 0L
+
+        // When receiving a Photo Picker URI (e.g. from external Share Intents), attempt MediaStore
+        // lookup by ID to recover the real filename & mtime if media permissions are available.
+        if (uri.scheme.equals("content", ignoreCase = true) &&
+            uri.authority == "media" &&
+            (uri.path ?: "").contains("/picker", ignoreCase = true)
+        ) {
+            val mediaId = uri.lastPathSegment?.toLongOrNull()
+            if (mediaId != null && mediaId > 0L) {
+                val msProj = arrayOf(
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    MediaStore.MediaColumns.SIZE,
+                    MediaStore.MediaColumns.DATE_MODIFIED,
+                    "datetaken"
+                )
+                val probeUris = arrayOf(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                    MediaStore.Files.getContentUri("external")
+                )
+                for (collection in probeUris) {
+                    safeCatching("CoreBridge", "resolvePickerMediaStoreName") {
+                        context.contentResolver.query(
+                            collection,
+                            msProj,
+                            "${MediaStore.MediaColumns._ID} = ?",
+                            arrayOf(mediaId.toString()),
+                            null
+                        )?.use { c ->
+                            if (c.moveToFirst()) {
+                                val nIdx = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                                val sIdx = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                                val mIdx = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                                val tIdx = c.getColumnIndex("datetaken")
+                                if (nIdx >= 0) {
+                                    val cand = c.getString(nIdx)?.trim().orEmpty()
+                                    if (cand.isNotEmpty()) resolvedName = cand
+                                }
+                                if (sIdx >= 0 && !c.isNull(sIdx)) {
+                                    resolvedSize = c.getLong(sIdx).coerceAtLeast(0L)
+                                }
+                                if (mIdx >= 0 && !c.isNull(mIdx)) {
+                                    val raw = c.getLong(mIdx)
+                                    resolvedModifiedMs = if (raw > 0L && raw < 100_000_000_000L) raw * 1000L else raw
+                                }
+                                if (resolvedModifiedMs <= 0L && tIdx >= 0 && !c.isNull(tIdx)) {
+                                    resolvedModifiedMs = c.getLong(tIdx).coerceAtLeast(0L)
+                                }
+                            }
+                        }
+                    }
+                    if (resolvedName.isNotEmpty()) break
+                }
+            }
+        }
+
+        safeCatching("CoreBridge", "resolveUriMetadataFull") {
             context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) {
                     val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (nameIdx >= 0) name = cursor.getString(nameIdx) ?: name
-                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
+                    val docModIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                    val dateModIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                    val dateTakenIdx = cursor.getColumnIndex("datetaken")
+
+                    if (resolvedName.isEmpty() && nameIdx >= 0) {
+                        val cand = cursor.getString(nameIdx)?.trim().orEmpty()
+                        if (cand.isNotEmpty()) resolvedName = cand
+                    }
+                    if (resolvedSize <= 0L && sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        resolvedSize = cursor.getLong(sizeIdx).coerceAtLeast(0L)
+                    }
+                    if (resolvedModifiedMs <= 0L && docModIdx >= 0 && !cursor.isNull(docModIdx)) {
+                        resolvedModifiedMs = cursor.getLong(docModIdx).coerceAtLeast(0L)
+                    }
+                    if (resolvedModifiedMs <= 0L && dateModIdx >= 0 && !cursor.isNull(dateModIdx)) {
+                        val raw = cursor.getLong(dateModIdx)
+                        resolvedModifiedMs = if (raw > 0L && raw < 100_000_000_000L) raw * 1000L else raw
+                    }
+                    if (resolvedModifiedMs <= 0L && dateTakenIdx >= 0 && !cursor.isNull(dateTakenIdx)) {
+                        resolvedModifiedMs = cursor.getLong(dateTakenIdx).coerceAtLeast(0L)
+                    }
                 }
             }
         }
-        return name to size
+
+        if (resolvedName.isBlank()) {
+            resolvedName = resolveFallbackDisplayName(
+                rawSegment = uri.lastPathSegment,
+                mimeType = safeCatching("CoreBridge", "mime fallback") {
+                    context.contentResolver.getType(uri)
+                }
+            )
+        }
+        return UriFileMeta(resolvedName, resolvedSize, resolvedModifiedMs)
     }
 
     private fun requestRefreshFromRust(toastOverride: String? = null) {
@@ -6639,6 +6907,34 @@ class NexSendAndroidBridge(
         }
 
         /**
+         * Derives a safe filename when a provider omits `OpenableColumns.DISPLAY_NAME`, recovering
+         * meaningful leaf names from URI segments and appending an extension from `mimeType` when needed.
+         */
+        internal fun resolveFallbackDisplayName(
+            rawSegment: String?,
+            mimeType: String?,
+            suffixSeed: Long = System.currentTimeMillis()
+        ): String {
+            val leaf = rawSegment
+                ?.substringAfterLast(':')
+                ?.substringAfterLast('/')
+                ?.trim()
+                .orEmpty()
+            val ext = mimeType
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && !it.equals("application/octet-stream", ignoreCase = true) }
+                ?.let { MimeTypeMap.getSingleton()?.getExtensionFromMimeType(it) }
+                ?.trim()
+                ?.lowercase(Locale.US)
+
+            if (leaf.isNotEmpty() && leaf != "." && leaf != ".." && !leaf.all { it.isDigit() }) {
+                return if (!leaf.contains('.') && !ext.isNullOrBlank()) "$leaf.$ext" else leaf
+            }
+            val base = "shared_file_${suffixSeed % 10000}"
+            return if (!ext.isNullOrBlank()) "$base.$ext" else base
+        }
+
+        /**
          * Appends `#nexsend-pair=<url_encoded_pairing_uri>` to a Web Share URL so native OS cameras
          * open the browser portal seamlessly while NexSend's scanner pairs natively app-to-app.
          */
@@ -6648,8 +6944,9 @@ class NexSendAndroidBridge(
             if (base.isEmpty() || !cleanPair.startsWith("nexsend://", ignoreCase = true)) {
                 return base
             }
-            val encoded = URLEncoder.encode(cleanPair, "UTF-8")
-            return "$base#nexsend-pair=$encoded"
+            val encoded = URLEncoder.encode(cleanPair, "UTF-8").replace("+", "%20")
+            val combined = "$base#nexsend-pair=$encoded"
+            return if (combined.toByteArray(Charsets.UTF_8).size <= 700) combined else base
         }
 
         /**

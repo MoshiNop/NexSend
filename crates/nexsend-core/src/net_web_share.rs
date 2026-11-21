@@ -978,7 +978,7 @@ async fn handle_http_connection(
                     "{}.zip",
                     item.display_name
                 ));
-                let disposition = format!("attachment; filename=\"{safe_zip_name}\"");
+                let disposition = build_content_disposition_attachment(&safe_zip_name);
                 if let Err(e) = stream_zip64_chunked_response(
                     stream,
                     &sources,
@@ -1000,7 +1000,7 @@ async fn handle_http_connection(
             }
 
             let safe_disp_name = sanitize_content_disposition_filename(&item.display_name);
-            let disposition = format!("attachment; filename=\"{safe_disp_name}\"");
+            let disposition = build_content_disposition_attachment(&safe_disp_name);
             if let Err(e) = stream_disk_file_range_response(
                 stream,
                 range_hdr,
@@ -2445,6 +2445,42 @@ fn sanitize_content_disposition_filename(name: &str) -> String {
         .collect()
 }
 
+/// Formats an RFC 6266 / RFC 5987 `Content-Disposition: attachment` value preserving exact UTF-8 filenames
+/// alongside a quoted ASCII fallback (`filename="..."; filename*=UTF-8''...`).
+pub(crate) fn build_content_disposition_attachment(name: &str) -> String {
+    let clean_name = sanitize_content_disposition_filename(name);
+    let ascii_fallback: String = clean_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii() && !c.is_control() && c != '"' && c != '\\' && c != ';' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let ascii_fallback = if ascii_fallback.trim().is_empty() {
+        "download.bin".to_string()
+    } else {
+        ascii_fallback
+    };
+
+    let mut encoded_utf8 = String::with_capacity(clean_name.len());
+    for &b in clean_name.as_bytes() {
+        let is_attr_char = b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'!' | b'#' | b'$' | b'&' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+            );
+        if is_attr_char {
+            encoded_utf8.push(b as char);
+        } else {
+            encoded_utf8.push_str(&format!("%{b:02X}"));
+        }
+    }
+    format!("attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded_utf8}")
+}
+
 /// Flushes HTTP/1.1 `200 OK` (`Transfer-Encoding: chunked`) headers immediately in `< 10 ms`
 /// and streams an uncompressed ZIP64 `STORE` archive directly to `stream` with 0 temp disk usage.
 async fn stream_zip64_chunked_response(
@@ -2718,4 +2754,24 @@ fn now_unix_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_content_disposition_attachment;
+
+    #[test]
+    fn content_disposition_preserves_utf8_and_spaces_via_rfc5987() {
+        let ascii = build_content_disposition_attachment("Holiday Report 2026.pdf");
+        assert_eq!(
+            ascii,
+            "attachment; filename=\"Holiday Report 2026.pdf\"; filename*=UTF-8''Holiday%20Report%202026.pdf"
+        );
+
+        let unicode = build_content_disposition_attachment("ছবি পাঠান 日本語.jpg");
+        assert!(unicode.contains("filename=\""));
+        assert!(unicode.contains("filename*=UTF-8''"));
+        assert!(unicode.ends_with(".jpg"));
+        assert!(!unicode.contains('\r') && !unicode.contains('\n'));
+    }
 }

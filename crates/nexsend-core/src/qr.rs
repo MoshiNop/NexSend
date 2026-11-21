@@ -355,23 +355,23 @@ fn apply_format_info(size: usize, mask: u8, modules: &mut [bool], is_func: &mut 
     let bits = ((data << 10) | rem) ^ 0x5412;
 
     for i in 0..=5 {
-        let d = ((bits >> i) & 1) != 0;
+        let d = ((bits >> (14 - i)) & 1) != 0;
         set_func(size, modules, is_func, 8, i as isize, d);
     }
-    set_func(size, modules, is_func, 8, 7, ((bits >> 6) & 1) != 0);
+    set_func(size, modules, is_func, 8, 7, ((bits >> 8) & 1) != 0);
     set_func(size, modules, is_func, 8, 8, ((bits >> 7) & 1) != 0);
-    set_func(size, modules, is_func, 7, 8, ((bits >> 8) & 1) != 0);
+    set_func(size, modules, is_func, 7, 8, ((bits >> 6) & 1) != 0);
     for i in 9..15 {
-        let d = ((bits >> i) & 1) != 0;
+        let d = ((bits >> (14 - i)) & 1) != 0;
         set_func(size, modules, is_func, (14 - i) as isize, 8, d);
     }
 
     for i in 0..7 {
-        let d = ((bits >> i) & 1) != 0;
+        let d = ((bits >> (14 - i)) & 1) != 0;
         set_func(size, modules, is_func, (size - 1 - i) as isize, 8, d);
     }
     for i in 7..15 {
-        let d = ((bits >> i) & 1) != 0;
+        let d = ((bits >> (14 - i)) & 1) != 0;
         set_func(size, modules, is_func, 8, (size - 15 + i) as isize, d);
     }
     set_func(size, modules, is_func, (size - 8) as isize, 8, true);
@@ -531,5 +531,51 @@ mod tests {
 
         let too_long = "x".repeat(719);
         assert!(QrMatrix::encode_text(&too_long).is_err());
+    }
+
+    #[test]
+    fn format_info_matches_iso18004_table_c1_across_versions() {
+        const VALID_ECC_L_FORMAT_WORDS: [u16; 8] = [
+            0x77C4, 0x72F3, 0x7DAA, 0x789D, 0x662F, 0x6318, 0x6C41, 0x6976,
+        ];
+
+        let mut samples = vec![
+            "http://192.168.1.50:53320".to_string(),
+            "nexsend://pair?ip=192.168.1.42&port=53319&id=DEV-1234&pk=0123456789abcdef0123456789abcdef&name=Workstation&code=482-910&pf=windows&ff=desktop".to_string(),
+            "http://192.168.1.50:53320/#nexsend-pair=nexsend%3A%2F%2Fpair%3Fip%3D192.168.1.50%26port%3D53319%26id%3DDEV123%26pk%3Daaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa%26name%3DPixel%25209%26code%3D482-910".to_string(),
+        ];
+        for spec in VERSION_SPECS {
+            samples.push("A".repeat(spec.max_byte_payload));
+        }
+
+        for payload in samples {
+            let qr = QrMatrix::encode_text(&payload).expect("encode payload");
+            let s = qr.size;
+            let mut copy1 = 0u16;
+            let copy1_coords = [
+                (8, 0), (8, 1), (8, 2), (8, 3), (8, 4), (8, 5),
+                (8, 7), (8, 8), (7, 8),
+                (5, 8), (4, 8), (3, 8), (2, 8), (1, 8), (0, 8),
+            ];
+            for (r, c) in copy1_coords {
+                copy1 = (copy1 << 1) | u16::from(qr.get(r, c));
+            }
+
+            let mut copy2 = 0u16;
+            for i in 0..7 {
+                copy2 = (copy2 << 1) | u16::from(qr.get(s - 1 - i, 8));
+            }
+            for i in 7..15 {
+                copy2 = (copy2 << 1) | u16::from(qr.get(8, s - 15 + i));
+            }
+
+            assert_eq!(copy1, copy2, "format info copies must match for v{}", qr.version);
+            assert!(
+                VALID_ECC_L_FORMAT_WORDS.contains(&copy1),
+                "format info 0x{copy1:04X} for v{} is invalid under ISO 18004 Table C.1",
+                qr.version
+            );
+            assert!(qr.get(s - 8, 8), "dark module missing for v{}", qr.version);
+        }
     }
 }

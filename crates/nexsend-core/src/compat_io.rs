@@ -126,6 +126,19 @@ pub async fn finalize_incoming_part_file(
     received_bytes: u64,
     part_sha256_hex: Option<&str>,
 ) -> CoreResult<PathBuf> {
+    finalize_incoming_part_file_with_mtime(core, staged, received_bytes, part_sha256_hex, None)
+        .await
+}
+
+/// Promotes a completed `.part` file into its final destination path while enforcing
+/// `ConflictResolutionPolicy`, symlink guards, and optional source modification timestamp restoration.
+pub async fn finalize_incoming_part_file_with_mtime(
+    core: &NexSendCore,
+    staged: &StagedIncomingFile,
+    received_bytes: u64,
+    part_sha256_hex: Option<&str>,
+    modified_unix_ms: Option<u64>,
+) -> CoreResult<PathBuf> {
     let policy = core.conflict_resolution_policy();
     let candidate = staged.final_parent.join(&staged.desired_name);
 
@@ -150,6 +163,18 @@ pub async fn finalize_incoming_part_file(
         if identical {
             let _ = fs::remove_file(&staged.part_path).await;
             return Ok(candidate);
+        }
+    }
+
+    if let Some(ms) = modified_unix_ms.filter(|&ms| ms > 0) {
+        if let Some(target_mtime) = std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_millis(ms)) {
+            let part_for_mtime = staged.part_path.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&part_for_mtime) {
+                    let _ = f.set_modified(target_mtime);
+                }
+            })
+            .await;
         }
     }
 

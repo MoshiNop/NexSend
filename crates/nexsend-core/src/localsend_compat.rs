@@ -10,7 +10,7 @@
 //! - Multi-interface IPv4 (`224.0.0.167:53317`) + IPv6 (`ff12::fd3a:e420:53317`) multicast bursts + `/24` HTTP/HTTPS subnet fallback.
 
 use crate::compat_io::{
-    compute_file_sha256_and_blake3, decode_http_chunked, finalize_incoming_part_file,
+    compute_file_sha256_and_blake3, decode_http_chunked, finalize_incoming_part_file_with_mtime,
     prepare_incoming_part_file,
 };
 use crate::crypto::compute_blake3_hex;
@@ -1118,6 +1118,12 @@ async fn handle_localsend_http(
                 } else {
                     TransferContentKind::File
                 };
+                let modified_unix_ms = fdto
+                    .metadata
+                    .as_ref()
+                    .and_then(|m| m.modified.as_deref())
+                    .and_then(parse_rfc3339_utc_ms)
+                    .or(Some(now));
                 manifests.push(TransferItemManifest {
                     file_id: fid.clone(),
                     relative_path: clean_rel.clone(),
@@ -1128,7 +1134,7 @@ async fn handle_localsend_http(
                     full_file_blake3_hex: compute_blake3_hex(&[]),
                     thumbnail_base64: None,
                     is_executable_warning: is_executable_or_risky(&clean_rel),
-                    modified_unix_ms: Some(now),
+                    modified_unix_ms,
                 });
 
                 let mut tok_bytes = [0u8; 16];
@@ -1425,9 +1431,19 @@ async fn handle_localsend_http(
                 }
             }
 
-            let final_path =
-                finalize_incoming_part_file(core, &staged, file_dto.size, Some(&actual_sha256))
-                    .await?;
+            let incoming_mtime_ms = file_dto
+                .metadata
+                .as_ref()
+                .and_then(|m| m.modified.as_deref())
+                .and_then(parse_rfc3339_utc_ms);
+            let final_path = finalize_incoming_part_file_with_mtime(
+                core,
+                &staged,
+                file_dto.size,
+                Some(&actual_sha256),
+                incoming_mtime_ms,
+            )
+            .await?;
 
             let _ = core.ingest_transfer_chunk_preverified(&session_id, &file_id, 0, now_unix_ms());
 
@@ -1569,6 +1585,11 @@ async fn handle_localsend_http(
             let mut dto_map = BTreeMap::new();
             for item in &snap.staged_send_items {
                 if let Some(disk_path) = path_map.get(&item.file_id) {
+                    let modified_rfc = fs::metadata(disk_path)
+                        .await
+                        .ok()
+                        .and_then(|m| m.modified().ok())
+                        .map(format_rfc3339_utc);
                     let dto = LocalSendFileDto {
                         id: item.file_id.clone(),
                         file_name: item.relative_path.clone(),
@@ -1576,7 +1597,10 @@ async fn handle_localsend_http(
                         file_type: item.mime_type.clone(),
                         sha256: None,
                         preview: None,
-                        metadata: None,
+                        metadata: modified_rfc.map(|m| LocalSendFileMetadata {
+                            modified: Some(m),
+                            accessed: None,
+                        }),
                     };
                     dto_map.insert(item.file_id.clone(), dto.clone());
                     files_map.insert(item.file_id.clone(), (dto, disk_path.clone()));
@@ -3095,10 +3119,10 @@ async fn stream_file_download_response(
     let meta = f.metadata().await.map_err(|e| CoreError::IoError {
         message: e.to_string(),
     })?;
-    let safe_disp = dto.file_name.replace('/', "-").replace(['"', '\\'], "_");
+    let disp = crate::net_web_share::build_content_disposition_attachment(&dto.file_name.replace('/', "-"));
     let conn_hdr = if close { "close" } else { "keep-alive" };
     let hdr = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"{safe_disp}\"\r\nContent-Length: {}\r\nConnection: {conn_hdr}\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: {disp}\r\nContent-Length: {}\r\nConnection: {conn_hdr}\r\n\r\n",
         meta.len()
     );
     stream.write_all(hdr.as_bytes()).await.map_err(|e| CoreError::IoError {
@@ -3424,6 +3448,75 @@ async fn read_http_client_response(
     Ok((status, body))
 }
 
+fn parse_rfc3339_utc_ms(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    let (date_part, rest) = trimmed.split_once(['T', 't', ' '])?;
+    let mut date_iter = date_part.split('-');
+    let yr: i64 = date_iter.next()?.parse().ok()?;
+    let mo: i64 = date_iter.next()?.parse().ok()?;
+    let d: i64 = date_iter.next()?.parse().ok()?;
+    if date_iter.next().is_some() || !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
+        return None;
+    }
+
+    let (time_and_frac, tz_offset_secs) = if let Some(stripped) = rest.strip_suffix(['Z', 'z']) {
+        (stripped, 0i64)
+    } else if let Some(idx) = rest.rfind(['+', '-']).filter(|&pos| pos >= 8) {
+        let sign = if rest.as_bytes()[idx] == b'+' { 1i64 } else { -1i64 };
+        let offset_str = &rest[idx + 1..];
+        let (oh_str, om_str) = offset_str.split_once(':')?;
+        let oh: i64 = oh_str.parse().ok()?;
+        let om: i64 = om_str.parse().ok()?;
+        if !(0..=23).contains(&oh) || !(0..=59).contains(&om) {
+            return None;
+        }
+        (&rest[..idx], sign * (oh * 3600 + om * 60))
+    } else {
+        (rest, 0i64)
+    };
+
+    let (hms, frac_str) = match time_and_frac.split_once('.') {
+        Some((t, f)) => (t, Some(f)),
+        None => (time_and_frac, None),
+    };
+    let mut hms_iter = hms.split(':');
+    let h: i64 = hms_iter.next()?.parse().ok()?;
+    let m: i64 = hms_iter.next()?.parse().ok()?;
+    let s: i64 = hms_iter.next()?.parse().ok()?;
+    if hms_iter.next().is_some() || !(0..=23).contains(&h) || !(0..=59).contains(&m) || !(0..=60).contains(&s) {
+        return None;
+    }
+
+    let frac_ms: u64 = match frac_str {
+        Some(f) if !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()) => {
+            let mut ms = 0u64;
+            let bytes = f.as_bytes();
+            for i in 0..3 {
+                let digit = bytes.get(i).map(|b| (b - b'0') as u64).unwrap_or(0);
+                ms = ms * 10 + digit;
+            }
+            ms
+        }
+        Some(_) => return None,
+        None => 0,
+    };
+
+    // Inverse Howard Hinnant civil-from-days algorithm
+    let y_adj = if mo <= 2 { yr - 1 } else { yr };
+    let era = if y_adj >= 0 { y_adj } else { y_adj - 399 } / 400;
+    let yoe = (y_adj - era * 400) as u64;
+    let mp = if mo > 2 { mo - 3 } else { mo + 9 } as u64;
+    let doy = (153 * mp + 2) / 5 + (d as u64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + (doe as i64) - 719_468;
+
+    let total_secs = days * 86_400 + h * 3600 + m * 60 + s.min(59) - tz_offset_secs;
+    if total_secs < 0 {
+        return None;
+    }
+    Some((total_secs as u64).saturating_mul(1000).saturating_add(frac_ms))
+}
+
 fn format_rfc3339_utc(t: SystemTime) -> String {
     let secs = t.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
     // Civil date conversion from Unix days (Howard Hinnant's algorithm)
@@ -3496,4 +3589,23 @@ fn now_unix_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rfc3339_roundtrip_and_offset_parsing_preserves_timestamps() {
+        let sample_ms = 1_763_482_245_000u64; // 2025-11-18T16:10:45Z
+        let t = UNIX_EPOCH + Duration::from_millis(sample_ms);
+        let formatted = format_rfc3339_utc(t);
+        assert_eq!(parse_rfc3339_utc_ms(&formatted), Some(sample_ms));
+
+        assert_eq!(
+            parse_rfc3339_utc_ms("2026-03-01T14:30:15.250Z"),
+            parse_rfc3339_utc_ms("2026-03-01T20:30:15.25+06:00")
+        );
+        assert_eq!(parse_rfc3339_utc_ms("not-a-timestamp"), None);
+    }
 }

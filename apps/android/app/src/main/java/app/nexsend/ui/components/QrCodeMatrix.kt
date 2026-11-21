@@ -291,19 +291,19 @@ object QrEncoderIso18004 {
         val bits = ((data shl 10) or rem) xor 0x5412
 
         for (i in 0..5) {
-            setFunc(size, modules, isFunc, 8, i, ((bits ushr i) and 1) != 0)
+            setFunc(size, modules, isFunc, 8, i, ((bits ushr (14 - i)) and 1) != 0)
         }
-        setFunc(size, modules, isFunc, 8, 7, ((bits ushr 6) and 1) != 0)
+        setFunc(size, modules, isFunc, 8, 7, ((bits ushr 8) and 1) != 0)
         setFunc(size, modules, isFunc, 8, 8, ((bits ushr 7) and 1) != 0)
-        setFunc(size, modules, isFunc, 7, 8, ((bits ushr 8) and 1) != 0)
+        setFunc(size, modules, isFunc, 7, 8, ((bits ushr 6) and 1) != 0)
         for (i in 9 until 15) {
-            setFunc(size, modules, isFunc, 14 - i, 8, ((bits ushr i) and 1) != 0)
+            setFunc(size, modules, isFunc, 14 - i, 8, ((bits ushr (14 - i)) and 1) != 0)
         }
         for (i in 0 until 7) {
-            setFunc(size, modules, isFunc, size - 1 - i, 8, ((bits ushr i) and 1) != 0)
+            setFunc(size, modules, isFunc, size - 1 - i, 8, ((bits ushr (14 - i)) and 1) != 0)
         }
         for (i in 7 until 15) {
-            setFunc(size, modules, isFunc, 8, size - 15 + i, ((bits ushr i) and 1) != 0)
+            setFunc(size, modules, isFunc, 8, size - 15 + i, ((bits ushr (14 - i)) and 1) != 0)
         }
         setFunc(size, modules, isFunc, size - 8, 8, true)
     }

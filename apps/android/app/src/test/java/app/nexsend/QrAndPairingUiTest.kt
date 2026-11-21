@@ -31,22 +31,56 @@ class QrAndPairingUiTest {
             other.map { it.toList() }
         )
 
-        // Verify ISO-18004 format bits mirror properly (fixed bit-7 at (8, size - 8)) and Version >10 encodes cleanly
+        // Verify ISO-18004 Table C.1 format bits (MSB-first in both Copy 1 and Copy 2) across Web, Pairing & Smart Dual QRs
+        val validEccLFormatWords = setOf(0x77C4, 0x72F3, 0x7DAA, 0x789D, 0x662F, 0x6318, 0x6C41, 0x6976)
+        val smartUrl = NexSendAndroidBridge.buildSmartWebShareQrPayload(
+            "http://192.168.1.50:53320",
+            "nexsend://pair?ip=192.168.1.50&port=53319&id=DEV-1234&name=Pixel%209&code=482-910"
+        )
+        assertTrue(smartUrl.startsWith("http://192.168.1.50:53320#nexsend-pair="))
+        assertFalse("RFC 3986 encoding must not emit '+'", smartUrl.contains('+'))
+
         val longPairingUri =
             "nexsend://pair?ip=192.168.1.50&port=53319&id=DEV-1234&pk=" + "a".repeat(64) +
                 "&name=" + "Workstation".repeat(20)
         val largeMatrix = QrEncoderIso18004.encodeQrMatrix(longPairingUri)
         assertTrue("Large pairing URI must scale beyond Version 10 (57x57)", largeMatrix.size > 57)
-        // Top-left format bit 7 at (8, 8) (actually bit 7 at (8,8) wait top-left format bit 7 = col 8 row 8 -> row 8 size-8)
-        // ISO 18004 dark module at (size - 8, 8) is always true
-        assertTrue(matrix[matrix.size - 8][8])
-        // Bottom-left bits 0..6 match top-left bits 0..6: row (size-1-i, 8) == (8, i or 7)
-        for (i in 0..5) {
-            assertEquals("Format bit $i mismatch", matrix[8][i], matrix[matrix.size - 1 - i][8])
+
+        for (qr in listOf(matrix, QrEncoderIso18004.encodeQrMatrix(smartUrl), largeMatrix)) {
+            val s = qr.size
+            assertTrue("ISO 18004 dark module missing", qr[s - 8][8])
+
+            var copy1 = 0
+            val copy1Coords = listOf(
+                8 to 0, 8 to 1, 8 to 2, 8 to 3, 8 to 4, 8 to 5,
+                8 to 7, 8 to 8, 7 to 8,
+                5 to 8, 4 to 8, 3 to 8, 2 to 8, 1 to 8, 0 to 8
+            )
+            for ((r, c) in copy1Coords) {
+                copy1 = (copy1 shl 1) or if (qr[r][c]) 1 else 0
+            }
+
+            var copy2 = 0
+            for (i in 0 until 7) {
+                copy2 = (copy2 shl 1) or if (qr[s - 1 - i][8]) 1 else 0
+            }
+            for (i in 7 until 15) {
+                copy2 = (copy2 shl 1) or if (qr[8][s - 15 + i]) 1 else 0
+            }
+
+            assertEquals("Format info copies must match", copy1, copy2)
+            assertTrue(
+                "Format word 0x${copy1.toString(16)} is invalid per ISO/IEC 18004 Table C.1",
+                copy1 in validEccLFormatWords
+            )
         }
-        assertEquals("Format bit 6 mismatch", matrix[8][7], matrix[matrix.size - 7][8])
-        // Top-right bits 7..14 include col (size - 8)
-        assertEquals("Format bit 7 mismatch", matrix[8][8], matrix[8][matrix.size - 8])
+
+        // Over-limit Smart Dual QR must gracefully degrade to plain Web Share URL instead of silent truncation
+        val oversizedDual = NexSendAndroidBridge.buildSmartWebShareQrPayload(
+            "http://192.168.1.50:53320",
+            "nexsend://pair?ip=192.168.1.50&port=53319&name=" + "VeryLongName".repeat(60)
+        )
+        assertEquals("http://192.168.1.50:53320", oversizedDual)
     }
 
     @Test
