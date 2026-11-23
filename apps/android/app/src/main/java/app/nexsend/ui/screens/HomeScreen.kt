@@ -1,31 +1,23 @@
 package app.nexsend.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,44 +30,44 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.nexsend.bridge.AndroidUiState
 import app.nexsend.bridge.HistoryUiModel
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.PeerUiModel
+import app.nexsend.service.ApkBundleInstaller
 import app.nexsend.ui.components.LucideIcons
-import app.nexsend.ui.design.NexSendElephantMascot
-import app.nexsend.ui.design.SegmentedCodeStrip
-import app.nexsend.ui.glass.EmptyHero
-import app.nexsend.ui.glass.Feel
-import app.nexsend.ui.glass.GlassChip
-import app.nexsend.ui.glass.GlassCircle
-import app.nexsend.ui.glass.GlassIcon
-import app.nexsend.ui.glass.GlassPanel
-import app.nexsend.ui.glass.GlassPill
-import app.nexsend.ui.glass.Section
-import app.nexsend.ui.glass.ToneBentoTile
-import app.nexsend.ui.glass.WashPanel
-import app.nexsend.ui.glass.cardPaint
-import app.nexsend.ui.glass.pressable
-import app.nexsend.ui.glass.riseIn
-import app.nexsend.ui.theme.Candy
-import app.nexsend.ui.theme.CardTone
-import app.nexsend.ui.theme.ClearType
-import app.nexsend.ui.theme.clear
-import app.nexsend.ui.theme.glowing
+import app.nexsend.ui.soft.FaceMood
+import app.nexsend.ui.soft.SoftButton
+import app.nexsend.ui.soft.SoftButtonVariant
+import app.nexsend.ui.soft.SoftCard
+import app.nexsend.ui.soft.SoftChip
+import app.nexsend.ui.soft.SoftCircleButton
+import app.nexsend.ui.soft.SoftCodeBoxes
+import app.nexsend.ui.soft.SoftFaceAvatar
+import app.nexsend.ui.soft.SoftFileIconBox
+import app.nexsend.ui.soft.SoftFileRow
+import app.nexsend.ui.soft.SoftNearbyArea
+import app.nexsend.ui.soft.SoftPastelTile
+import app.nexsend.ui.soft.SoftPill
+import app.nexsend.ui.soft.SoftPillTone
+import app.nexsend.ui.soft.SoftQuickTile
+import app.nexsend.ui.soft.SoftReceiveIllustration
+import app.nexsend.ui.soft.SoftRiseIn
+import app.nexsend.ui.soft.SoftSectionHeader
+import app.nexsend.ui.soft.SoftSendIllustration
+import app.nexsend.ui.theme.SoftPalette
+import app.nexsend.ui.theme.SoftType
+import app.nexsend.ui.theme.soft
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     state: AndroidUiState,
+    contentPadding: PaddingValues,
     onClickSend: () -> Unit,
     onClickReceive: () -> Unit,
     onScanNow: () -> Unit,
@@ -84,13 +76,14 @@ fun HomeScreen(
     onWifiDirect: () -> Unit,
     onScanQr: () -> Unit,
     onWebLink: () -> Unit,
+    onOpenTransfers: () -> Unit,
     onCopyPairingCode: () -> Unit,
     onOpenHistoryItem: (HistoryUiModel) -> Unit,
     onMarkAsMyDevice: (String) -> Unit = {},
     onQueueForOfflinePeer: (String, String) -> Unit = { _, _ -> },
     onSyncClipboardToMyDevices: () -> Unit = {},
 ) {
-    val c = clear
+    val s = soft
 
     val onlineMyDevices = remember(state.nearbyPeers) {
         state.nearbyPeers.filter { it.trustLevel.equals("MyDevice", ignoreCase = true) }
@@ -112,601 +105,393 @@ fun HomeScreen(
 
     var codeRevealed by rememberSaveable { mutableStateOf(false) }
 
-    val visibilityText = when {
+    val visibilityShort = when {
         state.visibilityMode.equals("Everyone", ignoreCase = true) -> "Everyone"
-        state.visibilityMode.equals("ContactsOnly", ignoreCase = true) -> "Contacts Only"
+        state.visibilityMode.equals("ContactsOnly", ignoreCase = true) -> "Contacts"
         else -> "Hidden"
-    }
-    val visibilityAccent = when {
-        state.visibilityMode.equals("Everyone", ignoreCase = true) -> Candy.Lime
-        state.visibilityMode.equals("ContactsOnly", ignoreCase = true) -> Candy.Sky
-        else -> Candy.Tangerine
     }
     val timerText = state.timerRemainingSecs?.let { secs ->
         val m = (secs / 60).coerceAtLeast(0)
-        val s = (secs % 60).coerceAtLeast(0)
-        "%d:%02d".format(m, s)
+        val sec = (secs % 60).coerceAtLeast(0)
+        "%d:%02d".format(m, sec)
     }
 
-    val chromeInsets = app.nexsend.ui.glass.LocalScreenChromeInsets.current
-
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .animateContentSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = chromeInsets.top, bottom = chromeInsets.bottom),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = contentPadding,
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // 1. Tonal Hero Stage
-        item(key = "hero") {
-            GlassPanel(
-                shape = RoundedCornerShape(30.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .riseIn(0, "homeHero"),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+        // 1. Two-Column Pastel Hero Tiles (Send Lavender + Receive Butter)
+        item(key = "heroTiles") {
+            SoftRiseIn(index = 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Row(
+                    SoftPastelTile(
+                        title = "Send",
+                        subtitle = if (state.stagedItems.isNotEmpty()) {
+                            "${state.stagedItems.size} staged item(s)"
+                        } else {
+                            "Pick files to drop"
+                        },
+                        backgroundColor = SoftPalette.Lavender,
+                        onClick = onClickSend,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("home_send_tile"),
+                        illustration = {
+                            SoftSendIllustration(
                                 modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(visibilityAccent.copy(alpha = if (c.isDark) 0.24f else 0.14f))
-                                    .pressable(onClick = onClickReceive, role = Role.Button)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    .align(Alignment.BottomStart)
+                                    .padding(bottom = 2.dp),
+                            )
+                        },
+                    )
+                    SoftPastelTile(
+                        title = "Receive",
+                        subtitle = if (timerText != null) "$visibilityShort · $timerText" else visibilityShort,
+                        backgroundColor = SoftPalette.Butter,
+                        onClick = onClickReceive,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("home_receive_tile"),
+                        illustration = {
+                            SoftReceiveIllustration(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(bottom = 2.dp),
+                            )
+                        },
+                    )
+                }
+            }
+        }
+
+        // 3. Nearby Devices Bubble Radar Section
+        item(key = "nearbyHeader") {
+            SoftSectionHeader(
+                title = "Nearby devices",
+                trailing = {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SoftPill(
+                            text = if (state.isScanning) "Scanning..." else "${sortedNearbyPeers.size} found",
+                            tone = if (state.isScanning) SoftPillTone.SoftOrange else SoftPillTone.Ink,
+                            onClick = { if (!state.isScanning) onScanNow() },
+                        )
+                        SoftPill(
+                            text = "+ Code",
+                            tone = SoftPillTone.Ghost,
+                            onClick = onAddManualPeer,
+                        )
+                    }
+                },
+            )
+        }
+
+        item(key = "nearbyRadar") {
+            SoftRiseIn(index = 2) {
+                SoftNearbyArea(
+                    peers = sortedNearbyPeers,
+                    selectedPeerId = state.pendingTargetPeer?.deviceId,
+                    isScanning = state.isScanning,
+                    onPeerTap = onSelectRadarPeer,
+                )
+            }
+        }
+
+        // Extra peers or quick "Mark as My Device" list when nearby peers exist
+        if (sortedNearbyPeers.isNotEmpty()) {
+            val bubbleColors = listOf(SoftPalette.Lavender, SoftPalette.Mint, SoftPalette.Peach, SoftPalette.Butter)
+            val moods = listOf(FaceMood.Smile, FaceMood.Wink, FaceMood.Grin, FaceMood.Calm)
+            itemsIndexed(sortedNearbyPeers, key = { _, p -> "peer-row-${p.deviceId}" }) { idx, peer ->
+                val isMyDevice = peer.trustLevel.equals("MyDevice", ignoreCase = true)
+                val isBlocked = peer.trustLevel.equals("Blocked", ignoreCase = true)
+                val protoSuffix = if (peer.protocolKind != "NexSend") " · ${peer.protocolKind}" else ""
+                SoftFileRow(
+                    title = peer.displayName + if (peer.isFavorite) " ★" else "",
+                    meta = "${peer.platform} · ${peer.ipPort}$protoSuffix · ${peer.transportLabel}",
+                    onClick = { onSelectRadarPeer(peer) },
+                    leading = {
+                        SoftFaceAvatar(
+                            backgroundColor = bubbleColors[idx % bubbleColors.size],
+                            mood = moods[idx % moods.size],
+                            size = 42.dp,
+                        )
+                    },
+                    trailing = {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (!isMyDevice && !isBlocked) {
+                                SoftPill(
+                                    text = "My Device",
+                                    tone = SoftPillTone.Canvas,
+                                    onClick = { onMarkAsMyDevice(peer.deviceId) },
+                                )
+                            } else if (isMyDevice) {
+                                SoftPill(text = "Mine", tone = SoftPillTone.Ok)
+                            }
+                            SoftPill(
+                                text = "Send",
+                                tone = SoftPillTone.SoftOrange,
+                                onClick = { onSelectRadarPeer(peer) },
+                            )
+                        }
+                    },
+                )
+            }
+        }
+
+        // 4. My Devices & Clipboard Sync (Preserved personal devices & offline auto-queue)
+        if (onlineMyDevices.isNotEmpty() || offlineMyDevices.isNotEmpty() || state.enableClipboardSync) {
+            item(key = "myDevicesSection") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SoftSectionHeader(
+                        title = "My devices",
+                        trailing = if (state.enableClipboardSync) {
+                            {
+                                SoftPill(
+                                    text = "Sync Clipboard",
+                                    tone = SoftPillTone.SoftOrange,
+                                    onClick = onSyncClipboardToMyDevices,
+                                )
+                            }
+                        } else null,
+                    )
+                    if (onlineMyDevices.isEmpty() && offlineMyDevices.isEmpty()) {
+                        SoftCard(contentPadding = PaddingValues(16.dp)) {
+                            Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 Box(
-                                    Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(visibilityAccent),
-                                )
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(SoftPalette.Sky, RoundedCornerShape(14.dp)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        LucideIcons.ClipboardPaste,
+                                        contentDescription = null,
+                                        tint = SoftPalette.Cobalt,
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
                                 Text(
-                                    text = if (timerText != null) "$visibilityText • $timerText" else visibilityText,
-                                    style = ClearType.label.copy(fontFeatureSettings = "tnum"),
-                                    color = if (c.isDark) Color.White else visibilityAccent,
+                                    text = "Mark a nearby peer as My Device to sync clipboard & queue offline transfers.",
+                                    style = SoftType.meta.copy(fontSize = 13.sp),
+                                    color = s.ink2,
+                                    modifier = Modifier.weight(1f),
                                 )
                             }
-                            Text(
-                                text = state.alias.ifBlank { "NexSend" },
-                                style = ClearType.heading.glowing(c.isDark),
-                                color = c.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = if (state.stagedItems.isNotEmpty()) {
-                                    "${state.stagedItems.size} item(s) staged • Tap a peer or Send"
-                                } else {
-                                    "${state.localIps.firstOrNull() ?: "Local LAN"} • Port ${state.transferPort}"
+                        }
+                    } else {
+                        onlineMyDevices.forEach { dev ->
+                            SoftFileRow(
+                                title = dev.displayName,
+                                meta = "${dev.platform} · Online · ${dev.transportLabel}",
+                                onClick = { onSelectRadarPeer(dev) },
+                                leading = {
+                                    SoftFaceAvatar(
+                                        backgroundColor = SoftPalette.Mint,
+                                        mood = FaceMood.Grin,
+                                        size = 42.dp,
+                                    )
                                 },
-                                style = ClearType.sub,
-                                color = c.muted,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
+                                trailing = {
+                                    SoftPill(
+                                        text = if (state.stagedItems.isNotEmpty()) "Send (${state.stagedItems.size})" else "Send",
+                                        tone = SoftPillTone.Ink,
+                                        onClick = { onSelectRadarPeer(dev) },
+                                    )
+                                },
                             )
                         }
-                        NexSendElephantMascot(size = 76.dp, floating = state.isScanning || state.isTransferringNow)
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        GlassPill(
-                            label = if (state.stagedItems.isNotEmpty()) "Send (${state.stagedItems.size})" else "Send",
-                            onClick = onClickSend,
-                            accent = Candy.Sky,
-                            leading = { Icon(LucideIcons.Send, null, modifier = Modifier.size(17.dp)) },
-                            modifier = Modifier.weight(1f),
-                        )
-                        GlassPill(
-                            label = "Receive",
-                            onClick = onClickReceive,
-                            leading = { Icon(LucideIcons.Download, null, modifier = Modifier.size(17.dp)) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-            }
-        }
-
-        // 2. My Devices & Clipboard Sync
-        if (onlineMyDevices.isNotEmpty() || offlineMyDevices.isNotEmpty() || state.enableClipboardSync) {
-            item(key = "myDevices") {
-                Section(
-                    title = "My Devices & Clipboard",
-                    actionLabel = if (state.enableClipboardSync) "Sync Clipboard" else null,
-                    onAction = if (state.enableClipboardSync) onSyncClipboardToMyDevices else null,
-                    modifier = Modifier.riseIn(1, "myDevices"),
-                ) {
-                    WashPanel(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.fillMaxWidth()) {
-                            onlineMyDevices.forEachIndexed { idx, dev ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .pressable(onClick = { onSelectRadarPeer(dev) }, role = Role.Button)
-                                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    GlassIcon(tint = Candy.Lime, size = 40.dp) {
-                                        Icon(LucideIcons.TabletSmartphone, null, modifier = Modifier.size(19.dp))
-                                    }
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            text = dev.displayName,
-                                            style = ClearType.item,
-                                            color = c.ink,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = "${dev.platform} • Online • ${dev.transportLabel}",
-                                            style = ClearType.sub,
-                                            color = Candy.Lime,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    GlassPill(
-                                        label = if (state.stagedItems.isNotEmpty()) "Send (${state.stagedItems.size})" else "Send",
-                                        onClick = { onSelectRadarPeer(dev) },
-                                        accent = Candy.Sky,
+                        offlineMyDevices.forEach { dev ->
+                            SoftFileRow(
+                                title = dev.displayName,
+                                meta = "${dev.platform} · Offline",
+                                leading = {
+                                    SoftFaceAvatar(
+                                        backgroundColor = SoftPalette.Blush,
+                                        mood = FaceMood.Calm,
+                                        size = 42.dp,
                                     )
-                                }
-                                if (idx < onlineMyDevices.lastIndex || offlineMyDevices.isNotEmpty()) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(start = 68.dp, end = 16.dp),
-                                        color = c.hair,
-                                    )
-                                }
-                            }
-                            offlineMyDevices.forEachIndexed { idx, dev ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    GlassIcon(tint = Candy.InkBlue, size = 40.dp) {
-                                        Icon(LucideIcons.Monitor, null, modifier = Modifier.size(19.dp))
-                                    }
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            text = dev.displayName,
-                                            style = ClearType.item,
-                                            color = c.ink,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = "${dev.platform} • Offline",
-                                            style = ClearType.sub,
-                                            color = c.muted,
-                                        )
-                                    }
-                                    GlassChip(
-                                        label = "Queue When Online",
-                                        selected = false,
+                                },
+                                trailing = {
+                                    SoftPill(
+                                        text = "Queue",
+                                        tone = SoftPillTone.Canvas,
                                         onClick = { onQueueForOfflinePeer(dev.deviceId, dev.displayName) },
                                     )
-                                }
-                                if (idx < offlineMyDevices.lastIndex) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(start = 68.dp, end = 16.dp),
-                                        color = c.hair,
-                                    )
-                                }
-                            }
-                            if (onlineMyDevices.isEmpty() && offlineMyDevices.isEmpty()) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(16.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    GlassIcon(tint = Candy.Grape, size = 38.dp) {
-                                        Icon(LucideIcons.ClipboardPaste, null, modifier = Modifier.size(18.dp))
-                                    }
-                                    Text(
-                                        text = "Mark any peer as My Device below to sync clipboard & queue offline transfers.",
-                                        style = ClearType.sub,
-                                        color = c.muted,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                            }
+                                },
+                            )
                         }
                     }
                 }
             }
         }
 
-        // 3. Nearby Devices Radar List
-        item(key = "nearbySectionHeader") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = "NEARBY DEVICES (${sortedNearbyPeers.size})",
-                    style = ClearType.label,
-                    color = c.muted,
-                    modifier = Modifier
-                        .weight(1f)
-                        .semantics { heading() },
-                )
-                GlassChip(
-                    label = "+ Code / IP",
-                    selected = false,
-                    onClick = onAddManualPeer,
-                )
-                GlassChip(
-                    label = if (state.isScanning) "Scanning..." else "Rescan",
-                    selected = state.isScanning,
-                    onClick = { if (!state.isScanning) onScanNow() },
-                    accent = Candy.Sky,
-                )
-            }
-        }
-
-        if (sortedNearbyPeers.isEmpty()) {
-            item(key = "nearbyEmpty") {
-                EmptyHero(
-                    icon = LucideIcons.Radio,
-                    title = if (state.isScanning) "Searching local Wi-Fi..." else "No nearby devices found yet",
-                    subtitle = "Open NexSend on another device, scan a QR code, or add an endpoint by IP or 6-digit code.",
-                    tint = Candy.Sky,
-                    actionLabel = "Scan QR Code",
-                    onAction = onScanQr,
-                    modifier = Modifier.riseIn(2, "nearbyEmpty"),
-                )
-            }
-        } else {
-            itemsIndexed(sortedNearbyPeers, key = { _, p -> p.deviceId }) { idx, peer ->
-                val isMyDevice = peer.trustLevel.equals("MyDevice", ignoreCase = true)
-                val isTrusted = peer.trustLevel.equals("Trusted", ignoreCase = true)
-                val isBlocked = peer.trustLevel.equals("Blocked", ignoreCase = true)
-                val peerTint = when {
-                    isMyDevice -> Candy.Lime
-                    isTrusted -> Candy.Sky
-                    isBlocked -> Candy.Tomato
-                    else -> Candy.CandyAccent(idx)
-                }
-
-                WashPanel(
-                    shape = RoundedCornerShape(22.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .riseIn(idx + 2, peer.deviceId),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .pressable(onClick = { onSelectRadarPeer(peer) }, role = Role.Button)
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            GlassIcon(tint = peerTint, size = 44.dp, shape = CircleShape) {
-                                Text(
-                                    text = peer.displayName.take(1).uppercase().ifBlank { "?" },
-                                    style = ClearType.item.copy(fontWeight = FontWeight.ExtraBold),
-                                )
-                            }
-                            val protoSuffix = if (peer.protocolKind != "NexSend") " • ${peer.protocolKind}" else ""
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = peer.displayName + if (peer.isFavorite) " ★" else "",
-                                    style = ClearType.item,
-                                    color = c.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "${peer.platform} • ${peer.ipPort}$protoSuffix • ${peer.transportLabel}",
-                                    style = ClearType.sub,
-                                    color = c.muted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            val badgeLabel = when {
-                                isMyDevice -> "My Device"
-                                isTrusted -> "Paired"
-                                isBlocked -> "Blocked"
-                                else -> "Nearby"
-                            }
-                            Text(
-                                text = badgeLabel,
-                                style = ClearType.label,
-                                color = peerTint,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(peerTint.copy(alpha = if (c.isDark) 0.22f else 0.12f))
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
-                        }
-
-                        @OptIn(ExperimentalLayoutApi::class)
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            GlassPill(
-                                label = "Send",
-                                onClick = { onSelectRadarPeer(peer) },
-                                accent = Candy.Sky,
-                                leading = { Icon(LucideIcons.Send, null, modifier = Modifier.size(15.dp)) },
-                            )
-                            if (!isMyDevice && !isBlocked) {
-                                GlassPill(
-                                    label = "Mark as My Device",
-                                    onClick = { onMarkAsMyDevice(peer.deviceId) },
-                                    maxLines = 2,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 4. Expressive 2x2 Bento Quick Connect Grid
-        item(key = "quickMethods") {
-            Section(title = "Quick Connect") {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // 5. Quick Connect 4-Column Row (matching NexSend Soft reference)
+        item(key = "quickConnect") {
+            SoftRiseIn(index = 3) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SoftSectionHeader(title = "Quick connect")
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Max),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        ToneBentoTile(
-                            tone = CardTone.Ice,
+                        SoftQuickTile(
+                            label = "Scan QR",
                             icon = LucideIcons.QrCode,
-                            title = "Scan QR",
-                            subtitle = "Pair or open link",
+                            iconBg = SoftPalette.Mint,
                             onClick = onScanQr,
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxHeight()
-                                .riseIn(0, "tileQr"),
+                                .testTag("quick_scan_qr"),
                         )
-                        ToneBentoTile(
-                            tone = CardTone.Sage,
+                        SoftQuickTile(
+                            label = "Web Share",
                             icon = LucideIcons.Globe,
-                            title = "Web Share",
-                            subtitle = if (state.browserShareRunning) {
-                                if (state.browserShareHasApprovedVisitor) "Visitor live" else "Server live"
-                            } else "Share to browser",
-                            activeDot = state.browserShareRunning,
+                            iconBg = SoftPalette.Lavender,
                             onClick = onWebLink,
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxHeight()
-                                .riseIn(1, "tileWeb"),
+                                .testTag("quick_web_share"),
                         )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Max),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        ToneBentoTile(
-                            tone = CardTone.Honey,
+                        SoftQuickTile(
+                            label = "Hotspot",
                             icon = LucideIcons.Wifi,
-                            title = "Wi-Fi Hotspot",
-                            subtitle = when {
-                                state.isStartingHotspot -> "Starting..."
-                                state.hotspotActive -> state.hotspotSsid.ifBlank { "Active" }
-                                else -> "Offline zero-data"
-                            },
-                            activeDot = state.hotspotActive,
+                            iconBg = SoftPalette.Butter,
                             onClick = onWifiDirect,
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxHeight()
-                                .riseIn(2, "tileHotspot"),
+                                .testTag("quick_hotspot"),
                         )
-                        ToneBentoTile(
-                            tone = CardTone.Lavender,
-                            icon = LucideIcons.Smartphone,
-                            title = "Enter Code / IP",
-                            subtitle = "Direct host or PIN",
+                        SoftQuickTile(
+                            label = "Code / IP",
+                            icon = LucideIcons.Key,
+                            iconBg = SoftPalette.Peach,
                             onClick = onAddManualPeer,
                             modifier = Modifier
                                 .weight(1f)
-                                .fillMaxHeight()
-                                .riseIn(3, "tileCode"),
+                                .testTag("quick_code_ip"),
                         )
                     }
                 }
             }
         }
 
-        // 5. Instant Peer Pairing Code Card
-        item(key = "pairingCard") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .cardPaint(CardTone.Lavender, radius = 28.dp)
-                    .animateContentSize()
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+        // 6. Instant Pairing Code Card
+        item(key = "pairingCode") {
+            SoftCard(
+                backgroundColor = s.card,
+                shape = RoundedCornerShape(26.dp),
+                contentPadding = PaddingValues(16.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Column(Modifier.weight(1f)) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Instant pairing code", style = SoftType.itemTitle, color = s.ink)
                         Text(
-                            text = "Instant Pairing Code",
-                            style = ClearType.card,
-                            color = c.ink,
-                        )
-                        Text(
-                            text = if (codeRevealed) "Share code or scan QR to pair" else "Code hidden for screen privacy",
-                            style = ClearType.sub,
-                            color = c.muted,
+                            text = if (codeRevealed) "Share code or scan QR to pair" else "Hidden for screen privacy",
+                            style = SoftType.meta,
+                            color = s.ink2,
                         )
                     }
-                    GlassCircle(
+                    SoftCircleButton(
+                        icon = LucideIcons.Copy,
+                        contentDescription = "Copy pairing code",
                         onClick = onCopyPairingCode,
-                        size = 42.dp,
-                        modifier = Modifier.semantics { contentDescription = "Copy pairing code" },
-                    ) {
-                        Icon(LucideIcons.Copy, contentDescription = null, modifier = Modifier.size(18.dp))
-                    }
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(IntrinsicSize.Max),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    GlassPill(
-                        label = if (codeRevealed) "Hide Code" else "Reveal My Code",
-                        onClick = { codeRevealed = !codeRevealed },
-                        accent = if (codeRevealed) null else Candy.Grape,
-                        leading = {
-                            Icon(
-                                if (codeRevealed) LucideIcons.EyeOff else LucideIcons.Eye,
-                                null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        },
-                        horizontalPadding = 12.dp,
-                        maxLines = 2,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
+                        backgroundColor = s.canvas,
                     )
-                    GlassPill(
+                }
+                Spacer(Modifier.height(12.dp))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SoftChip(
+                        label = if (codeRevealed) "Hide Code" else "Reveal My Code",
+                        selected = codeRevealed,
+                        leadingIcon = if (codeRevealed) LucideIcons.EyeOff else LucideIcons.Eye,
+                        onClick = { codeRevealed = !codeRevealed },
+                    )
+                    SoftChip(
                         label = "Enter Peer Code",
+                        selected = false,
+                        leadingIcon = LucideIcons.Link2,
                         onClick = onAddManualPeer,
-                        leading = {
-                            Icon(
-                                LucideIcons.Link2,
-                                null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        },
-                        horizontalPadding = 12.dp,
-                        maxLines = 2,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
                     )
                 }
                 AnimatedVisibility(visible = codeRevealed) {
-                    SegmentedCodeStrip(code = state.browserShareCode)
-                }
-            }
-        }
-
-        // 6. Recent Transfers
-        if (state.historyItems.isNotEmpty()) {
-            item(key = "recentHeader") {
-                Section(title = "Recent Transfers") {}
-            }
-            val topHistory = state.historyItems.take(4)
-            item(key = "recentGroupedList") {
-                WashPanel(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.fillMaxWidth()) {
-                        topHistory.forEachIndexed { idx, h ->
-                            val isCompleted = h.status.equals("Completed", ignoreCase = true)
-                            val isCancelled = h.status.contains("Cancel", ignoreCase = true) ||
-                                h.status.contains("Decline", ignoreCase = true)
-                            val statusSymbol = when {
-                                isCompleted -> "✓"
-                                isCancelled -> "⊘"
-                                else -> "✕"
-                            }
-                            val statusTint = when {
-                                isCompleted -> Candy.Lime
-                                isCancelled -> Candy.Tangerine
-                                else -> Candy.Tomato
-                            }
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 58.dp)
-                                    .pressable(onClick = { onOpenHistoryItem(h) }, role = Role.Button)
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                GlassIcon(tint = statusTint, size = 38.dp, shape = RoundedCornerShape(12.dp)) {
-                                    Text(
-                                        text = statusSymbol,
-                                        style = ClearType.item.copy(fontWeight = FontWeight.ExtraBold),
-                                    )
-                                }
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        text = h.fileName,
-                                        style = ClearType.item,
-                                        color = c.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = "${h.peerName} • ${NexSendAndroidBridge.formatShortSize(h.totalBytes)} • ${h.status}",
-                                        style = ClearType.sub,
-                                        color = c.muted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                Text(
-                                    text = h.formattedTime,
-                                    style = ClearType.num.copy(fontSize = 12.sp),
-                                    color = Candy.Sky,
-                                )
-                            }
-                            if (idx < topHistory.lastIndex) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(start = 66.dp, end = 16.dp),
-                                    color = c.hair,
-                                )
-                            }
+                    Column(modifier = Modifier.padding(top = 12.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(s.canvas, RoundedCornerShape(20.dp))
+                                .padding(vertical = 12.dp, horizontal = 8.dp),
+                        ) {
+                            SoftCodeBoxes(code = state.browserShareCode)
                         }
                     }
                 }
             }
         }
+
+        // 7. Recent Transfers
+        if (state.historyItems.isNotEmpty()) {
+            item(key = "recentHeader") {
+                SoftSectionHeader(
+                    title = "Recent transfers",
+                    trailing = {
+                        SoftPill(
+                            text = "See all",
+                            tone = SoftPillTone.Ghost,
+                            onClick = onOpenTransfers,
+                        )
+                    },
+                )
+            }
+            val topHistory = state.historyItems.take(4)
+            itemsIndexed(topHistory, key = { _, h -> "home-hist-${h.transferId}" }) { _, h ->
+                val isCompleted = h.status.equals("Completed", ignoreCase = true)
+                val isApk = h.direction.equals("Receiving", ignoreCase = true) &&
+                    ApkBundleInstaller.isApkOrBundleName(h.fileName)
+                val canOpen = h.savedPaths.any { it.isNotBlank() }
+
+                SoftFileRow(
+                    title = h.fileName,
+                    meta = "${h.peerName} · ${NexSendAndroidBridge.formatShortSize(h.totalBytes)} · ${h.formattedTime}",
+                    onClick = if (canOpen) ({ onOpenHistoryItem(h) }) else null,
+                    leading = { SoftFileIconBox(categoryOrName = h.fileName) },
+                    trailing = {
+                        if (canOpen) {
+                            SoftPill(
+                                text = if (isApk) "Install" else "Open",
+                                tone = SoftPillTone.Canvas,
+                                onClick = { onOpenHistoryItem(h) },
+                            )
+                        } else {
+                            SoftPill(
+                                text = if (isCompleted) "Done" else h.status,
+                                tone = if (isCompleted) SoftPillTone.Ok else SoftPillTone.Bad,
+                            )
+                        }
+                    },
+                )
+            }
+        }
     }
 }
-
-private fun Candy.CandyAccent(index: Int): Color =
-    AccentCandidates[index.mod(AccentCandidates.size)]

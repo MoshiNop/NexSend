@@ -26,24 +26,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
@@ -62,13 +58,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -81,33 +76,31 @@ import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.RecentFileUiModel
 import app.nexsend.service.ApkBundleInstaller
 import app.nexsend.ui.components.LucideIcons
-import app.nexsend.ui.components.StorageBreakdownBar
-import app.nexsend.ui.glass.DeskChip
-import app.nexsend.ui.glass.EmptyHero
-import app.nexsend.ui.glass.GlassChip
-import app.nexsend.ui.glass.GlassCircle
-import app.nexsend.ui.glass.GlassIcon
-import app.nexsend.ui.glass.GlassPanel
-import app.nexsend.ui.glass.GlassPill
-import app.nexsend.ui.glass.GlassTextField
-import app.nexsend.ui.glass.LocalHapticsEnabled
-import app.nexsend.ui.glass.Section
-import app.nexsend.ui.glass.ToneBentoTile
-import app.nexsend.ui.glass.WashPanel
-import app.nexsend.ui.glass.cardPaint
-import app.nexsend.ui.glass.chipRowFade
-import app.nexsend.ui.glass.pressable
-import app.nexsend.ui.glass.riseIn
-import app.nexsend.ui.theme.Candy
-import app.nexsend.ui.theme.CardTone
-import app.nexsend.ui.theme.ClearType
-import app.nexsend.ui.theme.clear
+import app.nexsend.ui.soft.SoftButton
+import app.nexsend.ui.soft.SoftButtonVariant
+import app.nexsend.ui.soft.SoftCard
+import app.nexsend.ui.soft.SoftChip
+import app.nexsend.ui.soft.SoftCircleButton
+import app.nexsend.ui.soft.SoftEmptyState
+import app.nexsend.ui.soft.SoftFileIconBox
+import app.nexsend.ui.soft.SoftPastelTile
+import app.nexsend.ui.soft.SoftPill
+import app.nexsend.ui.soft.SoftPillTone
+import app.nexsend.ui.soft.SoftQuickTile
+import app.nexsend.ui.soft.SoftRiseIn
+import app.nexsend.ui.soft.SoftSectionHeader
+import app.nexsend.ui.soft.SoftStorageBarItem
+import app.nexsend.ui.soft.SoftStorageBars
+import app.nexsend.ui.soft.SoftTextField
+import app.nexsend.ui.theme.SoftPalette
+import app.nexsend.ui.theme.SoftType
+import app.nexsend.ui.theme.soft
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
-private val FILE_FILTER_CATEGORIES = listOf("All", "Photos", "Videos", "Audio", "Documents", "Archives", "Apps")
+private val FILE_FILTER_CATEGORIES = listOf("All", "Photos", "Videos", "Documents", "Audio", "Apps", "Archives")
 
 private val fileThumbnailCache = LruCache<String, ImageBitmap>(96)
 
@@ -116,6 +109,7 @@ private val fileThumbnailCache = LruCache<String, ImageBitmap>(96)
 fun FilesScreen(
     state: AndroidUiState,
     bridge: NexSendAndroidBridge,
+    contentPadding: PaddingValues,
     searchQuery: String,
     onSearchChange: (String) -> Unit,
     onPickPhotos: () -> Unit,
@@ -136,9 +130,8 @@ fun FilesScreen(
     },
 ) {
     val context = LocalContext.current
-    val c = clear
+    val s = soft
     val haptic = LocalHapticFeedback.current
-    val hapticsAllowed = LocalHapticsEnabled.current
 
     var selectedCategoryFilter by rememberSaveable { mutableStateOf("All") }
     var selectedSortName by rememberSaveable { mutableStateOf(FileSortOption.DATE_DESC.name) }
@@ -195,6 +188,41 @@ fun FilesScreen(
         state.receivedFiles.mapTo(HashSet()) { it.id }
     }
 
+    // Compute real category storage breakdown for the 4 hatched NexSend Soft bars
+    val storageBars = remember(state.receivedFiles, state.recentFiles, state.storagePrimaryFraction, state.storageSecondaryFraction) {
+        val allEntries = (state.receivedFiles + state.recentFiles).distinctBy { it.id }
+        var photoBytes = 0L
+        var videoBytes = 0L
+        var docBytes = 0L
+        var otherBytes = 0L
+        allEntries.forEach { entry ->
+            when (classifyFileCategory(entry)) {
+                "Photos" -> photoBytes += entry.sizeBytes.coerceAtLeast(0L)
+                "Videos" -> videoBytes += entry.sizeBytes.coerceAtLeast(0L)
+                "Documents" -> docBytes += entry.sizeBytes.coerceAtLeast(0L)
+                else -> otherBytes += entry.sizeBytes.coerceAtLeast(0L)
+            }
+        }
+        val total = (photoBytes + videoBytes + docBytes + otherBytes)
+        val (pPct, vPct, dPct, oPct) = if (total > 0L) {
+            val p = ((photoBytes * 100L) / total).toInt()
+            val v = ((videoBytes * 100L) / total).toInt()
+            val d = ((docBytes * 100L) / total).toInt()
+            val o = (100 - p - v - d).coerceAtLeast(0)
+            listOf(p, v, d, o)
+        } else {
+            val usedPct = (state.storagePrimaryFraction * 100f).toInt().coerceIn(0, 100)
+            val freePct = (100 - usedPct).coerceAtLeast(0)
+            listOf(usedPct, 0, 0, freePct)
+        }
+        listOf(
+            SoftStorageBarItem("Photos", pPct, SoftPalette.DeepPink, SoftPalette.OnPastelInk),
+            SoftStorageBarItem("Videos", vPct, SoftPalette.Brown, Color.White),
+            SoftStorageBarItem("Docs", dPct, SoftPalette.Sage, Color.White),
+            SoftStorageBarItem("Other", oPct, SoftPalette.Lavender, SoftPalette.OnPastelInk),
+        )
+    }
+
     LaunchedEffect(allVisibleById.keys) {
         val retained = multiSelect.retainVisible(allVisibleById.keys)
         if (retained.selectedIds != multiSelect.selectedIds) {
@@ -226,245 +254,194 @@ fun FilesScreen(
         }
     }
 
-    val chromeInsets = app.nexsend.ui.glass.LocalScreenChromeInsets.current
-
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = chromeInsets.top, bottom = chromeInsets.bottom),
+        contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        item(key = "search") {
-            GlassTextField(
-                value = searchQuery,
-                onValueChange = onSearchChange,
-                placeholder = "Search received or recent files...",
-                leading = { Icon(LucideIcons.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                trailing = if (searchQuery.isNotBlank()) {
-                    {
-                        GlassCircle(onClick = { onSearchChange("") }, size = 34.dp) {
-                            Icon(LucideIcons.Close, contentDescription = "Clear search", modifier = Modifier.size(15.dp))
-                        }
-                    }
-                } else null,
-            )
-        }
-
-        // 2x3 Category Bento Tiles in Clear Tone Palette
-        item(key = "categoriesBento") {
-            Section(title = "Browse & Stage Media") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Max),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        ToneBentoTile(
-                            tone = CardTone.Blush,
-                            icon = LucideIcons.Image,
-                            title = "Photos",
-                            subtitle = "Photo Picker",
-                            onClick = onPickPhotos,
-                            modifier = Modifier.weight(1f).fillMaxHeight().riseIn(0, "catPhotos"),
-                        )
-                        ToneBentoTile(
-                            tone = CardTone.Ice,
-                            icon = LucideIcons.Film,
-                            title = "Videos",
-                            subtitle = "Clips & reels",
-                            onClick = onPickVideos,
-                            modifier = Modifier.weight(1f).fillMaxHeight().riseIn(1, "catVideos"),
-                        )
-                    }
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Max),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        ToneBentoTile(
-                            tone = CardTone.Honey,
-                            icon = LucideIcons.Headphones,
-                            title = "Audio",
-                            subtitle = "Music & voice",
-                            onClick = onPickAudio,
-                            modifier = Modifier.weight(1f).fillMaxHeight().riseIn(2, "catAudio"),
-                        )
-                        ToneBentoTile(
-                            tone = CardTone.Lavender,
-                            icon = LucideIcons.FileText,
-                            title = "Documents",
-                            subtitle = "PDF, Docs & CSV",
-                            onClick = onPickDocuments,
-                            modifier = Modifier.weight(1f).fillMaxHeight().riseIn(3, "catDocs"),
-                        )
-                    }
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Max),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        ToneBentoTile(
-                            tone = CardTone.Sage,
-                            icon = LucideIcons.LayoutGrid,
-                            title = "Apps",
-                            subtitle = "${state.installedApps.size} installed",
-                            onClick = onOpenApps,
-                            modifier = Modifier.weight(1f).fillMaxHeight().riseIn(4, "catApps"),
-                        )
-                        ToneBentoTile(
-                            tone = CardTone.Peach,
-                            icon = LucideIcons.FileArchive,
-                            title = "Archives",
-                            subtitle = "ZIP, 7z & bundles",
-                            onClick = onPickArchives,
-                            modifier = Modifier.weight(1f).fillMaxHeight().riseIn(5, "catArchives"),
-                        )
-                    }
-                }
-            }
-        }
-
-        // Security Vault & Trash Bento Row
-        item(key = "securityTools") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Max),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                ToneBentoTile(
-                    tone = CardTone.Lavender,
-                    icon = if (state.vaultUnlocked) LucideIcons.LockOpen else LucideIcons.Lock,
-                    title = "Safe Vault",
-                    subtitle = if (state.vaultUnlocked) "Unlocked" else "PIN encrypted",
-                    badge = "${state.vaultItems.size}",
-                    activeDot = state.vaultUnlocked,
-                    onClick = onOpenSafeVault,
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                )
-                ToneBentoTile(
-                    tone = CardTone.Blush,
-                    icon = LucideIcons.Trash2,
-                    title = "Trash",
-                    subtitle = "Recover deleted",
-                    badge = "${state.trashItems.size}",
-                    onClick = onOpenTrash,
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                )
-            }
-        }
-
-        // Storage Card
+        // 1. Storage Card with Diagonal-Hatched Vertical Bars
         item(key = "storageCard") {
-            WashPanel(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+            SoftRiseIn(index = 0) {
+                SoftCard(
+                    shape = RoundedCornerShape(28.dp),
+                    contentPadding = PaddingValues(18.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        GlassIcon(tint = Candy.Sky, size = 38.dp) {
-                            Icon(LucideIcons.Gauge, contentDescription = null, modifier = Modifier.size(19.dp))
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Text("Device Storage", style = ClearType.item, color = c.ink)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Used on device", style = SoftType.sectionTitle, color = s.ink)
                             Text(
-                                text = state.downloadDir,
-                                style = ClearType.hint,
-                                color = c.muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                text = "${state.storageFreeGb} GB free of ${state.storageTotalGb} GB",
+                                style = SoftType.meta,
+                                color = s.ink2,
                             )
                         }
                         Text(
-                            text = "${state.storageUsedGb} / ${state.storageTotalGb} GB",
-                            style = ClearType.num,
-                            color = Candy.Sky,
+                            text = "${state.storageUsedGb} GB",
+                            style = SoftType.sectionTitle.copy(color = s.orange),
                         )
                     }
-                    StorageBreakdownBar(
-                        primaryFraction = state.storagePrimaryFraction,
-                        secondaryFraction = state.storageSecondaryFraction,
-                    )
-                    Text(
-                        text = "${state.storageFreeGb} GB free on internal volume",
-                        style = ClearType.sub,
-                        color = c.muted,
+                    Spacer(Modifier.height(14.dp))
+                    SoftStorageBars(
+                        items = storageBars,
+                        onBarClick = { barLabel ->
+                            selectedCategoryFilter = when (barLabel) {
+                                "Photos" -> "Photos"
+                                "Videos" -> "Videos"
+                                "Docs" -> "Documents"
+                                else -> "All"
+                            }
+                        },
                     )
                 }
             }
         }
 
-        // Filter Chips + Sort + Multi-Select
-        item(key = "categoryAndSortControls") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                LazyRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .chipRowFade(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(end = 24.dp),
-                ) {
-                    items(FILE_FILTER_CATEGORIES, key = { it }) { cat ->
-                        DeskChip(
-                            label = cat,
-                            selected = selectedCategoryFilter == cat,
-                            onClick = { selectedCategoryFilter = cat },
+        // 3. Search Bar
+        item(key = "search") {
+            SoftTextField(
+                value = searchQuery,
+                onValueChange = onSearchChange,
+                placeholder = "Search received or recent files...",
+                leadingIcon = LucideIcons.Search,
+                trailing = if (searchQuery.isNotBlank()) {
+                    {
+                        SoftCircleButton(
+                            icon = LucideIcons.Close,
+                            contentDescription = "Clear search",
+                            onClick = { onSearchChange("") },
+                            size = 32.dp,
+                            backgroundColor = s.canvas,
+                            iconSize = 15.dp,
                         )
                     }
-                }
+                } else null,
+                modifier = Modifier.testTag("files_search_input"),
+            )
+        }
 
+        // 4. Category Filter Chips
+        item(key = "categoryChips") {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(FILE_FILTER_CATEGORIES, key = { it }) { cat ->
+                    SoftChip(
+                        label = cat,
+                        selected = selectedCategoryFilter == cat,
+                        onClick = { selectedCategoryFilter = cat },
+                    )
+                }
+            }
+        }
+
+        // 5. Browse & Stage Media Quick Pickers (6 Android pickers preserved)
+        item(key = "quickPickers") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SoftSectionHeader(title = "Pick & stage")
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .weight(1f)
-                            .chipRowFade()
-                            .horizontalScroll(rememberScrollState()),
-                    ) {
-                        FileSortOption.entries.forEach { opt ->
-                            GlassChip(
-                                label = opt.label,
-                                selected = selectedSort == opt,
-                                onClick = { selectedSortName = opt.name },
-                                accent = Candy.Sky,
-                            )
-                        }
-                    }
-
-                    if (allVisibleById.isNotEmpty()) {
-                        Spacer(Modifier.width(8.dp))
-                        GlassChip(
-                            label = if (isSelectionMode) "Done" else "Select",
-                            selected = isSelectionMode,
-                            onClick = {
-                                if (isSelectionMode) {
-                                    selectionModeExplicit = false
-                                    multiSelect = multiSelect.clear()
-                                } else {
-                                    selectionModeExplicit = true
-                                }
-                            },
-                            accent = Candy.Grape,
-                        )
-                    }
+                    SoftQuickTile("Photos", LucideIcons.Image, SoftPalette.Pink, onPickPhotos, Modifier.weight(1f))
+                    SoftQuickTile("Videos", LucideIcons.Film, SoftPalette.Sky, onPickVideos, Modifier.weight(1f))
+                    SoftQuickTile("Audio", LucideIcons.Headphones, SoftPalette.Butter, onPickAudio, Modifier.weight(1f))
+                    SoftQuickTile("Docs", LucideIcons.FileText, SoftPalette.Lavender, onPickDocuments, Modifier.weight(1f))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SoftQuickTile(
+                        label = "Apps (${state.installedApps.size})",
+                        icon = LucideIcons.LayoutGrid,
+                        iconBg = SoftPalette.Mint,
+                        onClick = onOpenApps,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SoftQuickTile(
+                        label = "Archives",
+                        icon = LucideIcons.FileArchive,
+                        iconBg = SoftPalette.Peach,
+                        onClick = onPickArchives,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }
 
-        // Contextual Batch Action Bar
+        // 6. Safe Vault & Trash Pastel Tiles
+        item(key = "vaultAndTrash") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SoftPastelTile(
+                    title = "Safe Vault",
+                    subtitle = if (state.vaultUnlocked) "Unlocked · ${state.vaultItems.size} file(s)" else "PIN locked · ${state.vaultItems.size}",
+                    backgroundColor = SoftPalette.Lavender,
+                    height = 122.dp,
+                    onClick = onOpenSafeVault,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("files_vault_tile"),
+                )
+                SoftPastelTile(
+                    title = "Trash",
+                    subtitle = "${state.trashItems.size} recoverable",
+                    backgroundColor = SoftPalette.Blush,
+                    height = 122.dp,
+                    onClick = onOpenTrash,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("files_trash_tile"),
+                )
+            }
+        }
+
+        // 7. Sort Chips + Select Mode Toggle
+        item(key = "sortAndSelect") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FileSortOption.entries.forEach { opt ->
+                        SoftChip(
+                            label = opt.label,
+                            selected = selectedSort == opt,
+                            onClick = { selectedSortName = opt.name },
+                        )
+                    }
+                }
+                if (allVisibleById.isNotEmpty()) {
+                    SoftPill(
+                        text = if (isSelectionMode) "Done" else "Select",
+                        tone = if (isSelectionMode) SoftPillTone.SoftOrange else SoftPillTone.Ink,
+                        onClick = {
+                            if (isSelectionMode) {
+                                selectionModeExplicit = false
+                                multiSelect = multiSelect.clear()
+                            } else {
+                                selectionModeExplicit = true
+                            }
+                        },
+                    )
+                }
+            }
+        }
+
+        // 8. Contextual Multi-Select Batch Action Bar
         if (isSelectionMode) {
             item(key = "batchActionBar") {
                 val selectedEntries = remember(multiSelect.selectedIds, allVisibleById) {
@@ -473,145 +450,103 @@ fun FilesScreen(
                 val selectedReceived = remember(selectedEntries, receivedIds) {
                     selectedEntries.filter { it.id in receivedIds }
                 }
-                GlassPanel(
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                SoftCard(shape = RoundedCornerShape(24.dp), contentPadding = PaddingValues(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
+                        Text(
+                            text = "${selectedEntries.size} selected",
+                            style = SoftType.sectionTitle,
+                            color = s.ink,
+                        )
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = "${selectedEntries.size} selected",
-                                style = ClearType.card.copy(fontFeatureSettings = "tnum"),
-                                color = c.ink,
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                GlassChip(
-                                    label = if (multiSelect.count == allVisibleById.size) "Clear All" else "Select All",
-                                    selected = false,
-                                    onClick = {
-                                        multiSelect = if (multiSelect.count == allVisibleById.size) {
-                                            multiSelect.clear()
-                                        } else {
-                                            multiSelect.selectAll(allVisibleById.keys)
-                                        }
-                                    },
-                                )
-                                GlassCircle(
-                                    onClick = {
-                                        selectionModeExplicit = false
-                                        multiSelect = multiSelect.clear()
-                                    },
-                                    size = 38.dp,
-                                ) {
-                                    Icon(LucideIcons.Close, contentDescription = "Exit multi-select", modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        }
-
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            GlassPill(
-                                label = "Send",
-                                enabled = selectedEntries.isNotEmpty(),
-                                accent = Candy.Sky,
-                                leading = { Icon(LucideIcons.Send, null, modifier = Modifier.size(15.dp)) },
+                            SoftPill(
+                                text = if (multiSelect.count == allVisibleById.size) "Clear All" else "Select All",
+                                tone = SoftPillTone.Canvas,
                                 onClick = {
-                                    bridge.stageRecentItemsBatch(selectedEntries)
-                                    selectionModeExplicit = false
-                                    multiSelect = multiSelect.clear()
-                                    onBatchStaged()
-                                },
-                            )
-                            GlassPill(
-                                label = "Share",
-                                enabled = selectedEntries.isNotEmpty(),
-                                leading = { Icon(LucideIcons.Share2, null, modifier = Modifier.size(15.dp)) },
-                                onClick = { bridge.shareFilesExternally(selectedEntries) },
-                            )
-                            GlassPill(
-                                label = "Vault",
-                                enabled = selectedEntries.isNotEmpty(),
-                                accent = Candy.Grape,
-                                leading = { Icon(LucideIcons.Lock, null, modifier = Modifier.size(15.dp)) },
-                                onClick = {
-                                    if (!state.vaultUnlocked) {
-                                        onOpenSafeVault()
-                                        bridge.showToast("Unlock Safe Vault first to encrypt selected files")
+                                    multiSelect = if (multiSelect.count == allVisibleById.size) {
+                                        multiSelect.clear()
                                     } else {
-                                        if (selectedReceived.isNotEmpty()) {
-                                            bridge.moveReceivedFilesToVaultBatch(selectedReceived)
-                                        }
-                                        val nonReceivedUris = selectedEntries
-                                            .filter { it.id !in receivedIds && it.contentUriString.isNotBlank() }
-                                            .map { Uri.parse(it.contentUriString) }
-                                        if (nonReceivedUris.isNotEmpty()) {
-                                            bridge.lockContentUrisIntoSafeVault(nonReceivedUris)
-                                        }
-                                        selectionModeExplicit = false
-                                        multiSelect = multiSelect.clear()
+                                        multiSelect.selectAll(allVisibleById.keys)
                                     }
                                 },
                             )
-                            GlassPill(
-                                label = "Delete",
-                                enabled = selectedEntries.isNotEmpty(),
-                                accent = Candy.Tomato,
-                                leading = { Icon(LucideIcons.Trash2, null, modifier = Modifier.size(15.dp)) },
+                            SoftCircleButton(
+                                icon = LucideIcons.Close,
+                                contentDescription = "Exit multi-select",
                                 onClick = {
-                                    triggerDeleteEntries(selectedEntries)
                                     selectionModeExplicit = false
                                     multiSelect = multiSelect.clear()
                                 },
+                                size = 34.dp,
+                                backgroundColor = s.canvas,
+                                iconSize = 15.dp,
                             )
                         }
                     }
-                }
-            }
-        }
-
-        if (state.recentFiles.isEmpty() && !hasMediaReadPerm && searchQuery.isBlank()) {
-            item(key = "recentMediaPermPrompt") {
-                WashPanel(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    Spacer(Modifier.height(12.dp))
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("Optional: Browse Recent Gallery Inline", style = ClearType.card, color = c.ink)
-                        Text(
-                            text = "Photos & Videos tiles above work with zero permissions via Android Photo Picker. Grant optional read access to also list thumbnails inline here.",
-                            style = ClearType.sub,
-                            color = c.muted,
-                        )
-                        GlassPill(
-                            label = "Show Recent Gallery Feed",
-                            accent = Candy.Sky,
+                        SoftButton(
+                            label = "Send",
+                            leadingIcon = LucideIcons.Send,
+                            variant = SoftButtonVariant.Primary,
+                            enabled = selectedEntries.isNotEmpty(),
                             onClick = {
-                                val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    arrayOf(
-                                        Manifest.permission.READ_MEDIA_IMAGES,
-                                        Manifest.permission.READ_MEDIA_VIDEO,
-                                    )
+                                bridge.stageRecentItemsBatch(selectedEntries)
+                                selectionModeExplicit = false
+                                multiSelect = multiSelect.clear()
+                                onBatchStaged()
+                            },
+                        )
+                        SoftButton(
+                            label = "Share",
+                            leadingIcon = LucideIcons.Share2,
+                            variant = SoftButtonVariant.Ink,
+                            enabled = selectedEntries.isNotEmpty(),
+                            onClick = { bridge.shareFilesExternally(selectedEntries) },
+                        )
+                        SoftButton(
+                            label = "Vault",
+                            leadingIcon = LucideIcons.Lock,
+                            variant = SoftButtonVariant.Soft,
+                            enabled = selectedEntries.isNotEmpty(),
+                            onClick = {
+                                if (!state.vaultUnlocked) {
+                                    onOpenSafeVault()
+                                    bridge.showToast("Unlock Safe Vault first to encrypt selected files")
                                 } else {
-                                    arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+                                    if (selectedReceived.isNotEmpty()) {
+                                        bridge.moveReceivedFilesToVaultBatch(selectedReceived)
+                                    }
+                                    val nonReceivedUris = selectedEntries
+                                        .filter { it.id !in receivedIds && it.contentUriString.isNotBlank() }
+                                        .map { Uri.parse(it.contentUriString) }
+                                    if (nonReceivedUris.isNotEmpty()) {
+                                        bridge.lockContentUrisIntoSafeVault(nonReceivedUris)
+                                    }
+                                    selectionModeExplicit = false
+                                    multiSelect = multiSelect.clear()
                                 }
-                                mediaPermLauncher.launch(perms)
+                            },
+                        )
+                        SoftButton(
+                            label = "Delete",
+                            leadingIcon = LucideIcons.Trash2,
+                            variant = SoftButtonVariant.Danger,
+                            enabled = selectedEntries.isNotEmpty(),
+                            onClick = {
+                                triggerDeleteEntries(selectedEntries)
+                                selectionModeExplicit = false
+                                multiSelect = multiSelect.clear()
                             },
                         )
                     }
@@ -619,14 +554,49 @@ fun FilesScreen(
             }
         }
 
+        // 9. Optional MediaStore Gallery Permission Banner
+        if (state.recentFiles.isEmpty() && !hasMediaReadPerm && searchQuery.isBlank()) {
+            item(key = "recentMediaPermPrompt") {
+                SoftCard(shape = RoundedCornerShape(24.dp), contentPadding = PaddingValues(16.dp)) {
+                    Text("Browse recent gallery inline", style = SoftType.itemTitle, color = s.ink)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Photos & Videos pickers above work with zero permissions. Grant optional media access to also preview thumbnails inline here.",
+                        style = SoftType.meta.copy(fontSize = 13.sp),
+                        color = s.ink2,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    SoftButton(
+                        label = "Show Recent Gallery Feed",
+                        variant = SoftButtonVariant.Ink,
+                        onClick = {
+                            val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                arrayOf(
+                                    Manifest.permission.READ_MEDIA_IMAGES,
+                                    Manifest.permission.READ_MEDIA_VIDEO,
+                                )
+                            } else {
+                                arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+                            }
+                            mediaPermLauncher.launch(perms)
+                        },
+                    )
+                }
+            }
+        }
+
+        // 10. Received Downloads List
         if (filteredReceived.isNotEmpty()) {
             item(key = "receivedHeader") {
-                Section(title = "Received Downloads (${filteredReceived.size})") {}
+                SoftSectionHeader(
+                    title = "Received downloads",
+                    trailing = { SoftPill("${filteredReceived.size}", tone = SoftPillTone.Ghost) },
+                )
             }
-            itemsIndexed(filteredReceived, key = { _, r -> "recv-${r.id}" }) { idx, rec ->
+            itemsIndexed(filteredReceived, key = { _, r -> "recv-${r.id}" }) { _, rec ->
                 val isAppPkg = ApkBundleInstaller.isApkOrBundleName(rec.name)
                 val isSelected = rec.id in multiSelect.selectedIds
-                FileEntryRow(
+                SoftFileEntryRow(
                     entry = rec,
                     isSelectionMode = isSelectionMode,
                     isSelected = isSelected,
@@ -636,7 +606,9 @@ fun FilesScreen(
                         else onOpenReceivedFile(rec)
                     },
                     onLongPressRow = {
-                        if (hapticsAllowed) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (state.enableSoundAndHaptics) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
                         selectionModeExplicit = true
                         multiSelect = multiSelect.toggle(rec.id)
                     },
@@ -656,18 +628,21 @@ fun FilesScreen(
                             onMoveReceivedToTrash(rec)
                         }
                     },
-                    modifier = Modifier.riseIn(idx.coerceAtMost(6), "recv-${rec.id}"),
                 )
             }
         }
 
+        // 11. Recent Media List
         if (filteredRecent.isNotEmpty()) {
             item(key = "recentHeader") {
-                Section(title = "Recent Media (${filteredRecent.size})") {}
+                SoftSectionHeader(
+                    title = "Recent media",
+                    trailing = { SoftPill("${filteredRecent.size}", tone = SoftPillTone.Ghost) },
+                )
             }
-            itemsIndexed(filteredRecent, key = { _, r -> "rec-${r.id}" }) { idx, rec ->
+            itemsIndexed(filteredRecent, key = { _, r -> "rec-${r.id}" }) { _, rec ->
                 val isSelected = rec.id in multiSelect.selectedIds
-                FileEntryRow(
+                SoftFileEntryRow(
                     entry = rec,
                     isSelectionMode = isSelectionMode,
                     isSelected = isSelected,
@@ -683,7 +658,9 @@ fun FilesScreen(
                         }
                     },
                     onLongPressRow = {
-                        if (hapticsAllowed) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (state.enableSoundAndHaptics) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
                         selectionModeExplicit = true
                         multiSelect = multiSelect.toggle(rec.id)
                     },
@@ -708,22 +685,22 @@ fun FilesScreen(
                     ) {
                         { triggerDeleteEntries(listOf(rec)) }
                     } else null,
-                    modifier = Modifier.riseIn(idx.coerceAtMost(6), "rec-${rec.id}"),
                 )
             }
         }
 
         if (filteredReceived.isEmpty() && filteredRecent.isEmpty()) {
             item(key = "emptyFiles") {
-                EmptyHero(
+                SoftEmptyState(
                     icon = LucideIcons.FolderOpen,
                     title = if (searchQuery.isBlank() && selectedCategoryFilter == "All") {
                         "No downloads or recent files yet"
                     } else {
                         "No matching $selectedCategoryFilter files"
                     },
-                    subtitle = "Tap any category above to pick Photos, Videos, Audio, Documents, Apps, or Archives to send.",
-                    tint = Candy.Grape,
+                    subtitle = "Tap any category tile above to stage Photos, Videos, Audio, Documents, Apps, or Archives.",
+                    iconBg = SoftPalette.Lavender,
+                    iconTint = SoftPalette.Indigo,
                 )
             }
         }
@@ -732,7 +709,7 @@ fun FilesScreen(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FileEntryRow(
+private fun SoftFileEntryRow(
     entry: RecentFileUiModel,
     isSelectionMode: Boolean,
     isSelected: Boolean,
@@ -744,68 +721,56 @@ private fun FileEntryRow(
     onShareAction: () -> Unit,
     onVaultAction: (() -> Unit)?,
     onDeleteAction: (() -> Unit)?,
-    modifier: Modifier = Modifier,
 ) {
-    val c = clear
+    val s = soft
     var menuExpanded by remember(entry.id) { mutableStateOf(false) }
-
-    val rowShape = RoundedCornerShape(22.dp)
-    val rowMod = if (isSelected) {
-        modifier
-            .fillMaxWidth()
-            .cardPaint(CardTone.Lavender, radius = 22.dp)
-            .combinedClickable(onClick = onTapRow, onLongClick = onLongPressRow)
-    } else {
-        modifier
-            .fillMaxWidth()
-            .clip(rowShape)
-            .background(if (c.isDark) Color(0xFF1E2244).copy(alpha = 0.64f) else Color.White.copy(alpha = 0.56f), rowShape)
-            .border(1.dp, c.hair, rowShape)
-            .combinedClickable(onClick = onTapRow, onLongClick = onLongPressRow)
-    }
+    val shape = RoundedCornerShape(22.dp)
 
     Row(
-        modifier = rowMod
-            .defaultMinSize(minHeight = 62.dp)
-            .padding(start = 14.dp, end = 8.dp, top = 9.dp, bottom = 9.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 64.dp)
+            .clip(shape)
+            .background(if (isSelected) s.orangeSoft else s.card, shape)
+            .then(if (isSelected) Modifier.border(1.5.dp, s.orange, shape) else Modifier)
+            .combinedClickable(onClick = onTapRow, onLongClick = onLongPressRow)
+            .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (isSelectionMode) {
             Checkbox(checked = isSelected, onCheckedChange = null)
         }
-        FileThumbnailBadge(entry = entry)
+        SoftFileThumbnailBadge(entry = entry)
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
                 text = entry.name,
-                style = ClearType.item.copy(fontSize = 15.sp),
-                color = c.ink,
+                style = SoftType.itemTitle,
+                color = s.ink,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = "${classifyFileCategory(entry)} • ${NexSendAndroidBridge.formatShortSize(entry.sizeBytes)}",
-                style = ClearType.sub.copy(fontSize = 12.sp),
-                color = c.muted,
+                text = "${classifyFileCategory(entry)} · ${NexSendAndroidBridge.formatShortSize(entry.sizeBytes)}",
+                style = SoftType.meta,
+                color = s.ink2,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
         if (!isSelectionMode) {
             Box {
-                GlassCircle(
+                SoftCircleButton(
+                    icon = LucideIcons.EllipsisVertical,
+                    contentDescription = "File options for ${entry.name}",
                     onClick = { menuExpanded = true },
-                    size = 40.dp,
-                ) {
-                    Icon(
-                        imageVector = LucideIcons.EllipsisVertical,
-                        contentDescription = "File options for ${entry.name}",
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
+                    size = 38.dp,
+                    backgroundColor = s.canvas,
+                    iconSize = 18.dp,
+                )
                 DropdownMenu(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
@@ -819,9 +784,7 @@ private fun FileEntryRow(
                     )
                     DropdownMenuItem(
                         text = { Text("Send via NexSend") },
-                        leadingIcon = {
-                            Icon(LucideIcons.Send, contentDescription = null, modifier = Modifier.size(18.dp))
-                        },
+                        leadingIcon = { Icon(LucideIcons.Send, contentDescription = null, modifier = Modifier.size(18.dp)) },
                         onClick = {
                             menuExpanded = false
                             onSendAction()
@@ -829,9 +792,7 @@ private fun FileEntryRow(
                     )
                     DropdownMenuItem(
                         text = { Text("Share...") },
-                        leadingIcon = {
-                            Icon(LucideIcons.Share2, contentDescription = null, modifier = Modifier.size(18.dp))
-                        },
+                        leadingIcon = { Icon(LucideIcons.Share2, contentDescription = null, modifier = Modifier.size(18.dp)) },
                         onClick = {
                             menuExpanded = false
                             onShareAction()
@@ -847,9 +808,7 @@ private fun FileEntryRow(
                     onVaultAction?.let { vaultFn ->
                         DropdownMenuItem(
                             text = { Text("Lock in Safe Vault") },
-                            leadingIcon = {
-                                Icon(LucideIcons.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
-                            },
+                            leadingIcon = { Icon(LucideIcons.Lock, contentDescription = null, modifier = Modifier.size(18.dp)) },
                             onClick = {
                                 menuExpanded = false
                                 vaultFn()
@@ -858,14 +817,9 @@ private fun FileEntryRow(
                     }
                     onDeleteAction?.let { delFn ->
                         DropdownMenuItem(
-                            text = { Text("Delete", color = Candy.Tomato) },
+                            text = { Text("Delete", color = s.bad) },
                             leadingIcon = {
-                                Icon(
-                                    LucideIcons.Trash2,
-                                    contentDescription = null,
-                                    tint = Candy.Tomato,
-                                    modifier = Modifier.size(18.dp),
-                                )
+                                Icon(LucideIcons.Trash2, contentDescription = null, tint = s.bad, modifier = Modifier.size(18.dp))
                             },
                             onClick = {
                                 menuExpanded = false
@@ -925,7 +879,7 @@ private fun calculateInSampleSize(options: BitmapFactory.Options, reqWidth: Int,
 }
 
 @Composable
-private fun FileThumbnailBadge(entry: RecentFileUiModel) {
+private fun SoftFileThumbnailBadge(entry: RecentFileUiModel) {
     val context = LocalContext.current
     val resolvedCategory = remember(entry.id, entry.name, entry.category) { classifyFileCategory(entry) }
     val cacheKey = remember(entry.id, entry.contentUriString, entry.localPath) {
@@ -1019,15 +973,6 @@ private fun FileThumbnailBadge(entry: RecentFileUiModel) {
         thumb = bitmap
     }
 
-    val (fallbackIcon, tint) = when (resolvedCategory) {
-        "Photos" -> LucideIcons.Image to Candy.Bubblegum
-        "Videos" -> LucideIcons.Film to Candy.Sky
-        "Audio" -> LucideIcons.Headphones to Candy.Tangerine
-        "Archives" -> LucideIcons.FileArchive to Candy.Mint
-        "Apps" -> LucideIcons.LayoutGrid to Candy.Lime
-        else -> LucideIcons.FileText to Candy.Grape
-    }
-
     if (thumb != null) {
         Image(
             bitmap = thumb!!,
@@ -1035,11 +980,9 @@ private fun FileThumbnailBadge(entry: RecentFileUiModel) {
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .size(44.dp)
-                .clip(RoundedCornerShape(13.dp)),
+                .clip(RoundedCornerShape(16.dp)),
         )
     } else {
-        GlassIcon(tint = tint, size = 44.dp, shape = RoundedCornerShape(13.dp)) {
-            Icon(fallbackIcon, contentDescription = null, modifier = Modifier.size(20.dp))
-        }
+        SoftFileIconBox(categoryOrName = resolvedCategory, size = 44.dp)
     }
 }

@@ -28,7 +28,7 @@ import {
   UtilitiesScreen,
 } from "../components/Screens";
 import {
-  Candy,
+  SoftPalette,
   formatBytes,
   formatDateTime,
   formatEta,
@@ -819,25 +819,31 @@ test("NexSendDesktopApp sets dir=rtl on .ns-shell and binds localized_bundle str
   assert.match(ltrHtml, /dir="ltr"[^>]*class="ns-shell"|class="ns-shell"[^>]*dir="ltr"/);
 });
 
-test("Clear theme system exposes Candy tokens, 7 bento tones & wallpaper backdrop switcher", () => {
-  assert.equal(Candy.Sky, "#0A84FF");
-  assert.equal(Candy.InkBlue, "#2C6DB5");
+test("NexSend Soft theme system exposes warm canvas tokens, pastel bento tones, and removes legacy aurora/wallpaper DOM", () => {
+  assert.equal(SoftPalette.Orange, "#E8590C");
+  assert.equal(SoftPalette.Lavender, "#C9CEFB");
+  assert.equal(SoftPalette.OnPastelInk, "#1E1B1A");
 
   const light = resolveDesktopTheme("Light");
-  assert.equal(light.textPrimary, "#172033");
+  assert.equal(light.bgPage, "#F6F1EC");
+  assert.equal(light.textPrimary, "#1E1B1A");
+  assert.equal(light.brandBlue, "#E8590C");
   const dark = resolveDesktopTheme("Dark");
+  assert.equal(dark.bgPage, "#14110F");
+  assert.equal(dark.textPrimary, "#F6F1EC");
   const amoled = resolveDesktopTheme("Amoled");
+  assert.equal(amoled.bgPage, "#000000");
   assert.equal(light.isDark, false);
   assert.equal(dark.isDark, true);
   assert.equal(amoled.isAmoled, true);
-  assert.ok(light.tones.ice.bg.length > 0 && light.tones.blush.fg.length > 0);
-  assert.ok(dark.tones.lavender.bg.length > 0 && dark.tones.peach.edge.length > 0);
+  assert.equal(light.tones.lavender.bg, "#C9CEFB");
+  assert.equal(dark.tones.lavender.bg, "#C9CEFB");
+  assert.equal(dark.tones.peach.fg, "#1E1B1A");
 
   const html = renderToStaticMarkup(<NexSendDesktopApp initialSnapshot={makeMockSnapshot()} />);
-  assert.match(html, /data-wallpaper="aurora"/);
-  assert.match(html, /class="ns-aurora-bg"/);
-  assert.match(html, />Aurora</);
-  assert.match(html, /Switch background wallpaper \(Aurora \/ Liquid\)/);
+  assert.match(html, /class="ns-soft-top-glow"/);
+  assert.doesNotMatch(html, /data-wallpaper=/);
+  assert.doesNotMatch(html, /ns-aurora-bg/);
   assert.match(html, /viewBox="0 0 24 24"/);
 });
 

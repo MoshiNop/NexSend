@@ -29,7 +29,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,7 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -59,25 +58,28 @@ import app.nexsend.bridge.TrustedDeviceUiModel
 import app.nexsend.service.RealAndroidHardwareAdapter
 import app.nexsend.ui.components.LucideIcons
 import app.nexsend.ui.components.RealQrCodeView
-import app.nexsend.ui.glass.EmptyHero
-import app.nexsend.ui.glass.GlassChip
-import app.nexsend.ui.glass.GlassCircle
-import app.nexsend.ui.glass.GlassDialog
-import app.nexsend.ui.glass.GlassIcon
-import app.nexsend.ui.glass.GlassPanel
-import app.nexsend.ui.glass.GlassPill
-import app.nexsend.ui.glass.GlassTextField
-import app.nexsend.ui.glass.Section
-import app.nexsend.ui.glass.ToggleRow
-import app.nexsend.ui.glass.WashPanel
-import app.nexsend.ui.glass.cardPaint
-import app.nexsend.ui.glass.pressable
-import app.nexsend.ui.glass.riseIn
 import app.nexsend.ui.sheets.PeerTrustDialog
-import app.nexsend.ui.theme.Candy
-import app.nexsend.ui.theme.CardTone
-import app.nexsend.ui.theme.ClearType
-import app.nexsend.ui.theme.clear
+import app.nexsend.ui.soft.FaceMood
+import app.nexsend.ui.soft.SoftButton
+import app.nexsend.ui.soft.SoftButtonVariant
+import app.nexsend.ui.soft.SoftCard
+import app.nexsend.ui.soft.SoftChip
+import app.nexsend.ui.soft.SoftCircleButton
+import app.nexsend.ui.soft.SoftEmptyState
+import app.nexsend.ui.soft.SoftFaceAvatar
+import app.nexsend.ui.soft.SoftFileRow
+import app.nexsend.ui.soft.SoftPastelTile
+import app.nexsend.ui.soft.SoftPill
+import app.nexsend.ui.soft.SoftPillTone
+import app.nexsend.ui.soft.SoftRiseIn
+import app.nexsend.ui.soft.SoftSectionHeader
+import app.nexsend.ui.soft.SoftSheetContainer
+import app.nexsend.ui.soft.SoftSwitch
+import app.nexsend.ui.soft.SoftTextField
+import app.nexsend.ui.soft.softPressable
+import app.nexsend.ui.theme.SoftPalette
+import app.nexsend.ui.theme.SoftType
+import app.nexsend.ui.theme.soft
 import org.json.JSONObject
 import java.security.SecureRandom
 
@@ -86,6 +88,7 @@ import java.security.SecureRandom
 fun ConnectScreen(
     state: AndroidUiState,
     bridge: NexSendAndroidBridge,
+    contentPadding: PaddingValues,
     onOpenQrSheet: () -> Unit,
     onOpenLanConfig: () -> Unit,
     onOpenGroupSheet: () -> Unit,
@@ -93,11 +96,15 @@ fun ConnectScreen(
     onSendToPeer: (PeerUiModel) -> Unit,
 ) {
     val context = LocalContext.current
-    val c = clear
+    val s = soft
 
     var pinInput by remember { mutableStateOf(state.largeFileLinkPassword) }
     var pinVisible by rememberSaveable { mutableStateOf(false) }
+    var showWebSecurity by rememberSaveable { mutableStateOf(false) }
+    var showHotspotDetails by rememberSaveable { mutableStateOf(state.hotspotActive) }
     var showOfflineSaved by rememberSaveable { mutableStateOf(true) }
+    var manualEndpointInput by rememberSaveable { mutableStateOf("") }
+    var editingWormhole by rememberSaveable { mutableStateOf(false) }
     var wormholeCodeInput by rememberSaveable {
         mutableStateOf(
             state.activeWormholeCode.ifBlank { NexSendAndroidBridge.generateWormholeCode() },
@@ -112,6 +119,7 @@ fun ConnectScreen(
     ) { granted ->
         if (granted) {
             bridge.startGuidedHotspot()
+            showHotspotDetails = true
         } else {
             bridge.showToast("Hotspot permission denied — enable Nearby Wi-Fi / Location permission in Settings")
         }
@@ -119,6 +127,9 @@ fun ConnectScreen(
 
     LaunchedEffect(state.largeFileLinkPassword, state.largeFileLinkPasswordEnabled) {
         pinInput = if (state.largeFileLinkPasswordEnabled) state.largeFileLinkPassword else ""
+    }
+    LaunchedEffect(state.hotspotActive) {
+        if (state.hotspotActive) showHotspotDetails = true
     }
 
     val expiryChoices = listOf(
@@ -136,14 +147,6 @@ fun ConnectScreen(
 
     val onlineIds = remember(state.nearbyPeers) {
         state.nearbyPeers.mapTo(HashSet()) { it.deviceId }
-    }
-    val onlineMyDevices = remember(state.nearbyPeers) {
-        state.nearbyPeers.filter { it.trustLevel.equals("MyDevice", ignoreCase = true) }
-    }
-    val offlineMyDevices = remember(state.trustedDevices, onlineIds) {
-        state.trustedDevices.filter {
-            it.trustLevel.equals("MyDevice", ignoreCase = true) && it.deviceId !in onlineIds
-        }
     }
     val sortedNearbyPeers = remember(state.nearbyPeers) {
         state.nearbyPeers.sortedWith(
@@ -169,681 +172,771 @@ fun ConnectScreen(
         state.browserShareUrl.trim().trimEnd('/')
     }
 
-    val chromeInsets = app.nexsend.ui.glass.LocalScreenChromeInsets.current
+    fun startOrStopHotspot() {
+        if (state.hotspotActive) {
+            bridge.stopGuidedHotspot()
+        } else {
+            val requiredPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                Manifest.permission.NEARBY_WIFI_DEVICES
+            } else {
+                Manifest.permission.ACCESS_FINE_LOCATION
+            }
+            if (ContextCompat.checkSelfPermission(context, requiredPerm) == PackageManager.PERMISSION_GRANTED) {
+                bridge.startGuidedHotspot()
+                showHotspotDetails = true
+            } else {
+                hotspotPermLauncher.launch(requiredPerm)
+            }
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = chromeInsets.top, bottom = chromeInsets.bottom),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        contentPadding = contentPadding,
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // 0. My Devices
-        if (onlineMyDevices.isNotEmpty() || offlineMyDevices.isNotEmpty()) {
-            item(key = "myDevicesTop") {
-                Section(title = "My Devices (${onlineMyDevices.size + offlineMyDevices.size})") {
-                    WashPanel(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                text = "Persistent personal devices • Direct LAN or offline auto-queue",
-                                style = ClearType.sub,
-                                color = c.muted,
-                            )
-                            onlineMyDevices.forEach { myPeer ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(if (c.isDark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.56f))
-                                        .pressable(onClick = { onSendToPeer(myPeer) }, role = Role.Button)
-                                        .padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    GlassIcon(tint = Candy.Lime, size = 38.dp) {
-                                        Icon(LucideIcons.TabletSmartphone, null, modifier = Modifier.size(18.dp))
-                                    }
-                                    Column(Modifier.weight(1f)) {
-                                        Text(myPeer.displayName, style = ClearType.item, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("${myPeer.platform} • Online • ${myPeer.transportLabel}", style = ClearType.hint, color = Candy.Lime)
-                                    }
-                                    GlassPill(
-                                        label = if (state.stagedItems.isNotEmpty()) "Send (${state.stagedItems.size})" else "Select",
-                                        accent = Candy.Sky,
-                                        onClick = { onSendToPeer(myPeer) },
-                                    )
-                                }
-                            }
-                            offlineMyDevices.forEach { dev ->
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(if (c.isDark) Color.White.copy(alpha = 0.04f) else Color.White.copy(alpha = 0.42f))
-                                        .padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        GlassIcon(tint = Candy.InkBlue, size = 38.dp) {
-                                            Icon(LucideIcons.Monitor, null, modifier = Modifier.size(18.dp))
-                                        }
-                                        Column(Modifier.weight(1f)) {
-                                            Text(dev.displayName, style = ClearType.item, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            Text("${dev.platform} • Offline", style = ClearType.hint, color = c.muted)
-                                        }
-                                    }
-                                    FlowRow(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        GlassChip(
-                                            label = "Queue When Online",
-                                            selected = false,
-                                            onClick = { bridge.queueForOfflinePeer(dev.deviceId, dev.displayName) },
-                                        )
-                                        GlassChip(
-                                            label = "Manage",
-                                            selected = false,
-                                            onClick = { trustTargetDevice = dev },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 1. Live Web Share Portal + Dual QR
+        // 1. Lavender Web Share Card (matches NexSend Soft reference)
         item(key = "webSharePortal") {
-            val portalTint = when {
-                !state.browserShareRunning -> Candy.InkBlue
-                !canRenderWebQr -> Candy.Tangerine
-                else -> Candy.Lime
-            }
-            val portalLabel = when {
+            val savedPin = state.browserSharePin.ifBlank { state.largeFileLinkPassword }
+            val hasUnsavedPin = state.largeFileLinkPasswordEnabled && pinInput.trim() != savedPin
+            val portalStatus = when {
                 !state.browserShareRunning -> "Stopped"
-                !canRenderWebQr -> "Offline (Loopback)"
-                state.browserShareHasApprovedVisitor -> "Active • Awake"
+                !canRenderWebQr -> "Loopback"
+                state.browserShareHasApprovedVisitor -> "Awake"
                 else -> "Live"
             }
 
-            GlassPanel(shape = RoundedCornerShape(30.dp), modifier = Modifier.fillMaxWidth().riseIn(0, "webPortal")) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+            SoftRiseIn(index = 0) {
+                SoftCard(
+                    backgroundColor = SoftPalette.Lavender,
+                    shape = RoundedCornerShape(32.dp),
+                    contentPadding = PaddingValues(20.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text("Web Share Link", style = ClearType.card, color = c.ink)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Web Share", style = SoftType.tileTitle, color = SoftPalette.OnPastelInk)
                             Text(
-                                text = if (canRenderWebQr) state.browserShareUrl else "Not serving on LAN",
-                                style = ClearType.hint,
-                                color = if (canRenderWebQr) Candy.Sky else c.muted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                text = "Anyone on your Wi-Fi · ${state.stagedItems.size} file(s)",
+                                style = SoftType.meta.copy(fontSize = 13.sp),
+                                color = SoftPalette.OnPastelSub,
                             )
                         }
-                        Text(
-                            text = portalLabel,
-                            style = ClearType.label,
-                            color = portalTint,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(portalTint.copy(alpha = if (c.isDark) 0.22f else 0.14f))
-                                .padding(horizontal = 12.dp, vertical = 5.dp),
-                        )
-                    }
-
-                    if (canRenderWebQr) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(24.dp))
-                                .background(Color.White)
-                                .border(1.5.dp, Candy.Sky.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
-                                .padding(14.dp),
+                                .clip(CircleShape)
+                                .background(
+                                    if (state.browserShareRunning && canRenderWebQr) SoftPalette.OnPastelInk
+                                    else Color.White.copy(alpha = 0.65f),
+                                    CircleShape,
+                                )
+                                .padding(horizontal = 11.dp, vertical = 5.dp),
                         ) {
-                            RealQrCodeView(payload = webShareQrPayload, modifier = Modifier.size(200.dp))
-                        }
-                        Text(
-                            text = "Scan with any phone camera or browser to open the Web Share portal. Use Pair QR / Show My QR for native device pairing.",
-                            style = ClearType.sub,
-                            color = c.muted,
-                        )
-                    } else {
-                        WashPanel(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                             Text(
-                                text = if (!state.browserShareRunning) {
-                                    "Web Share server is stopped. Start the server below to generate a live QR code."
-                                } else {
-                                    "No active Wi-Fi or Hotspot IPv4 detected (127.0.0.1). Connect to Wi-Fi or start Guided Hotspot below."
-                                },
-                                style = ClearType.sub,
-                                color = c.muted,
-                                modifier = Modifier.padding(16.dp),
+                                text = portalStatus,
+                                style = SoftType.pill,
+                                color = if (state.browserShareRunning && canRenderWebQr) Color.White else SoftPalette.OnPastelInk,
                             )
                         }
                     }
 
+                    Spacer(Modifier.height(14.dp))
+
+                    // Live URL White Pill
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(if (c.isDark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.54f))
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color.White, RoundedCornerShape(18.dp))
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        Icon(
+                            LucideIcons.Globe,
+                            contentDescription = null,
+                            tint = SoftPalette.Indigo,
+                            modifier = Modifier.size(18.dp),
+                        )
                         Text(
-                            text = "${state.stagedItems.size} file(s) shared on portal",
-                            style = ClearType.sub.copy(fontWeight = FontWeight.SemiBold),
-                            color = c.ink,
+                            text = if (canRenderWebQr) state.browserShareUrl else "Start server on Wi-Fi to get link",
+                            style = SoftType.body.copy(fontWeight = FontWeight.Bold),
+                            color = SoftPalette.OnPastelInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        GlassChip(
-                            label = "Manage Shared Files",
-                            selected = true,
-                            accent = Candy.Sky,
-                            onClick = onManageSharedFiles,
+                        if (canRenderWebQr) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(SoftPalette.Lavender.copy(alpha = 0.45f), CircleShape)
+                                    .softPressable { bridge.copyTextToClipboard("NexSend Web Portal", state.browserShareUrl) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    LucideIcons.Copy,
+                                    contentDescription = "Copy Web Share URL",
+                                    tint = SoftPalette.OnPastelInk,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+
+                    // Clean Web Share URL QR Code (native pairing lives in Pair QR)
+                    if (canRenderWebQr && webShareQrPayload.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(Color.White, RoundedCornerShape(22.dp))
+                                .padding(14.dp),
+                        ) {
+                            RealQrCodeView(payload = webShareQrPayload, modifier = Modifier.size(180.dp))
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "Scan with any phone camera or browser to open the Web Share portal. Use Pair QR / Show My QR for native device pairing.",
+                            style = SoftType.meta,
+                            color = SoftPalette.OnPastelSub,
                         )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color.White.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+                                .padding(14.dp),
+                        ) {
+                            Text(
+                                text = if (!state.browserShareRunning) {
+                                    "Web Share server is stopped. Tap Start Sharing below to generate a live QR code."
+                                } else {
+                                    "No active Wi-Fi or Hotspot IPv4 detected (127.0.0.1). Connect to Wi-Fi or start Hotspot below."
+                                },
+                                style = SoftType.meta.copy(fontSize = 13.sp),
+                                color = SoftPalette.OnPastelInk,
+                            )
+                        }
                     }
 
                     if (state.browserLinkExpired) {
+                        Spacer(Modifier.height(8.dp))
                         Text(
-                            text = "Browser link expired or one-time download consumed. Update expiry below to refresh.",
-                            style = ClearType.sub,
-                            color = Candy.Tomato,
+                            text = "Link expired or one-time download consumed. Update expiry in security options to refresh.",
+                            style = SoftType.meta.copy(fontWeight = FontWeight.Bold),
+                            color = SoftPalette.Bad,
                         )
                     }
 
+                    Spacer(Modifier.height(14.dp))
+
+                    // Quick Toggles Row (Require PIN + Approve Uploads) matching reference
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color.White.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text("PIN", style = SoftType.pill, color = SoftPalette.OnPastelInk)
+                            SoftSwitch(
+                                checked = state.largeFileLinkPasswordEnabled,
+                                compact = true,
+                                contentDesc = "Protect Web Share with PIN",
+                                onCheckedChange = { enabled ->
+                                    val effectivePin = if (enabled) {
+                                        pinInput.trim().takeIf { it.length >= 4 }
+                                            ?: (100000 + SecureRandom().nextInt(900000)).toString()
+                                    } else ""
+                                    pinInput = effectivePin
+                                    val cmd = JSONObject().apply {
+                                        put("command", "set_large_file_link_options")
+                                        put("expiry", currentExpiry)
+                                        put("password_enabled", enabled)
+                                        put("password", effectivePin)
+                                    }
+                                    bridge.dispatchCommand(
+                                        cmd.toString(),
+                                        if (enabled) "Browser Share PIN enabled" else "Browser Share PIN disabled",
+                                    )
+                                    if (enabled) showWebSecurity = true
+                                },
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text("Approve", style = SoftType.pill, color = SoftPalette.OnPastelInk)
+                            SoftSwitch(
+                                checked = state.browserShareRequireApproval,
+                                compact = true,
+                                contentDesc = "Require host approval for uploads",
+                                onCheckedChange = { require ->
+                                    val cmd = JSONObject().apply {
+                                        put("command", "set_browser_share_require_approval")
+                                        put("require_approval", require)
+                                    }
+                                    bridge.dispatchCommand(
+                                        cmd.toString(),
+                                        if (require) "Browser upload approval enabled" else "Browser uploads auto-accepted",
+                                    )
+                                },
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color.White, CircleShape)
+                                .softPressable { showWebSecurity = !showWebSecurity }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = if (showWebSecurity) "Less" else "Options",
+                                style = SoftType.pill,
+                                color = SoftPalette.OnPastelInk,
+                            )
+                        }
+                    }
+
+                    // Expandable Web Access & Link Security Panel (Expiry, Visitor Approval, PIN Editor)
+                    AnimatedVisibility(visible = showWebSecurity) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 12.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Color.White.copy(alpha = 0.72f), RoundedCornerShape(20.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text("Link expiry", style = SoftType.pill, color = SoftPalette.OnPastelInk)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                expiryChoices.forEach { (value, label) ->
+                                    val sel = currentExpiry.equals(value, ignoreCase = true)
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(if (sel) SoftPalette.OnPastelInk else Color.White, CircleShape)
+                                            .softPressable {
+                                                val cmd = JSONObject().apply {
+                                                    put("command", "set_large_file_link_options")
+                                                    put("expiry", value)
+                                                    put("password_enabled", state.largeFileLinkPasswordEnabled)
+                                                    put("password", pinInput.trim())
+                                                }
+                                                bridge.dispatchCommand(cmd.toString(), "Web link expiry set to $label")
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = SoftType.pill,
+                                            color = if (sel) Color.White else SoftPalette.OnPastelInk,
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "Approve first browser open",
+                                        style = SoftType.body.copy(fontWeight = FontWeight.Bold),
+                                        color = SoftPalette.OnPastelInk,
+                                    )
+                                    Text(
+                                        "Keeps device awake once approved until stopped",
+                                        style = SoftType.meta,
+                                        color = SoftPalette.OnPastelSub,
+                                    )
+                                }
+                                SoftSwitch(
+                                    checked = state.browserShareRequireVisitorApproval,
+                                    compact = true,
+                                    contentDesc = "Require host approval on first browser open",
+                                    onCheckedChange = { bridge.setBrowserShareRequireVisitorApproval(it) },
+                                )
+                            }
+
+                            if (state.largeFileLinkPasswordEnabled) {
+                                SoftTextField(
+                                    value = pinInput,
+                                    onValueChange = { pinInput = it.take(32) },
+                                    placeholder = "Web Share PIN (4+ chars)",
+                                    backgroundColor = Color.White,
+                                    visualTransformation = if (pinVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                    trailing = {
+                                        SoftPill(
+                                            text = if (pinVisible) "Hide" else "Show",
+                                            tone = SoftPillTone.Canvas,
+                                            onClick = { pinVisible = !pinVisible },
+                                        )
+                                    },
+                                )
+                                if (hasUnsavedPin) {
+                                    Text("Unsaved PIN — tap Apply PIN", style = SoftType.meta, color = SoftPalette.Orange)
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    SoftButton(
+                                        label = if (hasUnsavedPin) "Apply PIN *" else "Apply PIN",
+                                        variant = SoftButtonVariant.OnPastelInk,
+                                        onClick = {
+                                            if (pinInput.trim().length < 4) {
+                                                bridge.showToast("PIN must be at least 4 characters")
+                                            } else {
+                                                val cmd = JSONObject().apply {
+                                                    put("command", "set_large_file_link_options")
+                                                    put("expiry", currentExpiry)
+                                                    put("password_enabled", true)
+                                                    put("password", pinInput.trim())
+                                                }
+                                                bridge.dispatchCommand(cmd.toString(), "Updated Web Share PIN")
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (savedPin.isNotBlank()) {
+                                        SoftButton(
+                                            label = "Copy PIN",
+                                            leadingIcon = LucideIcons.Copy,
+                                            variant = SoftButtonVariant.OnPastelWhite,
+                                            onClick = { bridge.copyTextToClipboard("Web Share PIN", savedPin, isSensitive = true) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+
+                    // Primary Web Share Action Buttons
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        GlassPill(
-                            label = "Copy URL",
-                            enabled = canRenderWebQr,
-                            accent = Candy.Sky,
-                            leading = { Icon(LucideIcons.Copy, null, modifier = Modifier.size(15.dp)) },
-                            onClick = { bridge.copyTextToClipboard("NexSend Web Portal", state.browserShareUrl) },
-                            modifier = Modifier.weight(1f),
+                        SoftButton(
+                            label = if (state.browserShareRunning) "Stop Sharing" else "Start Sharing",
+                            variant = SoftButtonVariant.OnPastelInk,
+                            onClick = { bridge.setBrowserShareStatus(!state.browserShareRunning) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("connect_web_toggle_btn"),
                         )
-                        GlassPill(
-                            label = "Open Link",
-                            enabled = canRenderWebQr,
-                            leading = { Icon(LucideIcons.Globe, null, modifier = Modifier.size(15.dp)) },
-                            onClick = { bridge.openUrlInBrowser(state.browserShareUrl) },
+                        SoftButton(
+                            label = "Manage Files",
+                            variant = SoftButtonVariant.OnPastelWhite,
+                            onClick = onManageSharedFiles,
                             modifier = Modifier.weight(1f),
                         )
                     }
 
-                    if (canRenderWebQr && state.browserShareSlugUrl.isNotBlank()) {
-                        GlassPill(
-                            label = "Copy Secret /s/ Capability Link",
-                            leading = { Icon(LucideIcons.Link2, null, modifier = Modifier.size(15.dp)) },
-                            onClick = {
-                                bridge.copyTextToClipboard(
-                                    label = "Capability Share Link",
-                                    text = state.browserShareSlugUrl,
-                                    isSensitive = true,
-                                )
-                            },
+                    if (canRenderWebQr) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                        )
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            SoftButton(
+                                label = "Open Link",
+                                leadingIcon = LucideIcons.ExternalLink,
+                                variant = SoftButtonVariant.OnPastelWhite,
+                                onClick = { bridge.openUrlInBrowser(state.browserShareUrl) },
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (state.browserShareSlugUrl.isNotBlank()) {
+                                SoftButton(
+                                    label = "Copy /s/ Link",
+                                    leadingIcon = LucideIcons.Link2,
+                                    variant = SoftButtonVariant.OnPastelWhite,
+                                    onClick = {
+                                        bridge.copyTextToClipboard(
+                                            label = "Capability Share Link",
+                                            text = state.browserShareSlugUrl,
+                                            isSensitive = true,
+                                        )
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
                     }
-
-                    GlassPill(
-                        label = if (state.browserShareRunning) "Stop Web Server" else "Start Web Server",
-                        accent = if (state.browserShareRunning) Candy.Tomato else Candy.Lime,
-                        onClick = { bridge.setBrowserShareStatus(!state.browserShareRunning) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
                 }
             }
         }
 
-        // 2. Link Expiry, Host Approval & PIN
-        item(key = "linkSecurity") {
-            val savedPin = state.browserSharePin.ifBlank { state.largeFileLinkPassword }
-            val hasUnsavedPin = state.largeFileLinkPasswordEnabled && pinInput.trim() != savedPin
-
-            Section(title = "Web Access & Link Security") {
-                WashPanel(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+        // 3. Dark Wormhole Card with Yellow #FDBA2D Code (matches NexSend Soft reference)
+        item(key = "wormholeRelay") {
+            SoftRiseIn(index = 2) {
+                SoftCard(
+                    backgroundColor = s.darkCard,
+                    shape = RoundedCornerShape(30.dp),
+                    contentPadding = PaddingValues(20.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        Text(
+                            text = "Wormhole · Cross-network",
+                            style = SoftType.meta.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                            color = Color.White.copy(alpha = 0.72f),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.14f), CircleShape)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = if (state.enableInternetRelayOptIn) "Opt-In · E2EE" else "E2EE",
+                                style = SoftType.pill,
+                                color = SoftPalette.Mint,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    if (editingWormhole) {
+                        SoftTextField(
+                            value = wormholeCodeInput,
+                            onValueChange = { wormholeCodeInput = it.take(40) },
+                            placeholder = "e.g. 482-nexus-91",
+                            trailing = {
+                                SoftPill(
+                                    text = "Done",
+                                    tone = SoftPillTone.SoftOrange,
+                                    onClick = { editingWormhole = false },
+                                )
+                            },
+                        )
+                    } else {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                .clip(RoundedCornerShape(14.dp))
+                                .softPressable { editingWormhole = true },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            expiryChoices.forEach { (value, label) ->
-                                GlassChip(
-                                    label = label,
-                                    selected = currentExpiry.equals(value, ignoreCase = true),
-                                    onClick = {
-                                        val cmd = JSONObject().apply {
-                                            put("command", "set_large_file_link_options")
-                                            put("expiry", value)
-                                            put("password_enabled", state.largeFileLinkPasswordEnabled)
-                                            put("password", pinInput.trim())
-                                        }
-                                        bridge.dispatchCommand(cmd.toString(), "Web link expiry set to $label")
-                                    },
-                                    accent = Candy.Sky,
-                                )
-                            }
-                        }
-
-                        ToggleRow(
-                            icon = LucideIcons.ShieldCheck,
-                            iconTint = Candy.Sky,
-                            title = "Require host approval on first browser open",
-                            subtitle = "Keeps server running and device awake once approved until stopped",
-                            checked = state.browserShareRequireVisitorApproval,
-                            onCheckedChange = { bridge.setBrowserShareRequireVisitorApproval(it) },
-                        )
-                        ToggleRow(
-                            icon = LucideIcons.Upload,
-                            iconTint = Candy.Mint,
-                            title = "Require host approval for uploads",
-                            checked = state.browserShareRequireApproval,
-                            onCheckedChange = { require ->
-                                val cmd = JSONObject().apply {
-                                    put("command", "set_browser_share_require_approval")
-                                    put("require_approval", require)
-                                }
-                                bridge.dispatchCommand(
-                                    cmd.toString(),
-                                    if (require) "Browser upload approval enabled" else "Browser uploads auto-accepted",
-                                )
-                            },
-                        )
-                        ToggleRow(
-                            icon = LucideIcons.Lock,
-                            iconTint = Candy.Grape,
-                            title = "Protect Web Share with PIN",
-                            checked = state.largeFileLinkPasswordEnabled,
-                            onCheckedChange = { enabled ->
-                                val effectivePin = if (enabled) {
-                                    pinInput.trim().takeIf { it.length >= 4 }
-                                        ?: (100000 + SecureRandom().nextInt(900000)).toString()
-                                } else ""
-                                pinInput = effectivePin
-                                val cmd = JSONObject().apply {
-                                    put("command", "set_large_file_link_options")
-                                    put("expiry", currentExpiry)
-                                    put("password_enabled", enabled)
-                                    put("password", effectivePin)
-                                }
-                                bridge.dispatchCommand(
-                                    cmd.toString(),
-                                    if (enabled) "Browser Share PIN enabled" else "Browser Share PIN disabled",
-                                )
-                            },
-                            showDivider = false,
-                        )
-
-                        if (state.largeFileLinkPasswordEnabled) {
-                            GlassTextField(
-                                value = pinInput,
-                                onValueChange = { pinInput = it.take(32) },
-                                placeholder = "Web Share PIN (4+ chars)",
-                                visualTransformation = if (pinVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                                trailing = {
-                                    GlassChip(
-                                        label = if (pinVisible) "Hide" else "Show",
-                                        selected = pinVisible,
-                                        onClick = { pinVisible = !pinVisible },
-                                    )
-                                },
+                            Text(
+                                text = wormholeCodeInput.ifBlank { "Tap to enter code" },
+                                style = SoftType.wormholeCode,
+                                color = SoftPalette.Yellow,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
-                            if (hasUnsavedPin) {
-                                Text("Unsaved changes — tap Apply PIN to activate", style = ClearType.hint, color = Candy.Tangerine)
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                GlassPill(
-                                    label = if (hasUnsavedPin) "Apply PIN *" else "Apply PIN",
-                                    accent = Candy.Sky,
-                                    onClick = {
-                                        if (pinInput.trim().length < 4) {
-                                            bridge.showToast("PIN must be at least 4 characters")
-                                        } else {
-                                            val cmd = JSONObject().apply {
-                                                put("command", "set_large_file_link_options")
-                                                put("expiry", currentExpiry)
-                                                put("password_enabled", true)
-                                                put("password", pinInput.trim())
-                                            }
-                                            bridge.dispatchCommand(cmd.toString(), "Updated Web Share PIN")
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (savedPin.isNotBlank()) {
-                                    GlassPill(
-                                        label = "Copy PIN",
-                                        leading = { Icon(LucideIcons.Copy, null, modifier = Modifier.size(15.dp)) },
-                                        onClick = { bridge.copyTextToClipboard("Web Share PIN", savedPin, isSensitive = true) },
-                                    )
-                                }
-                            }
+                            Icon(
+                                LucideIcons.Pencil,
+                                contentDescription = "Edit wormhole code",
+                                tint = Color.White.copy(alpha = 0.65f),
+                                modifier = Modifier.size(16.dp),
+                            )
                         }
                     }
-                }
-            }
-        }
 
-        // 3. Guided Direct Hotspot
-        item(key = "hotspot") {
-            val liveWifiQr = if (state.hotspotActive && state.hotspotSsid.isNotBlank()) {
-                state.hotspotWifiQr.ifBlank {
-                    RealAndroidHardwareAdapter.formatWifiQrString(state.hotspotSsid, state.hotspotPass)
-                }
-            } else ""
+                    Text(
+                        text = if (state.relayServerUrl.isNotBlank()) {
+                            "Relay: ${state.relayServerUrl} · End-to-end encrypted"
+                        } else {
+                            "Send across 5G or different Wi-Fi. Tap code to type a sender's code."
+                        },
+                        style = SoftType.meta,
+                        color = Color.White.copy(alpha = 0.65f),
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
 
-            WashPanel(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
+                    Spacer(Modifier.height(14.dp))
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        GlassIcon(tint = Candy.Tangerine, size = 40.dp) {
-                            Icon(LucideIcons.Wifi, null, modifier = Modifier.size(20.dp))
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Text("Guided Direct Hotspot", style = ClearType.item, color = c.ink)
-                            Text(
-                                text = when {
-                                    state.isStartingHotspot -> "Starting Local-Only Hotspot..."
-                                    state.hotspotActive && state.hotspotSsid.isNotBlank() ->
-                                        "Active • Scan Wi-Fi QR or copy credentials"
-                                    else -> "Direct phone-hosted Wi-Fi AP without a router"
-                                },
-                                style = ClearType.sub,
-                                color = c.muted,
-                            )
-                        }
-                        GlassPill(
-                            label = when {
-                                state.isStartingHotspot -> "Starting"
-                                state.hotspotActive -> "Stop"
-                                else -> "Start"
-                            },
-                            enabled = !state.isStartingHotspot,
-                            accent = if (state.hotspotActive) Candy.Tomato else Candy.Sky,
-                            leading = if (state.isStartingHotspot) {
-                                { CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White) }
-                            } else null,
+                        SoftButton(
+                            label = "Copy Code",
+                            leadingIcon = LucideIcons.Copy,
+                            variant = SoftButtonVariant.Yellow,
+                            enabled = wormholeCodeInput.isNotBlank(),
                             onClick = {
-                                if (state.hotspotActive) {
-                                    bridge.stopGuidedHotspot()
-                                } else {
-                                    val requiredPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                        Manifest.permission.NEARBY_WIFI_DEVICES
-                                    } else {
-                                        Manifest.permission.ACCESS_FINE_LOCATION
-                                    }
-                                    if (ContextCompat.checkSelfPermission(context, requiredPerm) == PackageManager.PERMISSION_GRANTED) {
-                                        bridge.startGuidedHotspot()
-                                    } else {
-                                        hotspotPermLauncher.launch(requiredPerm)
-                                    }
-                                }
+                                bridge.copyTextToClipboard("Wormhole Code", wormholeCodeInput, isSensitive = true)
                             },
+                            modifier = Modifier.weight(1f),
+                        )
+                        SoftButton(
+                            label = "New Code",
+                            variant = SoftButtonVariant.Glass,
+                            onClick = {
+                                wormholeCodeInput = NexSendAndroidBridge.generateWormholeCode()
+                                editingWormhole = false
+                            },
+                            modifier = Modifier.weight(1f),
                         )
                     }
 
-                    if (state.hotspotActive && state.hotspotSsid.isNotBlank()) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            if (liveWifiQr.isNotBlank()) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(20.dp))
-                                        .background(Color.White)
-                                        .padding(12.dp),
-                                ) {
-                                    RealQrCodeView(payload = liveWifiQr, modifier = Modifier.size(144.dp))
-                                }
-                            }
-                            Text("SSID: ${state.hotspotSsid}", style = ClearType.item, color = c.ink)
-                            if (state.hotspotPass.isNotBlank()) {
-                                Text("Passphrase: ${state.hotspotPass}", style = ClearType.sub, color = c.muted)
-                            }
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                GlassPill(
-                                    label = "Copy SSID",
-                                    onClick = { bridge.copyTextToClipboard("Hotspot SSID", state.hotspotSsid) },
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (state.hotspotPass.isNotBlank()) {
-                                    GlassPill(
-                                        label = "Copy Key",
-                                        onClick = { bridge.copyTextToClipboard("Hotspot Key", state.hotspotPass, isSensitive = true) },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    Spacer(Modifier.height(8.dp))
 
-                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                        Text(
-                            text = "Android 8–12 requires Location permission enabled for Local-Only Hotspot.",
-                            style = ClearType.hint,
-                            color = c.muted,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SoftButton(
+                            label = if (state.stagedItems.isNotEmpty()) "Send (${state.stagedItems.size})" else "Send Staged",
+                            variant = SoftButtonVariant.Primary,
+                            enabled = wormholeCodeInput.isNotBlank(),
+                            onClick = { bridge.sendStagedViaWormhole(wormholeCodeInput) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        SoftButton(
+                            label = "Receive",
+                            variant = SoftButtonVariant.Glass,
+                            enabled = wormholeCodeInput.isNotBlank(),
+                            onClick = { bridge.receiveViaWormhole(wormholeCodeInput) },
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
             }
         }
 
-        // 4. Multi-Peer Group Broadcast Room
-        item(key = "groupRoom") {
+        // 4. Two Pastel Tiles: Hotspot (Butter) + Room (Mint)
+        item(key = "hotspotAndRoomTiles") {
             val otherRoomPeersCount = state.nearbyPeers.count { p ->
                 p.deviceId != state.deviceId && state.roomMembers.any { m -> m.deviceId == p.deviceId }
             }
-            WashPanel(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SoftPastelTile(
+                    title = "Hotspot",
+                    subtitle = when {
+                        state.isStartingHotspot -> "Starting AP..."
+                        state.hotspotActive -> state.hotspotSsid.ifBlank { "Active" }
+                        else -> "Direct Wi-Fi"
+                    },
+                    backgroundColor = SoftPalette.Butter,
+                    height = 136.dp,
+                    onClick = {
+                        if (state.hotspotActive) {
+                            showHotspotDetails = !showHotspotDetails
+                        } else {
+                            startOrStopHotspot()
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                SoftPastelTile(
+                    title = "Room",
+                    subtitle = state.activeRoomCode?.let { "#$it · $otherRoomPeersCount peer(s)" } ?: "Group broadcast",
+                    backgroundColor = SoftPalette.Mint,
+                    height = 136.dp,
+                    onClick = onOpenGroupSheet,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        // Expandable Guided Direct Hotspot Panel when active or toggled
+        if (showHotspotDetails || state.hotspotActive || state.isStartingHotspot) {
+            item(key = "hotspotDetails") {
+                val liveWifiQr = if (state.hotspotActive && state.hotspotSsid.isNotBlank()) {
+                    state.hotspotWifiQr.ifBlank {
+                        RealAndroidHardwareAdapter.formatWifiQrString(state.hotspotSsid, state.hotspotPass)
+                    }
+                } else ""
+
+                SoftCard(shape = RoundedCornerShape(26.dp), contentPadding = PaddingValues(18.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        GlassIcon(tint = Candy.Grape, size = 40.dp) {
-                            Icon(LucideIcons.Users, null, modifier = Modifier.size(20.dp))
-                        }
                         Column(Modifier.weight(1f)) {
-                            Text("Multi-Peer Room Broadcast", style = ClearType.item, color = c.ink)
+                            Text("Guided Direct Hotspot", style = SoftType.sectionTitle, color = s.ink)
                             Text(
-                                text = state.activeRoomCode?.let {
-                                    "Room #$it • $otherRoomPeersCount other online peer(s)"
-                                } ?: "Broadcast files simultaneously to room members on Wi-Fi",
-                                style = ClearType.sub,
-                                color = c.muted,
+                                text = when {
+                                    state.isStartingHotspot -> "Starting Local-Only Hotspot..."
+                                    state.hotspotActive -> "SSID: ${state.hotspotSsid}"
+                                    else -> "Phone-hosted Wi-Fi AP without a router"
+                                },
+                                style = SoftType.meta,
+                                color = s.ink2,
                             )
                         }
-                        GlassPill(
-                            label = if (state.activeRoomCode != null) "Manage" else "Open",
-                            accent = Candy.Grape,
-                            onClick = onOpenGroupSheet,
-                        )
-                    }
-                    state.activeRoomCode?.let { roomCode ->
-                        GlassPill(
-                            label = "Copy Room Code ($roomCode)",
-                            leading = { Icon(LucideIcons.Copy, null, modifier = Modifier.size(15.dp)) },
-                            onClick = { bridge.copyTextToClipboard("NexSend Room Code", roomCode) },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-            }
-        }
-
-        // 4b. Cross-Network Wormhole / Relay
-        item(key = "wormholeRelay") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .cardPaint(CardTone.Lavender, radius = 26.dp)
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text("Cross-Network Wormhole / Relay", style = ClearType.card, color = c.ink)
-                        Text(
-                            text = "End-to-end encrypted transfer across cellular or isolated Wi-Fi",
-                            style = ClearType.sub,
-                            color = c.muted,
-                        )
-                    }
-                    Text(
-                        text = if (state.enableInternetRelayOptIn) "Opt-In • E2EE" else "On-Demand",
-                        style = ClearType.label,
-                        color = if (state.enableInternetRelayOptIn) Candy.Lime else c.muted,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(
-                                if (state.enableInternetRelayOptIn) Candy.Lime.copy(alpha = 0.16f)
-                                else Color.White.copy(alpha = 0.25f),
+                        if (state.isStartingHotspot) {
+                            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = s.orange)
+                        } else {
+                            SoftButton(
+                                label = if (state.hotspotActive) "Stop" else "Start",
+                                variant = if (state.hotspotActive) SoftButtonVariant.Danger else SoftButtonVariant.Primary,
+                                onClick = ::startOrStopHotspot,
                             )
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
-                }
+                        }
+                    }
 
-                GlassTextField(
-                    value = wormholeCodeInput,
-                    onValueChange = { wormholeCodeInput = it.take(40) },
-                    placeholder = "Wormhole Code (e.g. 482-nexus-91)",
-                    trailing = {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            GlassChip(
-                                label = "New",
-                                selected = false,
-                                onClick = { wormholeCodeInput = NexSendAndroidBridge.generateWormholeCode() },
-                            )
-                            GlassCircle(
-                                onClick = {
-                                    if (wormholeCodeInput.isNotBlank()) {
-                                        bridge.copyTextToClipboard("Wormhole Code", wormholeCodeInput, isSensitive = true)
-                                    }
-                                },
-                                size = 36.dp,
+                    if (state.hotspotActive && state.hotspotSsid.isNotBlank()) {
+                        Spacer(Modifier.height(12.dp))
+                        if (liveWifiQr.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterHorizontally)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(Color.White, RoundedCornerShape(18.dp))
+                                    .border(1.dp, s.line, RoundedCornerShape(18.dp))
+                                    .padding(12.dp),
                             ) {
-                                Icon(LucideIcons.Copy, contentDescription = "Copy Wormhole Code", modifier = Modifier.size(16.dp))
+                                RealQrCodeView(payload = liveWifiQr, modifier = Modifier.size(144.dp))
+                            }
+                            Spacer(Modifier.height(10.dp))
+                        }
+                        if (state.hotspotPass.isNotBlank()) {
+                            Text("Passphrase: ${state.hotspotPass}", style = SoftType.body, color = s.ink)
+                            Spacer(Modifier.height(8.dp))
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            SoftButton(
+                                label = "Copy SSID",
+                                variant = SoftButtonVariant.Soft,
+                                onClick = { bridge.copyTextToClipboard("Hotspot SSID", state.hotspotSsid) },
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (state.hotspotPass.isNotBlank()) {
+                                SoftButton(
+                                    label = "Copy Key",
+                                    variant = SoftButtonVariant.Ink,
+                                    onClick = { bridge.copyTextToClipboard("Hotspot Key", state.hotspotPass, isSensitive = true) },
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // Active Room Copy Shortcut
+        state.activeRoomCode?.let { roomCode ->
+            item(key = "activeRoomStrip") {
+                SoftCard(shape = RoundedCornerShape(22.dp), contentPadding = PaddingValues(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Active Room #$roomCode", style = SoftType.itemTitle, color = s.ink)
+                            Text("Share room code with peers on Wi-Fi", style = SoftType.meta, color = s.ink2)
+                        }
+                        SoftButton(
+                            label = "Copy",
+                            leadingIcon = LucideIcons.Copy,
+                            variant = SoftButtonVariant.Ink,
+                            onClick = { bridge.copyTextToClipboard("NexSend Room Code", roomCode) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // 5. Manual Connect Pill Field (matches NexSend Soft reference)
+        item(key = "manualConnect") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SoftSectionHeader(title = "Manual connect")
+                SoftTextField(
+                    value = manualEndpointInput,
+                    onValueChange = { manualEndpointInput = it.take(128) },
+                    placeholder = "192.168.0.x or a pairing code",
+                    shape = RoundedCornerShape(28.dp),
+                    trailing = {
+                        SoftCircleButton(
+                            icon = LucideIcons.ArrowUpRight,
+                            contentDescription = "Connect manually",
+                            backgroundColor = s.orange,
+                            iconTint = Color.White,
+                            size = 40.dp,
+                            onClick = {
+                                val trimmed = manualEndpointInput.trim()
+                                if (trimmed.isEmpty()) {
+                                    onOpenLanConfig()
+                                } else {
+                                    bridge.connectScannedQrPayload(trimmed)
+                                    manualEndpointInput = ""
+                                }
+                            },
+                            modifier = Modifier.testTag("connect_manual_go_btn"),
+                        )
                     },
                 )
-
-                if (state.relayServerUrl.isNotBlank()) {
-                    Text("Relay: ${state.relayServerUrl}", style = ClearType.hint, color = Candy.Sky)
-                }
-
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GlassPill(
-                        label = if (state.stagedItems.isNotEmpty()) "Send Staged (${state.stagedItems.size})" else "Send Staged",
-                        enabled = wormholeCodeInput.isNotBlank(),
-                        accent = Candy.Sky,
-                        onClick = { bridge.sendStagedViaWormhole(wormholeCodeInput) },
-                        modifier = Modifier.weight(1f),
-                    )
-                    GlassPill(
-                        label = "Receive via Code",
-                        enabled = wormholeCodeInput.isNotBlank(),
-                        accent = Candy.Grape,
-                        onClick = { bridge.receiveViaWormhole(wormholeCodeInput) },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
             }
         }
 
-        // 5. Nearby & Connected Devices
+        // 6. Nearby & Connected Devices
         item(key = "endpointsHeader") {
-            val pairedCount = state.nearbyPeers.count {
-                it.trustLevel.equals("Trusted", ignoreCase = true) ||
-                    it.trustLevel.equals("Paired", ignoreCase = true) ||
-                    it.trustLevel.equals("MyDevice", ignoreCase = true)
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Section(title = "Nearby & Connected Devices (${state.nearbyPeers.size} online • $pairedCount paired)") {}
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    GlassPill(
-                        label = "Scan QR",
-                        accent = Candy.Sky,
-                        leading = { Icon(LucideIcons.QrCode, null, modifier = Modifier.size(16.dp)) },
-                        onClick = onOpenQrSheet,
-                    )
-                    GlassChip(
-                        label = if (state.isScanning) "Scanning…" else "Rescan",
-                        selected = state.isScanning,
-                        onClick = { if (!state.isScanning) bridge.scanNetwork() },
-                        accent = Candy.Sky,
-                    )
-                    GlassChip(label = "+ Code / IP", selected = false, onClick = onOpenLanConfig)
-                }
-            }
+            SoftSectionHeader(
+                title = "Nearby & connected (${state.nearbyPeers.size})",
+                trailing = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SoftPill(
+                            text = "Scan QR",
+                            tone = SoftPillTone.Ink,
+                            onClick = onOpenQrSheet,
+                        )
+                        SoftPill(
+                            text = if (state.isScanning) "Scanning" else "Rescan",
+                            tone = SoftPillTone.Ghost,
+                            onClick = { if (!state.isScanning) bridge.scanNetwork() },
+                        )
+                    }
+                },
+            )
         }
 
-        if (state.nearbyPeers.isEmpty()) {
+        if (sortedNearbyPeers.isEmpty()) {
             item(key = "emptyEndpoints") {
-                EmptyHero(
+                SoftEmptyState(
                     icon = LucideIcons.Smartphone,
                     title = "No online peers discovered",
-                    subtitle = "Tap Scan QR, Rescan, or + Code / IP to pair a device on this LAN.",
-                    tint = Candy.Tangerine,
+                    subtitle = "Scan a peer's QR code, enter an IP or pairing code above, or tap Rescan.",
+                    iconBg = SoftPalette.Peach,
+                    iconTint = SoftPalette.Orange,
                 )
             }
         } else {
+            val colors = listOf(SoftPalette.Lavender, SoftPalette.Mint, SoftPalette.Peach, SoftPalette.Butter)
+            val moods = listOf(FaceMood.Smile, FaceMood.Wink, FaceMood.Grin, FaceMood.Calm)
             itemsIndexed(sortedNearbyPeers, key = { _, peer -> "online-${peer.deviceId}" }) { idx, peer ->
                 val isTrusted = peer.trustLevel.equals("Trusted", ignoreCase = true) ||
                     peer.trustLevel.equals("Paired", ignoreCase = true)
@@ -853,248 +946,221 @@ fun ConnectScreen(
                     isMyDevice -> "My Device"
                     isTrusted -> "Paired"
                     isBlocked -> "Blocked"
-                    else -> "Unpaired"
+                    else -> "Nearby"
                 }
-                val statusTint = when {
-                    isMyDevice -> Candy.Lime
-                    isTrusted -> Candy.Sky
-                    isBlocked -> Candy.Tomato
-                    else -> Candy.InkBlue
+                val statusTone = when {
+                    isMyDevice -> SoftPillTone.Ok
+                    isTrusted -> SoftPillTone.SoftOrange
+                    isBlocked -> SoftPillTone.Bad
+                    else -> SoftPillTone.Canvas
                 }
-                val deviceIcon = if (
-                    peer.formFactor.equals("Phone", ignoreCase = true) ||
-                    peer.platform.contains("Android", ignoreCase = true)
-                ) LucideIcons.Smartphone else LucideIcons.Monitor
 
-                WashPanel(
-                    shape = RoundedCornerShape(22.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .riseIn(idx.coerceAtMost(6), "connPeer-${peer.deviceId}"),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                SoftCard(shape = RoundedCornerShape(24.dp), contentPadding = PaddingValues(15.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            GlassIcon(tint = statusTint, size = 40.dp) {
-                                Icon(deviceIcon, null, modifier = Modifier.size(19.dp))
-                            }
-                            Column(Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(
-                                        text = peer.displayName,
-                                        style = ClearType.item,
-                                        color = c.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    Text(
-                                        text = statusLabel,
-                                        style = ClearType.hint.copy(fontWeight = FontWeight.Bold),
-                                        color = statusTint,
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(statusTint.copy(alpha = if (c.isDark) 0.22f else 0.12f))
-                                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                                    )
-                                    if (peer.protocolKind != "NexSend") {
-                                        Text(
-                                            text = peer.protocolKind,
-                                            style = ClearType.hint.copy(fontWeight = FontWeight.Bold),
-                                            color = Candy.Sky,
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(Candy.Sky.copy(alpha = if (c.isDark) 0.22f else 0.12f))
-                                                .padding(horizontal = 7.dp, vertical = 2.dp),
-                                        )
-                                    }
-                                }
+                        SoftFaceAvatar(
+                            backgroundColor = colors[idx % colors.size],
+                            mood = moods[idx % moods.size],
+                            size = 42.dp,
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
                                 Text(
-                                    text = "${peer.platform} • ${peer.ipPort} • ${peer.transportLabel}",
-                                    style = ClearType.hint,
-                                    color = c.muted,
+                                    text = peer.displayName,
+                                    style = SoftType.itemTitle,
+                                    color = s.ink,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
                                 )
-                            }
-                            GlassCircle(
-                                onClick = { bridge.setPeerFavorite(peer.deviceId, !peer.isFavorite) },
-                                size = 38.dp,
-                                tint = if (peer.isFavorite) Candy.Lemon else c.muted,
-                            ) {
-                                Icon(LucideIcons.Star, contentDescription = "Favorite ${peer.displayName}", modifier = Modifier.size(17.dp))
-                            }
-                            GlassCircle(
-                                onClick = {
-                                    noteTargetPeer = peer
-                                    noteDraft = ""
-                                },
-                                size = 38.dp,
-                            ) {
-                                Icon(LucideIcons.Pencil, contentDescription = "Send note to ${peer.displayName}", modifier = Modifier.size(17.dp))
-                            }
-                        }
-
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            GlassPill(
-                                label = if (state.stagedItems.isNotEmpty()) "Send (${state.stagedItems.size})" else "Select",
-                                accent = Candy.Sky,
-                                onClick = { onSendToPeer(peer) },
-                            )
-                            if (!isMyDevice && !isBlocked) {
-                                GlassChip(
-                                    label = "Mark as My Device",
-                                    selected = false,
-                                    onClick = { bridge.setPeerTrust(peer.deviceId, "MyDevice") },
-                                )
-                            }
-                            GlassChip(
-                                label = "Trust",
-                                selected = false,
-                                onClick = {
-                                    trustTargetDevice = TrustedDeviceUiModel(
-                                        deviceId = peer.deviceId,
-                                        displayName = peer.displayName,
-                                        deviceModel = peer.platform,
-                                        platform = peer.platform,
-                                        trustLevel = peer.trustLevel,
-                                        isFavorite = peer.isFavorite,
-                                        lastSeenUnixMs = 0L,
-                                    )
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Saved Offline Peers (Collapsible)
-        if (offlineSavedPeers.isNotEmpty()) {
-            item(key = "offlineSavedHeader") {
-                WashPanel(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = "Saved Devices — Offline (${offlineSavedPeers.size})",
-                                style = ClearType.item,
-                                color = c.ink,
-                            )
-                            GlassChip(
-                                label = if (showOfflineSaved) "Hide" else "Show",
-                                selected = showOfflineSaved,
-                                onClick = { showOfflineSaved = !showOfflineSaved },
-                            )
-                        }
-                        AnimatedVisibility(visible = showOfflineSaved) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                offlineSavedPeers.forEach { rec ->
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(if (c.isDark) Color.White.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.45f))
-                                            .padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Column(Modifier.fillMaxWidth()) {
-                                            Text(rec.displayName, style = ClearType.item, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            Text("${rec.platform} • ${rec.trustLevel}", style = ClearType.hint, color = c.muted)
-                                        }
-                                        FlowRow(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            GlassChip(
-                                                label = "Queue",
-                                                selected = false,
-                                                onClick = { bridge.queueForOfflinePeer(rec.deviceId, rec.displayName) },
-                                            )
-                                            GlassChip(
-                                                label = "Manage",
-                                                selected = false,
-                                                onClick = { trustTargetDevice = rec },
-                                            )
-                                        }
-                                    }
+                                SoftPill(text = statusLabel, tone = statusTone)
+                                if (peer.protocolKind != "NexSend") {
+                                    SoftPill(text = peer.protocolKind, tone = SoftPillTone.Canvas)
                                 }
                             }
+                            Text(
+                                text = "${peer.platform} · ${peer.ipPort} · ${peer.transportLabel}",
+                                style = SoftType.meta,
+                                color = s.ink2,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
+                        SoftCircleButton(
+                            icon = LucideIcons.Star,
+                            contentDescription = "Favorite ${peer.displayName}",
+                            onClick = { bridge.setPeerFavorite(peer.deviceId, !peer.isFavorite) },
+                            size = 36.dp,
+                            backgroundColor = if (peer.isFavorite) SoftPalette.Butter else s.canvas,
+                            iconTint = if (peer.isFavorite) SoftPalette.OnPastelInk else s.ink2,
+                            iconSize = 16.dp,
+                        )
+                        SoftCircleButton(
+                            icon = LucideIcons.Pencil,
+                            contentDescription = "Send note to ${peer.displayName}",
+                            onClick = {
+                                noteTargetPeer = peer
+                                noteDraft = ""
+                            },
+                            size = 36.dp,
+                            backgroundColor = s.canvas,
+                            iconSize = 16.dp,
+                        )
                     }
-                }
-            }
-        }
 
-        // 6. System Share Sheet Bridge
-        item(key = "shareBridge") {
-            WashPanel(
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .pressable(onClick = { bridge.shareViaSystemOrCloud("Share Staged Files / Link") }, role = Role.Button),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    GlassIcon(tint = Candy.Sky, size = 40.dp) {
-                        Icon(LucideIcons.Share2, contentDescription = null, modifier = Modifier.size(19.dp))
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text("System Share Sheet", style = ClearType.item, color = c.ink)
-                        Text(
-                            text = "Export staged files or web link via Android Sharesheet",
-                            style = ClearType.sub,
-                            color = c.muted,
+                    Spacer(Modifier.height(10.dp))
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SoftButton(
+                            label = if (state.stagedItems.isNotEmpty()) "Send (${state.stagedItems.size})" else "Send",
+                            leadingIcon = LucideIcons.Send,
+                            variant = SoftButtonVariant.Primary,
+                            onClick = { onSendToPeer(peer) },
+                        )
+                        if (!isMyDevice && !isBlocked) {
+                            SoftChip(
+                                label = "Mark as My Device",
+                                selected = false,
+                                onClick = { bridge.setPeerTrust(peer.deviceId, "MyDevice") },
+                            )
+                        }
+                        SoftChip(
+                            label = "Trust",
+                            selected = false,
+                            onClick = {
+                                trustTargetDevice = TrustedDeviceUiModel(
+                                    deviceId = peer.deviceId,
+                                    displayName = peer.displayName,
+                                    deviceModel = peer.platform,
+                                    platform = peer.platform,
+                                    trustLevel = peer.trustLevel,
+                                    isFavorite = peer.isFavorite,
+                                    lastSeenUnixMs = 0L,
+                                )
+                            },
                         )
                     }
                 }
             }
         }
+
+        // 7. Saved Offline Peers
+        if (offlineSavedPeers.isNotEmpty()) {
+            item(key = "offlineSaved") {
+                SoftCard(shape = RoundedCornerShape(24.dp), contentPadding = PaddingValues(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Saved devices · Offline (${offlineSavedPeers.size})",
+                            style = SoftType.itemTitle,
+                            color = s.ink,
+                        )
+                        SoftPill(
+                            text = if (showOfflineSaved) "Hide" else "Show",
+                            tone = SoftPillTone.Canvas,
+                            onClick = { showOfflineSaved = !showOfflineSaved },
+                        )
+                    }
+                    AnimatedVisibility(visible = showOfflineSaved) {
+                        Column(
+                            modifier = Modifier.padding(top = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            offlineSavedPeers.forEach { rec ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(s.canvas, RoundedCornerShape(16.dp))
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(rec.displayName, style = SoftType.itemTitle, color = s.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${rec.platform} · ${rec.trustLevel}", style = SoftType.meta, color = s.ink2)
+                                    }
+                                    SoftPill(
+                                        text = "Queue",
+                                        tone = SoftPillTone.Ink,
+                                        onClick = { bridge.queueForOfflinePeer(rec.deviceId, rec.displayName) },
+                                    )
+                                    SoftPill(
+                                        text = "Manage",
+                                        tone = SoftPillTone.Ghost,
+                                        onClick = { trustTargetDevice = rec },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 8. System Share Sheet Bridge
+        item(key = "shareBridge") {
+            SoftFileRow(
+                title = "System Share Sheet",
+                meta = "Export staged files or web link via Android Sharesheet",
+                onClick = { bridge.shareViaSystemOrCloud("Share Staged Files / Link") },
+                leading = {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(SoftPalette.Sky, RoundedCornerShape(16.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(LucideIcons.Share2, contentDescription = null, tint = SoftPalette.Cobalt, modifier = Modifier.size(20.dp))
+                    }
+                },
+                trailing = {
+                    Icon(LucideIcons.ChevronRight, contentDescription = null, tint = s.ink3, modifier = Modifier.size(18.dp))
+                },
+            )
+        }
     }
 
     noteTargetPeer?.let { target ->
-        GlassDialog(onDismiss = { noteTargetPeer = null }) {
-            Text("Send Note to ${target.displayName}", style = ClearType.card, color = c.ink)
-            Spacer(Modifier.height(10.dp))
-            GlassTextField(
+        SoftSheetContainer(
+            onDismiss = { noteTargetPeer = null },
+            title = "Send note to ${target.displayName}",
+        ) {
+            SoftTextField(
                 value = noteDraft,
                 onValueChange = { noteDraft = it },
-                placeholder = "Message or link",
+                placeholder = "Type a message or link...",
                 singleLine = false,
-                maxLines = 5,
+                minLines = 3,
             )
-            Spacer(Modifier.height(16.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                GlassPill(label = "Cancel", onClick = { noteTargetPeer = null }, modifier = Modifier.weight(1f))
-                GlassPill(
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SoftButton(
+                    label = "Cancel",
+                    variant = SoftButtonVariant.Soft,
+                    onClick = { noteTargetPeer = null },
+                    modifier = Modifier.weight(1f),
+                )
+                SoftButton(
                     label = "Send",
-                    accent = Candy.Sky,
+                    variant = SoftButtonVariant.Primary,
                     enabled = noteDraft.isNotBlank(),
                     onClick = {
                         bridge.sendTextToPeer(target, noteDraft)

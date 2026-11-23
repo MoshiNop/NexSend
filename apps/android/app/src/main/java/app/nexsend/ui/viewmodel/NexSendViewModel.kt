@@ -19,7 +19,8 @@ enum class FiveScreenTab(val label: String) {
     FILES("Files"),
     TRANSFER("Transfer"),
     CONNECT("Connect"),
-    SETTINGS("Settings")
+    SETTINGS("Settings"),
+    NETWORK("Network")
 }
 
 class NexSendViewModel(

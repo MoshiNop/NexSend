@@ -1,34 +1,91 @@
 import React from "react";
 import nexsendIconUrl from "../assets/nexsend-icon.png";
+import { SoftPalette } from "../theme";
 
 export function NexSendLogoMark({ size = 38 }: { size?: number }) {
   return (
-    <img
-      src={nexsendIconUrl}
-      width={size}
-      height={size}
-      alt="NexSend"
-      draggable={false}
+    <span
       style={{
         width: size,
         height: size,
-        objectFit: "contain",
-        display: "block",
+        borderRadius: Math.round(size * 0.34),
+        background: "#1E1B1A",
+        display: "inline-grid",
+        placeItems: "center",
         flexShrink: 0,
-        filter: "drop-shadow(0 4px 10px rgba(16, 42, 106, 0.18))",
-        userSelect: "none",
+        padding: Math.max(4, Math.round(size * 0.14)),
+        boxSizing: "border-box",
       }}
-    />
+    >
+      <img
+        src={nexsendIconUrl}
+        width={Math.round(size * 0.72)}
+        height={Math.round(size * 0.72)}
+        alt="NexSend"
+        draggable={false}
+        style={{
+          width: "100%",
+          height: "100%",
+          objectFit: "contain",
+          display: "block",
+          userSelect: "none",
+        }}
+      />
+    </span>
   );
 }
 
-export function NexSendElephantMascot({
-  size = 112,
-  floating = true,
+const FACE_BG_POOL = [
+  SoftPalette.Butter,
+  SoftPalette.Lavender,
+  SoftPalette.Mint,
+  SoftPalette.Peach,
+  SoftPalette.Pink,
+  SoftPalette.Sky,
+];
+
+function hashSeed(seed: string): number {
+  let h = 0;
+  for (let i = 0; i < seed.length; i += 1) {
+    h = (h * 31 + seed.charCodeAt(i)) | 0;
+  }
+  return Math.abs(h);
+}
+
+export function SoftFaceAvatar({
+  seed = "NexSend",
+  size = 38,
+  bg,
 }: {
+  seed?: string;
   size?: number;
-  floating?: boolean;
+  bg?: string;
 }) {
+  const idx = hashSeed(seed) % FACE_BG_POOL.length;
+  const fill = bg ?? FACE_BG_POOL[idx];
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 44 44"
+      fill="none"
+      aria-hidden="true"
+      style={{ flexShrink: 0, display: "block" }}
+    >
+      <circle cx="22" cy="22" r="21" fill={fill} stroke="rgba(30, 27, 26, 0.08)" strokeWidth="1.5" />
+      <circle cx="16.2" cy="19.5" r="2.2" fill="#1E1B1A" />
+      <circle cx="27.8" cy="19.5" r="2.2" fill="#1E1B1A" />
+      <path
+        d="M15.5 26.2C17.2 29.2 26.8 29.2 28.5 26.2"
+        stroke="#1E1B1A"
+        strokeWidth="2.3"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+export function SoftHeroArtwork({ size = 128 }: { size?: number }) {
   return (
     <svg
       width={size}
@@ -36,59 +93,44 @@ export function NexSendElephantMascot({
       viewBox="0 0 140 140"
       fill="none"
       aria-hidden="true"
-      className={floating ? "ns-float-mascot" : undefined}
-      style={{ flexShrink: 0 }}
+      style={{ flexShrink: 0, display: "block" }}
     >
-      <ellipse cx="70" cy="126" rx="44" ry="8" fill="rgba(16, 42, 106, 0.14)" />
-      {/* Left & Right Ears */}
-      <ellipse cx="36" cy="56" rx="18" ry="22" fill="#7CB9FF" stroke="#1E3A8A" strokeWidth="2.5" />
-      <ellipse cx="37" cy="57" rx="10" ry="13" fill="#A9D2FF" />
-      <ellipse cx="104" cy="56" rx="18" ry="22" fill="#7CB9FF" stroke="#1E3A8A" strokeWidth="2.5" />
-      <ellipse cx="103" cy="57" rx="10" ry="13" fill="#A9D2FF" />
-      {/* Body */}
-      <ellipse cx="70" cy="96" rx="28" ry="25" fill="#8EC5FF" stroke="#1E3A8A" strokeWidth="2.5" />
-      {/* Feet */}
-      <circle cx="51" cy="116" r="10" fill="#7CB9FF" stroke="#1E3A8A" strokeWidth="2.5" />
-      <circle cx="89" cy="116" r="10" fill="#7CB9FF" stroke="#1E3A8A" strokeWidth="2.5" />
-      {/* Head */}
-      <circle cx="70" cy="54" r="27" fill="#99CCFF" stroke="#1E3A8A" strokeWidth="2.5" />
-      {/* Cute tuft */}
-      <path d="M68 27C69 20 75 19 75 26" stroke="#1E3A8A" strokeWidth="2.5" strokeLinecap="round" />
-      {/* Happy squinting eyes & blush */}
-      <path d="M55 50C57 47 61 47 63 50" stroke="#1E3A8A" strokeWidth="2.5" strokeLinecap="round" />
-      <path d="M77 50C79 47 83 47 85 50" stroke="#1E3A8A" strokeWidth="2.5" strokeLinecap="round" />
-      <ellipse cx="53" cy="56" rx="4.5" ry="2.6" fill="#FF9EB5" opacity="0.65" />
-      <ellipse cx="87" cy="56" rx="4.5" ry="2.6" fill="#FF9EB5" opacity="0.65" />
-      {/* Trunk */}
-      <path
-        d="M64 58C64 68 58 76 50 75C46 74 45 69 49 67"
-        stroke="#1E3A8A"
-        strokeWidth="6.5"
-        strokeLinecap="round"
-      />
-      <path
-        d="M64 58C64 68 58 76 50 75C46 74 45 69 49 67"
-        stroke="#99CCFF"
-        strokeWidth="3.5"
-        strokeLinecap="round"
-      />
-      {/* Laptop held in front */}
+      {/* Back butter file card */}
       <rect
-        x="48"
-        y="78"
-        width="46"
-        height="30"
-        rx="6"
-        fill="#1663FF"
-        stroke="#0F2D7A"
+        x="18"
+        y="30"
+        width="64"
+        height="76"
+        rx="18"
+        transform="rotate(-8 18 30)"
+        fill={SoftPalette.Butter}
+        stroke="#1E1B1A"
         strokeWidth="2.5"
       />
-      <path
-        d="M63 99L66.5 87H70L73 94L75 87H78.5L75 99H71.5L68.5 92L66.5 99H63Z"
+      {/* Front warm paper card */}
+      <rect
+        x="48"
+        y="34"
+        width="70"
+        height="82"
+        rx="20"
         fill="#FFFFFF"
+        stroke="#1E1B1A"
+        strokeWidth="2.5"
       />
-      <circle cx="81" cy="90" r="1.7" fill="#FFFFFF" />
-      <circle cx="81" cy="96" r="1.7" fill="#CBE4FF" />
+      <rect x="62" y="54" width="38" height="7" rx="3.5" fill="#E9E2DB" />
+      <rect x="62" y="68" width="28" height="7" rx="3.5" fill="#E9E2DB" />
+      {/* Action orange send badge */}
+      <circle cx="96" cy="96" r="20" fill={SoftPalette.Orange} stroke="#1E1B1A" strokeWidth="2.5" />
+      <path
+        d="M90 102L102 90M102 90H92.5M102 90V99.5"
+        stroke="#FFFFFF"
+        strokeWidth="2.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      {/* Mint sparkle accent */}
+      <circle cx="34" cy="112" r="7" fill={SoftPalette.Mint} stroke="#1E1B1A" strokeWidth="2" />
     </svg>
   );
 }
@@ -108,8 +150,8 @@ export function SegmentedCodeStrip({
           key={`${idx}-${ch}`}
           className="ns-code-slot"
           style={{
-            background: dark ? "rgba(255, 255, 255, 0.09)" : "rgba(255, 255, 255, 0.72)",
-            color: dark ? "#72BAFF" : "#2C6DB5",
+            background: dark ? "#2E2926" : "#EDE7E1",
+            color: dark ? "#F6F1EC" : "#1E1B1A",
           }}
         >
           {ch}
@@ -150,19 +192,12 @@ export function CircularTransferRing({
       }}
     >
       <svg width={size} height={size} style={{ transform: "rotate(-90deg)" }}>
-        <defs>
-          <linearGradient id="ns-ring-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" stopColor="#0A84FF" />
-            <stop offset="55%" stopColor="#00BFB3" />
-            <stop offset="100%" stopColor="#5E5CE6" />
-          </linearGradient>
-        </defs>
         <circle
           cx={size / 2}
           cy={size / 2}
           r={radius}
           fill="none"
-          stroke={dark ? "rgba(255, 255, 255, 0.12)" : "rgba(23, 32, 51, 0.09)"}
+          stroke={dark ? "#332E2B" : "#EDE7E1"}
           strokeWidth={stroke}
         />
         <circle
@@ -170,61 +205,39 @@ export function CircularTransferRing({
           cy={size / 2}
           r={radius}
           fill="none"
-          stroke="url(#ns-ring-grad)"
+          stroke={SoftPalette.Orange}
           strokeWidth={stroke}
           strokeLinecap="round"
           strokeDasharray={circumference}
           strokeDashoffset={dashOffset}
           style={{
-            transition: "stroke-dashoffset 280ms cubic-bezier(0.32, 0.72, 0, 1)",
+            transition: "stroke-dashoffset 260ms cubic-bezier(0.32, 0.72, 0, 1)",
           }}
         />
       </svg>
       <div style={{ position: "absolute", textAlign: "center" }}>
         <div
           style={{
-            fontSize: 28,
+            fontSize: 26,
             fontWeight: 800,
             lineHeight: 1.05,
-            color: dark ? "#EEF1FF" : "#172033",
+            color: dark ? "#F6F1EC" : "#1E1B1A",
             fontVariantNumeric: "tabular-nums",
           }}
         >
           {label}
         </div>
-        <div style={{ fontSize: 11, fontWeight: 600, opacity: 0.68, marginTop: 4 }}>
+        <div
+          style={{
+            fontSize: 11,
+            fontWeight: 600,
+            color: dark ? "#A69E97" : "#78706A",
+            marginTop: 4,
+          }}
+        >
           {sublabel}
         </div>
       </div>
     </div>
-  );
-}
-
-export function OceanWaveFooter({ dark }: { dark: boolean }) {
-  return (
-    <svg
-      viewBox="0 0 600 90"
-      preserveAspectRatio="none"
-      aria-hidden="true"
-      style={{
-        position: "absolute",
-        bottom: 0,
-        left: 0,
-        right: 0,
-        width: "100%",
-        height: 54,
-        display: "block",
-        pointerEvents: "none",
-      }}
-    >
-      <path
-        d="M0 42 C110 10, 210 68, 330 34 C440 2, 520 56, 600 28 L600 90 L0 90 Z"
-        fill={dark ? "rgba(10, 132, 255, 0.16)" : "rgba(10, 132, 255, 0.10)"}
-      />
-      <path
-        d="M0 58 C140 28, 250 80, 390 46 C490 22, 550 64, 600 44 L600 90 L0 90 Z"
-        fill={dark ? "rgba(0, 191, 179, 0.14)" : "rgba(0, 191, 179, 0.09)"}
-      />
-    </svg>
   );
 }

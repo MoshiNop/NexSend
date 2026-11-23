@@ -43,7 +43,8 @@ import {
 } from "./components/Screens";
 import {
   NexSendLogoMark,
-  NexSendElephantMascot,
+  SoftFaceAvatar,
+  SoftHeroArtwork,
 } from "./components/ShowcaseArtwork";
 import {
   LucideArrowLeftRight,
@@ -55,7 +56,7 @@ import {
   LucideSettings,
   LucideTabletSmartphone,
 } from "./components/LucideIcons";
-import { formatBytes, resolveDesktopTheme } from "./theme";
+import { SoftPalette, formatBytes, resolveDesktopTheme } from "./theme";
 import { selectActiveDesktopModal } from "./utils/transferHelpers";
 
 export type TabId = "start" | "browse" | "transfer" | "connect" | "utilities";
@@ -139,13 +140,6 @@ export function NexSendDesktopApp({
       return window.localStorage.getItem("nexsend.reduceMotion") === "true";
     } catch {
       return false;
-    }
-  });
-  const [wallpaper, setWallpaper] = useState<"aurora" | "liquid">(() => {
-    try {
-      return window.localStorage.getItem("nexsend.wallpaper") === "liquid" ? "liquid" : "aurora";
-    } catch {
-      return "aurora";
     }
   });
   const [toast, setToast] = useState<string | null>(null);
@@ -1111,7 +1105,7 @@ export function NexSendDesktopApp({
     "--ns-border": theme.borderSubtle,
     "--ns-shadow": theme.shadowCard,
     "--ns-rim": theme.glassRim,
-    "--ns-select-bg": theme.isDark ? "#121D36" : "#FFFFFF",
+    "--ns-select-bg": theme.bgCard,
     "--ns-select-fg": theme.textPrimary,
   } as React.CSSProperties;
 
@@ -1120,6 +1114,8 @@ export function NexSendDesktopApp({
       <div
         className="ns-app-root"
         data-reduce-motion={reduceMotion ? "true" : "false"}
+        data-dark={theme.isDark ? "true" : "false"}
+        data-amoled={theme.isAmoled ? "true" : "false"}
         style={{
           ...rootVars,
           background: theme.bgPage,
@@ -1129,26 +1125,13 @@ export function NexSendDesktopApp({
           padding: 24,
         }}
       >
-        <div className="ns-aurora-bg">
-          <div
-            className="ns-aurora-blob"
-            style={{
-              width: 520,
-              height: 520,
-              top: -160,
-              left: -120,
-              background: theme.isDark
-                ? "radial-gradient(circle, rgba(37,99,235,0.34), transparent 70%)"
-                : "radial-gradient(circle, rgba(82,152,255,0.34), transparent 70%)",
-            }}
-          />
-        </div>
+        <div className="ns-soft-top-glow" aria-hidden="true" />
         <div
           className="ns-glass-card ns-view-enter"
           style={{
             position: "relative",
             zIndex: 1,
-            background: theme.glassFrost,
+            background: theme.bgCard,
             padding: "36px 40px",
             maxWidth: 420,
             textAlign: "center",
@@ -1157,7 +1140,7 @@ export function NexSendDesktopApp({
             gap: 14,
           }}
         >
-          <NexSendLogoMark size={74} />
+          <NexSendLogoMark size={68} />
           <h1 style={{ margin: 0, fontSize: 26, fontWeight: 800, letterSpacing: -0.6 }}>NexSend</h1>
           <div style={{ fontSize: 13.5, color: theme.textMuted, lineHeight: 1.5 }}>
             {loadError ?? "Starting local discovery & encrypted transport engine..."}
@@ -1168,9 +1151,9 @@ export function NexSendDesktopApp({
               onClick={() => void refreshSnapshot()}
               style={{
                 border: "none",
-                borderRadius: 14,
-                padding: "9px 18px",
-                background: `linear-gradient(135deg, ${theme.brandBlue}, ${theme.brandBlueEnd})`,
+                borderRadius: 999,
+                padding: "10px 20px",
+                background: SoftPalette.Orange,
                 color: "#FFFFFF",
                 fontWeight: 700,
                 fontSize: 13,
@@ -1202,19 +1185,25 @@ export function NexSendDesktopApp({
     { id: "utilities", label: locStrings["nav.settings"] ?? "Settings" },
   ];
 
-  const renderNavIcon = (id: TabId, active: boolean) => {
-    const color = active ? theme.brandBlue : theme.textMuted;
+  const renderNavIcon = (id: TabId, active: boolean, compact = false) => {
+    const color = active
+      ? compact
+        ? SoftPalette.Orange
+        : theme.isDark
+        ? "#1E1B1A"
+        : "#FFFFFF"
+      : theme.textMuted;
     switch (id) {
       case "start":
         return <LucideHouse size={18} color={color} />;
       case "browse":
-        return <LucideFolder size={18} color={active ? "#5E5CE6" : theme.textMuted} />;
+        return <LucideFolder size={18} color={color} />;
       case "transfer":
-        return <LucideArrowLeftRight size={18} color={active ? "#00BFB3" : theme.textMuted} />;
+        return <LucideArrowLeftRight size={18} color={color} />;
       case "connect":
-        return <LucideTabletSmartphone size={18} color={active ? "#FF9F0A" : theme.textMuted} />;
+        return <LucideTabletSmartphone size={18} color={color} />;
       case "utilities":
-        return <LucideSettings size={18} color={active ? "#2C6DB5" : theme.textMuted} />;
+        return <LucideSettings size={18} color={color} />;
     }
   };
 
@@ -1276,77 +1265,15 @@ export function NexSendDesktopApp({
       data-reduce-motion={reduceMotion ? "true" : "false"}
       data-dark={theme.isDark ? "true" : "false"}
       data-amoled={theme.isAmoled ? "true" : "false"}
-      data-wallpaper={wallpaper}
       className="ns-app-root"
       style={{
         ...rootVars,
-        background: theme.isAmoled
-          ? "#000000"
-          : theme.isDark
-          ? "linear-gradient(155deg, #0A0B1E 0%, #14123A 55%, #0B1030 100%)"
-          : "linear-gradient(155deg, #9AB4DC 0%, #B3C5E8 52%, #A8BEE3 100%)",
+        background: theme.bgPage,
         color: theme.textPrimary,
       }}
     >
-      {/* Ambient 5-Bloom Aurora Sky Canvas */}
-      {!theme.isAmoled && (
-        <div className="ns-aurora-bg" aria-hidden="true">
-          <div
-            className="ns-aurora-blob"
-            style={{
-              width: 620,
-              height: 620,
-              top: -210,
-              left: -130,
-              background: theme.isDark
-                ? "radial-gradient(circle, rgba(30,111,217,0.46), transparent 70%)"
-                : "radial-gradient(circle, rgba(205,242,243,0.65), transparent 70%)",
-              transform:
-                tab === "transfer"
-                  ? "translate3d(40px, 24px, 0)"
-                  : tab === "connect"
-                  ? "translate3d(-20px, 50px, 0)"
-                  : "translate3d(0, 0, 0)",
-            }}
-          />
-          <div
-            className="ns-aurora-blob"
-            style={{
-              width: 560,
-              height: 560,
-              top: -90,
-              right: -110,
-              background: theme.isDark
-                ? "radial-gradient(circle, rgba(124,58,237,0.50), transparent 70%)"
-                : "radial-gradient(circle, rgba(217,195,244,0.62), transparent 70%)",
-            }}
-          />
-          <div
-            className="ns-aurora-blob"
-            style={{
-              width: 520,
-              height: 520,
-              bottom: -160,
-              left: "18%",
-              background: theme.isDark
-                ? "radial-gradient(circle, rgba(214,44,134,0.28), transparent 70%)"
-                : "radial-gradient(circle, rgba(247,190,221,0.42), transparent 70%)",
-            }}
-          />
-          <div
-            className="ns-aurora-blob"
-            style={{
-              width: 500,
-              height: 500,
-              bottom: -180,
-              right: -120,
-              background: theme.isDark
-                ? "radial-gradient(circle, rgba(59,79,216,0.42), transparent 70%)"
-                : "radial-gradient(circle, rgba(138,164,215,0.46), transparent 70%)",
-            }}
-          />
-        </div>
-      )}
+      {/* Subtle warm top peach horizon glow */}
+      {!theme.isAmoled && <div className="ns-soft-top-glow" aria-hidden="true" />}
 
       <div
         ref={shellRef}
@@ -1354,12 +1281,12 @@ export function NexSendDesktopApp({
         className="ns-shell"
         aria-hidden={anyModalOpen ? "true" : undefined}
       >
-        {/* Desktop Left Frosted Navigation Rail */}
+        {/* Desktop Left Navigation Rail */}
         <aside
           className="ns-sidebar"
           aria-label="Primary navigation"
           style={{
-            background: theme.isAmoled ? "rgba(8,10,16,0.92)" : theme.glassBg,
+            background: theme.isAmoled ? "#0A0908" : theme.isDark ? "#191614" : "#FAF6F2",
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 11, padding: "4px 6px" }}>
@@ -1392,7 +1319,7 @@ export function NexSendDesktopApp({
               border: "none",
               borderRadius: 999,
               padding: "11px 16px",
-              background: "linear-gradient(135deg, #0A84FF, #2C6DB5)",
+              background: SoftPalette.Orange,
               color: "#FFFFFF",
               fontWeight: 700,
               fontSize: 13.5,
@@ -1400,7 +1327,7 @@ export function NexSendDesktopApp({
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
-              boxShadow: "0 10px 26px rgba(10, 132, 255, 0.30), inset 0 1px 0 rgba(255,255,255,0.38)",
+              boxShadow: "0 6px 18px rgba(232, 89, 12, 0.26)",
             }}
           >
             <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -1431,7 +1358,7 @@ export function NexSendDesktopApp({
                   title={`${item.label} (${MOD_SHORTCUT_PREFIX}${idx + 1})`}
                   className={`ns-nav-btn ${active ? "is-active" : ""}`}
                   style={{
-                    color: active ? theme.textPrimary : theme.textMuted,
+                    color: active ? (theme.isDark ? "#1E1B1A" : "#FFFFFF") : theme.textMuted,
                   }}
                 >
                   {renderNavIcon(item.id, active)}
@@ -1443,14 +1370,14 @@ export function NexSendDesktopApp({
                         fontWeight: 700,
                         padding: "2px 8px",
                         borderRadius: 999,
-                        background: active ? theme.brandBlue : theme.bgPill,
+                        background: active ? SoftPalette.Orange : theme.bgPill,
                         color: active ? "#FFFFFF" : theme.textPrimary,
                       }}
                     >
                       {item.badge}
                     </span>
                   ) : (
-                    <span style={{ fontSize: 10, color: theme.textMuted, opacity: 0.65 }}>
+                    <span style={{ fontSize: 10, opacity: 0.65 }}>
                       {MOD_SHORTCUT_PREFIX}{idx + 1}
                     </span>
                   )}
@@ -1462,46 +1389,12 @@ export function NexSendDesktopApp({
           <div style={{ marginTop: "auto", display: "grid", gap: 8 }}>
             <button
               className="ns-pressable"
-              onClick={() =>
-                setWallpaper((w) => {
-                  const next = w === "aurora" ? "liquid" : "aurora";
-                  try {
-                    window.localStorage.setItem("nexsend.wallpaper", next);
-                  } catch {
-                    /* ignore */
-                  }
-                  return next;
-                })
-              }
-              title="Switch background wallpaper (Aurora / Liquid)"
-              style={{
-                border: `1px solid ${theme.borderSubtle}`,
-                borderRadius: 999,
-                background: theme.bgCardAlt,
-                color: theme.textMuted,
-                padding: "8px 13px",
-                fontSize: 11.5,
-                fontWeight: 600,
-                cursor: "pointer",
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-              }}
-            >
-              <span>Wallpaper</span>
-              <span style={{ color: theme.brandBlue, fontWeight: 700 }}>
-                {wallpaper === "liquid" ? "Liquid" : "Aurora"}
-              </span>
-            </button>
-
-            <button
-              className="ns-pressable"
               onClick={() => setReduceMotion((v) => !v)}
               title="Toggle reduced UI animations"
               style={{
                 border: `1px solid ${theme.borderSubtle}`,
                 borderRadius: 999,
-                background: theme.bgCardAlt,
+                background: theme.bgCard,
                 color: theme.textMuted,
                 padding: "8px 13px",
                 fontSize: 11.5,
@@ -1513,7 +1406,7 @@ export function NexSendDesktopApp({
               }}
             >
               <span>Fluid Motion</span>
-              <span style={{ color: reduceMotion ? theme.textMuted : theme.brandBlue, fontWeight: 700 }}>
+              <span style={{ color: reduceMotion ? theme.textMuted : SoftPalette.Orange, fontWeight: 700 }}>
                 {reduceMotion ? "Reduced" : "On"}
               </span>
             </button>
@@ -1526,20 +1419,24 @@ export function NexSendDesktopApp({
               style={{
                 border: `1px solid ${theme.borderSubtle}`,
                 borderRadius: 18,
-                background: theme.bgCardAlt,
+                background: theme.bgCard,
                 color: theme.textPrimary,
-                padding: "11px 12px",
+                padding: "10px 12px",
                 cursor: "pointer",
                 textAlign: "start",
-                display: "grid",
-                gap: 3,
+                display: "flex",
+                alignItems: "center",
+                gap: 10,
               }}
             >
-              <div style={{ fontSize: 12.5, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {snapshot.local_profile.display_name}
-              </div>
-              <div style={{ fontSize: 11, color: theme.textMuted }}>
-                {snapshot.local_ips[0] ?? "127.0.0.1"} • {snapshot.effective_visibility}
+              <SoftFaceAvatar seed={snapshot.local_profile.display_name} size={34} />
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {snapshot.local_profile.display_name}
+                </div>
+                <div style={{ fontSize: 11, color: theme.textMuted, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {snapshot.local_ips[0] ?? "127.0.0.1"} • {snapshot.effective_visibility}
+                </div>
               </div>
             </button>
           </div>
@@ -1550,7 +1447,7 @@ export function NexSendDesktopApp({
           <header
             className="ns-topbar"
             style={{
-              background: theme.isAmoled ? "rgba(8,10,16,0.88)" : theme.glassBg,
+              background: theme.bgPage,
             }}
           >
             <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 120 }}>
@@ -1674,14 +1571,14 @@ export function NexSendDesktopApp({
         </div>
       </div>
 
-      {/* Narrow-Window Floating Glass Dock (hidden >= 821px) */}
+      {/* Narrow-Window Warm Soft Dock (hidden >= 821px) */}
       <nav
         ref={compactDockRef}
         className="ns-compact-dock"
         aria-label="Compact navigation"
         aria-hidden={anyModalOpen ? "true" : undefined}
         style={{
-          background: theme.glassFrost,
+          background: theme.bgCard,
         }}
       >
         {navItems.map((item) => {
@@ -1707,14 +1604,14 @@ export function NexSendDesktopApp({
                 flexShrink: 0,
               }}
             >
-              {renderNavIcon(item.id, active)}
+              {renderNavIcon(item.id, active, true)}
               <span>{item.label}</span>
             </button>
           );
         })}
       </nav>
 
-      {/* Drag-Drop Frosted Overlay */}
+      {/* Drag-Drop Soft Overlay */}
       {isDragOver && (
         <div
           style={{
@@ -1722,18 +1619,16 @@ export function NexSendDesktopApp({
             inset: 16,
             zIndex: 95,
             borderRadius: 28,
-            border: `2.5px dashed ${theme.brandBlue}`,
-            background: theme.isDark ? "rgba(8, 14, 30, 0.84)" : "rgba(238, 244, 255, 0.86)",
-            backdropFilter: "blur(18px)",
-            WebkitBackdropFilter: "blur(18px)",
+            border: `2.5px dashed ${SoftPalette.Orange}`,
+            background: theme.isDark ? "rgba(20, 17, 15, 0.92)" : "rgba(246, 241, 236, 0.94)",
             display: "grid",
             placeItems: "center",
             pointerEvents: "none",
           }}
         >
           <div style={{ textAlign: "center", display: "grid", justifyItems: "center", gap: 10 }}>
-            <NexSendElephantMascot size={110} floating />
-            <div style={{ fontSize: 22, fontWeight: 800, color: theme.brandBlue }}>
+            <SoftHeroArtwork size={116} />
+            <div style={{ fontSize: 22, fontWeight: 800, color: SoftPalette.Orange }}>
               {dragTargetKind === "peer"
                 ? "Drop to send directly to this peer"
                 : dragTargetKind === "webshare"
@@ -1751,7 +1646,7 @@ export function NexSendDesktopApp({
         </div>
       )}
 
-      {/* Frosted Glass Toast Pill */}
+      {/* NexSend Soft Toast Pill */}
       {toast && (
         <div
           role="status"
@@ -1778,40 +1673,26 @@ export function NexSendDesktopApp({
               alignItems: "center",
               gap: 10,
               maxWidth: 520,
-              background: theme.isDark
-                ? "rgba(16, 28, 58, 0.92)"
-                : "rgba(246, 250, 255, 0.94)",
-              color: theme.textPrimary,
-              border: `1px solid ${
-                theme.isDark ? "rgba(147, 197, 253, 0.32)" : "rgba(22, 99, 255, 0.20)"
-              }`,
+              background: theme.isDark ? "#2C2724" : "#1E1B1A",
+              color: "#F6F1EC",
+              border: `1px solid ${theme.isDark ? "#3F3834" : "rgba(255, 255, 255, 0.12)"}`,
               borderRadius: 999,
-              padding: "8px 18px 8px 10px",
+              padding: "9px 18px 9px 12px",
               fontSize: 12.5,
               fontWeight: 650,
-              backdropFilter: "blur(20px) saturate(170%)",
-              WebkitBackdropFilter: "blur(20px) saturate(170%)",
-              boxShadow:
-                "0 16px 38px rgba(16, 62, 160, 0.22), inset 0 1px 0 var(--ns-rim, rgba(255, 255, 255, 0.16))",
+              boxShadow: "0 12px 28px rgba(30, 27, 26, 0.24)",
               cursor: "pointer",
             }}
           >
             <span
               style={{
-                width: 24,
-                height: 24,
+                width: 8,
+                height: 8,
                 borderRadius: "50%",
-                background: "linear-gradient(135deg, #1663FF, #5298FF)",
-                color: "#FFFFFF",
-                display: "grid",
-                placeItems: "center",
-                fontSize: 11,
-                fontWeight: 900,
+                background: SoftPalette.Orange,
                 flexShrink: 0,
               }}
-            >
-              N
-            </span>
+            />
             <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {toast}
             </span>

@@ -1,4 +1,4 @@
-/* Clear Design System Fonts & Motion Tokens */
+/* NexSend Soft Design System Fonts, Surfaces & Motion Tokens */
 @font-face {
   font-family: "Plus Jakarta Sans";
   src: url("../assets/fonts/jakarta.ttf") format("truetype");
@@ -15,39 +15,11 @@
   font-display: swap;
 }
 
-@font-face {
-  font-family: "DM Serif Display";
-  src: url("../assets/fonts/dm_serif.ttf") format("truetype");
-  font-weight: 400;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Bricolage Grotesque";
-  src: url("../assets/fonts/bricolage.ttf") format("truetype");
-  font-weight: 400 800;
-  font-style: normal;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: "Doto";
-  src: url("../assets/fonts/doto.ttf") format("truetype");
-  font-weight: 400 800;
-  font-style: normal;
-  font-display: swap;
-}
-
 :root {
   --ns-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --ns-ease-spring: cubic-bezier(0.34, 1.38, 0.64, 1);
-  --ns-ease-leave: cubic-bezier(0.4, 0, 0.68, 0.06);
   --ns-ease-soft: cubic-bezier(0.25, 0.1, 0.25, 1);
   --ns-font: "Plus Jakarta Sans", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --ns-display: "Bricolage Grotesque", "Plus Jakarta Sans", system-ui, sans-serif;
-  --ns-serif: "DM Serif Display", Georgia, serif;
-  --ns-doto: "Doto", "Cascadia Code", monospace;
   --ns-mono: "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
@@ -57,40 +29,30 @@
   position: relative;
   overflow-x: hidden;
   scrollbar-width: thin;
-  scrollbar-color: rgba(10, 132, 255, 0.28) transparent;
-  transition: background-color 280ms var(--ns-ease-soft), color 220ms var(--ns-ease-soft);
+  scrollbar-color: rgba(232, 89, 12, 0.28) transparent;
+  transition: background-color 240ms var(--ns-ease-soft), color 200ms var(--ns-ease-soft);
 }
 
-/* Living Aurora Sky Canvas (plus optional Liquid glossy wallpaper mode) */
-.ns-aurora-bg {
+/* Subtle warm top peach horizon glow (replaces legacy aurora blobs & wallpaper switcher) */
+.ns-soft-top-glow {
   position: fixed;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  overflow: hidden;
-}
-
-.ns-app-root[data-wallpaper="liquid"]:not([data-amoled="true"]) .ns-aurora-bg::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background-image: url("../assets/wallpapers/wallpaper_liquid_light.jpg");
-  background-size: cover;
-  background-position: center;
-  opacity: 0.92;
-}
-
-.ns-app-root[data-wallpaper="liquid"][data-dark="true"]:not([data-amoled="true"]) .ns-aurora-bg::after {
-  background-image: url("../assets/wallpapers/wallpaper_liquid_dark.jpg");
-}
-
-.ns-aurora-blob {
-  position: absolute;
+  top: -160px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(1100px, 120vw);
+  height: 360px;
   border-radius: 999px;
-  filter: blur(82px);
-  opacity: 0.72;
-  transform: translate3d(0, 0, 0);
-  transition: transform 900ms var(--ns-ease-drawer), opacity 500ms var(--ns-ease-soft);
+  pointer-events: none;
+  z-index: 0;
+  background: radial-gradient(ellipse at center, rgba(255, 216, 190, 0.36) 0%, rgba(255, 216, 190, 0) 70%);
+}
+
+.ns-app-root[data-dark="true"] .ns-soft-top-glow {
+  background: radial-gradient(ellipse at center, rgba(255, 216, 190, 0.08) 0%, rgba(255, 216, 190, 0) 70%);
+}
+
+.ns-app-root[data-amoled="true"] .ns-soft-top-glow {
+  display: none;
 }
 
 /* Multi-Pane Desktop Shell */
@@ -110,10 +72,7 @@
   flex-direction: column;
   padding: 20px 14px;
   gap: 14px;
-  backdrop-filter: blur(26px) saturate(165%);
-  -webkit-backdrop-filter: blur(26px) saturate(165%);
   border-inline-end: 1px solid var(--ns-border);
-  box-shadow: inset 1px 0 0 var(--ns-rim);
   z-index: 25;
 }
 
@@ -133,8 +92,6 @@
   justify-content: space-between;
   gap: 14px;
   padding: 14px 28px;
-  backdrop-filter: blur(24px) saturate(165%);
-  -webkit-backdrop-filter: blur(24px) saturate(165%);
   border-bottom: 1px solid var(--ns-border);
 }
 
@@ -145,46 +102,42 @@
   padding: 22px 28px 48px;
 }
 
-/* Frosted Liquid Glass Cards (24-30dp rounded, lit white top rim) */
+/* NexSend Soft Crisp Elevated Cards (no frosted glass blur) */
 .ns-glass-card {
-  border-radius: 26px;
+  border-radius: 24px;
   border: 1px solid var(--ns-border);
-  backdrop-filter: blur(22px) saturate(160%);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
-  box-shadow: var(--ns-shadow), inset 0 1px 0 var(--ns-rim);
-  transition: transform 260ms var(--ns-ease-drawer), box-shadow 260ms var(--ns-ease-drawer), border-color 200ms ease;
+  box-shadow: var(--ns-shadow);
+  transition: transform 220ms var(--ns-ease-drawer), box-shadow 220ms var(--ns-ease-drawer), border-color 180ms ease;
 }
 
+/* NexSend Soft Lavender Hero Card */
 .ns-glass-hero {
-  border-radius: 30px;
-  background: linear-gradient(155deg, #3A8CF2 0%, #0A84FF 48%, #2C6DB5 100%);
-  color: #FFFFFF;
+  border-radius: 28px;
+  background: #C9CEFB;
+  color: #1E1B1A;
   position: relative;
   overflow: hidden;
-  box-shadow: 0 22px 48px rgba(10, 132, 255, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.44);
+  border: 1px solid rgba(30, 27, 26, 0.06);
+  box-shadow: 0 6px 24px rgba(30, 27, 26, 0.06);
 }
 
 .ns-display-heading {
-  font-family: var(--ns-display);
+  font-family: var(--ns-font);
   letter-spacing: -0.025em;
 }
 
-.ns-serif-word {
-  font-family: var(--ns-serif);
-}
-
-/* Tactile Press & Hover (90ms press-in + Drawer release) */
+/* Tactile Press & Hover */
 .ns-pressable {
-  transition: transform 220ms var(--ns-ease-drawer), filter 180ms ease, background-color 180ms ease, box-shadow 220ms var(--ns-ease-drawer);
+  transition: transform 200ms var(--ns-ease-drawer), filter 160ms ease, background-color 160ms ease, box-shadow 200ms var(--ns-ease-drawer);
   will-change: transform;
 }
 
 .ns-pressable:hover:not(:disabled) {
-  transform: translateY(-2px);
+  transform: translateY(-1px);
 }
 
 .ns-pressable:active:not(:disabled) {
-  transform: scale(0.968);
+  transform: scale(0.975);
   transition-duration: 90ms;
 }
 
@@ -195,17 +148,17 @@
 .ns-select:focus-visible,
 select:focus-visible,
 button:focus-visible {
-  outline: 2.5px solid #0A84FF;
+  outline: 2.5px solid #E8590C;
   outline-offset: 2px;
 }
 
-.ns-switch-input:focus-visible+.ns-switch-track {
-  outline: 2.5px solid #0A84FF;
+.ns-switch-input:focus-visible + .ns-switch-track {
+  outline: 2.5px solid #E8590C;
   outline-offset: 2px;
 }
 
 .ns-peer-row:has(:focus-visible) {
-  outline: 2px solid #0A84FF;
+  outline: 2px solid #E8590C;
   outline-offset: 2px;
 }
 
@@ -216,37 +169,39 @@ button:focus-visible {
   width: 100%;
   padding: 11px 14px;
   border: 1px solid transparent;
-  border-radius: 999px;
+  border-radius: 16px;
   background: transparent;
   font-size: 13.5px;
   font-weight: 600;
   cursor: pointer;
   text-align: start;
-  transition: transform 200ms var(--ns-ease-drawer), background-color 200ms var(--ns-ease-drawer), color 180ms ease, box-shadow 220ms var(--ns-ease-drawer);
+  transition: transform 180ms var(--ns-ease-drawer), background-color 180ms var(--ns-ease-drawer), color 160ms ease;
 }
 
 .ns-nav-btn:hover {
-  background-color: rgba(10, 132, 255, 0.09);
+  background-color: rgba(30, 27, 26, 0.05);
+}
+
+.ns-app-root[data-dark="true"] .ns-nav-btn:hover {
+  background-color: rgba(246, 241, 236, 0.07);
 }
 
 .ns-nav-btn:active {
-  transform: scale(0.968);
+  transform: scale(0.975);
   transition-duration: 90ms;
 }
 
 .ns-nav-btn.is-active {
-  background: rgba(255, 255, 255, 0.72);
-  border-color: rgba(255, 255, 255, 0.85);
-  color: #172033;
+  background: #1E1B1A;
+  border-color: #1E1B1A;
+  color: #FFFFFF !important;
   font-weight: 700;
-  box-shadow: 0 8px 20px rgba(23, 32, 51, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
 .ns-app-root[data-dark="true"] .ns-nav-btn.is-active {
-  background: rgba(255, 255, 255, 0.16);
-  border-color: rgba(255, 255, 255, 0.24);
-  color: #EEF1FF;
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  background: #F6F1EC;
+  border-color: #F6F1EC;
+  color: #1E1B1A !important;
 }
 
 /* Desktop Two-Column Responsive Grids */
@@ -329,7 +284,7 @@ button:focus-visible {
   position: relative;
   height: 268px;
   min-height: 268px;
-  border-radius: 24px;
+  border-radius: 22px;
   overflow: hidden;
   display: grid;
   place-items: center;
@@ -342,11 +297,11 @@ button:focus-visible {
   gap: 10px;
   flex-wrap: wrap;
   padding: 12px 16px;
-  border-radius: 20px;
+  border-radius: 18px;
 }
 
 .ns-transfer-item-card {
-  border-radius: 18px;
+  border-radius: 16px;
   padding: 10px 14px;
   display: grid;
   gap: 6px;
@@ -377,14 +332,13 @@ button:focus-visible {
   font-variant-numeric: tabular-nums;
   font-size: 18px;
   font-weight: 800;
-  border: 1px solid rgba(10, 132, 255, 0.28);
-  box-shadow: inset 0 1px 0 var(--ns-rim, rgba(255, 255, 255, 0.72));
+  border: 1px solid var(--ns-border);
 }
 
 .ns-peer-row {
-  border-radius: 20px;
+  border-radius: 18px;
   padding: 12px 14px;
-  transition: transform 220ms var(--ns-ease-drawer), border-color 180ms ease, background-color 180ms ease;
+  transition: transform 180ms var(--ns-ease-drawer), border-color 160ms ease, background-color 160ms ease;
 }
 
 .ns-peer-row:hover {
@@ -397,23 +351,23 @@ button:focus-visible {
 }
 
 .ns-input:focus {
-  border-color: #0A84FF !important;
-  box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.16);
+  border-color: #E8590C !important;
+  box-shadow: 0 0 0 3px rgba(232, 89, 12, 0.16);
   outline: none;
 }
 
 .ns-select {
   color-scheme: light dark;
   background-color: var(--ns-select-bg, #ffffff);
-  color: var(--ns-select-fg, #172033);
+  color: var(--ns-select-fg, #1e1b1a);
 }
 
 .ns-select option {
   background-color: var(--ns-select-bg, #ffffff);
-  color: var(--ns-select-fg, #172033);
+  color: var(--ns-select-fg, #1e1b1a);
 }
 
-/* Compact Floating Liquid Glass Bottom Dock */
+/* Compact Floating Warm Bottom Dock */
 .ns-compact-dock {
   display: none;
   position: fixed;
@@ -427,10 +381,8 @@ button:focus-visible {
   padding: 6px;
   border-radius: 999px;
   gap: 4px;
-  backdrop-filter: blur(26px) saturate(185%);
-  -webkit-backdrop-filter: blur(26px) saturate(185%);
-  border: 1px solid var(--ns-rim, rgba(255, 255, 255, 0.72));
-  box-shadow: 0 16px 38px rgba(23, 32, 51, 0.16), inset 0 1px 0 var(--ns-rim, rgba(255, 255, 255, 0.72));
+  border: 1px solid var(--ns-border);
+  box-shadow: 0 12px 32px rgba(30, 27, 26, 0.14);
 }
 
 .ns-compact-dock::-webkit-scrollbar {
@@ -515,18 +467,18 @@ button:focus-visible {
 @keyframes nsViewEnter {
   from {
     opacity: 0;
-    transform: translate3d(0, 10px, 0) scale(0.992);
+    transform: translate3d(0, 8px, 0);
   }
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: translate3d(0, 0, 0);
   }
 }
 
 @keyframes nsModalPop {
   from {
     opacity: 0;
-    transform: translate3d(0, 14px, 0) scale(0.94);
+    transform: translate3d(0, 12px, 0) scale(0.96);
   }
   to {
     opacity: 1;
@@ -537,7 +489,7 @@ button:focus-visible {
 @keyframes nsRadarPulse {
   0% {
     transform: scale(0.22);
-    opacity: 0.72;
+    opacity: 0.65;
   }
   100% {
     transform: scale(1);
@@ -557,36 +509,22 @@ button:focus-visible {
   }
 }
 
-@keyframes nsFloatSlow {
-  0%,
-  100% {
-    transform: translateY(0px);
-  }
-  50% {
-    transform: translateY(-4px);
-  }
-}
-
 .ns-view-enter {
-  animation: nsViewEnter 360ms var(--ns-ease-drawer) both;
+  animation: nsViewEnter 280ms var(--ns-ease-drawer) both;
 }
 
 .ns-modal-pop {
-  animation: nsModalPop 340ms var(--ns-ease-spring) both;
-}
-
-.ns-float-mascot {
-  animation: nsFloatSlow 4.2s ease-in-out infinite;
+  animation: nsModalPop 280ms var(--ns-ease-spring) both;
 }
 
 .ns-bento-tile {
   position: relative;
   overflow: hidden;
-  border-radius: 26px;
+  border-radius: 24px;
   transition:
-    transform 200ms var(--ns-ease-drawer),
-    box-shadow 220ms var(--ns-ease-drawer),
-    border-color 200ms ease;
+    transform 180ms var(--ns-ease-drawer),
+    box-shadow 180ms var(--ns-ease-drawer),
+    border-color 160ms ease;
 }
 
 .ns-bento-tile:hover {
@@ -594,7 +532,7 @@ button:focus-visible {
 }
 
 .ns-bento-tile:active {
-  transform: scale(0.96);
+  transform: scale(0.975);
   transition-duration: 90ms;
 }
 
@@ -613,19 +551,18 @@ button:focus-visible {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(10, 132, 255, 0.24);
+  background: rgba(232, 89, 12, 0.24);
   border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(10, 132, 255, 0.42);
+  background: rgba(232, 89, 12, 0.42);
 }
 
 /* Honor System & User Reduce-Motion */
 @media (prefers-reduced-motion: reduce) {
   .ns-view-enter,
   .ns-modal-pop,
-  .ns-float-mascot,
   .ns-laser-line,
   .ns-pressable,
   .ns-nav-btn,

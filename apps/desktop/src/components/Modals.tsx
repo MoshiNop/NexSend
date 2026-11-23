@@ -179,9 +179,7 @@ function ModalShell({
         position: "fixed",
         inset: 0,
         zIndex: 80,
-        background: "rgba(8, 14, 30, 0.56)",
-        backdropFilter: "blur(10px)",
-        WebkitBackdropFilter: "blur(10px)",
+        background: "rgba(20, 17, 15, 0.54)",
         display: "grid",
         placeItems: "center",
         padding: 20,
@@ -199,13 +197,11 @@ function ModalShell({
           width: "min(550px, 100%)",
           maxHeight: "86vh",
           overflowY: "auto",
-          background: theme.glassFrost,
+          background: theme.bgCard,
           color: theme.textPrimary,
           borderRadius: 28,
           border: `1px solid ${theme.borderSubtle}`,
-          backdropFilter: "blur(24px) saturate(170%)",
-          WebkitBackdropFilter: "blur(24px) saturate(170%)",
-          boxShadow: `0 28px 64px rgba(8, 18, 44, 0.38), inset 0 1px 0 ${theme.glassRim}`,
+          boxShadow: "0 24px 56px rgba(20, 17, 15, 0.28)",
           padding: 24,
           display: "flex",
           flexDirection: "column",
@@ -229,7 +225,7 @@ function ModalShell({
               onClick={onClose}
               aria-label="Close dialog"
               style={{
-                border: `1px solid ${theme.glassRim}`,
+                border: `1px solid ${theme.borderSubtle}`,
                 background: theme.bgCardAlt,
                 color: theme.textPrimary,
                 borderRadius: 999,
@@ -237,7 +233,6 @@ function ModalShell({
                 fontSize: 12,
                 fontWeight: 700,
                 cursor: "pointer",
-                boxShadow: `inset 0 1px 0 ${theme.glassRim}`,
               }}
             >
               Close
@@ -257,7 +252,7 @@ function pillButtonStyle(
 ): React.CSSProperties {
   const bg =
     variant === "primary"
-      ? `linear-gradient(135deg, ${theme.brandBlue}, ${theme.brandBlueEnd})`
+      ? theme.brandBlue
       : variant === "danger"
       ? theme.dangerBg
       : theme.bgCardAlt;
@@ -270,9 +265,9 @@ function pillButtonStyle(
   return {
     border:
       variant === "primary"
-        ? "1px solid rgba(255, 255, 255, 0.24)"
+        ? `1px solid ${theme.brandBlue}`
         : variant === "danger"
-        ? "1px solid rgba(243, 66, 70, 0.24)"
+        ? "1px solid rgba(217, 45, 32, 0.22)"
         : `1px solid ${theme.borderSubtle}`,
     borderRadius: 999,
     padding: "9px 17px",
@@ -284,8 +279,8 @@ function pillButtonStyle(
     opacity: disabled ? 0.55 : 1,
     boxShadow:
       variant === "primary" && !disabled
-        ? "0 8px 20px rgba(10, 132, 255, 0.26), inset 0 1px 0 rgba(255,255,255,0.28)"
-        : `inset 0 1px 0 ${theme.glassRim}`,
+        ? "0 6px 16px rgba(232, 89, 12, 0.24)"
+        : "none",
   };
 }
 

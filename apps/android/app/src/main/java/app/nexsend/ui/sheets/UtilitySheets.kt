@@ -1,0 +1,1205 @@
+package app.nexsend.ui.sheets
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.nexsend.bridge.AndroidUiState
+import app.nexsend.bridge.NexSendAndroidBridge
+import app.nexsend.bridge.PeerUiModel
+import app.nexsend.ui.components.LucideIcons
+import app.nexsend.ui.soft.FaceMood
+import app.nexsend.ui.soft.SoftButton
+import app.nexsend.ui.soft.SoftButtonVariant
+import app.nexsend.ui.soft.SoftCard
+import app.nexsend.ui.soft.SoftChip
+import app.nexsend.ui.soft.SoftEmptyState
+import app.nexsend.ui.soft.SoftFaceAvatar
+import app.nexsend.ui.soft.SoftFloatingDialog
+import app.nexsend.ui.soft.SoftPill
+import app.nexsend.ui.soft.SoftPillTone
+import app.nexsend.ui.soft.SoftSheetContainer
+import app.nexsend.ui.soft.SoftTextField
+import app.nexsend.ui.soft.softPressable
+import app.nexsend.ui.theme.SoftPalette
+import app.nexsend.ui.theme.SoftType
+import app.nexsend.ui.theme.soft
+import org.json.JSONObject
+
+@Composable
+fun LanConfigSheet(
+    state: AndroidUiState,
+    bridge: NexSendAndroidBridge,
+    onDismiss: () -> Unit,
+) {
+    val s = soft
+    var alias by remember(state.alias) { mutableStateOf(state.alias) }
+    var discoveryPort by remember(state.discoveryPort) { mutableStateOf(state.discoveryPort.toString()) }
+    var transferPort by remember(state.transferPort) { mutableStateOf(state.transferPort.toString()) }
+    var webPort by remember(state.browserSharePort) { mutableStateOf(state.browserSharePort.toString()) }
+    var multicast by remember(state.multicastAddress) { mutableStateOf(state.multicastAddress) }
+    var configError by remember { mutableStateOf<String?>(null) }
+
+    var manualEndpoint by remember { mutableStateOf("") }
+    var manualError by remember { mutableStateOf<String?>(null) }
+
+    SoftSheetContainer(
+        onDismiss = onDismiss,
+        title = "LAN & Port Configuration",
+        subtitle = "Edit listening sockets, multicast group, or add a direct LAN/VPN peer.",
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Device name", style = SoftType.groupLabel, color = s.ink2)
+            SoftTextField(
+                value = alias,
+                onValueChange = { alias = it.take(40) },
+                placeholder = "Device Display Name",
+                backgroundColor = s.canvas,
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Discovery", style = SoftType.meta, color = s.ink2)
+                SoftTextField(
+                    value = discoveryPort,
+                    onValueChange = {
+                        discoveryPort = it.filter(Char::isDigit).take(5)
+                        configError = null
+                    },
+                    placeholder = "53317",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    backgroundColor = s.canvas,
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Transfer", style = SoftType.meta, color = s.ink2)
+                SoftTextField(
+                    value = transferPort,
+                    onValueChange = {
+                        transferPort = it.filter(Char::isDigit).take(5)
+                        configError = null
+                    },
+                    placeholder = "53319",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    backgroundColor = s.canvas,
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Web HTTP", style = SoftType.meta, color = s.ink2)
+                SoftTextField(
+                    value = webPort,
+                    onValueChange = {
+                        webPort = it.filter(Char::isDigit).take(5)
+                        configError = null
+                    },
+                    placeholder = "53318",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    backgroundColor = s.canvas,
+                )
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Multicast group", style = SoftType.meta, color = s.ink2)
+            SoftTextField(
+                value = multicast,
+                onValueChange = {
+                    multicast = it
+                    configError = null
+                },
+                placeholder = "224.0.0.167",
+                backgroundColor = s.canvas,
+            )
+        }
+
+        configError?.let { err ->
+            SoftCard(
+                backgroundColor = s.badSoft,
+                shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(12.dp),
+            ) {
+                Text(text = err, style = SoftType.meta, color = s.bad)
+            }
+        }
+
+        SoftButton(
+            label = "Apply & Rebind Sockets",
+            onClick = {
+                val validationErr = NexSendAndroidBridge.validateLanConfig(
+                    discoveryPortStr = discoveryPort,
+                    transferPortStr = transferPort,
+                    webPortStr = webPort,
+                    multicastAddr = multicast,
+                )
+                if (validationErr != null) {
+                    configError = validationErr
+                    return@SoftButton
+                }
+                configError = null
+                val trimmedAlias = alias.trim()
+                if (trimmedAlias.isNotEmpty() && trimmedAlias != state.alias) {
+                    bridge.dispatchCommand(
+                        JSONObject()
+                            .put("command", "set_device_alias")
+                            .put("alias", trimmedAlias)
+                            .toString()
+                    )
+                }
+                val netPayload = JSONObject()
+                    .put("command", "update_network_config")
+                    .put("discovery_port", discoveryPort.trim().toInt())
+                    .put("transfer_port", transferPort.trim().toInt())
+                    .put("browser_share_port", webPort.trim().toInt())
+                    .put("multicast_address", multicast.trim())
+                    .put("ignore_vpn", state.ignoreVpn)
+                    .put("encryption_enabled", state.encryptionEnabled)
+                bridge.dispatchCommand(netPayload.toString(), "LAN settings applied")
+                onDismiss()
+            },
+            variant = SoftButtonVariant.Primary,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("lan_apply_btn"),
+        )
+
+        HorizontalDivider(color = s.line)
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Add manual peer (Direct LAN / VPN)", style = SoftType.groupLabel, color = s.ink2)
+            SoftTextField(
+                value = manualEndpoint,
+                onValueChange = {
+                    manualEndpoint = it
+                    manualError = null
+                },
+                placeholder = "192.168.1.42:53319 or nexsend:// link",
+                backgroundColor = s.canvas,
+            )
+            manualError?.let { err ->
+                Text(err, style = SoftType.meta, color = s.bad)
+            }
+            SoftButton(
+                label = "Add Manual Peer",
+                onClick = {
+                    val err = bridge.addManualPeerChecked(manualEndpoint, null, favorite = true)
+                    if (err == null) {
+                        manualEndpoint = ""
+                        manualError = null
+                    } else {
+                        manualError = err
+                    }
+                },
+                enabled = manualEndpoint.isNotBlank(),
+                variant = SoftButtonVariant.Soft,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+fun GroupRoomSheet(
+    state: AndroidUiState,
+    bridge: NexSendAndroidBridge,
+    onDismiss: () -> Unit,
+) {
+    val s = soft
+    var roomCodeInput by rememberSaveable { mutableStateOf("") }
+    var dropNote by rememberSaveable { mutableStateOf("") }
+
+    val activeRoom = state.activeRoomCode.orEmpty()
+    val inRoom = activeRoom.isNotBlank()
+    val roomTargetPeers = remember(state.nearbyPeers, state.roomMembers, inRoom) {
+        if (!inRoom) emptyList()
+        else {
+            val memberIds = state.roomMembers.mapTo(HashSet()) { it.deviceId }
+            state.nearbyPeers.filter { it.deviceId in memberIds }.ifEmpty { state.nearbyPeers }
+        }
+    }
+
+    SoftSheetContainer(
+        onDismiss = onDismiss,
+        title = if (inRoom) "Room $activeRoom" else "Group Transfer Room",
+        subtitle = if (inRoom) {
+            "${roomTargetPeers.size} peer(s) in room • Drop files or messages to everyone at once."
+        } else {
+            "Create a fresh room or enter a 4+ character code to share with a group."
+        },
+    ) {
+        if (inRoom) {
+            SoftCard(
+                backgroundColor = SoftPalette.Mint,
+                shape = RoundedCornerShape(22.dp),
+                contentPadding = PaddingValues(16.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column {
+                            Text("Active room code", style = SoftType.meta, color = SoftPalette.OnPastelSub)
+                            Text(
+                                text = activeRoom,
+                                style = SoftType.mono.copy(fontSize = 24.sp, fontWeight = FontWeight.ExtraBold),
+                                color = SoftPalette.OnPastelInk,
+                            )
+                        }
+                        SoftPill(text = "${roomTargetPeers.size} Online", tone = SoftPillTone.Ink)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SoftButton(
+                            label = "Copy Code",
+                            onClick = { bridge.copyTextToClipboard("Room Code", activeRoom) },
+                            variant = SoftButtonVariant.OnPastelWhite,
+                            leadingIcon = LucideIcons.Copy,
+                            modifier = Modifier.weight(1f),
+                        )
+                        SoftButton(
+                            label = "Leave Room",
+                            onClick = {
+                                bridge.dispatchCommand(
+                                    JSONObject().put("command", "leave_room").toString(),
+                                    "Left transfer room"
+                                )
+                            },
+                            variant = SoftButtonVariant.OnPastelInk,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+
+            if (state.stagedItems.isNotEmpty() && roomTargetPeers.isNotEmpty()) {
+                SoftButton(
+                    label = "Broadcast ${state.stagedItems.size} Staged Item(s) to Room",
+                    onClick = {
+                        bridge.sendStagedToPeers(roomTargetPeers)
+                        val summary = "${state.stagedItems.size} file(s)"
+                        bridge.dropRoomItem(summary, state.stagedItems.sumOf { it.sizeBytes })
+                    },
+                    variant = SoftButtonVariant.Primary,
+                    leadingIcon = LucideIcons.Send,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Drop message to room", style = SoftType.groupLabel, color = s.ink2)
+                SoftTextField(
+                    value = dropNote,
+                    onValueChange = { dropNote = it },
+                    placeholder = "Share a link or note with everyone in this room…",
+                    backgroundColor = s.canvas,
+                )
+                SoftButton(
+                    label = "Send to Room",
+                    onClick = {
+                        val clean = dropNote.trim()
+                        if (clean.isNotEmpty()) {
+                            bridge.dropRoomItem(clean, clean.toByteArray().size.toLong())
+                            roomTargetPeers.forEach { peer ->
+                                bridge.sendTextToPeer(peer, clean)
+                            }
+                            dropNote = ""
+                        }
+                    },
+                    enabled = dropNote.isNotBlank(),
+                    variant = SoftButtonVariant.Soft,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            if (state.roomDroppedItems.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Room activity", style = SoftType.groupLabel, color = s.ink2)
+                    state.roomDroppedItems.forEach { dropped ->
+                        SoftCard(
+                            backgroundColor = s.canvas,
+                            shape = RoundedCornerShape(16.dp),
+                            contentPadding = PaddingValues(12.dp),
+                        ) {
+                            Text(dropped.title, style = SoftType.itemTitle, color = s.ink)
+                            Text(
+                                "From ${dropped.senderName} • ${NexSendAndroidBridge.formatShortSize(dropped.sizeBytes)}",
+                                style = SoftType.meta,
+                                color = s.ink2,
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            SoftButton(
+                label = "Create New Room",
+                onClick = {
+                    val code = (100000..999999).random().toString()
+                    bridge.dispatchCommand(
+                        JSONObject()
+                            .put("command", "create_or_join_room")
+                            .put("room_code", code)
+                            .toString(),
+                        "Created room $code"
+                    )
+                },
+                variant = SoftButtonVariant.Primary,
+                leadingIcon = LucideIcons.Users,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Or join existing room", style = SoftType.groupLabel, color = s.ink2)
+                SoftTextField(
+                    value = roomCodeInput,
+                    onValueChange = { roomCodeInput = it.uppercase().take(12) },
+                    placeholder = "Enter 4–12 character room code",
+                    backgroundColor = s.canvas,
+                )
+                SoftButton(
+                    label = "Join Room",
+                    onClick = {
+                        val clean = roomCodeInput.trim()
+                        if (clean.length >= 4) {
+                            bridge.dispatchCommand(
+                                JSONObject()
+                                    .put("command", "create_or_join_room")
+                                    .put("room_code", clean)
+                                    .toString(),
+                                "Joined room $clean"
+                            )
+                            roomCodeInput = ""
+                        } else {
+                            bridge.showToast("Room code must be at least 4 characters")
+                        }
+                    },
+                    enabled = roomCodeInput.trim().length >= 4,
+                    variant = SoftButtonVariant.Soft,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ProfileSheet(
+    state: AndroidUiState,
+    bridge: NexSendAndroidBridge,
+    onPickCustomDownloadFolder: () -> Unit = {},
+    onDismiss: () -> Unit,
+) {
+    val s = soft
+    var aliasDraft by remember(state.alias) { mutableStateOf(state.alias) }
+
+    SoftSheetContainer(
+        onDismiss = onDismiss,
+        title = "Device Identity",
+        subtitle = state.deviceModel,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            SoftFaceAvatar(
+                backgroundColor = SoftPalette.Peach,
+                mood = FaceMood.Smile,
+                size = 64.dp,
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(state.alias, style = SoftType.sectionTitle, color = s.ink)
+                Text(state.deviceModel, style = SoftType.meta, color = s.ink2)
+            }
+        }
+
+        SoftTextField(
+            value = aliasDraft,
+            onValueChange = { aliasDraft = it.take(40) },
+            placeholder = "Device Display Name",
+            backgroundColor = s.canvas,
+            modifier = Modifier.testTag("profile_alias_input"),
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SoftButton(
+                label = "Save Name",
+                onClick = {
+                    val clean = aliasDraft.trim()
+                    if (clean.isNotEmpty()) {
+                        bridge.dispatchCommand(
+                            JSONObject()
+                                .put("command", "set_device_alias")
+                                .put("alias", clean)
+                                .toString(),
+                            "Device name updated to $clean"
+                        )
+                    }
+                },
+                enabled = aliasDraft.trim().isNotEmpty() && aliasDraft.trim() != state.alias,
+                variant = SoftButtonVariant.Primary,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("profile_save_btn"),
+            )
+            SoftButton(
+                label = "Randomize",
+                onClick = {
+                    bridge.dispatchCommand(
+                        JSONObject().put("command", "generate_random_alias").toString(),
+                        "Generated new device alias"
+                    )
+                },
+                variant = SoftButtonVariant.Soft,
+            )
+        }
+
+        SoftCard(
+            backgroundColor = s.canvas,
+            shape = RoundedCornerShape(18.dp),
+            contentPadding = PaddingValues(14.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Device ID: ${state.deviceId}", style = SoftType.mono, color = s.ink)
+                Text("Ed25519: ${state.fingerprintHex}", style = SoftType.mono, color = s.ink)
+                Text(
+                    "LAN IPs: ${state.localIps.joinToString(", ").ifBlank { "Offline" }}",
+                    style = SoftType.mono,
+                    color = s.ink2,
+                )
+                Text(
+                    "Receive Folder: ${state.downloadDir}",
+                    style = SoftType.meta,
+                    color = s.ink2,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SoftButton(
+                label = "Receive Folder",
+                onClick = onPickCustomDownloadFolder,
+                variant = SoftButtonVariant.Soft,
+                leadingIcon = LucideIcons.Folder,
+                modifier = Modifier.weight(1f),
+            )
+            SoftButton(
+                label = "Copy Fingerprint",
+                onClick = { bridge.copyTextToClipboard("Device Fingerprint", state.fingerprintHex) },
+                variant = SoftButtonVariant.Soft,
+                leadingIcon = LucideIcons.Copy,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+fun GlobalSearchSheet(
+    state: AndroidUiState,
+    bridge: NexSendAndroidBridge,
+    onStagedFromSearch: () -> Unit,
+    onSelectPeer: (PeerUiModel) -> Unit = {},
+    onDismiss: () -> Unit,
+) {
+    val s = soft
+    val focusRequester = remember { FocusRequester() }
+    var query by remember { mutableStateOf("") }
+    val q = query.trim().lowercase()
+
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    val peers = remember(state.nearbyPeers, q) {
+        if (q.isEmpty()) state.nearbyPeers.take(4)
+        else state.nearbyPeers.filter {
+            it.displayName.lowercase().contains(q) ||
+                it.platform.lowercase().contains(q) ||
+                it.ipPort.lowercase().contains(q)
+        }.take(6)
+    }
+    val savedPeers = remember(state.trustedDevices, state.nearbyPeers, q) {
+        if (q.isEmpty()) emptyList()
+        else {
+            val onlineIds = state.nearbyPeers.mapTo(HashSet()) { it.deviceId }
+            state.trustedDevices.filter {
+                it.deviceId !in onlineIds &&
+                    (it.displayName.lowercase().contains(q) || it.platform.lowercase().contains(q))
+            }.take(4)
+        }
+    }
+    val recents = remember(state.recentFiles, q) {
+        if (q.isEmpty()) state.recentFiles.take(5)
+        else state.recentFiles.filter { it.name.lowercase().contains(q) || it.category.lowercase().contains(q) }.take(8)
+    }
+    val received = remember(state.receivedFiles, q) {
+        if (q.isEmpty()) emptyList()
+        else state.receivedFiles.filter { it.name.lowercase().contains(q) }.take(8)
+    }
+    val apps = remember(state.installedApps, q) {
+        if (q.isEmpty()) emptyList()
+        else state.installedApps.filter { it.appName.lowercase().contains(q) || it.packageName.lowercase().contains(q) }.take(8)
+    }
+    val vault = remember(state.vaultItems, q) {
+        if (q.isEmpty() || !state.vaultUnlocked) emptyList()
+        else state.vaultItems.filter { it.name.lowercase().contains(q) }.take(5)
+    }
+    val history = remember(state.historyItems, q) {
+        if (q.isEmpty()) emptyList()
+        else state.historyItems.filter { it.fileName.lowercase().contains(q) || it.peerName.lowercase().contains(q) }.take(5)
+    }
+
+    val allEmpty = peers.isEmpty() && savedPeers.isEmpty() && recents.isEmpty() &&
+        received.isEmpty() && apps.isEmpty() && vault.isEmpty() && history.isEmpty()
+
+    SoftSheetContainer(
+        onDismiss = onDismiss,
+        title = "Global Search",
+        subtitle = "Search nearby peers, received downloads, gallery, apps, history, and vault.",
+    ) {
+        SoftTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = "Type peer name, filename, or app…",
+            leadingIcon = LucideIcons.Search,
+            backgroundColor = s.canvas,
+            modifier = Modifier
+                .focusRequester(focusRequester)
+                .testTag("global_search_input"),
+        )
+
+        if (allEmpty) {
+            SoftEmptyState(
+                icon = LucideIcons.Search,
+                title = if (q.isEmpty()) "Nothing indexed yet" else "No matches for \"$query\"",
+                subtitle = "Nearby peers, files, installed apps, and transfer history show up here.",
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(peers, key = { "peer-${it.deviceId}" }) { peer ->
+                    SoftSearchResultRow(
+                        title = peer.displayName,
+                        subtitle = "Online Peer • ${peer.platform} • ${peer.ipPort}",
+                        actionLabel = if (state.stagedItems.isNotEmpty()) "Send" else "Select",
+                        badgeBg = SoftPalette.Mint,
+                        onClick = {
+                            onSelectPeer(peer)
+                            onDismiss()
+                        },
+                    )
+                }
+                items(savedPeers, key = { "saved-${it.deviceId}" }) { saved ->
+                    SoftSearchResultRow(
+                        title = saved.displayName,
+                        subtitle = "Saved Peer (Offline) • ${saved.platform}",
+                        actionLabel = "Copy ID",
+                        badgeBg = SoftPalette.Blush,
+                        onClick = {
+                            bridge.copyTextToClipboard("Peer Device ID", saved.deviceId)
+                            onDismiss()
+                        },
+                    )
+                }
+                items(recents, key = { "rec-${it.id}" }) { rec ->
+                    SoftSearchResultRow(
+                        title = rec.name,
+                        subtitle = "Recent ${rec.category} • ${NexSendAndroidBridge.formatShortSize(rec.sizeBytes)}",
+                        actionLabel = "Stage",
+                        badgeBg = SoftPalette.Lavender,
+                        onClick = {
+                            bridge.stageRecentItem(rec)
+                            onStagedFromSearch()
+                            onDismiss()
+                        },
+                    )
+                }
+                items(received, key = { "rx-${it.id}" }) { item ->
+                    SoftSearchResultRow(
+                        title = item.name,
+                        subtitle = "Received • ${NexSendAndroidBridge.formatShortSize(item.sizeBytes)}",
+                        actionLabel = "Open",
+                        badgeBg = SoftPalette.Butter,
+                        onClick = {
+                            bridge.openFilePath(
+                                item.contentUriString.ifBlank { item.localPath },
+                                displayNameHint = item.name,
+                            )
+                            onDismiss()
+                        },
+                    )
+                }
+                items(apps, key = { "app-${it.packageName}" }) { app ->
+                    SoftSearchResultRow(
+                        title = app.appName,
+                        subtitle = "App • ${NexSendAndroidBridge.formatShortSize(app.sizeBytes)}",
+                        actionLabel = "Stage APK",
+                        badgeBg = SoftPalette.Sky,
+                        onClick = {
+                            bridge.stageInstalledApp(app) {
+                                onStagedFromSearch()
+                                onDismiss()
+                            }
+                        },
+                    )
+                }
+                items(vault, key = { "vault-${it.id}" }) { v ->
+                    SoftSearchResultRow(
+                        title = v.name,
+                        subtitle = "Safe Vault • ${NexSendAndroidBridge.formatShortSize(v.sizeBytes)}",
+                        actionLabel = "Export",
+                        badgeBg = SoftPalette.Pink,
+                        onClick = {
+                            bridge.unlockFromSafeVault(v, null)
+                            onDismiss()
+                        },
+                    )
+                }
+                items(history, key = { "hist-${it.transferId}" }) { h ->
+                    SoftSearchResultRow(
+                        title = h.fileName,
+                        subtitle = "${h.direction} • ${h.peerName} • ${h.status}",
+                        actionLabel = if (h.savedPaths.isNotEmpty()) "Open" else "Copy",
+                        badgeBg = SoftPalette.Peach,
+                        onClick = {
+                            if (h.savedPaths.isNotEmpty()) {
+                                bridge.openFilePath(
+                                    h.savedPaths.first(),
+                                    displayNameHint = h.fileName,
+                                    transferIdHint = h.transferId,
+                                )
+                            } else {
+                                bridge.copyTextToClipboard("Transfer Record", h.fileName)
+                            }
+                            onDismiss()
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SoftSearchResultRow(
+    title: String,
+    subtitle: String,
+    actionLabel: String,
+    badgeBg: Color,
+    onClick: () -> Unit,
+) {
+    val s = soft
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 52.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(s.canvas, RoundedCornerShape(16.dp))
+            .softPressable(onClick = onClick)
+            .semantics { contentDescription = "$title, $actionLabel" }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(10.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(badgeBg),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = SoftType.itemTitle,
+                color = s.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = SoftType.meta,
+                color = s.ink2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = actionLabel,
+            style = SoftType.button,
+            color = s.orange,
+        )
+    }
+}
+
+@Composable
+fun AddManualPeerSheet(
+    state: AndroidUiState,
+    bridge: NexSendAndroidBridge,
+    onDismiss: () -> Unit,
+) {
+    val s = soft
+    var endpoint by remember { mutableStateOf("") }
+    var aliasInput by remember { mutableStateOf("") }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    SoftSheetContainer(
+        onDismiss = onDismiss,
+        title = "Enter Peer Code or IP",
+        subtitle = "Connect directly via 6-digit pairing code, LAN/VPN IP, or nexsend:// link.",
+    ) {
+        SoftTextField(
+            value = endpoint,
+            onValueChange = {
+                endpoint = it
+                errorMessage = null
+            },
+            placeholder = "482-910 or 192.168.1.42:${state.transferPort}",
+            backgroundColor = s.canvas,
+            modifier = Modifier.testTag("manual_peer_endpoint_input"),
+        )
+        errorMessage?.let { msg ->
+            Text(msg, style = SoftType.meta, color = s.bad)
+        }
+        SoftTextField(
+            value = aliasInput,
+            onValueChange = { aliasInput = it },
+            placeholder = "Optional device nickname",
+            backgroundColor = s.canvas,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SoftButton(
+                label = "Cancel",
+                onClick = onDismiss,
+                variant = SoftButtonVariant.Soft,
+                modifier = Modifier.weight(1f),
+            )
+            SoftButton(
+                label = "Connect",
+                onClick = {
+                    val err = bridge.addManualPeerChecked(endpoint, aliasInput, favorite = true)
+                    if (err == null) onDismiss() else errorMessage = err
+                },
+                enabled = endpoint.isNotBlank(),
+                variant = SoftButtonVariant.Primary,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("manual_peer_connect_btn"),
+            )
+        }
+    }
+}
+
+@Composable
+fun AppInfoDialog(
+    state: AndroidUiState,
+    bridge: NexSendAndroidBridge,
+    onEditDeviceProfile: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val s = soft
+
+    SoftSheetContainer(
+        onDismiss = onDismiss,
+        title = "About NexSend",
+        subtitle = "Version 0.1.0 • Encrypted LAN & Web Share",
+    ) {
+        SoftCard(
+            backgroundColor = SoftPalette.Lavender,
+            shape = RoundedCornerShape(20.dp),
+            contentPadding = PaddingValues(14.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Security & Protocol", style = SoftType.itemTitle, color = SoftPalette.OnPastelInk)
+                Text(
+                    text = "End-to-end encrypted peer transfers using X25519 key agreement, ChaCha20-Poly1305 AEAD, Ed25519 identity verification, and SHA-256 integrity checks.",
+                    style = SoftType.meta,
+                    color = SoftPalette.OnPastelSub,
+                )
+            }
+        }
+
+        SoftCard(
+            backgroundColor = s.canvas,
+            shape = RoundedCornerShape(20.dp),
+            contentPadding = PaddingValues(14.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Local Node", style = SoftType.itemTitle, color = s.ink)
+                Text("Device Alias: ${state.alias}", style = SoftType.meta, color = s.ink)
+                Text(
+                    "LAN IP: ${state.localIps.joinToString(", ").ifBlank { "Offline / Loopback" }}",
+                    style = SoftType.mono,
+                    color = s.ink2,
+                )
+                Text(
+                    "Ports: UDP ${state.discoveryPort} • TCP ${state.transferPort} • Web ${state.browserSharePort}",
+                    style = SoftType.mono,
+                    color = s.ink2,
+                )
+                Text(
+                    "Fingerprint: ${state.fingerprintHex.take(24)}…",
+                    style = SoftType.mono,
+                    color = s.ink2,
+                )
+                Text(
+                    "Receive Folder: ${state.downloadDir}",
+                    style = SoftType.meta,
+                    color = s.ink2,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                SoftChip(
+                    label = "Copy Ed25519 Fingerprint",
+                    selected = false,
+                    leadingIcon = LucideIcons.Copy,
+                    onClick = { bridge.copyTextToClipboard("Device Fingerprint", state.fingerprintHex) },
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SoftButton(
+                label = "Device Identity",
+                onClick = {
+                    onDismiss()
+                    onEditDeviceProfile()
+                },
+                variant = SoftButtonVariant.Soft,
+                modifier = Modifier.weight(1f),
+            )
+            SoftButton(
+                label = "Close",
+                onClick = onDismiss,
+                variant = SoftButtonVariant.Primary,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+fun PairDropSettingsDialog(
+    state: AndroidUiState,
+    bridge: NexSendAndroidBridge,
+    onDismiss: () -> Unit,
+) {
+    val s = soft
+    val defaultServerUrl = "https://pairdrop.net"
+    var serverUrlDraft by remember(state.pairDropServerUrl) { mutableStateOf(state.pairDropServerUrl) }
+    var joinKeyDraft by remember { mutableStateOf("") }
+    var joinRoomDraft by remember { mutableStateOf("") }
+
+    LaunchedEffect(state.pairDropServerUrl) {
+        serverUrlDraft = state.pairDropServerUrl
+    }
+
+    SoftFloatingDialog(
+        title = "PairDrop Settings",
+        subtitle = "Signaling server, 6-digit pair keys & temporary public rooms",
+        icon = LucideIcons.Globe,
+        iconTint = SoftPalette.Cobalt,
+        iconBackground = SoftPalette.Sky,
+        dismissible = true,
+        onDismiss = onDismiss,
+        maxWidth = 420.dp,
+        headerExtra = {
+            SoftPill(
+                text = if (state.pairDropConnected) "Connected" else "Offline",
+                tone = if (state.pairDropConnected) SoftPillTone.Ok else SoftPillTone.Ghost,
+            )
+        },
+        footer = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SoftButton(
+                    label = "Refresh Rooms",
+                    onClick = { bridge.scanCompatPeers() },
+                    enabled = state.pairDropConnected,
+                    variant = SoftButtonVariant.Soft,
+                    modifier = Modifier.weight(1f),
+                )
+                SoftButton(
+                    label = "Done",
+                    onClick = onDismiss,
+                    variant = SoftButtonVariant.Primary,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        },
+    ) {
+        SoftCard(
+            backgroundColor = s.card,
+            shape = RoundedCornerShape(18.dp),
+            contentPadding = PaddingValues(14.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = state.pairDropDisplayName?.takeIf { it.isNotBlank() }
+                        ?: if (state.pairDropConnected) "PairDrop session active" else "Connecting to PairDrop signaling…",
+                    style = SoftType.itemTitle,
+                    color = s.ink,
+                )
+                Text(
+                    text = buildString {
+                        append("Paired rooms: ${state.pairDropPairedRoomCount}")
+                        state.pairDropPublicRoomId?.takeIf { it.isNotBlank() }?.let {
+                            append(" · Public room: $it")
+                        }
+                    },
+                    style = SoftType.meta,
+                    color = s.ink2,
+                )
+            }
+        }
+
+        state.pairDropLastError?.takeIf { it.isNotBlank() }?.let { errTxt ->
+            SoftCard(
+                backgroundColor = s.badSoft,
+                shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(12.dp),
+            ) {
+                Text(
+                    text = errTxt,
+                    style = SoftType.meta,
+                    color = s.bad,
+                )
+            }
+        }
+
+        SoftCard(
+            backgroundColor = s.card,
+            shape = RoundedCornerShape(18.dp),
+            contentPadding = PaddingValues(14.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Signaling Server", style = SoftType.groupLabel, color = s.ink2)
+                SoftTextField(
+                    value = serverUrlDraft,
+                    onValueChange = { serverUrlDraft = it.take(128) },
+                    placeholder = defaultServerUrl,
+                    backgroundColor = s.canvas,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SoftButton(
+                        label = "Connect",
+                        onClick = {
+                            val clean = serverUrlDraft.trim()
+                            if (clean.isNotEmpty()) {
+                                bridge.setPairDropCompat(true, clean)
+                            }
+                        },
+                        enabled = serverUrlDraft.trim().isNotEmpty(),
+                        variant = SoftButtonVariant.Ink,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SoftButton(
+                        label = "Default",
+                        onClick = {
+                            serverUrlDraft = defaultServerUrl
+                            bridge.setPairDropCompat(true, defaultServerUrl)
+                        },
+                        variant = SoftButtonVariant.Soft,
+                    )
+                }
+            }
+        }
+
+        SoftCard(
+            backgroundColor = s.card,
+            shape = RoundedCornerShape(18.dp),
+            contentPadding = PaddingValues(14.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("6-Digit Pair Key", style = SoftType.groupLabel, color = s.ink2)
+                val activePairKey = state.pairDropActivePairKey
+                if (!activePairKey.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = activePairKey,
+                            style = SoftType.codeDigit,
+                            color = s.ok,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SoftPill(
+                                text = "Copy",
+                                tone = SoftPillTone.Ghost,
+                                onClick = { bridge.copyTextToClipboard("PairDrop Key", activePairKey) },
+                            )
+                            SoftPill(
+                                text = "Cancel",
+                                tone = SoftPillTone.Bad,
+                                onClick = { bridge.pairDropCancelPair() },
+                            )
+                        }
+                    }
+                } else {
+                    SoftButton(
+                        label = "Generate 6-Digit Key (${state.pairDropPairedRoomCount} paired)",
+                        onClick = { bridge.pairDropInitiatePair() },
+                        enabled = state.pairDropConnected,
+                        variant = SoftButtonVariant.Soft,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                SoftTextField(
+                    value = joinKeyDraft,
+                    onValueChange = { joinKeyDraft = it.filter(Char::isDigit).take(6) },
+                    placeholder = "Enter 6-digit partner key",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    backgroundColor = s.canvas,
+                    trailing = if (joinKeyDraft.length == 6 && state.pairDropConnected) {
+                        {
+                            SoftPill(
+                                text = "Join",
+                                tone = SoftPillTone.SoftOrange,
+                                onClick = {
+                                    val key = joinKeyDraft
+                                    joinKeyDraft = ""
+                                    bridge.pairDropJoinPairKey(key)
+                                },
+                            )
+                        }
+                    } else null,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        SoftCard(
+            backgroundColor = s.card,
+            shape = RoundedCornerShape(18.dp),
+            contentPadding = PaddingValues(14.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Temporary Public Room", style = SoftType.groupLabel, color = s.ink2)
+                val activeRoomId = state.pairDropPublicRoomId
+                if (!activeRoomId.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = activeRoomId,
+                            style = SoftType.codeDigit,
+                            color = s.orange,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SoftPill(
+                                text = "Copy",
+                                tone = SoftPillTone.Ghost,
+                                onClick = { bridge.copyTextToClipboard("PairDrop Room", activeRoomId) },
+                            )
+                            SoftPill(
+                                text = "Leave",
+                                tone = SoftPillTone.Bad,
+                                onClick = { bridge.pairDropLeavePublicRoom() },
+                            )
+                        }
+                    }
+                } else {
+                    SoftButton(
+                        label = "Create 5-Char Public Room",
+                        onClick = { bridge.pairDropJoinPublicRoom(null) },
+                        enabled = state.pairDropConnected,
+                        variant = SoftButtonVariant.Soft,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    SoftTextField(
+                        value = joinRoomDraft,
+                        onValueChange = {
+                            joinRoomDraft = it.lowercase().filter { ch -> ch in 'a'..'z' }.take(5)
+                        },
+                        placeholder = "Join 5-letter public room",
+                        backgroundColor = s.canvas,
+                        trailing = if (joinRoomDraft.length == 5 && state.pairDropConnected) {
+                            {
+                                SoftPill(
+                                    text = "Join",
+                                    tone = SoftPillTone.SoftOrange,
+                                    onClick = {
+                                        val room = joinRoomDraft
+                                        joinRoomDraft = ""
+                                        bridge.pairDropJoinPublicRoom(room)
+                                    },
+                                )
+                            }
+                        } else null,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+    }
+}

@@ -7,694 +7,829 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
-import android.util.Size
-import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.OptIn
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
-import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
-import androidx.camera.core.resolutionselector.ResolutionSelector
-import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.ui.components.LucideIcons
 import app.nexsend.ui.components.RealQrCodeView
-import app.nexsend.ui.design.LocalNexSendSnackbarHostState
-import app.nexsend.ui.design.NexSendSnackbarHost
-import app.nexsend.ui.design.QrScannerReticleOverlay
-import app.nexsend.ui.design.SegmentedCodeStrip
-import app.nexsend.ui.glass.GlassChip
-import app.nexsend.ui.glass.GlassPill
-import app.nexsend.ui.glass.GlassSheet
-import app.nexsend.ui.glass.SheetHeader
-import app.nexsend.ui.glass.WashPanel
-import app.nexsend.ui.theme.Candy
-import app.nexsend.ui.theme.ClearType
-import app.nexsend.ui.theme.clear
+import app.nexsend.ui.soft.SoftButton
+import app.nexsend.ui.soft.SoftButtonVariant
+import app.nexsend.ui.soft.SoftCard
+import app.nexsend.ui.soft.SoftCodeBoxes
+import app.nexsend.ui.soft.SoftPill
+import app.nexsend.ui.soft.SoftPillTone
+import app.nexsend.ui.soft.SoftSegmentedControl
+import app.nexsend.ui.soft.SoftSheetContainer
+import app.nexsend.ui.soft.SoftTextField
+import app.nexsend.ui.soft.softPressable
+import app.nexsend.ui.theme.LocalSoftMotion
+import app.nexsend.ui.theme.SoftPalette
+import app.nexsend.ui.theme.SoftType
+import app.nexsend.ui.theme.soft
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 
 @Composable
 fun CameraQrScannerSheet(
     localQrPayload: String,
     localShortCode: String,
-    onQrDetected: (String) -> Unit,
-    onCopyUrl: () -> Unit,
+    localAlias: String,
+    initialTab: Int = 0,
+    onScannedPayload: (String) -> Unit,
+    onManualCodeConnect: (String) -> String?,
+    onCopyCode: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val s = soft
     val context = LocalContext.current
-    val c = clear
-    var hasCameraPerm by remember {
+    val haptics = LocalHapticFeedback.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val coroutineScope = rememberCoroutineScope()
+
+    var activeTab by rememberSaveable { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
+    var manualCode by rememberSaveable { mutableStateOf("") }
+    var manualError by remember { mutableStateOf<String?>(null) }
+
+    var hasCameraPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
                 PackageManager.PERMISSION_GRANTED
         )
     }
-    var showMyQrTab by remember { mutableStateOf(false) }
+    var permissionRequestedOnce by rememberSaveable { mutableStateOf(false) }
+    var permanentlyDenied by remember { mutableStateOf(false) }
+    var cameraError by remember { mutableStateOf<String?>(null) }
+    var galleryScanStatus by remember { mutableStateOf<String?>(null) }
+    var isScanningGallery by remember { mutableStateOf(false) }
     var torchEnabled by remember { mutableStateOf(false) }
     var useFrontCamera by remember { mutableStateOf(false) }
-    var cameraHasFlash by remember { mutableStateOf(false) }
-    var scannerError by remember { mutableStateOf<String?>(null) }
+    var detectedFeedback by remember { mutableStateOf<String?>(null) }
+    var focusTapPoint by remember { mutableStateOf<Offset?>(null) }
 
-    val imageScanner = remember {
-        val opts = BarcodeScannerOptions.Builder()
-            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-            .build()
-        BarcodeScanning.getClient(opts)
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            runCatching { imageScanner.close() }
-        }
-    }
+    val latestOnScanned by rememberUpdatedState(onScannedPayload)
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
+        contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        hasCameraPerm = granted
-        scannerError = if (granted) {
-            null
+        hasCameraPermission = granted
+        if (!granted) {
+            val activity = context.findComponentActivity()
+            val showRationale = activity != null &&
+                ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.CAMERA)
+            permanentlyDenied = !showRationale
         } else {
-            "Camera permission denied — pick a saved QR image below or enter a pairing code on Connect."
+            permanentlyDenied = false
+            cameraError = null
         }
     }
 
-    val photoQrPickerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scannerError = null
-        runCatching {
-            val inputImage = InputImage.fromFilePath(context, uri)
-            imageScanner.process(inputImage)
-                .addOnSuccessListener { barcodes ->
-                    val payload = barcodes.firstNotNullOfOrNull { extractBarcodePayload(it) }
-                    when {
-                        payload == null -> {
-                            scannerError = "No readable QR code found in the selected image."
-                        }
-                        NexSendAndroidBridge.isSupportedQrPayload(payload) -> {
-                            onQrDetected(payload)
-                        }
-                        else -> {
-                            scannerError = "Image QR is not a supported NexSend, Web, or Wi-Fi link."
-                        }
-                    }
-                }
-                .addOnFailureListener { err ->
-                    scannerError = "Failed to scan image: ${err.message ?: "unknown error"}"
-                }
-        }.onFailure { err ->
-            scannerError = "Could not open selected image: ${err.message ?: "unknown error"}"
-        }
-    }
-
-    GlassSheet(
-        onDismiss = onDismiss,
-        footerOverlay = {
-            LocalNexSendSnackbarHostState.current?.let { hostState ->
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                ) {
-                    NexSendSnackbarHost(hostState = hostState)
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val nowGranted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.CAMERA
+                ) == PackageManager.PERMISSION_GRANTED
+                hasCameraPermission = nowGranted
+                if (nowGranted) {
+                    permanentlyDenied = false
+                    cameraError = null
                 }
             }
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(activeTab, hasCameraPermission, permissionRequestedOnce) {
+        if (activeTab == 0 && !hasCameraPermission && !permissionRequestedOnce) {
+            permissionRequestedOnce = true
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    val galleryPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        isScanningGallery = true
+        galleryScanStatus = "Analyzing image for QR code…"
+        coroutineScope.launch {
+            val scanned = decodeQrFromUri(context, uri)
+            isScanningGallery = false
+            if (!scanned.isNullOrBlank()) {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                galleryScanStatus = null
+                latestOnScanned(scanned)
+                onDismiss()
+            } else {
+                galleryScanStatus = "No QR code detected in that image. Try cropping closer or use the live camera."
+            }
+        }
+    }
+
+    SoftSheetContainer(
+        onDismiss = onDismiss,
+        title = if (activeTab == 0) "Scan QR Code" else "My Pairing QR",
+        subtitle = if (activeTab == 0) {
+            "Point at another NexSend device to connect instantly over LAN."
+        } else {
+            "$localAlias • Share this code or QR with a nearby device."
+        },
     ) {
-        SheetHeader(
-            title = if (showMyQrTab) "My Device Pairing QR" else "Scan QR Code",
-            subtitle = if (showMyQrTab) "Show to another NexSend device" else "Pair instantly with camera or photo",
-            onClose = onDismiss,
+        SoftSegmentedControl(
+            options = listOf("Scan QR", "My QR Code"),
+            selectedIndex = activeTab,
+            onSelect = { activeTab = it },
+            onCanvas = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("qr_mode_tabs"),
         )
 
-        BoxWithConstraints(
-            modifier = Modifier
-                .weight(1f, fill = false)
-                .fillMaxWidth(),
-        ) {
-            val isCompactLandscape = maxWidth > maxHeight || maxHeight < 460.dp
-            val previewMaxHeight = if (isCompactLandscape) 184.dp else 220.dp
+        if (activeTab == 0) {
+            if (hasCameraPermission) {
+                LiveCameraQrViewfinder(
+                    torchEnabled = torchEnabled,
+                    useFrontCamera = useFrontCamera,
+                    cameraError = cameraError,
+                    detectedFeedback = detectedFeedback,
+                    focusTapPoint = focusTapPoint,
+                    onFocusTap = { focusTapPoint = it },
+                    onCameraError = { cameraError = it },
+                    onQrDetected = { raw ->
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        detectedFeedback = "QR code detected! Connecting…"
+                        latestOnScanned(raw)
+                        onDismiss()
+                    },
+                    onToggleTorch = { torchEnabled = !torchEnabled },
+                    onSwitchCamera = {
+                        useFrontCamera = !useFrontCamera
+                        if (useFrontCamera) torchEnabled = false
+                    },
+                )
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    GlassChip(
-                        label = "Camera Scan",
-                        selected = !showMyQrTab,
+                    SoftButton(
+                        label = if (isScanningGallery) "Scanning…" else "Scan Photo",
                         onClick = {
-                            scannerError = null
-                            showMyQrTab = false
+                            galleryScanStatus = null
+                            galleryPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
                         },
-                        accent = Candy.Sky,
-                        modifier = Modifier.weight(1f),
+                        enabled = !isScanningGallery,
+                        variant = SoftButtonVariant.Soft,
+                        leadingIcon = LucideIcons.Image,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("qr_scan_gallery_btn"),
                     )
-                    GlassChip(
+                    SoftButton(
                         label = "Show My QR",
-                        selected = showMyQrTab,
-                        onClick = {
-                            scannerError = null
-                            showMyQrTab = true
-                        },
-                        accent = Candy.Grape,
+                        onClick = { activeTab = 1 },
+                        variant = SoftButtonVariant.Soft,
+                        leadingIcon = LucideIcons.QrCode,
                         modifier = Modifier.weight(1f),
                     )
                 }
 
-                if (showMyQrTab) {
-                    if (isCompactLandscape) {
+                galleryScanStatus?.let { statusMsg ->
+                    SoftCard(
+                        backgroundColor = if (isScanningGallery) s.canvas else s.badSoft,
+                        shape = RoundedCornerShape(16.dp),
+                        contentPadding = PaddingValues(12.dp),
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(22.dp))
-                                    .background(Color.White)
-                                    .border(1.5.dp, Candy.Sky.copy(alpha = 0.4f), RoundedCornerShape(22.dp))
-                                    .padding(12.dp)
-                            ) {
-                                RealQrCodeView(
-                                    payload = localQrPayload,
-                                    modifier = Modifier.size(148.dp)
-                                )
-                            }
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Text(
-                                    text = "Peer Pairing Code (App-to-App)",
-                                    style = ClearType.label,
-                                    color = c.muted
-                                )
-                                SegmentedCodeStrip(code = localShortCode)
-                                Text(
-                                    text = localQrPayload,
-                                    style = ClearType.hint,
-                                    color = Candy.Sky,
-                                    maxLines = 3,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                GlassPill(
-                                    label = "Copy Pairing Link",
-                                    leading = { Icon(LucideIcons.Copy, null, modifier = Modifier.size(16.dp)) },
-                                    onClick = onCopyUrl,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                        }
-                    } else {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(24.dp))
-                                    .background(Color.White)
-                                    .border(1.5.dp, Candy.Sky.copy(alpha = 0.4f), RoundedCornerShape(24.dp))
-                                    .padding(14.dp)
-                            ) {
-                                RealQrCodeView(
-                                    payload = localQrPayload,
-                                    modifier = Modifier.size(192.dp)
+                            if (isScanningGallery) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = s.orange,
                                 )
                             }
                             Text(
-                                text = "Peer Pairing Code (App-to-App)",
-                                style = ClearType.label,
-                                color = c.muted
-                            )
-                            SegmentedCodeStrip(code = localShortCode)
-                            Text(
-                                text = localQrPayload,
-                                style = ClearType.hint,
-                                color = Candy.Sky,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            GlassPill(
-                                label = "Copy Pairing Link",
-                                leading = { Icon(LucideIcons.Copy, null, modifier = Modifier.size(16.dp)) },
-                                onClick = onCopyUrl,
-                                modifier = Modifier.fillMaxWidth(),
+                                text = statusMsg,
+                                style = SoftType.meta,
+                                color = if (isScanningGallery) s.ink else s.bad,
                             )
                         }
-                    }
-                } else {
-                    val controlsBlock: @Composable () -> Unit = {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            if (hasCameraPerm) {
-                                Text(
-                                    text = "Point camera at a NexSend Web QR, Pairing QR, or Wi-Fi Hotspot QR (tap preview to refocus).",
-                                    style = ClearType.sub,
-                                    color = c.muted
-                                )
-                                val flashSupported = cameraHasFlash && !useFrontCamera
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    GlassPill(
-                                        label = when {
-                                            !flashSupported -> "No Flash"
-                                            torchEnabled -> "Flash On"
-                                            else -> "Flash"
-                                        },
-                                        enabled = flashSupported,
-                                        accent = if (torchEnabled) Candy.Tangerine else null,
-                                        leading = { Icon(LucideIcons.Zap, null, modifier = Modifier.size(16.dp)) },
-                                        onClick = { torchEnabled = !torchEnabled },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    GlassPill(
-                                        label = if (useFrontCamera) "Back Camera" else "Front Camera",
-                                        leading = { Icon(LucideIcons.Camera, null, modifier = Modifier.size(16.dp)) },
-                                        onClick = {
-                                            torchEnabled = false
-                                            useFrontCamera = !useFrontCamera
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                }
-                            }
-
-                            scannerError?.let { err ->
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(Candy.Tomato.copy(alpha = if (c.isDark) 0.24f else 0.14f))
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                ) {
-                                    Text(text = err, style = ClearType.sub, color = Candy.Tomato)
-                                }
-                            }
-
-                            GlassPill(
-                                label = "Pick QR Image from Gallery",
-                                leading = { Icon(LucideIcons.Image, null, modifier = Modifier.size(16.dp)) },
-                                onClick = {
-                                    photoQrPickerLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-
-                    if (hasCameraPerm && isCompactLandscape) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            CameraQrPreviewBox(
-                                torchEnabled = torchEnabled,
-                                useFrontCamera = useFrontCamera,
-                                maxPreviewHeight = previewMaxHeight,
-                                onFlashAvailabilityChanged = { hasFlash ->
-                                    cameraHasFlash = hasFlash
-                                    if (!hasFlash) torchEnabled = false
-                                },
-                                onError = { scannerError = it },
-                                onQrDecoded = { value ->
-                                    scannerError = null
-                                    onQrDetected(value)
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                            Box(modifier = Modifier.weight(1f)) {
-                                controlsBlock()
-                            }
-                        }
-                    } else {
-                        if (hasCameraPerm) {
-                            CameraQrPreviewBox(
-                                torchEnabled = torchEnabled,
-                                useFrontCamera = useFrontCamera,
-                                maxPreviewHeight = previewMaxHeight,
-                                onFlashAvailabilityChanged = { hasFlash ->
-                                    cameraHasFlash = hasFlash
-                                    if (!hasFlash) torchEnabled = false
-                                },
-                                onError = { scannerError = it },
-                                onQrDecoded = { value ->
-                                    scannerError = null
-                                    onQrDetected(value)
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        } else {
-                            WashPanel(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
-                                Column(
-                                    modifier = Modifier.padding(18.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Icon(
-                                        imageVector = LucideIcons.QrCode,
-                                        contentDescription = null,
-                                        tint = Candy.Sky,
-                                        modifier = Modifier.size(36.dp)
-                                    )
-                                    Text(
-                                        text = "Grant camera access to scan QR codes directly.",
-                                        style = ClearType.body,
-                                        color = c.ink,
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        GlassPill(
-                                            label = "Enable Camera",
-                                            accent = Candy.Sky,
-                                            onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        GlassPill(
-                                            label = "App Settings",
-                                            onClick = {
-                                                runCatching {
-                                                    context.startActivity(
-                                                        Intent(
-                                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                                            Uri.parse("package:${context.packageName}")
-                                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                    )
-                                                }
-                                            },
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        controlsBlock()
                     }
                 }
+            } else {
+                CameraPermissionRationaleCard(
+                    permanentlyDenied = permanentlyDenied,
+                    onRequestPermission = {
+                        permissionRequestedOnce = true
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    },
+                    onOpenSettings = {
+                        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                            data = Uri.fromParts("package", context.packageName, null)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        runCatching { context.startActivity(intent) }
+                    },
+                    onPickFromGallery = {
+                        galleryScanStatus = null
+                        galleryPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                )
+            }
 
-                Row(
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Or enter pairing code or IP",
+                    style = SoftType.groupLabel,
+                    color = s.ink2,
+                )
+                SoftTextField(
+                    value = manualCode,
+                    onValueChange = {
+                        manualCode = it
+                        manualError = null
+                    },
+                    placeholder = "482-910, 192.168.1.42:53319, or nexsend://",
+                    backgroundColor = s.canvas,
+                    modifier = Modifier.testTag("qr_manual_code_input"),
+                )
+                manualError?.let { err ->
+                    Text(text = err, style = SoftType.meta, color = s.bad)
+                }
+                SoftButton(
+                    label = "Connect",
+                    onClick = {
+                        val err = onManualCodeConnect(manualCode)
+                        if (err == null) onDismiss() else manualError = err
+                    },
+                    enabled = manualCode.isNotBlank(),
+                    variant = SoftButtonVariant.Primary,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 14.dp),
-                    horizontalArrangement = Arrangement.End
+                        .testTag("qr_manual_connect_btn"),
+                )
+            }
+        } else {
+            SoftCard(
+                backgroundColor = SoftPalette.Lavender,
+                shape = RoundedCornerShape(24.dp),
+                contentPadding = PaddingValues(18.dp),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    GlassPill(label = "Close", onClick = onDismiss)
+                    RealQrCodeView(
+                        payload = localQrPayload,
+                        modifier = Modifier.size(204.dp),
+                    )
+                    Text(
+                        text = localAlias,
+                        style = SoftType.sectionTitle,
+                        color = SoftPalette.OnPastelInk,
+                    )
+                    SoftCodeBoxes(
+                        code = localShortCode,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SoftButton(
+                            label = "Copy Code",
+                            onClick = onCopyCode,
+                            variant = SoftButtonVariant.OnPastelInk,
+                            leadingIcon = LucideIcons.Copy,
+                            modifier = Modifier.weight(1f),
+                        )
+                        SoftButton(
+                            label = "Scan Peer",
+                            onClick = { activeTab = 0 },
+                            variant = SoftButtonVariant.OnPastelWhite,
+                            leadingIcon = LucideIcons.Scan,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-@OptIn(ExperimentalGetImage::class)
 @Composable
-private fun CameraQrPreviewBox(
+private fun LiveCameraQrViewfinder(
     torchEnabled: Boolean,
     useFrontCamera: Boolean,
-    maxPreviewHeight: Dp,
-    onFlashAvailabilityChanged: (Boolean) -> Unit,
-    onError: (String) -> Unit,
-    onQrDecoded: (String) -> Unit,
-    modifier: Modifier = Modifier
+    cameraError: String?,
+    detectedFeedback: String?,
+    focusTapPoint: Offset?,
+    onFocusTap: (Offset?) -> Unit,
+    onCameraError: (String?) -> Unit,
+    onQrDetected: (String) -> Unit,
+    onToggleTorch: () -> Unit,
+    onSwitchCamera: () -> Unit,
 ) {
+    val s = soft
     val context = LocalContext.current
-    val composeLifecycleOwner = LocalLifecycleOwner.current
-    val lifecycleOwner: LifecycleOwner = remember(context, composeLifecycleOwner) {
-        context.findComponentActivity() ?: composeLifecycleOwner
-    }
-    val detectedOnce = remember { AtomicBoolean(false) }
-    val lastRejectedAtMs = remember { AtomicLong(0L) }
-    val executor = remember { Executors.newSingleThreadExecutor() }
-    val scanner = remember {
-        val opts = BarcodeScannerOptions.Builder()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val latestOnQrDetected by rememberUpdatedState(onQrDetected)
+    val latestOnCameraError by rememberUpdatedState(onCameraError)
+
+    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+    val hasEmittedScan = remember { AtomicBoolean(false) }
+    val barcodeScanner = remember {
+        val options = BarcodeScannerOptions.Builder()
             .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
             .build()
-        BarcodeScanning.getClient(opts)
+        BarcodeScanning.getClient(options)
     }
 
-    var cameraRef by remember { mutableStateOf<Camera?>(null) }
-    val previewView = remember(context) {
-        PreviewView(context).apply {
-            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-            scaleType = PreviewView.ScaleType.FILL_CENTER
-        }
-    }
-
-    DisposableEffect(cameraRef, previewView) {
-        val listener = android.view.View.OnTouchListener { view, event ->
-            if (event.action == MotionEvent.ACTION_UP) {
-                val camera = cameraRef ?: return@OnTouchListener false
-                val point = previewView.meteringPointFactory.createPoint(event.x, event.y)
-                val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
-                    .setAutoCancelDuration(3, TimeUnit.SECONDS)
-                    .build()
-                runCatching { camera.cameraControl.startFocusAndMetering(action) }
-                view.performClick()
-            }
-            true
-        }
-        previewView.setOnTouchListener(listener)
-        onDispose {
-            previewView.setOnTouchListener(null)
-        }
-    }
-
-    DisposableEffect(torchEnabled, cameraRef) {
-        val cam = cameraRef
-        if (cam != null && runCatching { cam.cameraInfo.hasFlashUnit() }.getOrDefault(false)) {
-            runCatching { cam.cameraControl.enableTorch(torchEnabled) }
-        }
-        onDispose {}
-    }
-
-    DisposableEffect(lifecycleOwner, previewView, useFrontCamera) {
-        var boundProvider: ProcessCameraProvider? = null
-        val providerFuture = ProcessCameraProvider.getInstance(context)
-        providerFuture.addListener({
-            try {
-                val provider = providerFuture.get()
-                boundProvider = provider
-
-                val selector = resolveCameraSelector(provider, useFrontCamera)
-                if (selector == null) {
-                    onFlashAvailabilityChanged(false)
-                    onError("No usable camera detected on this device. Pick a QR image from Gallery or enter a code on Connect.")
-                    return@addListener
-                }
-
-                val resolutionSelector = ResolutionSelector.Builder()
-                    .setResolutionStrategy(
-                        ResolutionStrategy(
-                            Size(1280, 720),
-                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
-                        )
-                    )
-                    .build()
-
-                val preview = Preview.Builder()
-                    .setResolutionSelector(resolutionSelector)
-                    .build()
-                    .apply {
-                        setSurfaceProvider(previewView.surfaceProvider)
-                    }
-
-                val analysis = ImageAnalysis.Builder()
-                    .setResolutionSelector(resolutionSelector)
-                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .build()
-                    .apply {
-                        setAnalyzer(executor) { imageProxy ->
-                            val mediaImage = imageProxy.image
-                            if (mediaImage == null || detectedOnce.get()) {
-                                imageProxy.close()
-                                return@setAnalyzer
-                            }
-                            val input = InputImage.fromMediaImage(
-                                mediaImage,
-                                imageProxy.imageInfo.rotationDegrees
-                            )
-                            scanner.process(input)
-                                .addOnSuccessListener { barcodes ->
-                                    val firstVal = barcodes.firstNotNullOfOrNull { extractBarcodePayload(it) }
-                                    if (!firstVal.isNullOrBlank()) {
-                                        if (NexSendAndroidBridge.isSupportedQrPayload(firstVal)) {
-                                            if (detectedOnce.compareAndSet(false, true)) {
-                                                ContextCompat.getMainExecutor(context).execute {
-                                                    onQrDecoded(firstVal)
-                                                }
-                                            }
-                                        } else {
-                                            val nowMs = System.currentTimeMillis()
-                                            val prevMs = lastRejectedAtMs.get()
-                                            if (nowMs - prevMs > 1800L && lastRejectedAtMs.compareAndSet(prevMs, nowMs)) {
-                                                ContextCompat.getMainExecutor(context).execute {
-                                                    onError("Scanned unsupported QR content — point at a NexSend, Web, or Wi-Fi QR")
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                .addOnFailureListener { err ->
-                                    val nowMs = System.currentTimeMillis()
-                                    val prevMs = lastRejectedAtMs.get()
-                                    if (nowMs - prevMs > 2500L && lastRejectedAtMs.compareAndSet(prevMs, nowMs)) {
-                                        ContextCompat.getMainExecutor(context).execute {
-                                            onError("QR scanner error: ${err.message ?: "use Pick QR Image from Gallery"}")
-                                        }
-                                    }
-                                }
-                                .addOnCompleteListener {
-                                    imageProxy.close()
-                                }
-                        }
-                    }
-
-                provider.unbindAll()
-                val camera = provider.bindToLifecycle(
-                    lifecycleOwner,
-                    selector,
-                    preview,
-                    analysis
-                )
-                cameraRef = camera
-                onFlashAvailabilityChanged(runCatching { camera.cameraInfo.hasFlashUnit() }.getOrDefault(false))
-                runCatching {
-                    val centerPoint = previewView.meteringPointFactory.createPoint(
-                        (previewView.width.coerceAtLeast(1)) / 2f,
-                        (previewView.height.coerceAtLeast(1)) / 2f
-                    )
-                    val focusAction = FocusMeteringAction.Builder(centerPoint, FocusMeteringAction.FLAG_AF)
-                        .setAutoCancelDuration(4, TimeUnit.SECONDS)
-                        .build()
-                    camera.cameraControl.startFocusAndMetering(focusAction)
-                }
-            } catch (e: Exception) {
-                onFlashAvailabilityChanged(false)
-                app.nexsend.bridge.NexSendDiagLog.warn("CameraQrScanner", "Camera initialization failed", e)
-                onError("Camera unavailable: ${e.message ?: "use Pick QR Image from Gallery or manual pairing code"}")
-            }
-        }, ContextCompat.getMainExecutor(context))
-
-        onDispose {
-            cameraRef = null
-            runCatching { boundProvider?.unbindAll() }
-        }
-    }
+    var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
+    var isCameraReady by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose {
-            runCatching { scanner.close() }
-            runCatching { executor.shutdown() }
+            runCatching { ProcessCameraProvider.getInstance(context).get().unbindAll() }
+            runCatching { barcodeScanner.close() }
+            analysisExecutor.shutdown()
         }
     }
 
+    LaunchedEffect(boundCamera, torchEnabled) {
+        val cam = boundCamera ?: return@LaunchedEffect
+        if (cam.cameraInfo.hasFlashUnit()) {
+            runCatching { cam.cameraControl.enableTorch(torchEnabled) }
+        }
+    }
+
+    LaunchedEffect(focusTapPoint) {
+        if (focusTapPoint != null) {
+            kotlinx.coroutines.delay(900L)
+            onFocusTap(null)
+        }
+    }
+
+    LaunchedEffect(previewViewRef, useFrontCamera, lifecycleOwner) {
+        val previewView = previewViewRef ?: return@LaunchedEffect
+        isCameraReady = false
+        val future = ProcessCameraProvider.getInstance(context)
+        future.addListener({
+            runCatching {
+                val cameraProvider = future.get()
+                val selector = if (useFrontCamera) {
+                    if (cameraProvider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)) {
+                        CameraSelector.DEFAULT_FRONT_CAMERA
+                    } else {
+                        CameraSelector.DEFAULT_BACK_CAMERA
+                    }
+                } else {
+                    if (cameraProvider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) {
+                        CameraSelector.DEFAULT_BACK_CAMERA
+                    } else {
+                        CameraSelector.DEFAULT_FRONT_CAMERA
+                    }
+                }
+
+                val preview = Preview.Builder().build().also {
+                    it.surfaceProvider = previewView.surfaceProvider
+                }
+
+                val analyzer = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+
+                analyzer.setAnalyzer(analysisExecutor) { imageProxy ->
+                    val mediaImage = imageProxy.image
+                    if (mediaImage == null || hasEmittedScan.get()) {
+                        imageProxy.close()
+                        return@setAnalyzer
+                    }
+                    val inputImage = InputImage.fromMediaImage(
+                        mediaImage,
+                        imageProxy.imageInfo.rotationDegrees
+                    )
+                    barcodeScanner.process(inputImage)
+                        .addOnSuccessListener { barcodes ->
+                            val raw = barcodes.firstNotNullOfOrNull { it.rawValue?.trim()?.takeIf(String::isNotEmpty) }
+                            if (raw != null && hasEmittedScan.compareAndSet(false, true)) {
+                                ContextCompat.getMainExecutor(context).execute {
+                                    latestOnQrDetected(raw)
+                                }
+                            }
+                        }
+                        .addOnCompleteListener {
+                            imageProxy.close()
+                        }
+                }
+
+                cameraProvider.unbindAll()
+                val camera = cameraProvider.bindToLifecycle(
+                    lifecycleOwner,
+                    selector,
+                    preview,
+                    analyzer
+                )
+                boundCamera = camera
+                isCameraReady = true
+                latestOnCameraError(null)
+            }.onFailure { err ->
+                app.nexsend.bridge.NexSendDiagLog.warn("CameraQrScanner", "Camera initialization failed", err)
+                latestOnCameraError(err.message ?: "Unable to open device camera.")
+            }
+        }, ContextCompat.getMainExecutor(context))
+    }
+
     Box(
-        modifier = modifier
-            .heightIn(min = 164.dp, max = maxPreviewHeight)
-            .clip(RoundedCornerShape(22.dp))
-            .background(Color.Black),
-        contentAlignment = Alignment.Center
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(276.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(s.darkCard)
+            .pointerInput(boundCamera, previewViewRef) {
+                detectTapGestures { offset ->
+                    val pv = previewViewRef ?: return@detectTapGestures
+                    val cam = boundCamera ?: return@detectTapGestures
+                    onFocusTap(offset)
+                    runCatching {
+                        val point = pv.meteringPointFactory.createPoint(offset.x, offset.y)
+                        val action = FocusMeteringAction.Builder(point)
+                            .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                            .build()
+                        cam.cameraControl.startFocusAndMetering(action)
+                    }
+                }
+            }
     ) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
-            factory = { previewView }
+            factory = { ctx ->
+                PreviewView(ctx).apply {
+                    implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                    scaleType = PreviewView.ScaleType.FILL_CENTER
+                    previewViewRef = this
+                }
+            },
+            update = { pv ->
+                if (previewViewRef !== pv) {
+                    previewViewRef = pv
+                }
+            }
         )
-        QrScannerReticleOverlay()
+
+        SoftScannerReticleOverlay(
+            detected = detectedFeedback != null,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        focusTapPoint?.let { pt ->
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawCircle(
+                    color = SoftPalette.Orange,
+                    radius = 28.dp.toPx(),
+                    center = pt,
+                    style = Stroke(width = 2.dp.toPx()),
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+                .padding(12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SoftPill(
+                text = when {
+                    detectedFeedback != null -> "Matched!"
+                    isCameraReady -> "Live Camera"
+                    else -> "Starting…"
+                },
+                tone = if (detectedFeedback != null) SoftPillTone.Ok else SoftPillTone.Ink,
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val hasFlash = boundCamera?.cameraInfo?.hasFlashUnit() == true && !useFrontCamera
+                if (hasFlash) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(if (torchEnabled) SoftPalette.Orange else Color.Black.copy(alpha = 0.55f))
+                            .softPressable(onClick = onToggleTorch)
+                            .semantics {
+                                contentDescription = if (torchEnabled) "Turn off flashlight" else "Turn on flashlight"
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = LucideIcons.Zap,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .softPressable(onClick = onSwitchCamera)
+                        .semantics { contentDescription = "Switch front or rear camera" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = LucideIcons.RotateCw,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+
+        if (cameraError != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .padding(20.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Camera unavailable: $cameraError\nYou can still scan a QR image from Photos or enter the 6-digit code below.",
+                    style = SoftType.meta,
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 12.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = detectedFeedback ?: "Align QR code inside frame • Tap to focus",
+                    style = SoftType.meta.copy(fontSize = 11.5.sp),
+                    color = Color.White,
+                )
+            }
+        }
     }
 }
 
-private fun resolveCameraSelector(
-    provider: ProcessCameraProvider,
-    preferFront: Boolean
-): CameraSelector? {
-    val preferred = if (preferFront) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-    val fallback = if (preferFront) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
-    if (runCatching { provider.hasCamera(preferred) }.getOrDefault(false)) return preferred
-    if (runCatching { provider.hasCamera(fallback) }.getOrDefault(false)) return fallback
-    return runCatching {
-        val any = CameraSelector.Builder().build()
-        if (provider.hasCamera(any)) any else null
-    }.getOrNull()
+@Composable
+private fun SoftScannerReticleOverlay(
+    detected: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val reduceMotion = LocalSoftMotion.current.reduced
+    val scanFrac = if (reduceMotion) {
+        0.5f
+    } else {
+        val transition = rememberInfiniteTransition(label = "qr_scan_line")
+        transition.animateFloat(
+            initialValue = 0.1f,
+            targetValue = 0.9f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1700, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "qr_line_y",
+        ).value
+    }
+    val frameColor = if (detected) SoftPalette.OnlineDot else SoftPalette.Orange
+
+    Canvas(modifier = modifier) {
+        val boxSide = (minOf(size.width, size.height) * 0.62f).coerceIn(120f, 520f)
+        val left = (size.width - boxSide) / 2f
+        val top = (size.height - boxSide) / 2f
+        val cornerLen = boxSide * 0.17f
+        val strokePx = 3.5.dp.toPx()
+
+        val mask = Color.Black.copy(alpha = 0.34f)
+        drawRect(mask, Offset.Zero, Size(size.width, top))
+        drawRect(mask, Offset(0f, top + boxSide), Size(size.width, size.height - top - boxSide))
+        drawRect(mask, Offset(0f, top), Size(left, boxSide))
+        drawRect(mask, Offset(left + boxSide, top), Size(size.width - left - boxSide, boxSide))
+
+        drawRoundRect(
+            color = Color.White.copy(alpha = 0.22f),
+            topLeft = Offset(left, top),
+            size = Size(boxSide, boxSide),
+            cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
+            style = Stroke(width = 1.dp.toPx()),
+        )
+
+        val cap = StrokeCap.Round
+        drawLine(frameColor, Offset(left, top + cornerLen), Offset(left, top), strokePx, cap)
+        drawLine(frameColor, Offset(left, top), Offset(left + cornerLen, top), strokePx, cap)
+
+        drawLine(frameColor, Offset(left + boxSide - cornerLen, top), Offset(left + boxSide, top), strokePx, cap)
+        drawLine(frameColor, Offset(left + boxSide, top), Offset(left + boxSide, top + cornerLen), strokePx, cap)
+
+        drawLine(frameColor, Offset(left, top + boxSide - cornerLen), Offset(left, top + boxSide), strokePx, cap)
+        drawLine(frameColor, Offset(left, top + boxSide), Offset(left + cornerLen, top + boxSide), strokePx, cap)
+
+        drawLine(frameColor, Offset(left + boxSide - cornerLen, top + boxSide), Offset(left + boxSide, top + boxSide), strokePx, cap)
+        drawLine(frameColor, Offset(left + boxSide, top + boxSide - cornerLen), Offset(left + boxSide, top + boxSide), strokePx, cap)
+
+        val lineY = top + boxSide * scanFrac
+        drawLine(
+            brush = Brush.horizontalGradient(
+                listOf(Color.Transparent, frameColor, Color.Transparent),
+                startX = left + 12f,
+                endX = left + boxSide - 12f,
+            ),
+            start = Offset(left + 12f, lineY),
+            end = Offset(left + boxSide - 12f, lineY),
+            strokeWidth = 2.5.dp.toPx(),
+            cap = StrokeCap.Round,
+        )
+    }
 }
 
-private fun extractBarcodePayload(barcode: Barcode): String? {
-    val candidates = listOf(
-        barcode.rawValue,
-        barcode.displayValue,
-        barcode.url?.url,
-        barcode.rawBytes?.let { String(it, Charsets.UTF_8) }
-    )
-    return candidates.firstOrNull { !it.isNullOrBlank() }?.trim()
+@Composable
+private fun CameraPermissionRationaleCard(
+    permanentlyDenied: Boolean,
+    onRequestPermission: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onPickFromGallery: () -> Unit,
+) {
+    SoftCard(
+        backgroundColor = SoftPalette.Butter,
+        shape = RoundedCornerShape(22.dp),
+        contentPadding = PaddingValues(18.dp),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.72f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = LucideIcons.Camera,
+                    contentDescription = null,
+                    tint = SoftPalette.OnPastelInk,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+            Text(
+                text = "Camera Permission Needed",
+                style = SoftType.sectionTitle,
+                color = SoftPalette.OnPastelInk,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = if (permanentlyDenied) {
+                    "Camera access was disabled in Android settings. Open Settings to allow QR scanning, or scan a QR photo from your gallery."
+                } else {
+                    "Allow camera access to scan another NexSend device's QR code for instant local pairing."
+                },
+                style = SoftType.meta,
+                color = SoftPalette.OnPastelSub,
+                textAlign = TextAlign.Center,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SoftButton(
+                    label = if (permanentlyDenied) "Open Settings" else "Allow Camera",
+                    onClick = if (permanentlyDenied) onOpenSettings else onRequestPermission,
+                    variant = SoftButtonVariant.OnPastelInk,
+                    modifier = Modifier.weight(1f),
+                )
+                SoftButton(
+                    label = "Scan Photo",
+                    onClick = onPickFromGallery,
+                    variant = SoftButtonVariant.OnPastelWhite,
+                    leadingIcon = LucideIcons.Image,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+private suspend fun decodeQrFromUri(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
+    val options = BarcodeScannerOptions.Builder()
+        .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+        .build()
+    val scanner = BarcodeScanning.getClient(options)
+    try {
+        val image = InputImage.fromFilePath(context, uri)
+        val task = scanner.process(image)
+        val result = com.google.android.gms.tasks.Tasks.await(task, 10, TimeUnit.SECONDS)
+        result.firstNotNullOfOrNull { it.rawValue?.trim()?.takeIf(String::isNotEmpty) }
+    } catch (_: Throwable) {
+        null
+    } finally {
+        runCatching { scanner.close() }
+    }
 }
 
 private tailrec fun Context.findComponentActivity(): ComponentActivity? = when (this) {

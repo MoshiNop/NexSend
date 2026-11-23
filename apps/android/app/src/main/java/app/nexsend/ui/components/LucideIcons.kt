@@ -422,4 +422,28 @@ object LucideIcons {
     val Languages: ImageVector by lazy {
         lucide("Languages", "m5 8 6 6", "m4 14 6-6 2-3", "M2 5h12", "M7 2h1", "m22 22-5-10-5 10", "M14 18h6")
     }
+
+    val ArrowUpRight: ImageVector by lazy {
+        lucide("ArrowUpRight", "M7 17 17 7", "M8 7h9v9")
+    }
+
+    val Key: ImageVector by lazy {
+        lucide("Key", circleD(8f, 15f, 4f), "m11 12 9-9", "M16 7l3 3")
+    }
+
+    val Bell: ImageVector by lazy {
+        lucide("Bell", "M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8", "M10 20a2 2 0 0 0 4 0")
+    }
+
+    val Type: ImageVector by lazy {
+        lucide("Type", "M5 6h14", "M12 6v13", "M9 19h6")
+    }
+
+    val ExternalLink: ImageVector by lazy {
+        lucide("ExternalLink", "M14 4h6v6", "M20 4l-9 9", "M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5")
+    }
+
+    val Clock: ImageVector by lazy {
+        lucide("Clock", circleD(12f, 12f, 9f), "M12 7v5l3 2")
+    }
 }

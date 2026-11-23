@@ -14,8 +14,8 @@ import {
 } from "../bridge";
 import type { TabId } from "../App";
 import {
-  Candy,
   DesktopTheme,
+  SoftPalette,
   formatBytes,
   formatDateTime,
   formatEta,
@@ -64,10 +64,9 @@ import {
 import { ActiveModal, QrSvgPreview } from "./Modals";
 import {
   CircularTransferRing,
-  NexSendElephantMascot,
   NexSendLogoMark,
-  OceanWaveFooter,
   SegmentedCodeStrip,
+  SoftHeroArtwork,
 } from "./ShowcaseArtwork";
 
 export interface ScreenSharedProps {
@@ -119,14 +118,12 @@ export interface ScreenSharedProps {
 
 function cardStyle(theme: DesktopTheme, bg?: string): React.CSSProperties {
   return {
-    background: bg ?? theme.glassFrost,
-    border: `1px solid ${theme.glassRim}`,
-    borderRadius: 26,
+    background: bg ?? theme.bgCard,
+    border: `1px solid ${theme.borderSubtle}`,
+    borderRadius: 24,
     padding: 18,
     color: theme.textPrimary,
-    backdropFilter: "blur(24px) saturate(165%)",
-    WebkitBackdropFilter: "blur(24px) saturate(165%)",
-    boxShadow: `${theme.shadowCard}, inset 0 1px 0 ${theme.glassRim}`,
+    boxShadow: theme.shadowCard,
   };
 }
 
@@ -137,28 +134,28 @@ function btnStyle(
 ): React.CSSProperties {
   const map = {
     primary: {
-      bg: `linear-gradient(135deg, ${theme.brandBlue}, ${theme.brandBlueEnd})`,
+      bg: SoftPalette.Orange,
       fg: "#FFFFFF",
-      border: "rgba(255, 255, 255, 0.24)",
-      shadow: "0 8px 20px rgba(10, 132, 255, 0.24), inset 0 1px 0 rgba(255,255,255,0.28)",
+      border: SoftPalette.Orange,
+      shadow: "0 4px 14px rgba(232, 89, 12, 0.24)",
     },
     neutral: {
       bg: theme.bgCardAlt,
       fg: theme.textPrimary,
       border: theme.borderSubtle,
-      shadow: `inset 0 1px 0 ${theme.glassRim}`,
+      shadow: "none",
     },
     danger: {
       bg: theme.dangerBg,
       fg: theme.dangerText,
-      border: "rgba(243, 66, 70, 0.24)",
+      border: "rgba(217, 45, 32, 0.22)",
       shadow: "none",
     },
     soft: {
       bg: theme.brandBlueSoft,
       fg: theme.accentText,
-      border: "rgba(10, 132, 255, 0.24)",
-      shadow: `inset 0 1px 0 ${theme.glassRim}`,
+      border: "rgba(232, 89, 12, 0.22)",
+      shadow: "none",
     },
   }[tone];
   return {
@@ -201,10 +198,9 @@ function SwitchToggle({
         alignItems: "center",
         gap: 12,
         padding: "11px 14px",
-        borderRadius: 18,
+        borderRadius: 16,
         background: theme.bgCardAlt,
         border: `1px solid ${theme.borderSubtle}`,
-        boxShadow: `inset 0 1px 0 ${theme.glassRim}`,
         cursor: "pointer",
       }}
     >
@@ -233,14 +229,9 @@ function SwitchToggle({
             width: 48,
             height: 28,
             borderRadius: 999,
-            background: checked
-              ? `linear-gradient(135deg, ${theme.brandBlue}, ${theme.brandBlueEnd})`
-              : theme.bgPill,
-            border: `1px solid ${checked ? "rgba(255,255,255,0.22)" : theme.borderSubtle}`,
-            boxShadow: checked
-              ? "0 4px 12px rgba(10, 132, 255, 0.25), inset 0 1px 0 rgba(255,255,255,0.28)"
-              : "inset 0 1px 2px rgba(15, 27, 51, 0.08)",
-            transition: "background 220ms cubic-bezier(0.32, 0.72, 0, 1), box-shadow 220ms ease",
+            background: checked ? SoftPalette.Orange : theme.bgPill,
+            border: `1px solid ${checked ? SoftPalette.Orange : theme.borderSubtle}`,
+            transition: "background 200ms cubic-bezier(0.32, 0.72, 0, 1)",
             padding: 3,
             boxSizing: "border-box",
             display: "flex",
@@ -254,7 +245,7 @@ function SwitchToggle({
               height: 20,
               borderRadius: "50%",
               background: "#FFFFFF",
-              boxShadow: "0 2px 7px rgba(15, 27, 51, 0.28)",
+              boxShadow: "0 1px 4px rgba(30, 27, 26, 0.22)",
             }}
           />
         </div>
@@ -345,7 +336,7 @@ export function StartScreen(p: ScreenSharedProps) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-      {/* Showcase Royal Blue Hero Banner */}
+      {/* NexSend Soft Lavender Hero Card */}
       <section className="ns-glass-hero ns-hero-layout">
         <div style={{ display: "flex", flexDirection: "column", gap: 10, zIndex: 1 }}>
           <div
@@ -354,16 +345,16 @@ export function StartScreen(p: ScreenSharedProps) {
               alignItems: "center",
               gap: 6,
               alignSelf: "flex-start",
-              padding: "4px 11px",
+              padding: "5px 12px",
               borderRadius: 999,
-              background: "rgba(8, 28, 86, 0.34)",
-              color: "#FFFFFF",
+              background: "rgba(255, 255, 255, 0.72)",
+              color: SoftPalette.OnPastelInk,
               fontSize: 11.5,
               fontWeight: 700,
-              letterSpacing: 0.2,
+              letterSpacing: 0.1,
             }}
           >
-            <span><LucideZap size={13} color={Candy.Lemon} /></span>
+            <span><LucideZap size={13} color={SoftPalette.Orange} /></span>
             <span>Encrypted LAN & Browser Share</span>
             {snapshot.staged_send_items.length > 0 && (
               <span>• {snapshot.staged_send_items.length} staged</span>
@@ -376,15 +367,16 @@ export function StartScreen(p: ScreenSharedProps) {
               fontWeight: 800,
               letterSpacing: -0.9,
               lineHeight: 1.08,
+              color: SoftPalette.OnPastelInk,
             }}
           >
-            Share Files Anywhere
+            <span style={{ fontWeight: 400 }}>Share Files </span>Anywhere
           </h1>
           <p
             style={{
               margin: 0,
               fontSize: 13.5,
-              opacity: 0.94,
+              color: SoftPalette.OnPastelMuted,
               maxWidth: 480,
               lineHeight: 1.45,
             }}
@@ -399,13 +391,13 @@ export function StartScreen(p: ScreenSharedProps) {
               style={{
                 border: "none",
                 borderRadius: 999,
-                background: "#FFFFFF",
-                color: Candy.InkBlue,
+                background: SoftPalette.Orange,
+                color: "#FFFFFF",
                 padding: "11px 22px",
                 fontSize: 13.5,
                 fontWeight: 800,
                 cursor: "pointer",
-                boxShadow: "0 10px 24px rgba(8, 32, 92, 0.22)",
+                boxShadow: "0 8px 20px rgba(232, 89, 12, 0.26)",
               }}
             >
               {isWebLinkMode
@@ -422,15 +414,14 @@ export function StartScreen(p: ScreenSharedProps) {
               className="ns-pressable"
               onClick={() => p.onDispatch({ command: "enable_everyone_for_ten_minutes" })}
               style={{
-                border: "1px solid rgba(255, 255, 255, 0.36)",
+                border: "1px solid rgba(30, 27, 26, 0.14)",
                 borderRadius: 999,
-                background: "rgba(8, 28, 86, 0.32)",
-                color: "#FFFFFF",
+                background: "rgba(255, 255, 255, 0.78)",
+                color: SoftPalette.OnPastelInk,
                 padding: "11px 18px",
                 fontSize: 13.5,
                 fontWeight: 700,
                 cursor: "pointer",
-                backdropFilter: "blur(10px)",
               }}
             >
               {snapshot.effective_visibility === "Everyone"
@@ -443,10 +434,10 @@ export function StartScreen(p: ScreenSharedProps) {
               className="ns-pressable"
               onClick={() => p.onPickAndStage(true, !isWebLinkMode, isWebLinkMode)}
               style={{
-                border: "1px solid rgba(255, 255, 255, 0.30)",
+                border: "1px solid rgba(30, 27, 26, 0.14)",
                 borderRadius: 999,
-                background: "rgba(8, 28, 86, 0.24)",
-                color: "#FFFFFF",
+                background: "rgba(30, 27, 26, 0.08)",
+                color: SoftPalette.OnPastelInk,
                 padding: "11px 18px",
                 fontSize: 13,
                 fontWeight: 700,
@@ -459,7 +450,7 @@ export function StartScreen(p: ScreenSharedProps) {
         </div>
 
         <div style={{ display: "grid", placeItems: "center", zIndex: 1 }}>
-          <NexSendElephantMascot size={132} floating />
+          <SoftHeroArtwork size={132} />
         </div>
       </section>
 
@@ -514,15 +505,13 @@ export function StartScreen(p: ScreenSharedProps) {
             style={{
               background: tile.tone.bg,
               border: `1px solid ${tile.tone.edge}`,
-              boxShadow: theme.isDark
-                ? `0 12px 26px rgba(0,0,0,0.34), inset 0 1px 0 ${tile.tone.edge}`
-                : `0 10px 26px rgba(15,27,51,0.07), inset 0 1px 0 ${tile.tone.edge}`,
+              boxShadow: "0 2px 10px rgba(30, 27, 26, 0.04)",
               padding: 16,
               textAlign: "start",
               cursor: "pointer",
               display: "grid",
               gap: 10,
-              color: theme.textPrimary,
+              color: SoftPalette.OnPastelInk,
             }}
           >
             <span
@@ -531,8 +520,8 @@ export function StartScreen(p: ScreenSharedProps) {
                 position: "absolute",
                 insetInlineEnd: -6,
                 top: -10,
-                color: tile.tone.fg,
-                opacity: theme.isDark ? 0.16 : 0.10,
+                color: SoftPalette.OnPastelInk,
+                opacity: 0.08,
                 transform: "rotate(-12deg)",
                 pointerEvents: "none",
                 lineHeight: 1,
@@ -546,9 +535,9 @@ export function StartScreen(p: ScreenSharedProps) {
                   width: 36,
                   height: 36,
                   borderRadius: 12,
-                  background: theme.isDark ? "rgba(255,255,255,0.10)" : "rgba(255,255,255,0.86)",
+                  background: "rgba(255, 255, 255, 0.86)",
                   border: `1px solid ${tile.tone.edge}`,
-                  color: tile.tone.fg,
+                  color: SoftPalette.OnPastelInk,
                   display: "grid",
                   placeItems: "center",
                   fontWeight: 800,
@@ -563,8 +552,8 @@ export function StartScreen(p: ScreenSharedProps) {
                     fontWeight: 800,
                     padding: "2px 8px",
                     borderRadius: 999,
-                    background: Candy.Chip,
-                    color: Candy.InkBlue,
+                    background: SoftPalette.Orange,
+                    color: "#FFFFFF",
                   }}
                 >
                   Active
@@ -572,8 +561,8 @@ export function StartScreen(p: ScreenSharedProps) {
               )}
             </div>
             <div style={{ zIndex: 1 }}>
-              <div style={{ fontSize: 14.5, fontWeight: 800 }}>{tile.title}</div>
-              <div style={{ fontSize: 11.5, color: theme.textMuted, lineHeight: 1.35, marginTop: 2 }}>
+              <div style={{ fontSize: 14.5, fontWeight: 800, color: SoftPalette.OnPastelInk }}>{tile.title}</div>
+              <div style={{ fontSize: 11.5, color: SoftPalette.OnPastelMuted, lineHeight: 1.35, marginTop: 2 }}>
                 {tile.subtitle}
               </div>
             </div>
@@ -764,14 +753,14 @@ export function StartScreen(p: ScreenSharedProps) {
                   width: 44,
                   height: 44,
                   borderRadius: "50%",
-                  background: `linear-gradient(135deg, ${theme.brandBlue}, ${theme.brandBlueEnd})`,
+                  background: SoftPalette.Orange,
                   color: "#FFFFFF",
                   display: "grid",
                   placeItems: "center",
                   fontWeight: 800,
                   fontSize: 11,
                   zIndex: 2,
-                  boxShadow: "0 8px 20px rgba(22, 99, 255, 0.35)",
+                  boxShadow: "0 6px 18px rgba(232, 89, 12, 0.30)",
                 }}
               >
                 YOU
@@ -1614,14 +1603,12 @@ export function BrowseScreen(p: ScreenSharedProps) {
               style={{
                 background: cat.tone.bg,
                 border: active
-                  ? `2px solid ${cat.tone.fg}`
+                  ? `2px solid ${SoftPalette.Orange}`
                   : `1px solid ${cat.tone.edge}`,
                 boxShadow: active
-                  ? `0 12px 28px rgba(10, 132, 255, 0.22), inset 0 1px 0 ${cat.tone.edge}`
-                  : theme.isDark
-                  ? `0 10px 24px rgba(0,0,0,0.32), inset 0 1px 0 ${cat.tone.edge}`
-                  : `0 10px 24px rgba(15,27,51,0.07), inset 0 1px 0 ${cat.tone.edge}`,
-                color: theme.textPrimary,
+                  ? "0 8px 22px rgba(232, 89, 12, 0.22)"
+                  : "0 2px 10px rgba(30, 27, 26, 0.04)",
+                color: SoftPalette.OnPastelInk,
                 padding: 15,
                 textAlign: "start",
                 cursor: "pointer",
@@ -1635,8 +1622,8 @@ export function BrowseScreen(p: ScreenSharedProps) {
                   position: "absolute",
                   insetInlineEnd: -5,
                   top: -9,
-                  color: cat.tone.fg,
-                  opacity: theme.isDark ? 0.16 : 0.10,
+                  color: SoftPalette.OnPastelInk,
+                  opacity: 0.08,
                   transform: "rotate(-12deg)",
                   pointerEvents: "none",
                   lineHeight: 1,
@@ -1650,9 +1637,9 @@ export function BrowseScreen(p: ScreenSharedProps) {
                     width: 34,
                     height: 34,
                     borderRadius: 11,
-                    background: theme.isDark ? "rgba(255,255,255,0.10)" : "rgba(255,255,255,0.86)",
+                    background: "rgba(255, 255, 255, 0.86)",
                     border: `1px solid ${cat.tone.edge}`,
-                    color: cat.tone.fg,
+                    color: SoftPalette.OnPastelInk,
                     display: "grid",
                     placeItems: "center",
                     fontWeight: 800,
@@ -1666,15 +1653,15 @@ export function BrowseScreen(p: ScreenSharedProps) {
                       width: 8,
                       height: 8,
                       borderRadius: "50%",
-                      background: cat.tone.fg,
-                      boxShadow: `0 0 0 2px ${theme.isDark ? "#0A0B1E" : "#FFFFFF"}`,
+                      background: SoftPalette.Orange,
+                      boxShadow: "0 0 0 2px #FFFFFF",
                     }}
                   />
                 )}
               </div>
               <div style={{ zIndex: 1 }}>
-                <div style={{ fontSize: 14.5, fontWeight: 800 }}>{cat.name}</div>
-                <div style={{ fontSize: 11.5, color: theme.textMuted, marginTop: 2 }}>
+                <div style={{ fontSize: 14.5, fontWeight: 800, color: SoftPalette.OnPastelInk }}>{cat.name}</div>
+                <div style={{ fontSize: 11.5, color: SoftPalette.OnPastelMuted, marginTop: 2 }}>
                   {counts[cat.name] ?? 0} files • {cat.subtitle}
                 </div>
               </div>
@@ -1692,9 +1679,9 @@ export function BrowseScreen(p: ScreenSharedProps) {
             style={{
               background: theme.tones.lavender.bg,
               border: `1px solid ${theme.tones.lavender.edge}`,
-              boxShadow: `${theme.shadowCard}, inset 0 1px 0 ${theme.tones.lavender.edge}`,
+              boxShadow: "0 2px 10px rgba(30, 27, 26, 0.04)",
               padding: 18,
-              color: theme.textPrimary,
+              color: SoftPalette.OnPastelInk,
               textAlign: "start",
               cursor: "pointer",
               display: "grid",
@@ -1706,9 +1693,9 @@ export function BrowseScreen(p: ScreenSharedProps) {
                 width: 36,
                 height: 36,
                 borderRadius: 12,
-                background: theme.isDark ? "rgba(255,255,255,0.10)" : "rgba(255,255,255,0.86)",
+                background: "rgba(255, 255, 255, 0.86)",
                 border: `1px solid ${theme.tones.lavender.edge}`,
-                color: theme.tones.lavender.fg,
+                color: SoftPalette.OnPastelInk,
                 display: "grid",
                 placeItems: "center",
               }}
@@ -1716,8 +1703,8 @@ export function BrowseScreen(p: ScreenSharedProps) {
               <LucideLock size={17} />
             </div>
             <div>
-              <div style={{ fontSize: 15, fontWeight: 800 }}>Safe Vault</div>
-              <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4, lineHeight: 1.4 }}>
+              <div style={{ fontSize: 15, fontWeight: 800, color: SoftPalette.OnPastelInk }}>Safe Vault</div>
+              <div style={{ fontSize: 12, color: SoftPalette.OnPastelMuted, marginTop: 4, lineHeight: 1.4 }}>
                 PIN-protected ChaCha20-Poly1305 encrypted file storage
               </div>
             </div>
@@ -1729,9 +1716,9 @@ export function BrowseScreen(p: ScreenSharedProps) {
             style={{
               background: theme.tones.blush.bg,
               border: `1px solid ${theme.tones.blush.edge}`,
-              boxShadow: `${theme.shadowCard}, inset 0 1px 0 ${theme.tones.blush.edge}`,
+              boxShadow: "0 2px 10px rgba(30, 27, 26, 0.04)",
               padding: 18,
-              color: theme.textPrimary,
+              color: SoftPalette.OnPastelInk,
               textAlign: "start",
               cursor: "pointer",
               display: "grid",
@@ -1743,9 +1730,9 @@ export function BrowseScreen(p: ScreenSharedProps) {
                 width: 36,
                 height: 36,
                 borderRadius: 12,
-                background: theme.isDark ? "rgba(255,255,255,0.10)" : "rgba(255,255,255,0.86)",
+                background: "rgba(255, 255, 255, 0.86)",
                 border: `1px solid ${theme.tones.blush.edge}`,
-                color: theme.tones.blush.fg,
+                color: SoftPalette.OnPastelInk,
                 display: "grid",
                 placeItems: "center",
               }}
@@ -1753,8 +1740,8 @@ export function BrowseScreen(p: ScreenSharedProps) {
               <LucideTrash2 size={17} />
             </div>
             <div>
-              <div style={{ fontSize: 15, fontWeight: 800 }}>Trash & Restore</div>
-              <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4, lineHeight: 1.4 }}>
+              <div style={{ fontSize: 15, fontWeight: 800, color: SoftPalette.OnPastelInk }}>Trash & Restore</div>
+              <div style={{ fontSize: 12, color: SoftPalette.OnPastelMuted, marginTop: 4, lineHeight: 1.4 }}>
                 Recover moved downloads or empty permanently
               </div>
             </div>
@@ -1764,7 +1751,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
         <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 10 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 13.5, fontWeight: 700 }}>
             <span>Downloads Storage</span>
-            <span style={{ color: theme.brandBlue }}>
+            <span style={{ color: SoftPalette.Orange }}>
               {p.storageReport
                 ? `${formatBytes(p.storageReport.used_bytes)} / ${formatBytes(p.storageReport.total_bytes)}`
                 : "Calculating..."}
@@ -1775,7 +1762,8 @@ export function BrowseScreen(p: ScreenSharedProps) {
               style={{
                 width: `${usedPct}%`,
                 height: "100%",
-                background: `linear-gradient(90deg, ${theme.brandBlue}, ${theme.brandBlueEnd})`,
+                background: SoftPalette.Orange,
+                borderRadius: 99,
                 transition: "width 380ms cubic-bezier(0.32, 0.72, 0, 1)",
               }}
             />
@@ -2505,7 +2493,7 @@ export function TransferScreen(p: ScreenSharedProps) {
         </div>
       </div>
 
-      {/* Showcase Ocean Wave & Radial Ring Transfer Spotlight */}
+      {/* Transfer Spotlight */}
       {primaryTransfer ? (
         <div
           className="ns-glass-card"
@@ -2513,10 +2501,9 @@ export function TransferScreen(p: ScreenSharedProps) {
             ...cardStyle(theme),
             position: "relative",
             overflow: "hidden",
-            padding: "22px 24px 28px",
+            padding: "22px 24px 26px",
           }}
         >
-          <OceanWaveFooter dark={theme.isDark} />
           <div className="ns-transfer-spotlight">
             {(() => {
               const pct =
@@ -2698,7 +2685,6 @@ export function TransferScreen(p: ScreenSharedProps) {
             flexWrap: "wrap",
           }}
         >
-          <OceanWaveFooter dark={theme.isDark} />
           <div style={{ position: "relative", zIndex: 1 }}>
             <div style={{ fontSize: 17, fontWeight: 800 }}>Ready for High-Speed LAN Transfer</div>
             <div style={{ fontSize: 13, color: theme.textMuted, marginTop: 4 }}>
@@ -4042,8 +4028,8 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
           style={{
             background: theme.tones.ice.bg,
             border: `1px solid ${theme.tones.ice.edge}`,
-            boxShadow: `${theme.shadowCard}, inset 0 1px 0 ${theme.tones.ice.edge}`,
-            color: theme.textPrimary,
+            boxShadow: "0 2px 10px rgba(30, 27, 26, 0.04)",
+            color: SoftPalette.OnPastelInk,
             padding: 18,
             textAlign: "start",
             cursor: "pointer",
@@ -4056,9 +4042,9 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
               width: 36,
               height: 36,
               borderRadius: 12,
-              background: theme.isDark ? "rgba(255,255,255,0.10)" : "rgba(255,255,255,0.86)",
+              background: "rgba(255, 255, 255, 0.86)",
               border: `1px solid ${theme.tones.ice.edge}`,
-              color: theme.tones.ice.fg,
+              color: SoftPalette.OnPastelInk,
               display: "grid",
               placeItems: "center",
             }}
@@ -4066,8 +4052,8 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
             <LucideSlidersHorizontal size={17} />
           </div>
           <div>
-            <div style={{ fontSize: 15.5, fontWeight: 800 }}>LAN Share & Ports</div>
-            <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
+            <div style={{ fontSize: 15.5, fontWeight: 800, color: SoftPalette.OnPastelInk }}>LAN Share & Ports</div>
+            <div style={{ fontSize: 12, color: SoftPalette.OnPastelMuted, marginTop: 4 }}>
               Ports {snapshot.settings.discovery_port}/{snapshot.settings.transfer_port} • Firewall helper
             </div>
           </div>
@@ -4079,8 +4065,8 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
           style={{
             background: theme.tones.lavender.bg,
             border: `1px solid ${theme.tones.lavender.edge}`,
-            boxShadow: `${theme.shadowCard}, inset 0 1px 0 ${theme.tones.lavender.edge}`,
-            color: theme.textPrimary,
+            boxShadow: "0 2px 10px rgba(30, 27, 26, 0.04)",
+            color: SoftPalette.OnPastelInk,
             padding: 18,
             textAlign: "start",
             cursor: "pointer",
@@ -4093,9 +4079,9 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
               width: 36,
               height: 36,
               borderRadius: 12,
-              background: theme.isDark ? "rgba(255,255,255,0.10)" : "rgba(255,255,255,0.86)",
+              background: "rgba(255, 255, 255, 0.86)",
               border: `1px solid ${theme.tones.lavender.edge}`,
-              color: theme.tones.lavender.fg,
+              color: SoftPalette.OnPastelInk,
               display: "grid",
               placeItems: "center",
             }}
@@ -4103,8 +4089,8 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
             <LucideCompass size={17} />
           </div>
           <div>
-            <div style={{ fontSize: 15.5, fontWeight: 800 }}>Network Diagnostics</div>
-            <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
+            <div style={{ fontSize: 15.5, fontWeight: 800, color: SoftPalette.OnPastelInk }}>Network Diagnostics</div>
+            <div style={{ fontSize: 12, color: SoftPalette.OnPastelMuted, marginTop: 4 }}>
               Check TCP/UDP sockets, firewall rule & LAN health
             </div>
           </div>
@@ -4114,10 +4100,10 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
           className="ns-bento-tile ns-pressable"
           onClick={() => void p.onCleanTempFiles()}
           style={{
-            background: theme.tones.blue.bg,
-            border: `1px solid ${theme.tones.blue.edge}`,
-            boxShadow: `${theme.shadowCard}, inset 0 1px 0 ${theme.tones.blue.edge}`,
-            color: theme.textPrimary,
+            background: theme.tones.sage.bg,
+            border: `1px solid ${theme.tones.sage.edge}`,
+            boxShadow: "0 2px 10px rgba(30, 27, 26, 0.04)",
+            color: SoftPalette.OnPastelInk,
             padding: 18,
             textAlign: "start",
             cursor: "pointer",
@@ -4130,9 +4116,9 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
               width: 36,
               height: 36,
               borderRadius: 12,
-              background: theme.isDark ? "rgba(255,255,255,0.10)" : "rgba(255,255,255,0.86)",
-              border: `1px solid ${theme.tones.blue.edge}`,
-              color: theme.tones.blue.fg,
+              background: "rgba(255, 255, 255, 0.86)",
+              border: `1px solid ${theme.tones.sage.edge}`,
+              color: SoftPalette.OnPastelInk,
               display: "grid",
               placeItems: "center",
             }}
@@ -4140,8 +4126,8 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
             <LucideSparkles size={17} />
           </div>
           <div>
-            <div style={{ fontSize: 15.5, fontWeight: 800 }}>Clean Incomplete / Temp Files</div>
-            <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
+            <div style={{ fontSize: 15.5, fontWeight: 800, color: SoftPalette.OnPastelInk }}>Clean Incomplete / Temp Files</div>
+            <div style={{ fontSize: 12, color: SoftPalette.OnPastelMuted, marginTop: 4 }}>
               Sweep orphaned .part chunks, resume journals & paste cache
               {p.storageReport?.part_files_bytes
                 ? ` (${formatBytes(p.storageReport.part_files_bytes)} detected)`
@@ -4590,7 +4576,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                         flex: "1 1 140px",
                         borderRadius: 10,
                         border: `1px solid ${theme.borderSubtle}`,
-                        background: theme.glassFrost,
+                        background: theme.bgCard,
                         color: theme.textPrimary,
                         padding: "6px 10px",
                         fontSize: 12,
