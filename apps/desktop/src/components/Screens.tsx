@@ -15,7 +15,6 @@ import {
 import type { TabId } from "../App";
 import {
   DesktopTheme,
-  SoftPalette,
   UI,
   formatBytes,
   formatDateTime,
@@ -40,6 +39,8 @@ import {
   LucideSparkles,
   LucideTrash2,
   LucideChevronRight,
+  LucideRotateCw,
+  LucideStar,
   LucideZap,
 } from "./LucideIcons";
 import {
@@ -291,6 +292,12 @@ export function StartScreen(p: ScreenSharedProps) {
       ? "ShareViaLink"
       : "SingleRecipient";
 
+  const rowActionStyle: React.CSSProperties = {
+    ...btnStyle(theme, "neutral"),
+    minHeight: 26,
+    padding: "0 9px",
+    fontSize: 12,
+  };
   const stagedCount = snapshot.staged_send_items.length;
   const stagedBytes = snapshot.staged_send_items.reduce((sum, item) => sum + item.size_bytes, 0);
 
@@ -580,15 +587,16 @@ export function StartScreen(p: ScreenSharedProps) {
         <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 14 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
             <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 16.5, fontWeight: 600 }}>Nearby Radar & Devices</div>
+              <div style={{ fontSize: 14, fontWeight: 600 }}>Nearby devices</div>
               <div style={{ fontSize: 12, color: theme.textMuted }}>
                 {peers.length === 0
-                  ? "No local peers detected yet — scan subnet or add manually"
-                  : `${peers.length} device(s) live on ${snapshot.local_ips[0] ?? "LAN"}`}
+                  ? "No devices found yet. Scan the network or add one manually."
+                  : `${peers.length} device${peers.length === 1 ? "" : "s"} on ${snapshot.local_ips[0] ?? "LAN"}`}
               </div>
             </div>
-            <button className="ns-pressable" style={btnStyle(theme, "primary")} onClick={p.onScanNetwork}>
-              Scan Now
+            <button className="ns-pressable" style={btnStyle(theme, "neutral")} onClick={p.onScanNetwork}>
+              <LucideRotateCw size={14} />
+              <span>Scan Now</span>
             </button>
           </div>
 
@@ -676,8 +684,8 @@ export function StartScreen(p: ScreenSharedProps) {
                   width: 226,
                   height: 226,
                   borderRadius: "50%",
-                  border: `1.5px solid ${theme.brandBlue}`,
-                  animation: "nsRadarPulse 2.8s cubic-bezier(0.2, 0.7, 0.4, 1) infinite",
+                  border: `1px solid ${theme.accentText}`,
+                  animation: "nsRadarPulse 3.2s cubic-bezier(0.2, 0.7, 0.4, 1) infinite",
                   pointerEvents: "none",
                 }}
               />
@@ -689,8 +697,7 @@ export function StartScreen(p: ScreenSharedProps) {
                     width: d,
                     height: d,
                     borderRadius: "50%",
-                    border: `1.5px dashed ${theme.brandBlue}`,
-                    opacity: 0.28,
+                    border: `1px solid ${theme.borderSubtle}`,
                     pointerEvents: "none",
                   }}
                 />
@@ -700,14 +707,14 @@ export function StartScreen(p: ScreenSharedProps) {
                   width: 44,
                   height: 44,
                   borderRadius: "50%",
-                  background: SoftPalette.Orange,
-                  color: "#FFFFFF",
+                  background: theme.accentSolid,
+                  color: theme.onAccent,
                   display: "grid",
                   placeItems: "center",
                   fontWeight: 600,
-                  fontSize: 11,
+                  fontSize: 10.5,
+                  letterSpacing: 0.3,
                   zIndex: 2,
-                  boxShadow: "0 6px 18px rgba(232, 89, 12, 0.30)",
                 }}
               >
                 YOU
@@ -735,8 +742,8 @@ export function StartScreen(p: ScreenSharedProps) {
                     style={{
                       position: "absolute",
                       transform: `translate(${pos.x}px, ${pos.y}px)`,
-                      border: isSelected ? `2px solid ${theme.brandBlue}` : `1px solid ${theme.borderSubtle}`,
-                      background: isSelected ? theme.brandBlueSoft : theme.glassFrost,
+                      border: `1px solid ${isSelected ? theme.accentText : theme.borderSubtle}`,
+                      background: theme.glassFrost,
                       color: theme.textPrimary,
                       borderRadius: 5,
                       padding: "3px 8px",
@@ -807,18 +814,13 @@ export function StartScreen(p: ScreenSharedProps) {
                       data-peer-drop-id={!isBlocked ? peer.profile.device_id : undefined}
                       className="ns-peer-row"
                       style={{
-                        background: isSelected ? theme.brandBlueSoft : theme.bgCardAlt,
-                        border: `1.5px solid ${isSelected ? theme.brandBlue : theme.borderSubtle}`,
-                        borderRadius: 8,
-                        padding: "10px 12px",
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        gap: 10,
-                        flexWrap: "wrap",
+                        background: isSelected ? theme.brandBlueSoft : theme.bgCard,
+                        border: `1px solid ${isSelected ? theme.accentText : theme.borderSubtle}`,
+                        display: "grid",
+                        gap: 8,
                       }}
                     >
-                      <div style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0, flex: "1 1 160px" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0 }}>
                         {isMultiMode && (
                           <input
                             type="checkbox"
@@ -849,28 +851,26 @@ export function StartScreen(p: ScreenSharedProps) {
                         >
                           <div
                             style={{
-                              fontSize: 13.5,
+                              fontSize: 13,
                               fontWeight: 600,
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
                               display: "flex",
                               alignItems: "center",
                               gap: 6,
+                              minWidth: 0,
                             }}
                           >
-                            <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-                              {peer.profile.display_name} {peer.is_favorite ? "★" : ""}
+                            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              {peer.profile.display_name}
                             </span>
                             {peer.protocol_kind && peer.protocol_kind !== "NexSend" && (
                               <span
                                 style={{
-                                  fontSize: 10,
-                                  fontWeight: 600,
-                                  padding: "1px 6px",
-                                  borderRadius: 5,
-                                  background: theme.brandBlueSoft,
-                                  color: theme.accentText,
+                                  fontSize: 10.5,
+                                  fontWeight: 500,
+                                  padding: "0 5px",
+                                  borderRadius: 4,
+                                  border: `1px solid ${theme.borderSubtle}`,
+                                  color: theme.textMuted,
                                   flexShrink: 0,
                                 }}
                               >
@@ -878,16 +878,33 @@ export function StartScreen(p: ScreenSharedProps) {
                               </span>
                             )}
                           </div>
-                          <div style={{ fontSize: 11, color: theme.textMuted }}>
-                            {peer.profile.platform} • {peer.endpoints[0]?.address ?? "no IP"} •{" "}
-                            {peer.trust_level} • {peer.connection_quality_label}
+                          <div
+                            style={{
+                              fontSize: 11.5,
+                              color: theme.textMuted,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {peer.profile.platform} · {peer.endpoints[0]?.address ?? "no IP"} ·{" "}
+                            {peer.trust_level} · {peer.connection_quality_label}
                           </div>
                         </button>
-                      </div>
-                      <div style={{ display: "flex", gap: 6, flexShrink: 0, flexWrap: "wrap" }}>
                         <button
                           className="ns-pressable"
-                          style={btnStyle(theme, "neutral")}
+                          aria-label={peer.is_favorite ? "Unstar" : "Star"}
+                          aria-pressed={peer.is_favorite}
+                          title={peer.is_favorite ? "Remove from favorites" : "Add to favorites"}
+                          style={{
+                            ...btnStyle(theme, "neutral"),
+                            width: UI.controlHeight,
+                            padding: 0,
+                            border: "1px solid transparent",
+                            background: "transparent",
+                            color: peer.is_favorite ? theme.accentText : theme.textMuted,
+                            flexShrink: 0,
+                          }}
                           onClick={() =>
                             p.onDispatch({
                               command: "set_peer_favorite",
@@ -896,55 +913,11 @@ export function StartScreen(p: ScreenSharedProps) {
                             })
                           }
                         >
-                          {peer.is_favorite ? "Unstar" : "Star"}
+                          <LucideStar size={15} fill={peer.is_favorite ? "currentColor" : "none"} />
                         </button>
-                        {!isBlocked && peer.trust_level !== "MyDevice" && (
-                          <button
-                            className="ns-pressable"
-                            style={btnStyle(theme, "soft")}
-                            onClick={() =>
-                              void p.onDispatch({
-                                command: "set_peer_trust",
-                                device_id: peer.profile.device_id,
-                                trust_level: "MyDevice",
-                              })
-                            }
-                          >
-                            Mark as My Device
-                          </button>
-                        )}
                         <button
                           className="ns-pressable"
-                          style={btnStyle(theme, isBlocked ? "danger" : isTrusted ? "soft" : "neutral")}
-                          onClick={() => {
-                            const nextTrust = isBlocked ? "Unknown" : isTrusted ? "Blocked" : "Trusted";
-                            void p.onDispatch({
-                              command: "set_peer_trust",
-                              device_id: peer.profile.device_id,
-                              trust_level: nextTrust,
-                            });
-                          }}
-                        >
-                          {isBlocked
-                            ? "Blocked"
-                            : peer.trust_level === "MyDevice"
-                            ? "MyDevice"
-                            : isTrusted
-                            ? "Trusted"
-                            : "Trust"}
-                        </button>
-                        {!isBlocked && (
-                          <button
-                            className="ns-pressable"
-                            style={btnStyle(theme, "neutral")}
-                            onClick={() => void p.onSyncFolderDelta?.(peer.profile.device_id)}
-                          >
-                            Sync Folder (Delta)
-                          </button>
-                        )}
-                        <button
-                          className="ns-pressable"
-                          style={btnStyle(theme, "primary", isBlocked)}
+                          style={{ ...btnStyle(theme, isSelected ? "primary" : "neutral", isBlocked), flexShrink: 0 }}
                           disabled={isBlocked}
                           onClick={() => {
                             if (isWebLinkMode) {
@@ -966,6 +939,55 @@ export function StartScreen(p: ScreenSharedProps) {
                             : "Pick & Send"}
                         </button>
                       </div>
+                      {isSelected && (
+                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                          {!isBlocked && peer.trust_level !== "MyDevice" && (
+                            <button
+                              className="ns-pressable"
+                              style={rowActionStyle}
+                              onClick={() =>
+                                void p.onDispatch({
+                                  command: "set_peer_trust",
+                                  device_id: peer.profile.device_id,
+                                  trust_level: "MyDevice",
+                                })
+                              }
+                            >
+                              Mark as My Device
+                            </button>
+                          )}
+                          <button
+                            className="ns-pressable"
+                            style={{ ...rowActionStyle, color: isTrusted && !isBlocked ? theme.dangerText : theme.textPrimary }}
+                            title={
+                              isBlocked
+                                ? "Allow this device again"
+                                : isTrusted
+                                ? "Stop trusting this device and block it"
+                                : "Trust this device"
+                            }
+                            onClick={() => {
+                              const nextTrust = isBlocked ? "Unknown" : isTrusted ? "Blocked" : "Trusted";
+                              void p.onDispatch({
+                                command: "set_peer_trust",
+                                device_id: peer.profile.device_id,
+                                trust_level: nextTrust,
+                              });
+                            }}
+                          >
+                            {isBlocked ? "Unblock" : isTrusted ? "Block" : "Trust"}
+                          </button>
+                          {!isBlocked && (
+                            <button
+                              className="ns-pressable"
+                              style={rowActionStyle}
+                              onClick={() => void p.onSyncFolderDelta?.(peer.profile.device_id)}
+                            >
+                              Sync Folder (Delta)
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })
@@ -974,12 +996,12 @@ export function StartScreen(p: ScreenSharedProps) {
           </div>
         </div>
 
-        {/* Right: Quick Pair Code & Accurate Status Recent Transfers Card */}
-        <div style={{ display: "grid", gap: 14 }}>
+        {/* Right: pair code and recent transfers */}
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 16, minWidth: 0 }}>
           <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 10 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <div>
-                <div style={{ fontSize: 15, fontWeight: 600 }}>Instant Pair Code</div>
+                <div style={{ fontSize: 14, fontWeight: 600 }}>Instant Pair Code</div>
                 <div style={{ fontSize: 11.5, color: theme.textMuted }}>
                   {codeRevealed ? "Share with a nearby NexSend app" : "Hidden by default"}
                 </div>
@@ -994,7 +1016,7 @@ export function StartScreen(p: ScreenSharedProps) {
                 </button>
                 <button
                   className="ns-pressable"
-                  style={btnStyle(theme, "soft")}
+                  style={btnStyle(theme, "neutral")}
                   onClick={() => p.onOpenModal({ type: "qr_connect" })}
                 >
                   QR
@@ -1013,11 +1035,11 @@ export function StartScreen(p: ScreenSharedProps) {
 
           <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 10 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <div style={{ fontSize: 15, fontWeight: 600 }}>Recent Transfers</div>
+              <div style={{ fontSize: 14, fontWeight: 600 }}>Recent Transfers</div>
               <div style={{ display: "flex", gap: 6 }}>
                 <button
                   className="ns-pressable"
-                  style={btnStyle(theme, "soft")}
+                  style={btnStyle(theme, "neutral")}
                   onClick={() => p.onNavigateTab("transfer")}
                 >
                   History
@@ -1036,8 +1058,8 @@ export function StartScreen(p: ScreenSharedProps) {
                 No transfers recorded yet. Sent or received items appear here with status & quick actions.
               </div>
             ) : (
-              <div style={{ display: "grid", gap: 7, maxHeight: 195, overflowY: "auto" }}>
-                {snapshot.history.slice(0, 5).map((h) => {
+              <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", maxHeight: 232, overflowY: "auto" }}>
+                {snapshot.history.slice(0, 5).map((h, historyIdx) => {
                   const visual = getTransferStatusVisual(h.status);
                   const badgeBg =
                     visual.kind === "completed"
@@ -1059,10 +1081,9 @@ export function StartScreen(p: ScreenSharedProps) {
                         alignItems: "center",
                         justifyContent: "space-between",
                         gap: 10,
-                        padding: "8px 11px",
-                        borderRadius: 8,
-                        background: theme.bgCardAlt,
-                        border: `1px solid ${theme.borderSubtle}`,
+                        padding: "8px 0",
+                        borderTop: historyIdx === 0 ? "none" : `1px solid ${theme.borderSubtle}`,
+                        minWidth: 0,
                       }}
                     >
                       <div style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0 }}>
@@ -1070,8 +1091,8 @@ export function StartScreen(p: ScreenSharedProps) {
                           aria-label={visual.label}
                           title={visual.detail ? `${visual.label}: ${visual.detail}` : visual.label}
                           style={{
-                            width: 28,
-                            height: 28,
+                            width: 24,
+                            height: 24,
                             borderRadius: 6,
                             background: badgeBg,
                             color: badgeFg,
@@ -1096,16 +1117,23 @@ export function StartScreen(p: ScreenSharedProps) {
                           >
                             {h.file_names.join(", ") || "Transfer"}
                           </div>
-                          <div style={{ fontSize: 11, color: theme.textMuted }}>
-                            {visual.label} • {h.peer_display_name} • {formatBytes(h.total_bytes)}
+                          <div
+                            style={{
+                              fontSize: 11.5,
+                              color: theme.textMuted,
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {visual.label} · {h.peer_display_name} · {formatBytes(h.total_bytes)}
                           </div>
                         </div>
                       </div>
                       <span
                         style={{
-                          fontSize: 11,
-                          fontWeight: 600,
-                          color: theme.accentText,
+                          fontSize: 11.5,
+                          color: theme.textMuted,
                           flexShrink: 0,
                         }}
                       >
@@ -1135,7 +1163,7 @@ export function StartScreen(p: ScreenSharedProps) {
               }}
             >
               <div>
-                <div style={{ fontSize: 16.5, fontWeight: 600 }}>
+                <div style={{ fontSize: 14, fontWeight: 600 }}>
                   My & Paired Devices ({pairedDevices.length})
                 </div>
                 <div style={{ fontSize: 12, color: theme.textMuted }}>
@@ -1179,8 +1207,8 @@ export function StartScreen(p: ScreenSharedProps) {
                       data-peer-drop-id={entry.isOnline ? id : undefined}
                       className="ns-peer-row"
                       style={{
-                        background: theme.bgCardAlt,
-                        border: `1px solid ${isMyDevice ? theme.brandBlue : theme.borderSubtle}`,
+                        background: theme.bgCard,
+                        border: `1px solid ${theme.borderSubtle}`,
                         borderRadius: 8,
                         padding: "11px 14px",
                         display: "flex",
@@ -1362,49 +1390,42 @@ export function BrowseScreen(p: ScreenSharedProps) {
     {
       name: "Photos",
       icon: <LucideImage size={17} />,
-      watermark: <LucideImage size={52} />,
       subtitle: "Images & RAW",
       tone: theme.tones.blue,
     },
     {
       name: "Videos",
       icon: <LucideFilm size={17} />,
-      watermark: <LucideFilm size={52} />,
       subtitle: "Clips & movies",
       tone: theme.tones.lavender,
     },
     {
       name: "Audio",
       icon: <LucideHeadphones size={17} />,
-      watermark: <LucideHeadphones size={52} />,
       subtitle: "Music & voice",
       tone: theme.tones.ice,
     },
     {
       name: "Documents",
       icon: <LucideFileText size={17} />,
-      watermark: <LucideFileText size={52} />,
       subtitle: "PDF & office",
       tone: theme.tones.honey,
     },
     {
       name: "Apps",
       icon: <LucideLayoutGrid size={17} />,
-      watermark: <LucideLayoutGrid size={52} />,
       subtitle: "Installers",
       tone: theme.tones.peach,
     },
     {
       name: "Archives",
       icon: <LucideFileArchive size={17} />,
-      watermark: <LucideFileArchive size={52} />,
       subtitle: "ZIP, RAR & ZST",
       tone: theme.tones.blush,
     },
     {
       name: "Other",
       icon: <LucideSparkles size={17} />,
-      watermark: <LucideSparkles size={52} />,
       subtitle: "Misc files",
       tone: theme.tones.sage,
     },
@@ -1472,31 +1493,17 @@ export function BrowseScreen(p: ScreenSharedProps) {
   const allVisibleSelected =
     visibleSlice.length > 0 && visibleSlice.every((f) => selectedSet.has(f.path));
 
+  // File-type badges take the accent of their category tile, so the two always match.
   const categoryBadgeTone = (rawCategory: string): string => {
     const norm = normalizeBrowseCategory(rawCategory);
-    switch (norm) {
-      case "Photos":
-        return theme.tilePhotosFg;
-      case "Videos":
-        return theme.tileVideosFg;
-      case "Audio":
-        return theme.tileAudioFg;
-      case "Documents":
-        return theme.tileDocsFg;
-      case "Apps":
-        return theme.tileAppsFg;
-      case "Archives":
-        return theme.tileArchivedFg;
-      default:
-        return theme.accentText;
-    }
+    return categories.find((cat) => cat.name === norm)?.tone.accent ?? theme.textMuted;
   };
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
         <div style={{ minWidth: 0 }}>
-          <h1 style={{ margin: 0, fontSize: 22, fontWeight: 600, letterSpacing: -0.4 }}>Explore Downloads</h1>
+          <h1 style={{ margin: 0, fontSize: 18, fontWeight: 600, letterSpacing: -0.2 }}>Explore Downloads</h1>
           <div
             style={{
               fontSize: 12,
@@ -1556,72 +1563,52 @@ export function BrowseScreen(p: ScreenSharedProps) {
               key={cat.name}
               aria-pressed={active}
               className="ns-bento-tile ns-pressable"
+              title={`${cat.name}: ${cat.subtitle}`}
               onClick={() => p.setSelectedCategory(active ? "All" : cat.name)}
               style={{
-                background: cat.tone.bg,
-                border: active
-                  ? `2px solid ${SoftPalette.Orange}`
-                  : `1px solid ${cat.tone.edge}`,
-                boxShadow: active
-                  ? "0 8px 22px rgba(232, 89, 12, 0.22)"
-                  : "0 2px 10px rgba(30, 27, 26, 0.04)",
+                background: active ? theme.brandBlueSoft : cat.tone.bg,
+                border: `1px solid ${active ? theme.accentText : cat.tone.edge}`,
                 color: theme.textPrimary,
-                padding: 15,
+                padding: "10px 11px",
                 textAlign: "start",
                 cursor: "pointer",
-                display: "grid",
-                gap: 9,
+                display: "flex",
+                alignItems: "center",
+                gap: 10,
+                minWidth: 0,
               }}
             >
               <span
                 aria-hidden="true"
                 style={{
-                  position: "absolute",
-                  insetInlineEnd: -5,
-                  top: -9,
-                  color: theme.textPrimary,
-                  opacity: 0.08,
-                  transform: "rotate(-12deg)",
-                  pointerEvents: "none",
-                  lineHeight: 1,
+                  width: 32,
+                  height: 32,
+                  borderRadius: 8,
+                  background: theme.bgCardAlt,
+                  border: `1px solid ${theme.borderSubtle}`,
+                  color: cat.tone.accent,
+                  display: "grid",
+                  placeItems: "center",
+                  flexShrink: 0,
                 }}
               >
-                {cat.watermark}
+                {cat.icon}
               </span>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", zIndex: 1 }}>
-                <div
+              <span style={{ minWidth: 0 }}>
+                <span style={{ display: "block", fontSize: 13, fontWeight: 600 }}>{cat.name}</span>
+                <span
                   style={{
-                    width: 34,
-                    height: 34,
-                    borderRadius: 7,
-                    background: "rgba(255, 255, 255, 0.86)",
-                    border: `1px solid ${cat.tone.edge}`,
-                    color: theme.textPrimary,
-                    display: "grid",
-                    placeItems: "center",
-                    fontWeight: 600,
+                    display: "block",
+                    fontSize: 11.5,
+                    color: theme.textMuted,
+                    whiteSpace: "nowrap",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
                   }}
                 >
-                  {cat.icon}
-                </div>
-                {active && (
-                  <span
-                    style={{
-                      width: 8,
-                      height: 8,
-                      borderRadius: "50%",
-                      background: SoftPalette.Orange,
-                      boxShadow: "0 0 0 2px #FFFFFF",
-                    }}
-                  />
-                )}
-              </div>
-              <div style={{ zIndex: 1 }}>
-                <div style={{ fontSize: 14.5, fontWeight: 600, color: theme.textPrimary }}>{cat.name}</div>
-                <div style={{ fontSize: 11.5, color: theme.textMuted, marginTop: 2 }}>
-                  {counts[cat.name] ?? 0} files • {cat.subtitle}
-                </div>
-              </div>
+                  {counts[cat.name] ?? 0} files
+                </span>
+              </span>
             </button>
           );
         })}
@@ -1636,7 +1623,6 @@ export function BrowseScreen(p: ScreenSharedProps) {
             style={{
               background: theme.tones.lavender.bg,
               border: `1px solid ${theme.tones.lavender.edge}`,
-              boxShadow: "0 2px 10px rgba(30, 27, 26, 0.04)",
               padding: 18,
               color: theme.textPrimary,
               textAlign: "start",
@@ -1650,9 +1636,9 @@ export function BrowseScreen(p: ScreenSharedProps) {
                 width: 36,
                 height: 36,
                 borderRadius: 7,
-                background: "rgba(255, 255, 255, 0.86)",
-                border: `1px solid ${theme.tones.lavender.edge}`,
-                color: theme.textPrimary,
+                background: theme.bgCardAlt,
+                border: `1px solid ${theme.borderSubtle}`,
+                color: theme.tones.lavender.accent,
                 display: "grid",
                 placeItems: "center",
               }}
@@ -1660,7 +1646,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
               <LucideLock size={17} />
             </div>
             <div>
-              <div style={{ fontSize: 15, fontWeight: 600, color: theme.textPrimary }}>Safe Vault</div>
+              <div style={{ fontSize: 13.5, fontWeight: 600, color: theme.textPrimary }}>Safe Vault</div>
               <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4, lineHeight: 1.4 }}>
                 PIN-protected ChaCha20-Poly1305 encrypted file storage
               </div>
@@ -1673,7 +1659,6 @@ export function BrowseScreen(p: ScreenSharedProps) {
             style={{
               background: theme.tones.blush.bg,
               border: `1px solid ${theme.tones.blush.edge}`,
-              boxShadow: "0 2px 10px rgba(30, 27, 26, 0.04)",
               padding: 18,
               color: theme.textPrimary,
               textAlign: "start",
@@ -1687,9 +1672,9 @@ export function BrowseScreen(p: ScreenSharedProps) {
                 width: 36,
                 height: 36,
                 borderRadius: 7,
-                background: "rgba(255, 255, 255, 0.86)",
-                border: `1px solid ${theme.tones.blush.edge}`,
-                color: theme.textPrimary,
+                background: theme.bgCardAlt,
+                border: `1px solid ${theme.borderSubtle}`,
+                color: theme.tones.blush.accent,
                 display: "grid",
                 placeItems: "center",
               }}
@@ -1697,7 +1682,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
               <LucideTrash2 size={17} />
             </div>
             <div>
-              <div style={{ fontSize: 15, fontWeight: 600, color: theme.textPrimary }}>Trash & Restore</div>
+              <div style={{ fontSize: 13.5, fontWeight: 600, color: theme.textPrimary }}>Trash & Restore</div>
               <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4, lineHeight: 1.4 }}>
                 Recover moved downloads or empty permanently
               </div>
@@ -1708,7 +1693,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
         <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 10 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 13.5, fontWeight: 600 }}>
             <span>Downloads Storage</span>
-            <span style={{ color: SoftPalette.Orange }}>
+            <span style={{ color: theme.accentText }}>
               {p.storageReport
                 ? `${formatBytes(p.storageReport.used_bytes)} / ${formatBytes(p.storageReport.total_bytes)}`
                 : "Calculating..."}
@@ -1719,7 +1704,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
               style={{
                 width: `${usedPct}%`,
                 height: "100%",
-                background: SoftPalette.Orange,
+                background: theme.accentSolid,
                 borderRadius: 99,
                 transition: "width 380ms cubic-bezier(0.32, 0.72, 0, 1)",
               }}
@@ -1762,7 +1747,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-            <div style={{ fontSize: 15.5, fontWeight: 600 }}>
+            <div style={{ fontSize: 14, fontWeight: 600 }}>
               {p.selectedCategory === "All"
                 ? "Recent Downloads"
                 : `${normalizeBrowseCategory(p.selectedCategory)} (${filtered.length})`}
@@ -2010,7 +1995,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
                             width: 40,
                             height: 40,
                             borderRadius: 6,
-                            background: theme.isDark ? "rgba(255,255,255,0.08)" : "rgba(255,255,255,0.82)",
+                            background: theme.bgCard,
                             border: `1px solid ${theme.borderSubtle}`,
                             color: categoryBadgeTone(normCat),
                             display: "grid",
@@ -2059,7 +2044,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
                       </button>
                       <button
                         className="ns-pressable"
-                        style={btnStyle(theme, "primary")}
+                        style={btnStyle(theme, "soft")}
                         onClick={() => void p.onStagePaths([file.path])}
                       >
                         Stage
@@ -2437,7 +2422,7 @@ export function TransferScreen(p: ScreenSharedProps) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
-        <h1 style={{ margin: 0, fontSize: 22, fontWeight: 600, letterSpacing: -0.4 }}>
+        <h1 style={{ margin: 0, fontSize: 18, fontWeight: 600, letterSpacing: -0.2 }}>
           {snapshot.localized_bundle?.strings["nav.transfers"] ?? "Transfers & History"} ({active.length} active)
         </h1>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -2494,7 +2479,7 @@ export function TransferScreen(p: ScreenSharedProps) {
             })()}
 
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <div style={{ fontSize: 18, fontWeight: 600 }}>
+              <div style={{ fontSize: 15, fontWeight: 600 }}>
                 {primaryTransfer.direction} {primaryTransfer.files_completed}/{primaryTransfer.total_files}{" "}
                 file(s) • {primaryTransfer.peer_display_name}
               </div>
@@ -2653,7 +2638,7 @@ export function TransferScreen(p: ScreenSharedProps) {
           }}
         >
           <div style={{ position: "relative", zIndex: 1 }}>
-            <div style={{ fontSize: 17, fontWeight: 600 }}>Ready for High-Speed LAN Transfer</div>
+            <div style={{ fontSize: 15, fontWeight: 600 }}>Ready for High-Speed LAN Transfer</div>
             <div style={{ fontSize: 13, color: theme.textMuted, marginTop: 4 }}>
               No active transfers right now. Drop files anywhere on the window or stage below.
             </div>
@@ -2674,7 +2659,7 @@ export function TransferScreen(p: ScreenSharedProps) {
         {/* File Queue */}
         <div className="ns-glass-card" style={cardStyle(theme)}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, gap: 8, flexWrap: "wrap" }}>
-            <div style={{ fontSize: 15.5, fontWeight: 600 }}>
+            <div style={{ fontSize: 14, fontWeight: 600 }}>
               Staged Queue ({snapshot.staged_send_items.length})
             </div>
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -2785,7 +2770,7 @@ export function TransferScreen(p: ScreenSharedProps) {
         <div style={{ display: "grid", gap: 14 }}>
           <div className="ns-glass-card" style={cardStyle(theme)}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10, gap: 8, flexWrap: "wrap" }}>
-              <span style={{ fontSize: 15, fontWeight: 600 }}>
+              <span style={{ fontSize: 14, fontWeight: 600 }}>
                 Target Peer {isMulti ? "(Multi-Select)" : isWebLinkMode ? "(Web Link Mode)" : ""}
               </span>
               <div style={{ display: "flex", gap: 6 }}>
@@ -2871,7 +2856,7 @@ export function TransferScreen(p: ScreenSharedProps) {
           </div>
 
           <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 10 }}>
-            <div style={{ fontSize: 15, fontWeight: 600 }}>Queue Behavior</div>
+            <div style={{ fontSize: 14, fontWeight: 600 }}>Queue Behavior</div>
             <SwitchToggle
               theme={theme}
               label="Auto-clear completed transfers"
@@ -2931,7 +2916,7 @@ export function TransferScreen(p: ScreenSharedProps) {
       <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 12 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           <div>
-            <div style={{ fontSize: 16.5, fontWeight: 600 }}>
+            <div style={{ fontSize: 14, fontWeight: 600 }}>
               Transfer History ({filteredHistory.length})
             </div>
             <div style={{ fontSize: 12, color: theme.textMuted }}>
@@ -3335,7 +3320,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
-        <h1 style={{ fontSize: 22, fontWeight: 600, letterSpacing: -0.4, margin: 0 }}>
+        <h1 style={{ fontSize: 18, fontWeight: 600, letterSpacing: -0.2, margin: 0 }}>
           {locStrings["connect.title"] ?? "Web Share & Cross-OS"}
         </h1>
         <button
@@ -3363,11 +3348,10 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
             position: "relative",
             padding: 16,
             borderRadius: 10,
-            background: theme.isDark ? "#0B1224" : "#FFFFFF",
+            background: theme.bgCardAlt,
             border: `1px solid ${theme.borderSubtle}`,
             display: "grid",
             placeItems: "center",
-            boxShadow: theme.isDark ? "0 14px 30px rgba(0, 0, 0, 0.36)" : "0 10px 24px rgba(15, 23, 42, 0.08)",
           }}
         >
           <QrSvgPreview svg={p.qrSvg} size={188} />
@@ -3375,7 +3359,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
 
         <div style={{ display: "flex", flexDirection: "column", gap: 10, minWidth: 0 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-            <div style={{ fontSize: 18, fontWeight: 600 }}>Web Share Link</div>
+            <div style={{ fontSize: 15, fontWeight: 600 }}>Web Share Link</div>
             <span
               style={{
                 padding: "4px 10px",
@@ -3443,7 +3427,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
             <button
               className="ns-pressable"
-              style={btnStyle(theme, "primary")}
+              style={btnStyle(theme, "neutral")}
               onClick={() => p.onCopy(b.url, "Browser Share URL")}
             >
               Copy URL
@@ -3519,7 +3503,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
           }}
         >
           <div>
-            <div style={{ fontSize: 16.5, fontWeight: 600 }}>
+            <div style={{ fontSize: 14, fontWeight: 600 }}>
               Cross-Network Wormhole & E2EE Relay
             </div>
             <div style={{ fontSize: 12, color: theme.textMuted }}>
@@ -3638,7 +3622,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
       {/* Group Room File Sharing + Masked Web Access Security */}
       <div className="ns-grid-2col">
         <div className="ns-glass-card" style={cardStyle(theme)}>
-          <div style={{ fontSize: 15.5, fontWeight: 600, marginBottom: 4 }}>Local LAN Group Room</div>
+          <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 4 }}>Local LAN Group Room</div>
           <div style={{ fontSize: 12, color: theme.textMuted, marginBottom: 10 }}>
             Send real staged files directly to discovered room members or share quick room notes.
           </div>
@@ -3766,7 +3750,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                 value={roomInput}
                 onChange={(e) => setRoomInput(e.target.value.toUpperCase())}
               />
-              <button type="submit" className="ns-pressable" style={btnStyle(theme, "primary")}>
+              <button type="submit" className="ns-pressable" style={btnStyle(theme, "neutral")}>
                 Join / Create
               </button>
             </form>
@@ -3774,7 +3758,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
         </div>
 
         <div className="ns-glass-card" style={cardStyle(theme)}>
-          <div style={{ fontSize: 15.5, fontWeight: 600, marginBottom: 10 }}>Web Access & Link Security</div>
+          <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 10 }}>Web Access & Link Security</div>
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 13 }}>
               <label htmlFor="ns-web-expiry" style={{ fontWeight: 500 }}>Expiry</label>
@@ -3983,7 +3967,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-      <h1 style={{ fontSize: 22, fontWeight: 600, letterSpacing: -0.4, margin: 0 }}>
+      <h1 style={{ fontSize: 18, fontWeight: 600, letterSpacing: -0.2, margin: 0 }}>
         {locStrings["nav.settings"] ?? "Toolbox & Settings"}
       </h1>
 
@@ -3995,7 +3979,6 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
           style={{
             background: theme.tones.ice.bg,
             border: `1px solid ${theme.tones.ice.edge}`,
-            boxShadow: "0 2px 10px rgba(30, 27, 26, 0.04)",
             color: theme.textPrimary,
             padding: 18,
             textAlign: "start",
@@ -4009,9 +3992,9 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
               width: 36,
               height: 36,
               borderRadius: 7,
-              background: "rgba(255, 255, 255, 0.86)",
-              border: `1px solid ${theme.tones.ice.edge}`,
-              color: theme.textPrimary,
+              background: theme.bgCardAlt,
+              border: `1px solid ${theme.borderSubtle}`,
+              color: theme.tones.ice.accent,
               display: "grid",
               placeItems: "center",
             }}
@@ -4019,7 +4002,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
             <LucideSlidersHorizontal size={17} />
           </div>
           <div>
-            <div style={{ fontSize: 15.5, fontWeight: 600, color: theme.textPrimary }}>LAN Share & Ports</div>
+            <div style={{ fontSize: 13.5, fontWeight: 600, color: theme.textPrimary }}>LAN Share & Ports</div>
             <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
               Ports {snapshot.settings.discovery_port}/{snapshot.settings.transfer_port} • Firewall helper
             </div>
@@ -4032,7 +4015,6 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
           style={{
             background: theme.tones.lavender.bg,
             border: `1px solid ${theme.tones.lavender.edge}`,
-            boxShadow: "0 2px 10px rgba(30, 27, 26, 0.04)",
             color: theme.textPrimary,
             padding: 18,
             textAlign: "start",
@@ -4046,9 +4028,9 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
               width: 36,
               height: 36,
               borderRadius: 7,
-              background: "rgba(255, 255, 255, 0.86)",
-              border: `1px solid ${theme.tones.lavender.edge}`,
-              color: theme.textPrimary,
+              background: theme.bgCardAlt,
+              border: `1px solid ${theme.borderSubtle}`,
+              color: theme.tones.lavender.accent,
               display: "grid",
               placeItems: "center",
             }}
@@ -4056,7 +4038,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
             <LucideCompass size={17} />
           </div>
           <div>
-            <div style={{ fontSize: 15.5, fontWeight: 600, color: theme.textPrimary }}>Network Diagnostics</div>
+            <div style={{ fontSize: 13.5, fontWeight: 600, color: theme.textPrimary }}>Network Diagnostics</div>
             <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
               Check TCP/UDP sockets, firewall rule & LAN health
             </div>
@@ -4069,7 +4051,6 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
           style={{
             background: theme.tones.sage.bg,
             border: `1px solid ${theme.tones.sage.edge}`,
-            boxShadow: "0 2px 10px rgba(30, 27, 26, 0.04)",
             color: theme.textPrimary,
             padding: 18,
             textAlign: "start",
@@ -4083,9 +4064,9 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
               width: 36,
               height: 36,
               borderRadius: 7,
-              background: "rgba(255, 255, 255, 0.86)",
-              border: `1px solid ${theme.tones.sage.edge}`,
-              color: theme.textPrimary,
+              background: theme.bgCardAlt,
+              border: `1px solid ${theme.borderSubtle}`,
+              color: theme.tones.sage.accent,
               display: "grid",
               placeItems: "center",
             }}
@@ -4093,7 +4074,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
             <LucideSparkles size={17} />
           </div>
           <div>
-            <div style={{ fontSize: 15.5, fontWeight: 600, color: theme.textPrimary }}>Clean Incomplete / Temp Files</div>
+            <div style={{ fontSize: 13.5, fontWeight: 600, color: theme.textPrimary }}>Clean Incomplete / Temp Files</div>
             <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
               Sweep orphaned .part chunks, resume journals & paste cache
               {p.storageReport?.part_files_bytes
@@ -4108,7 +4089,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
       <div className="ns-grid-2col">
         <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
           <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 12 }}>
-            <div style={{ fontSize: 15.5, fontWeight: 600 }}>Security, Speed & Bandwidth</div>
+            <div style={{ fontSize: 14, fontWeight: 600 }}>Security, Speed & Bandwidth</div>
             <div
               style={{
                 display: "flex",
@@ -4248,7 +4229,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
 
           <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 10 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-              <div style={{ fontSize: 15.5, fontWeight: 600 }}>Save Folder, Storage & Cleanup</div>
+              <div style={{ fontSize: 14, fontWeight: 600 }}>Save Folder, Storage & Cleanup</div>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                 <button className="ns-pressable" style={btnStyle(theme, "neutral")} onClick={() => void p.onCleanTempFiles()}>
                   Clean Incomplete / Temp Files
@@ -4331,7 +4312,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
 
         <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
           <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 14, alignContent: "start" }}>
-            <div style={{ fontSize: 15.5, fontWeight: 600 }}>
+            <div style={{ fontSize: 14, fontWeight: 600 }}>
               {locStrings["settings.theme"] ?? "Appearance, Language & Identity"}
             </div>
 
@@ -4457,7 +4438,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
 
           {/* Clipboard Sync, LocalSend v2 & Cross-Network Relay Card */}
           <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 12 }}>
-            <div style={{ fontSize: 15.5, fontWeight: 600 }}>
+            <div style={{ fontSize: 14, fontWeight: 600 }}>
               Clipboard Sync, Relay & Interoperability
             </div>
 
@@ -4686,7 +4667,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
           </div>
 
           <div className="ns-glass-card" style={cardStyle(theme)}>
-            <div style={{ fontSize: 15.5, fontWeight: 600, marginBottom: 10 }}>
+            <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 10 }}>
               My & Paired / Blocked Peers ({filteredPeers.length})
             </div>
             {filteredPeers.length === 0 ? (
@@ -4707,8 +4688,8 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                     <div
                       key={id}
                       style={{
-                        background: theme.bgCardAlt,
-                        border: `1px solid ${isMyDevice ? theme.brandBlue : theme.borderSubtle}`,
+                        background: theme.bgCard,
+                        border: `1px solid ${theme.borderSubtle}`,
                         borderRadius: 8,
                         padding: "10px 12px",
                         display: "flex",
