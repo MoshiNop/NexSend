@@ -256,7 +256,9 @@ impl EncryptedPeerChannel {
         local_identity: &LocalDeviceIdentity,
         is_initiator: bool,
     ) -> CoreResult<Self> {
-        let eph_secret = X25519Secret::random_from_rng(OsRng);
+        let mut eph_seed = zeroize::Zeroizing::new([0u8; 32]);
+        rand::RngCore::fill_bytes(&mut OsRng, &mut *eph_seed);
+        let eph_secret = X25519Secret::from(*eph_seed);
         let eph_public = X25519PublicKey::from(&eph_secret);
         let local_kx = KeyExchangeInit::new_signed(local_identity, &eph_public);
         let local_kx_bytes = serde_json::to_vec(&local_kx).map_err(|e| CoreError::IoError {
