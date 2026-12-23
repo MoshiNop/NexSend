@@ -19,6 +19,7 @@ import {
   UtilityModals,
 } from "../components/Modals";
 import { NexSendDesktopApp } from "../App";
+import { differsOnlyInTransferProgress } from "../utils/snapshotStability";
 import {
   BrowseScreen,
   CrossPlatformScreen,
@@ -1055,4 +1056,47 @@ test("parseQrConnectPayload treats clean Connect tab Web Share URL as external_u
   const parsed = parseQrConnectPayload(cleanWebUrl);
   assert.deepEqual(parsed, { kind: "external_url", url: cleanWebUrl });
   assert.equal(typeof jsQR, "function");
+});
+
+test("Progress reports alone do not count as a snapshot change for screens that draw no progress", () => {
+  const transfer = {
+    transfer_id: "tx-1",
+    peer_device_id: "peer-1",
+    peer_display_name: "Pixel 9",
+    direction: "Sending" as const,
+    status: "InProgress" as const,
+    active_transport: "Lan" as const,
+    transport_status_text: "Direct LAN",
+    bytes_transferred: 1_000,
+    total_bytes: 50_000,
+    smoothed_bytes_per_sec: 500,
+    estimated_remaining_secs: 98,
+    files_completed: 0,
+    total_files: 1,
+  };
+  const base = makeMockSnapshot({ active_transfers: [transfer] });
+
+  // What the app does on a progress report: new transfer list, every other field kept.
+  const moved: CoreStateSnapshot = {
+    ...base,
+    active_transfers: [{ ...transfer, bytes_transferred: 9_000, smoothed_bytes_per_sec: 900 }],
+  };
+  assert.equal(differsOnlyInTransferProgress(base, moved), true);
+
+  // Anything a screen can show must still count as a change.
+  const finished: CoreStateSnapshot = { ...base, active_transfers: [{ ...transfer, status: "Completed" }] };
+  assert.equal(differsOnlyInTransferProgress(base, finished), false);
+  const started: CoreStateSnapshot = {
+    ...base,
+    active_transfers: [transfer, { ...transfer, transfer_id: "tx-2" }],
+  };
+  assert.equal(differsOnlyInTransferProgress(base, started), false);
+  const removed: CoreStateSnapshot = { ...base, active_transfers: [] };
+  assert.equal(differsOnlyInTransferProgress(base, removed), false);
+  const staged: CoreStateSnapshot = { ...base, staged_send_items: [...base.staged_send_items] };
+  assert.equal(differsOnlyInTransferProgress(base, staged), false);
+  const timer: CoreStateSnapshot = { ...base, visibility_timer_remaining_secs: 42 };
+  assert.equal(differsOnlyInTransferProgress(base, timer), false);
+  // A full refresh from the core builds every field anew.
+  assert.equal(differsOnlyInTransferProgress(base, makeMockSnapshot({ active_transfers: [transfer] })), false);
 });
