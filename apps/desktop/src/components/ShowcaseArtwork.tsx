@@ -197,7 +197,7 @@ export function CircularTransferRing({
           cy={size / 2}
           r={radius}
           fill="none"
-          stroke={dark ? "#332E2B" : "#EDE7E1"}
+          stroke={dark ? "#2B2A36" : "#ECEAF6"}
           strokeWidth={stroke}
         />
         <circle
@@ -205,7 +205,7 @@ export function CircularTransferRing({
           cy={size / 2}
           r={radius}
           fill="none"
-          stroke={SoftPalette.Orange}
+          stroke={dark ? SoftPalette.IrisBright : SoftPalette.Iris}
           strokeWidth={stroke}
           strokeLinecap="round"
           strokeDasharray={circumference}
