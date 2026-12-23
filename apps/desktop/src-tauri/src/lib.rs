@@ -134,6 +134,10 @@ pub fn default_os_download_dir(fallback_data_dir: &Path) -> PathBuf {
         .unwrap_or_else(|| fallback_data_dir.join("Downloads"))
 }
 
+/// Shown when the web view names a file or folder the user never handed to the app.
+pub const UNAUTHORIZED_PATH_MESSAGE: &str =
+    "That file or folder was not chosen in NexSend. Add it with the file picker or by dropping it on the window.";
+
 pub struct DesktopShellState {
     pub core: NexSendCore,
     pub data_dir: Option<PathBuf>,
@@ -392,6 +396,156 @@ impl DesktopShellState {
             }
             set.insert(p);
         }
+    }
+
+    /// True when the user has handed `path` to the app through the operating system: a file
+    /// dialog, a drop on the window, a clipboard paste, a launch argument, something already
+    /// staged or recorded in transfer history, or anything inside the download folder.
+    ///
+    /// The web view only ever names paths it got back from one of those. Requiring it here
+    /// means that script running in the web view cannot point the app at a file of its choosing.
+    pub fn is_user_authorized_path(&self, path: &Path) -> bool {
+        if path.as_os_str().is_empty() {
+            return false;
+        }
+        // Containment is only ever judged on the resolved path, so `..` cannot step out of an
+        // approved folder.
+        let canon = std::fs::canonicalize(path).ok();
+        let covers = |approved: &Path| {
+            approved == path
+                || canon
+                    .as_deref()
+                    .is_some_and(|c| c == approved || c.starts_with(approved))
+        };
+
+        {
+            let approved = self
+                .approved_user_paths
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if approved.iter().any(|p| covers(p)) {
+                return true;
+            }
+        }
+        {
+            let staged = self.staged_paths.lock().unwrap_or_else(|e| e.into_inner());
+            if staged.values().any(|p| {
+                covers(p)
+                    || std::fs::canonicalize(p)
+                        .map(|staged_canon| covers(&staged_canon))
+                        .unwrap_or(false)
+            }) {
+                return true;
+            }
+        }
+        if let (Some(c), Ok(downloads)) = (
+            canon.as_deref(),
+            std::fs::canonicalize(self.current_download_dir()),
+        ) {
+            if c.starts_with(&downloads) {
+                return true;
+            }
+        }
+        self.core
+            .state_snapshot(now_ms())
+            .history
+            .iter()
+            .flat_map(|entry| entry.saved_paths.iter())
+            .any(|saved| {
+                let saved_path = Path::new(saved);
+                saved_path == path
+                    || canon.as_deref().is_some_and(|c| {
+                        std::fs::canonicalize(saved_path)
+                            .map(|saved_canon| saved_canon == c)
+                            .unwrap_or(false)
+                    })
+            })
+    }
+
+    /// Checks inputs the web view passed to a command. Each one is either the id of a staged
+    /// item or a path the user has authorized.
+    pub fn require_user_authorized_inputs(&self, inputs: &[String]) -> Result<(), String> {
+        for raw in inputs {
+            let is_staged_id = self
+                .staged_paths
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(raw);
+            if !is_staged_id && !self.is_user_authorized_path(Path::new(raw.trim())) {
+                return Err(UNAUTHORIZED_PATH_MESSAGE.to_string());
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies [`Self::require_user_authorized_inputs`] to every path carried by a JSON
+    /// command that came from the web view.
+    pub fn require_user_authorized_command_paths(
+        &self,
+        command: &serde_json::Value,
+    ) -> Result<(), String> {
+        let text_field = |name: &str| -> Option<String> {
+            command
+                .get(name)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        match command.get("command").and_then(|v| v.as_str()).unwrap_or("") {
+            "respond_to_incoming_transfer_with_options" => {
+                if let Some(dir) = text_field("override_save_dir") {
+                    self.require_user_authorized_inputs(&[dir])?;
+                }
+            }
+            "sync_folder_delta" => {
+                if let Some(dir) = text_field("folder_path") {
+                    self.require_user_authorized_inputs(&[dir])?;
+                }
+            }
+            "send_via_relay_wormhole" | "queue_for_offline_peer" => {
+                let paths: Vec<String> = command
+                    .get("paths")
+                    .and_then(|v| v.as_array())
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| item.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.require_user_authorized_inputs(&paths)?;
+            }
+            "update_settings" => {
+                if let Some(dir) = command
+                    .pointer("/settings/save_rules/default_download_dir")
+                    .and_then(|v| v.as_str())
+                {
+                    self.require_authorized_download_dir(dir)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The download folder is changed through the folder dialog. A command from the web view
+    /// may repeat the current folder or name one the user picked, nothing else.
+    pub fn require_authorized_download_dir(&self, requested: &str) -> Result<(), String> {
+        let requested = requested.trim();
+        if requested.is_empty() {
+            return Ok(());
+        }
+        let current = self
+            .core
+            .state_snapshot(now_ms())
+            .settings
+            .save_rules
+            .default_download_dir;
+        if requested == current.trim() || self.is_user_authorized_path(Path::new(requested)) {
+            return Ok(());
+        }
+        Err(UNAUTHORIZED_PATH_MESSAGE.to_string())
     }
 
     /// Starts the unified background network runtime and synchronizes actual bound ports into core state.
@@ -1913,6 +2067,7 @@ async fn cmd_dispatch(
     state: tauri::State<'_, Arc<DesktopShellState>>,
     command: serde_json::Value,
 ) -> Result<SnapshotWithQr, String> {
+    state.require_user_authorized_command_paths(&command)?;
     state.execute_json_command(command).await?;
     Ok(state.snapshot_with_qr())
 }
@@ -1931,6 +2086,9 @@ async fn cmd_queue_for_offline_peer(
     let target = target_device_id.trim();
     if target.is_empty() {
         return Err("Target device ID cannot be empty.".to_string());
+    }
+    if let Some(ref provided) = paths {
+        state.require_user_authorized_inputs(provided)?;
     }
     let resolved_paths: Vec<String> = match paths {
         Some(ref provided) if !provided.is_empty() => state
@@ -1964,6 +2122,9 @@ async fn cmd_send_staged_via_wormhole(
     let code = wormhole_code.trim();
     if code.len() < 4 {
         return Err("Wormhole code must be at least 4 characters.".to_string());
+    }
+    if let Some(ref provided) = paths {
+        state.require_user_authorized_inputs(provided)?;
     }
     let resolved_paths: Vec<String> = match paths {
         Some(ref provided) if !provided.is_empty() => state
@@ -2133,6 +2294,7 @@ async fn cmd_stage_paths(
     paths: Vec<String>,
     share_to_web: Option<bool>,
 ) -> Result<SnapshotWithQr, String> {
+    state.require_user_authorized_inputs(&paths)?;
     let pb: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
     state
         .inner()
@@ -2198,6 +2360,7 @@ async fn cmd_send_files(
     target_device_id: String,
     paths: Vec<String>,
 ) -> Result<TransferStartReceipt, String> {
+    state.require_user_authorized_inputs(&paths)?;
     let (peer, target) = resolve_peer_target(&state.core, &target_device_id)?;
     let (specs, total_bytes) = state.resolve_staged_or_scan_specs(&paths).await?;
     let transfer_id = state.core.next_transfer_id("tx", now_ms());
@@ -2727,6 +2890,7 @@ fn cmd_update_save_rules(
     state: tauri::State<'_, Arc<DesktopShellState>>,
     save_rules: SaveLocationRules,
 ) -> Result<SnapshotWithQr, String> {
+    state.require_authorized_download_dir(&save_rules.default_download_dir)?;
     let mut settings = state.core.state_snapshot(now_ms()).settings;
     let effective_dir = if save_rules.default_download_dir.trim().is_empty() {
         settings.save_rules.default_download_dir.clone()
@@ -3551,6 +3715,13 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(move |window, event| {
+            // Files dropped on the window are authorized here, from the operating system's own
+            // event, before the web view asks to stage them.
+            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                window
+                    .state::<Arc<DesktopShellState>>()
+                    .record_user_approved_paths(paths.iter().cloned());
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let s = window.state::<Arc<DesktopShellState>>().inner().clone();
                 if s.allow_close_once.swap(false, Ordering::SeqCst) {
@@ -4341,5 +4512,106 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    /// Regression: any path the web view named used to be accepted and added to the set of
+    /// approved paths, so script in the web view could stage, send, open or trash a file of its
+    /// choosing. Only paths the user handed over are accepted now.
+    #[test]
+    fn web_view_commands_only_accept_paths_the_user_authorized() {
+        let root = std::env::temp_dir().join(format!("nx_authz_{}", rand::random::<u32>()));
+        let data_dir = root.join("state");
+        let picked_dir = root.join("picked");
+        let private_dir = root.join("private");
+        for dir in [&data_dir, &picked_dir, &private_dir] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let picked_file = picked_dir.join("report.pdf");
+        let secret = private_dir.join("secret.txt");
+        std::fs::write(&picked_file, b"picked").unwrap();
+        std::fs::write(&secret, b"secret").unwrap();
+        let as_input = |p: &Path| vec![p.to_string_lossy().to_string()];
+
+        let shell = DesktopShellState::load_or_init(&data_dir, "Authz", "192.168.1.60");
+
+        // Nothing has been handed over yet.
+        assert_eq!(
+            shell.require_user_authorized_inputs(&as_input(&secret)),
+            Err(UNAUTHORIZED_PATH_MESSAGE.to_string())
+        );
+        assert!(shell
+            .require_user_authorized_inputs(&as_input(&picked_file))
+            .is_err());
+
+        // The user picks a folder: it and its contents are accepted.
+        shell.record_user_approved_paths(std::iter::once(picked_dir.clone()));
+        assert!(shell
+            .require_user_authorized_inputs(&as_input(&picked_dir))
+            .is_ok());
+        assert!(shell
+            .require_user_authorized_inputs(&as_input(&picked_file))
+            .is_ok());
+        // Stepping out of the picked folder with `..` is not.
+        let escape = picked_dir.join("..").join("private").join("secret.txt");
+        assert!(escape.exists());
+        assert!(shell
+            .require_user_authorized_inputs(&as_input(&escape))
+            .is_err());
+        assert!(shell
+            .require_user_authorized_inputs(&as_input(&secret))
+            .is_err());
+
+        // JSON commands from the web view are held to the same rule.
+        let secret_text = secret.to_string_lossy().to_string();
+        let private_text = private_dir.to_string_lossy().to_string();
+        let picked_text = picked_dir.to_string_lossy().to_string();
+        for blocked in [
+            serde_json::json!({"command": "sync_folder_delta", "target_device_id": "X", "folder_path": private_text}),
+            serde_json::json!({"command": "send_via_relay_wormhole", "wormhole_code": "abcd", "paths": [secret_text]}),
+            serde_json::json!({"command": "queue_for_offline_peer", "target_device_id": "X", "paths": [secret_text]}),
+            serde_json::json!({"command": "respond_to_incoming_transfer_with_options", "override_save_dir": private_text}),
+            serde_json::json!({"command": "update_settings", "settings": {"save_rules": {"default_download_dir": private_text}}}),
+        ] {
+            assert!(
+                shell.require_user_authorized_command_paths(&blocked).is_err(),
+                "{blocked}"
+            );
+        }
+        for allowed in [
+            serde_json::json!({"command": "sync_folder_delta", "target_device_id": "X", "folder_path": picked_text}),
+            serde_json::json!({"command": "respond_to_incoming_transfer_with_options", "override_save_dir": picked_text}),
+            serde_json::json!({"command": "respond_to_incoming_transfer_with_options", "override_save_dir": null}),
+            serde_json::json!({"command": "update_settings", "settings": {"save_rules": {"default_download_dir": picked_text}}}),
+            serde_json::json!({"command": "set_visibility_mode", "mode": "Hidden"}),
+        ] {
+            assert!(
+                shell.require_user_authorized_command_paths(&allowed).is_ok(),
+                "{allowed}"
+            );
+        }
+
+        // The download folder may be repeated as it is, or changed to a picked folder.
+        let current = shell
+            .core
+            .state_snapshot(now_ms())
+            .settings
+            .save_rules
+            .default_download_dir;
+        assert!(shell.require_authorized_download_dir(&current).is_ok());
+        assert!(shell.require_authorized_download_dir("").is_ok());
+        assert!(shell.require_authorized_download_dir(&private_text).is_err());
+        assert!(shell.require_authorized_download_dir(&picked_text).is_ok());
+
+        // Files inside the download folder are always usable.
+        let downloads = shell.current_download_dir();
+        std::fs::create_dir_all(&downloads).unwrap();
+        let received = downloads.join(format!("nx_authz_received_{}.bin", rand::random::<u32>()));
+        std::fs::write(&received, b"received").unwrap();
+        assert!(shell
+            .require_user_authorized_inputs(&as_input(&received))
+            .is_ok());
+        let _ = std::fs::remove_file(&received);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
