@@ -89,7 +89,8 @@ export interface ScreenSharedProps {
   onDispatch: (cmd: CoreCommand) => Promise<boolean>;
   onOpenModal: (m: ActiveModal) => void;
   onNavigateTab: (tab: TabId) => void;
-  onPickAndStage: (folder: boolean, navigateToTransfer?: boolean, shareToWeb?: boolean) => Promise<void>;
+  /** Resolves to `true` when the user picked something and it was staged, `false` on cancel or error. */
+  onPickAndStage: (folder: boolean, navigateToTransfer?: boolean, shareToWeb?: boolean) => Promise<boolean>;
   onStagePaths: (paths: string[], shareToWeb?: boolean) => Promise<void>;
   onShareStagedToWeb: () => Promise<void>;
   onSendStagedToPeer: (deviceId: string) => Promise<void>;
@@ -314,8 +315,9 @@ export function StartScreen(p: ScreenSharedProps) {
     if (isWebLinkMode) {
       if (snapshot.staged_send_items.length > 0) {
         await p.onShareStagedToWeb();
-      } else {
-        await p.onPickAndStage(false, false, true);
+      } else if (!(await p.onPickAndStage(false, false, true))) {
+        // Picker cancelled: do not start the web server or leave the screen with nothing shared.
+        return;
       }
       if (snapshot.browser_share.status !== "Running") {
         await p.onDispatch({ command: "set_browser_share_status", status: "Running" });
@@ -1475,10 +1477,20 @@ export function BrowseScreen(p: ScreenSharedProps) {
   );
   const visibleSlice = filtered.slice(0, pageLimit);
 
-  // Lazy-load bounded image previews for visible raster images in Tauri runtime
+  // Lazy-load bounded image previews for visible raster images in Tauri runtime.
+  // Results are keyed by path, so a late response is still valid after a re-render; only an
+  // unmounted screen must ignore it. Cancelling per render would drop every in-flight batch,
+  // because the first resolved preview re-renders the screen.
+  const previewsMountedRef = useRef(true);
+  useEffect(() => {
+    previewsMountedRef.current = true;
+    return () => {
+      previewsMountedRef.current = false;
+    };
+  }, []);
+  const visiblePathsKey = visibleSlice.map((f) => f.path).join("\n");
   useEffect(() => {
     if (!isTauriRuntime()) return;
-    let cancelled = false;
     const candidates = visibleSlice
       .filter(
         (f) =>
@@ -1492,16 +1504,16 @@ export function BrowseScreen(p: ScreenSharedProps) {
       desktopApi
         .readImagePreview(entry.path)
         .then((url) => {
-          if (!cancelled && url) {
+          if (previewsMountedRef.current && url) {
             setPreviewUrls((prev) => ({ ...prev, [entry.path]: url }));
           }
         })
-        .catch(() => {});
+        .catch(() => {
+          // A failed preview keeps the generic file glyph; the path stays marked so it is not retried.
+        });
     }
-    return () => {
-      cancelled = true;
-    };
-  }, [visibleSlice]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the joined visible paths
+  }, [visiblePathsKey]);
 
   const usedPct =
     p.storageReport && p.storageReport.total_bytes > 0
@@ -2410,6 +2422,9 @@ export const SecondaryTransferCard = React.memo(function SecondaryTransferCard({
   );
 });
 
+/** How long a completed transfer card stays visible before auto-clearing. */
+const AUTO_CLEAR_COMPLETED_DELAY_MS = 3000;
+
 export function TransferScreen(p: ScreenSharedProps) {
   const { theme, snapshot } = p;
   const [autoClearedIds, setAutoClearedIds] = useState<string[]>([]);
@@ -2420,21 +2435,28 @@ export function TransferScreen(p: ScreenSharedProps) {
 
   const retryableSet = new Set(p.retryableTransferIds);
 
-  // Honor auto_close_when_done by clearing finished transfer cards after a brief completion beat
+  // Honor auto_close_when_done by clearing finished transfer cards after a brief completion beat.
+  // The effect keys on the joined ids of not-yet-cleared completed transfers, so progress ticks of
+  // other transfers neither restart the timer nor re-run the effect.
+  const autoCloseWhenDone = snapshot.settings.auto_close_when_done;
+  const pendingAutoClearKey = autoCloseWhenDone
+    ? snapshot.active_transfers
+        .filter((t) => t.status === "Completed" && !autoClearedIds.includes(t.transfer_id))
+        .map((t) => t.transfer_id)
+        .join("\n")
+    : "";
   useEffect(() => {
-    if (!snapshot.settings.auto_close_when_done) {
-      setAutoClearedIds([]);
+    if (!autoCloseWhenDone) {
+      setAutoClearedIds((prev) => (prev.length === 0 ? prev : []));
       return;
     }
-    const doneIds = snapshot.active_transfers
-      .filter((t) => t.status === "Completed" && !autoClearedIds.includes(t.transfer_id))
-      .map((t) => t.transfer_id);
-    if (doneIds.length === 0) return;
+    if (pendingAutoClearKey === "") return;
+    const doneIds = pendingAutoClearKey.split("\n");
     const timer = window.setTimeout(() => {
       setAutoClearedIds((prev) => [...new Set([...prev, ...doneIds])]);
-    }, 3000);
+    }, AUTO_CLEAR_COMPLETED_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [snapshot.active_transfers, snapshot.settings.auto_close_when_done, autoClearedIds]);
+  }, [autoCloseWhenDone, pendingAutoClearKey]);
 
   const active = [...snapshot.active_transfers]
     .filter((t) => !autoClearedIds.includes(t.transfer_id))
@@ -2464,7 +2486,7 @@ export function TransferScreen(p: ScreenSharedProps) {
     if (direction !== "Sending") return false;
     const visual = getTransferStatusVisual(status);
     if (visual.kind !== "failed" && visual.kind !== "cancelled") return false;
-    return retryableSet.size === 0 ? true : retryableSet.has(transferId);
+    return retryableSet.has(transferId);
   };
 
   return (

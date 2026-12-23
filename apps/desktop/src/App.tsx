@@ -538,14 +538,17 @@ export function NexSendDesktopApp({
     async (folder: boolean, navigateToTransfer = true, shareToWeb = false) => {
       try {
         const paths = await desktopApi.pickPaths(folder);
-        if (paths.length > 0) {
-          await stagePaths(paths, shareToWeb);
-          if (navigateToTransfer) {
-            setTab("transfer");
-          }
+        if (paths.length === 0) {
+          return false;
         }
+        await stagePaths(paths, shareToWeb);
+        if (navigateToTransfer) {
+          setTab("transfer");
+        }
+        return true;
       } catch (err) {
         notify(err instanceof Error ? err.message : String(err));
+        return false;
       }
     },
     [notify, stagePaths],
@@ -671,9 +674,11 @@ export function NexSendDesktopApp({
         confirmed,
         trust_device: trustDevice,
       });
-      if (ok) {
-        setSasQueue((prev) => prev.filter((item) => item.peer_profile.device_id !== deviceId));
-      }
+      // Always retire the prompt. When the core rejects the answer the verification has already
+      // timed out or been answered, so keeping the modal open would block the whole window with
+      // a prompt that can never succeed (the failure itself is surfaced by dispatchCommand).
+      void ok;
+      setSasQueue((prev) => prev.filter((item) => item.peer_profile.device_id !== deviceId));
     },
     [dispatchCommand],
   );
@@ -685,7 +690,9 @@ export function NexSendDesktopApp({
         transfer_id: transferId,
         pin,
       });
-      if (ok) {
+      // A cancel always closes the prompt: if the core no longer knows the transfer there is
+      // nothing left to answer, and the modal must not trap the user.
+      if (ok || pin === null) {
         setLocalSendPinQueue((prev) => prev.filter((item) => item.transfer_id !== transferId));
       }
     },

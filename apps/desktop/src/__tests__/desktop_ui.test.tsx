@@ -182,7 +182,7 @@ function makeScreenProps(
     onDispatch: async () => true,
     onOpenModal: () => {},
     onNavigateTab: () => {},
-    onPickAndStage: noopAsync,
+    onPickAndStage: async () => false,
     onStagePaths: noopAsync,
     onShareStagedToWeb: noopAsync,
     onSendStagedToPeer: noopAsync,
