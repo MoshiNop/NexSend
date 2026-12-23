@@ -2602,22 +2602,28 @@ async fn test_pairdrop_decline_and_multiroom_peer_left_fallback() {
 }
 
 #[tokio::test]
-async fn test_compat_enabled_by_default_and_preserves_explicit_false() {
+async fn test_compat_defaults_and_preserves_explicit_false() {
     let defaults = AppSettings::default();
     assert!(
         defaults.enable_localsend_compat,
         "LocalSend compatibility must be enabled by default on new installs"
     );
     assert!(
-        defaults.enable_pairdrop_compat,
-        "PairDrop compatibility must be enabled by default on new installs"
+        !defaults.enable_pairdrop_compat,
+        "PairDrop compatibility contacts an outside signalling server, so it must be opt-in"
     );
     assert!(defaults.localsend_pin.is_none());
 
-    // Deserializing legacy JSON missing compat fields must default them to true
+    // Legacy JSON without the compat fields: LocalSend (local network only) defaults on,
+    // PairDrop (outside signalling server) defaults off.
     let legacy_settings: AppSettings = serde_json::from_str("{}").unwrap();
     assert!(legacy_settings.enable_localsend_compat);
-    assert!(legacy_settings.enable_pairdrop_compat);
+    assert!(!legacy_settings.enable_pairdrop_compat);
+
+    // An explicit opt-in survives a round trip.
+    let opted_in: AppSettings =
+        serde_json::from_str(r#"{"enable_pairdrop_compat":true}"#).unwrap();
+    assert!(opted_in.enable_pairdrop_compat);
 
     // Persisted explicit false preferences must NEVER be overwritten on reload
     let dir = temp_test_dir("nx_compat_defaults_preserve");
