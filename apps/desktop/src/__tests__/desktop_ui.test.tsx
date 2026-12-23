@@ -226,7 +226,7 @@ test("QrConnectModal defaults to Show My QR and renders pairingQrSvg (nexsend://
     />,
   );
 
-  assert.match(html, /NEXSEND-TO-NEXSEND PAIRING QR \(LAN\)/);
+  assert.match(html, /NexSend-to-NexSend pairing QR \(LAN\)/);
   assert.match(html, /PAIRING_QR_SVG_MARKER/);
   assert.match(html, /nexsend:\/\/pair\?ip=192\.168\.1\.10/);
   assert.doesNotMatch(html, /http:\/\/192\.168\.1\.10:53320/);
@@ -402,9 +402,14 @@ test("StartScreen Recent Transfers renders distinct icons for Completed (✓), F
   });
 
   const html = renderToStaticMarkup(<StartScreen {...props} />);
-  assert.match(html, /aria-label="Completed"[^>]*>✓</);
-  assert.match(html, /aria-label="Failed"[^>]*>✕</);
-  assert.match(html, /aria-label="Cancelled"[^>]*>⊘</);
+  // Each outcome is named for assistive tech and drawn with its own icon.
+  const iconFor = (label: string) => {
+    const m = html.match(new RegExp(`aria-label="${label}"[^>]*>(<svg.*?</svg>)`));
+    assert.ok(m, `status icon for ${label}`);
+    return m[1];
+  };
+  const icons = ["Completed", "Failed", "Cancelled"].map(iconFor);
+  assert.equal(new Set(icons).size, 3);
 });
 
 test("Radar positions up to 8 peers without overlapping YOU or each other, and MultipleRecipients mode exposes checkboxes", () => {
@@ -477,7 +482,9 @@ test("TransferScreen renders Transfer History directly, Queued Prioritize button
   });
 
   const html = renderToStaticMarkup(<TransferScreen {...props} />);
-  assert.match(html, /Transfers &amp; History/);
+  // The page title lives in the window's top bar; the screen starts with its own content.
+  assert.doesNotMatch(html, /<h1/);
+  assert.match(html, /Active transfers/);
   assert.match(html, /Transfer History \(2\)/);
   assert.match(html, /Prioritize/);
   assert.match(html, /Retry/);
@@ -725,7 +732,7 @@ test("My & Paired Devices renders MyDevice badge, Online/Offline status, Queue S
 
   const html = renderToStaticMarkup(<StartScreen {...props} />);
   assert.match(html, /My &amp; Paired Devices \(2\)/);
-  assert.match(html, />MyDevice</);
+  assert.match(html, />My device</);
   assert.match(html, /Online • Relay/);
   assert.match(html, />Offline</);
   assert.match(html, /Queue Staged for When Online/);
@@ -826,7 +833,7 @@ test("Desktop theme has one primary color on tinted surfaces, readable in light,
   const light = resolveDesktopTheme("Light");
   const dark = resolveDesktopTheme("Dark");
   const amoled = resolveDesktopTheme("Amoled");
-  assert.equal(light.bgPage, "#F5F4FA");
+  assert.equal(light.bgPage, "#F3F1FA");
   assert.equal(light.textPrimary, "#1B1A22");
   assert.equal(light.accentSolid, SoftPalette.Iris);
   assert.equal(dark.bgPage, "#121117");
@@ -1187,4 +1194,34 @@ test("Per-file icon actions carry accessible names", () => {
   for (const name of ["Show in Folder", "Stage to send", "Move to Vault", "Move to Trash"]) {
     assert.match(html, new RegExp(`aria-label="${name}"`));
   }
+});
+
+test("The window has one page title, in the top bar, and screens never repeat it", () => {
+  const app = renderToStaticMarkup(<NexSendDesktopApp initialSnapshot={makeMockSnapshot()} />);
+  assert.equal((app.match(/<h1/g) ?? []).length, 1);
+  assert.match(app, /<h1 class="ns-page-title"/);
+  for (const Screen of [StartScreen, BrowseScreen, TransferScreen, CrossPlatformScreen, UtilitiesScreen]) {
+    assert.doesNotMatch(renderToStaticMarkup(<Screen {...makeScreenProps()} />), /<h1/);
+  }
+});
+
+test("Settings are grouped lists, and a one-of-many choice marks the chosen option", () => {
+  const html = renderToStaticMarkup(<UtilitiesScreen {...makeScreenProps()} />);
+  for (const heading of ["Appearance", "Downloads folder", "Speed &amp; bandwidth", "Identity"]) {
+    assert.match(html, new RegExp(`<h2 class="ns-section-label"[^>]*>${heading}</h2>`));
+  }
+  const theme = makeMockSnapshot().settings.theme;
+  assert.match(html, new RegExp(`<button aria-pressed="true"[^>]*><svg.*?</svg>${theme}</button>`));
+  assert.equal((html.match(/class="ns-segmented"/g) ?? []).length, 2);
+  // Exactly one option of each choice is on.
+  for (const group of html.split('class="ns-segmented"').slice(1)) {
+    const options = group.slice(0, group.indexOf("</div>"));
+    assert.equal((options.match(/aria-pressed="true"/g) ?? []).length, 1);
+  }
+});
+
+test("Devices are drawn as platform icons on a tinted disc, never as emoji", () => {
+  const html = renderToStaticMarkup(<StartScreen {...makeScreenProps()} />);
+  assert.doesNotMatch(html, /\p{Extended_Pictographic}/u);
+  assert.match(html, /Nearby devices/);
 });
