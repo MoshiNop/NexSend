@@ -29,11 +29,15 @@ use std::io::{self, BufRead, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener as StdTcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
 
 static CLI_TX_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Set by `--trust-senders`: with `--yes`, a device whose pairing is auto-confirmed is also
+/// saved as trusted. Trusted devices may run incremental folder sync against existing files.
+static CLI_TRUST_PAIRED_DEVICES: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CliParsed {
@@ -451,6 +455,7 @@ fn parse_cli_args(raw: &[String]) -> Result<CliParsed, String> {
                 });
             }
             "--yes" | "-y" => auto_accept = true,
+            "--trust-senders" => CLI_TRUST_PAIRED_DEVICES.store(true, Ordering::Relaxed),
             "--json" => json_output = true,
             "--port" | "-p" => {
                 i += 1;
@@ -564,6 +569,20 @@ fn spawn_cli_event_assistant(
     auto_accept: bool,
     print_progress: bool,
 ) -> tokio::task::JoinHandle<()> {
+    spawn_cli_event_assistant_with_trust(
+        core,
+        auto_accept,
+        print_progress,
+        CLI_TRUST_PAIRED_DEVICES.load(Ordering::Relaxed),
+    )
+}
+
+fn spawn_cli_event_assistant_with_trust(
+    core: NexSendCore,
+    auto_accept: bool,
+    print_progress: bool,
+    trust_auto_paired_devices: bool,
+) -> tokio::task::JoinHandle<()> {
     let mut rx = core.subscribe_events();
     tokio::spawn(async move {
         let mut last_pct_by_transfer: HashMap<String, u64> = HashMap::new();
@@ -589,7 +608,7 @@ fn spawn_cli_event_assistant(
                             CoreCommand::RespondToSasVerification {
                                 device_id: peer_profile.device_id,
                                 confirmed: true,
-                                trust_device: false,
+                                trust_device: trust_auto_paired_devices,
                             },
                             now_ms(),
                         );
@@ -1482,6 +1501,8 @@ fn print_help(topic: Option<&str>) {
     println!("      --relay <host:port>          Zero-knowledge E2EE relay server address");
     println!("      --code <code>                Wormhole rendezvous code (4+ chars)");
     println!("  -y, --yes                        Auto-accept SAS pairing, LAN transfers, visitors & uploads");
+    println!("      --trust-senders              With --yes: save auto-paired devices as trusted, which lets them");
+    println!("                                   run incremental `sync` against files already in the save folder");
     println!("      --timeout <secs>             Discovery scan timeout in seconds (1-30, default 3)");
     println!("      --json                       Emit machine-readable JSON output where supported");
 }
@@ -3052,7 +3073,9 @@ mod tests {
             while let Ok((stream, _)) = sync_listener.accept().await {
                 let c = sync_rx_bg.clone();
                 let d = sync_dst_bg.clone();
-                let _a = spawn_cli_event_assistant(c.clone(), true, false);
+                // Incremental sync compares against existing files, so the receiving host
+                // has to trust the sender: `receive --yes --trust-senders`.
+                let _a = spawn_cli_event_assistant_with_trust(c.clone(), true, false, true);
                 let _ = nexsend_core::net_transport::receive_stream_over_lan(
                     &c,
                     stream,
