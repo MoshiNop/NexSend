@@ -9,7 +9,7 @@ use crate::identity::{DeviceFormFactor, DevicePlatform, DeviceProfile};
 use crate::localsend_compat::{
     connect_localsend_client_stream, register_localsend_endpoint_meta, send_localsend_request_once,
     send_text_to_localsend_peer, send_to_localsend_v2_peer, LocalSendEndpointMeta,
-    LocalSendHttpServer, LocalSendTlsIdentity,
+    LocalSendHttpServer, LocalSendPeerDto, LocalSendTlsIdentity,
 };
 use crate::net_transport::OutgoingFileSpec;
 use crate::pairdrop_compat::{
@@ -2969,4 +2969,176 @@ fn test_localsend_endpoint_registry_keeps_each_core_to_the_endpoints_it_found() 
     assert!(get_localsend_endpoint_meta(only_first.addr).is_none());
     assert!(get_localsend_endpoint_meta(shared.addr).is_none());
     assert!(get_localsend_endpoint_meta(nobody.addr).is_some());
+}
+
+/// A LocalSend sender is who its TLS client certificate says it is. A fingerprint that is only
+/// written in the request body must not inherit the trust of the device it names.
+#[tokio::test]
+async fn test_localsend_sender_identity_comes_from_the_client_certificate() {
+    let rx_dir = temp_test_dir("nx_ls_sender_identity");
+    let receiver = NexSendCore::new(
+        AppSettings {
+            device_name: "Identity Receiver".to_string(),
+            visibility_mode: crate::discovery::VisibilityMode::Everyone,
+            quick_save_mode: QuickSaveMode::Favorites,
+            auto_accept_trusted_devices: true,
+            enable_localsend_compat: true,
+            ..AppSettings::default()
+        },
+        DeviceFormFactor::Desktop,
+        DevicePlatform::Windows,
+        "127.0.0.1",
+        None,
+    );
+
+    let https_server = Arc::new(
+        LocalSendHttpServer::bind(SocketAddr::from(([127, 0, 0, 1], 0)), rx_dir.clone())
+            .await
+            .unwrap(),
+    );
+    let http_server = Arc::new(
+        LocalSendHttpServer::bind_with_tls(SocketAddr::from(([127, 0, 0, 1], 0)), rx_dir.clone(), false)
+            .await
+            .unwrap(),
+    );
+    let mut server_tasks = Vec::new();
+    for server in [https_server.clone(), http_server.clone()] {
+        let core = receiver.clone();
+        server_tasks.push(tokio::spawn(async move {
+            while server.accept_and_serve_once(&core).await.is_ok() {}
+        }));
+    }
+
+    // Tests share one process-wide TLS identity, so the certificate this client presents has
+    // the same fingerprint as the server's own.
+    let trusted_fp = https_server.fingerprint().unwrap().to_string();
+    let info = |fingerprint: &str| {
+        serde_json::json!({
+            "alias": "Office Laptop",
+            "version": "2.2",
+            "deviceModel": "Windows",
+            "deviceType": "desktop",
+            "fingerprint": fingerprint,
+            "port": 53317,
+            "protocol": "https",
+            "download": false
+        })
+    };
+    let trusted_profile = serde_json::from_value::<LocalSendPeerDto>(info(&trusted_fp))
+        .unwrap()
+        .to_device_profile();
+    receiver.notify_compat_peer_discovered(
+        trusted_profile.clone(),
+        DiscoveryMethod::UdpBroadcast,
+        vec![TransportEndpoint {
+            kind: TransportKind::Lan,
+            address: "127.0.0.1:53317".to_string(),
+            rtt_ms: Some(1),
+        }],
+        PeerProtocolKind::LocalSend,
+        Some("LocalSend 2.2".to_string()),
+        1_000,
+    );
+    receiver
+        .dispatch(
+            CoreCommand::SetPeerTrust {
+                device_id: trusted_profile.device_id.clone(),
+                trust_level: crate::crypto::TrustLevel::Trusted,
+            },
+            1_010,
+        )
+        .unwrap();
+
+    let prepare_body = |fingerprint: &str| {
+        serde_json::to_vec(&serde_json::json!({
+            "info": info(fingerprint),
+            "files": {
+                "f1": {
+                    "id": "f1",
+                    "fileName": "notes.txt",
+                    "size": 5,
+                    "fileType": "application/octet-stream",
+                    "sha256": format!("{:x}", Sha256::digest(b"hello")).to_ascii_uppercase()
+                }
+            }
+        }))
+        .unwrap()
+    };
+
+    // 1. Plain HTTP carries no proof. The request names the trusted device, yet the receiver
+    //    must ask instead of accepting on that device's standing.
+    let mut events = receiver.subscribe_events();
+    let responder_core = receiver.clone();
+    let asked = tokio::spawn(async move {
+        while let Ok(ev) = events.recv().await {
+            if let CoreEvent::IncomingTransferRequest { transfer_id, .. } = ev {
+                let _ = responder_core.dispatch(
+                    CoreCommand::RespondToIncomingTransfer {
+                        transfer_id,
+                        decision: crate::protocol::ReceiverDecisionChoice::Decline,
+                    },
+                    2_000,
+                );
+                return true;
+            }
+        }
+        false
+    });
+    let (spoof_code, _, _) = send_localsend_request_once(
+        http_server.local_addr(),
+        "POST",
+        "/api/localsend/v2/prepare-upload",
+        "application/json",
+        &prepare_body(&trusted_fp),
+        false,
+        None,
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+    assert_eq!(spoof_code, 403, "an unproven sender must wait for the user, who declined here");
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), asked).await.unwrap().unwrap(),
+        "the receiver must have been asked about the unproven sender"
+    );
+    let still_trusted = receiver
+        .state_snapshot(3_000)
+        .trusted_devices
+        .into_iter()
+        .find(|r| r.profile.device_id == trusted_profile.device_id)
+        .expect("the trusted record must survive the spoofed offer");
+    assert_eq!(still_trusted.trust_level, crate::crypto::TrustLevel::Trusted);
+
+    // 2. Over TLS the client certificate decides. The body names somebody else; the
+    //    certificate belongs to the trusted device, so the offer is accepted without a prompt.
+    let (proven_code, proven_body, _) = send_localsend_request_once(
+        https_server.local_addr(),
+        "POST",
+        "/api/localsend/v2/prepare-upload",
+        "application/json",
+        &prepare_body("0000SOMEBODYELSE0000"),
+        true,
+        Some(trusted_fp.clone()),
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+    assert_eq!(proven_code, 200, "a sender proven by its certificate keeps its trust");
+    let accepted: serde_json::Value = serde_json::from_slice(&proven_body).unwrap();
+    assert!(accepted["files"]["f1"].is_string(), "an upload token must be issued: {accepted}");
+    let senders: Vec<String> = receiver
+        .state_snapshot(4_000)
+        .active_transfers
+        .into_iter()
+        .map(|t| t.peer_device_id)
+        .collect();
+    assert!(
+        senders.contains(&trusted_profile.device_id),
+        "the accepted transfer must be recorded under the certificate's identity, got {senders:?}"
+    );
+
+    for task in server_tasks {
+        task.abort();
+    }
+    let _ = std::fs::remove_dir_all(&rx_dir);
 }
