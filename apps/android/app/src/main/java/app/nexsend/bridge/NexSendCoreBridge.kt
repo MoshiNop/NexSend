@@ -646,6 +646,8 @@ class NexSendAndroidBridge(
 
     @Volatile
     private var vaultLockedUntilMs: Long = 0L
+    @Volatile
+    private var vaultLockoutRestored: Boolean = false
 
     @Volatile
     private var activeTransferJob: Job? = null
@@ -2936,9 +2938,16 @@ class NexSendAndroidBridge(
 
     fun setupOrUnlockSafeVault(pin: String): Boolean {
         val now = System.currentTimeMillis()
+        // The attempt counter and lockout are stored, not just held in memory: otherwise
+        // force-stopping the app would hand out a fresh set of guesses each time.
+        if (!vaultLockoutRestored) {
+            failedVaultAttempts.set(vaultPrefs.getLong(KEY_VAULT_FAILED_ATTEMPTS, 0L))
+            vaultLockedUntilMs = vaultPrefs.getLong(KEY_VAULT_LOCKED_UNTIL_MS, 0L)
+            vaultLockoutRestored = true
+        }
         if (now < vaultLockedUntilMs) {
             val waitSec = ((vaultLockedUntilMs - now + 999L) / 1000L).coerceAtLeast(1L)
-            showToast("Too many attempts — try again in ${waitSec}s")
+            showToast("Too many attempts — try again in ${formatVaultLockoutWait(waitSec)}")
             return false
         }
         val trimmed = pin.trim()
@@ -2988,6 +2997,8 @@ class NexSendAndroidBridge(
         return handleVaultMatchResult(true, trimmed, keyHex, "Safe Vault PIN initialized ✓")
     }
 
+    // The failed-attempt count is written synchronously on purpose (see below).
+    @android.annotation.SuppressLint("ApplySharedPref")
     private fun handleVaultMatchResult(
         matched: Boolean,
         pin: String,
@@ -2997,6 +3008,10 @@ class NexSendAndroidBridge(
         return if (matched && !keyHex.isNullOrBlank()) {
             failedVaultAttempts.set(0L)
             vaultLockedUntilMs = 0L
+            vaultPrefs.edit()
+                .remove(KEY_VAULT_FAILED_ATTEMPTS)
+                .remove(KEY_VAULT_LOCKED_UNTIL_MS)
+                .apply()
             activeVaultKeyHex = keyHex
             activeVaultPin = pin
             _uiState.update {
@@ -3009,14 +3024,15 @@ class NexSendAndroidBridge(
             true
         } else {
             val tries = failedVaultAttempts.incrementAndGet()
-            if (tries >= 3L) {
-                val cooldownMs = when {
-                    tries >= 6L -> 30_000L
-                    tries >= 4L -> 15_000L
-                    else -> 5_000L
-                }
+            val cooldownMs = vaultLockoutCooldownMs(tries)
+            if (cooldownMs > 0L) {
                 vaultLockedUntilMs = System.currentTimeMillis() + cooldownMs
             }
+            // commit(), not apply(): the count must be on disk before another guess is possible.
+            vaultPrefs.edit()
+                .putLong(KEY_VAULT_FAILED_ATTEMPTS, tries)
+                .putLong(KEY_VAULT_LOCKED_UNTIL_MS, vaultLockedUntilMs)
+                .commit()
             showToast("Incorrect Safe Vault PIN")
             false
         }
@@ -6519,6 +6535,34 @@ class NexSendAndroidBridge(
             val path = canonicalFilePath ?: return false
             val root = sharedStorageRoot?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: return false
             return path.startsWith("$root/")
+        }
+
+        private const val KEY_VAULT_FAILED_ATTEMPTS = "vault_failed_attempts"
+        private const val KEY_VAULT_LOCKED_UNTIL_MS = "vault_locked_until_ms"
+
+        /** How long the Safe Vault stays idle-unlocked in the background before it locks itself. */
+        const val VAULT_BACKGROUND_AUTO_LOCK_MS = 5 * 60 * 1000L
+
+        /**
+         * Wait enforced after the given number of consecutive wrong Safe Vault passcodes.
+         * The first two mistakes are free; after that the wait grows to an hour, which is what
+         * makes guessing a short PIN impractical.
+         */
+        fun vaultLockoutCooldownMs(failedAttempts: Long): Long = when {
+            failedAttempts < 3L -> 0L
+            failedAttempts == 3L -> 5_000L
+            failedAttempts <= 5L -> 15_000L
+            failedAttempts == 6L -> 30_000L
+            failedAttempts == 7L -> 60_000L
+            failedAttempts == 8L -> 5 * 60_000L
+            failedAttempts == 9L -> 15 * 60_000L
+            else -> 60 * 60_000L
+        }
+
+        fun formatVaultLockoutWait(waitSeconds: Long): String = when {
+            waitSeconds < 60L -> "${waitSeconds}s"
+            waitSeconds < 3600L -> "${(waitSeconds + 59L) / 60L} min"
+            else -> "${(waitSeconds + 3599L) / 3600L} h"
         }
 
         /** A device that may be sent to without a confirming tap when another app names it. */
