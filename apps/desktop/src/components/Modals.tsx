@@ -17,7 +17,8 @@ import {
   VaultItem,
   desktopApi,
 } from "../bridge";
-import { DesktopTheme, formatBytes } from "../theme";
+import { DesktopTheme, UI, formatBytes } from "../theme";
+import { LucideX } from "./LucideIcons";
 import {
   buildIncomingTransferResponseCommand,
   parseQrConnectPayload,
@@ -179,7 +180,7 @@ function ModalShell({
         position: "fixed",
         inset: 0,
         zIndex: 80,
-        background: "rgba(20, 17, 15, 0.54)",
+        background: theme.isDark ? "rgba(0, 0, 0, 0.6)" : "rgba(27, 26, 24, 0.36)",
         display: "grid",
         placeItems: "center",
         padding: 20,
@@ -201,8 +202,8 @@ function ModalShell({
           color: theme.textPrimary,
           borderRadius: 10,
           border: `1px solid ${theme.borderSubtle}`,
-          boxShadow: "0 24px 56px rgba(20, 17, 15, 0.28)",
-          padding: 24,
+          boxShadow: theme.shadowOverlay,
+          padding: 20,
           display: "flex",
           flexDirection: "column",
           gap: 14,
@@ -211,7 +212,7 @@ function ModalShell({
       >
         <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
           <div>
-            <h2 id={titleId} style={{ margin: 0, fontSize: 19, fontWeight: 600, letterSpacing: -0.4 }}>
+            <h2 id={titleId} style={{ margin: 0, fontSize: 16, fontWeight: 600, letterSpacing: -0.2 }}>
               {title}
             </h2>
             {subtitle && (
@@ -224,18 +225,22 @@ function ModalShell({
               className="ns-modal-btn ns-pressable"
               onClick={onClose}
               aria-label="Close dialog"
+              title="Close"
               style={{
-                border: `1px solid ${theme.borderSubtle}`,
-                background: theme.bgCardAlt,
-                color: theme.textPrimary,
-                borderRadius: 7,
-                padding: "6px 14px",
-                fontSize: 12,
-                fontWeight: 600,
+                border: "1px solid transparent",
+                background: "transparent",
+                color: theme.textMuted,
+                borderRadius: UI.radiusControl,
+                width: 28,
+                height: 28,
+                padding: 0,
+                display: "grid",
+                placeItems: "center",
+                flexShrink: 0,
                 cursor: "pointer",
               }}
             >
-              Close
+              <LucideX size={16} />
             </button>
           )}
         </div>
@@ -250,37 +255,22 @@ function pillButtonStyle(
   variant: "primary" | "secondary" | "danger" = "secondary",
   disabled = false,
 ): React.CSSProperties {
-  const bg =
-    variant === "primary"
-      ? theme.brandBlue
-      : variant === "danger"
-      ? theme.dangerBg
-      : theme.bgCardAlt;
-  const fg =
-    variant === "primary"
-      ? "#FFFFFF"
-      : variant === "danger"
-      ? theme.dangerText
-      : theme.textPrimary;
+  const map = {
+    primary: { bg: theme.accentSolid, fg: theme.onAccent, border: theme.accentSolid },
+    secondary: { bg: theme.bgCard, fg: theme.textPrimary, border: theme.borderSubtle },
+    danger: { bg: theme.dangerBg, fg: theme.dangerText, border: "transparent" },
+  }[variant];
   return {
-    border:
-      variant === "primary"
-        ? `1px solid ${theme.brandBlue}`
-        : variant === "danger"
-        ? "1px solid rgba(217, 45, 32, 0.22)"
-        : `1px solid ${theme.borderSubtle}`,
-    borderRadius: 7,
-    padding: "9px 17px",
+    border: `1px solid ${map.border}`,
+    borderRadius: UI.radiusControl,
+    minHeight: 32,
+    padding: "0 14px",
     fontSize: 13,
-    fontWeight: 600,
-    background: bg,
-    color: fg,
+    fontWeight: variant === "primary" ? 600 : 500,
+    background: map.bg,
+    color: map.fg,
     cursor: disabled ? "not-allowed" : "pointer",
-    opacity: disabled ? 0.55 : 1,
-    boxShadow:
-      variant === "primary" && !disabled
-        ? "0 6px 16px rgba(232, 89, 12, 0.24)"
-        : "none",
+    opacity: disabled ? 0.5 : 1,
   };
 }
 
@@ -288,11 +278,11 @@ function inputStyle(theme: DesktopTheme): React.CSSProperties {
   return {
     width: "100%",
     boxSizing: "border-box",
-    borderRadius: 8,
+    borderRadius: UI.radiusControl,
     border: `1px solid ${theme.borderSubtle}`,
-    background: theme.bgCardAlt,
+    background: theme.isDark ? theme.bgCardAlt : theme.bgCard,
     color: theme.textPrimary,
-    padding: "10px 14px",
+    padding: "8px 11px",
     fontSize: 13,
   };
 }
@@ -2400,7 +2390,7 @@ export function QrConnectModal({
             style={{
               borderRadius: 8,
               overflow: "hidden",
-              background: "#0B1224",
+              background: "#111110",
               border: `1px solid ${theme.borderSubtle}`,
               minHeight: cameraActive ? 220 : 120,
               display: "grid",
@@ -2495,10 +2485,7 @@ export function QrConnectModal({
               fontSize: 11,
               fontWeight: 600,
               letterSpacing: 0.4,
-              color: theme.accentText,
-              background: theme.brandBlueSoft,
-              padding: "4px 12px",
-              borderRadius: 5,
+              color: theme.textMuted,
             }}
           >
             NEXSEND-TO-NEXSEND PAIRING QR (LAN)
@@ -2506,15 +2493,10 @@ export function QrConnectModal({
           <div
             style={{
               position: "relative",
-              padding: 18,
+              padding: 14,
               borderRadius: 10,
-              background: theme.isDark ? "#0B1224" : "#FFFFFF",
-              border: theme.isDark
-                ? "1px solid rgba(56, 189, 248, 0.36)"
-                : "1px solid rgba(22, 99, 255, 0.18)",
-              boxShadow: theme.isDark
-                ? "0 18px 40px rgba(8, 14, 30, 0.40)"
-                : "0 14px 32px rgba(18, 62, 160, 0.12)",
+              background: theme.bgCardAlt,
+              border: `1px solid ${theme.borderSubtle}`,
             }}
           >
             <QrSvgPreview svg={pairingQrSvg} size={190} />
