@@ -53,7 +53,7 @@ export function QrSvgPreview({ svg, size = 176 }: { svg: string; size?: number }
         style={{
           width: size,
           height: size,
-          borderRadius: 8,
+          borderRadius: UI.radiusPanel,
           display: "grid",
           placeItems: "center",
           background: "#FFFFFF",
@@ -73,7 +73,7 @@ export function QrSvgPreview({ svg, size = 176 }: { svg: string; size?: number }
       style={{
         width: size,
         height: size,
-        borderRadius: 8,
+        borderRadius: UI.radiusPanel,
         background: "#FFFFFF",
         padding: 8,
         boxSizing: "border-box",
@@ -176,11 +176,12 @@ function ModalShell({
 
   return (
     <div
+      className="ns-fade-in"
       style={{
         position: "fixed",
         inset: 0,
         zIndex: 80,
-        background: theme.isDark ? "rgba(0, 0, 0, 0.6)" : "rgba(27, 26, 24, 0.36)",
+        background: theme.isDark ? "rgba(0, 0, 0, 0.6)" : "rgba(27, 26, 34, 0.38)",
         display: "grid",
         placeItems: "center",
         padding: 20,
@@ -200,7 +201,7 @@ function ModalShell({
           overflowY: "auto",
           background: theme.bgCard,
           color: theme.textPrimary,
-          borderRadius: 10,
+          borderRadius: UI.radiusPanel,
           border: `1px solid ${theme.borderSubtle}`,
           boxShadow: theme.shadowOverlay,
           padding: 20,
@@ -262,9 +263,9 @@ function pillButtonStyle(
   }[variant];
   return {
     border: `1px solid ${map.border}`,
-    borderRadius: UI.radiusControl,
-    minHeight: 32,
-    padding: "0 14px",
+    borderRadius: UI.radiusButton,
+    minHeight: 34,
+    padding: "0 16px",
     fontSize: 13,
     fontWeight: variant === "primary" ? 600 : 500,
     background: map.bg,
@@ -295,7 +296,7 @@ function InlineError({ theme, message }: { theme: DesktopTheme; message: string 
       style={{
         background: theme.dangerBg,
         color: theme.dangerText,
-        borderRadius: 6,
+        borderRadius: UI.radiusChip,
         padding: "8px 11px",
         fontSize: 12,
         fontWeight: 500,
@@ -411,7 +412,7 @@ export function SasPairingVerificationModal({
         style={{
           background: theme.brandBlueSoft,
           border: `1px solid ${theme.borderSubtle}`,
-          borderRadius: 8,
+          borderRadius: UI.radiusPanel,
           padding: 16,
           display: "flex",
           flexDirection: "column",
@@ -541,7 +542,7 @@ export function IncomingConsentModal({
           style={{
             background: theme.brandBlueSoft,
             border: `1px solid ${theme.borderSubtle}`,
-            borderRadius: 8,
+            borderRadius: UI.radiusPanel,
             padding: 14,
             display: "flex",
             flexDirection: "column",
@@ -562,7 +563,7 @@ export function IncomingConsentModal({
         <div
           style={{
             background: theme.bgCardAlt,
-            borderRadius: 7,
+            borderRadius: UI.radiusControl,
             padding: 12,
             fontSize: 13,
             whiteSpace: "pre-wrap",
@@ -578,7 +579,7 @@ export function IncomingConsentModal({
           style={{
             background: theme.dangerBg,
             color: theme.dangerText,
-            borderRadius: 7,
+            borderRadius: UI.radiusControl,
             padding: "9px 12px",
             fontSize: 12,
             fontWeight: 600,
@@ -593,7 +594,7 @@ export function IncomingConsentModal({
         style={{
           background: theme.bgCardAlt,
           border: `1px solid ${theme.borderSubtle}`,
-          borderRadius: 8,
+          borderRadius: UI.radiusPanel,
           padding: "9px 12px",
           display: "flex",
           justifyContent: "space-between",
@@ -684,7 +685,7 @@ export function IncomingConsentModal({
                 border: item.is_executable_warning
                   ? `1px solid ${theme.dangerText}`
                   : `1px solid ${theme.borderSubtle}`,
-                borderRadius: 7,
+                borderRadius: UI.radiusControl,
                 padding: "8px 11px",
                 fontSize: 12,
                 gap: 10,
@@ -708,7 +709,7 @@ export function IncomingConsentModal({
                     style={{
                       width: 38,
                       height: 38,
-                      borderRadius: 8,
+                      borderRadius: UI.radiusPanel,
                       objectFit: "cover",
                       flexShrink: 0,
                       border: `1px solid ${theme.borderSubtle}`,
@@ -732,7 +733,7 @@ export function IncomingConsentModal({
                         display: "inline-block",
                         marginTop: 2,
                         padding: "1px 7px",
-                        borderRadius: 5,
+                        borderRadius: UI.radiusChip,
                         background: theme.dangerBg,
                         color: theme.dangerText,
                         fontSize: 10.5,
@@ -827,7 +828,7 @@ export function BrowserUploadApprovalModal({
             key={`${name}-${idx}`}
             style={{
               background: theme.bgCardAlt,
-              borderRadius: 6,
+              borderRadius: UI.radiusChip,
               padding: "8px 11px",
               fontSize: 12,
               fontWeight: 500,
@@ -892,7 +893,7 @@ export function BrowserVisitorApprovalModal({
       <div
         style={{
           background: theme.bgCardAlt,
-          borderRadius: 7,
+          borderRadius: UI.radiusControl,
           padding: "10px 12px",
           fontSize: 13,
           color: theme.textMuted,
@@ -953,7 +954,7 @@ export function IncomingTextModal({
       <div
         style={{
           background: theme.bgCardAlt,
-          borderRadius: 8,
+          borderRadius: UI.radiusPanel,
           padding: 14,
           fontSize: 13,
           lineHeight: 1.5,
@@ -1501,7 +1502,7 @@ export function UtilityModals(props: UtilityModalsProps) {
                 style={{
                   background: theme.bgCardAlt,
                   border: `1px solid ${theme.borderSubtle}`,
-                  borderRadius: 8,
+                  borderRadius: UI.radiusPanel,
                   padding: "10px 12px",
                   display: "flex",
                   justifyContent: "space-between",
@@ -1550,7 +1551,7 @@ export function UtilityModals(props: UtilityModalsProps) {
                       justifyContent: "space-between",
                       alignItems: "center",
                       background: theme.bgCardAlt,
-                      borderRadius: 7,
+                      borderRadius: UI.radiusControl,
                       padding: "9px 12px",
                       fontSize: 12,
                       gap: 10,
@@ -1593,7 +1594,7 @@ export function UtilityModals(props: UtilityModalsProps) {
                   justifyContent: "space-between",
                   alignItems: "center",
                   background: theme.bgCardAlt,
-                  borderRadius: 7,
+                  borderRadius: UI.radiusControl,
                   padding: "9px 12px",
                   fontSize: 12,
                   gap: 10,
@@ -1663,7 +1664,7 @@ export function UtilityModals(props: UtilityModalsProps) {
           style={{
             background: theme.bgCardAlt,
             border: `1px solid ${theme.borderSubtle}`,
-            borderRadius: 8,
+            borderRadius: UI.radiusPanel,
             padding: "12px 14px",
             display: "flex",
             justifyContent: "space-between",
@@ -1691,7 +1692,7 @@ export function UtilityModals(props: UtilityModalsProps) {
           <span
             style={{
               padding: "4px 10px",
-              borderRadius: 5,
+              borderRadius: UI.radiusChip,
               fontSize: 11.5,
               fontWeight: 600,
               background: isConnected
@@ -1726,7 +1727,7 @@ export function UtilityModals(props: UtilityModalsProps) {
           style={{
             background: theme.bgCardAlt,
             border: `1px solid ${theme.borderSubtle}`,
-            borderRadius: 8,
+            borderRadius: UI.radiusPanel,
             padding: 12,
             display: "grid",
             gap: 8,
@@ -1776,7 +1777,7 @@ export function UtilityModals(props: UtilityModalsProps) {
           style={{
             background: theme.bgCardAlt,
             border: `1px solid ${theme.borderSubtle}`,
-            borderRadius: 8,
+            borderRadius: UI.radiusPanel,
             padding: 12,
             display: "grid",
             gap: 10,
@@ -1853,7 +1854,7 @@ export function UtilityModals(props: UtilityModalsProps) {
           style={{
             background: theme.bgCardAlt,
             border: `1px solid ${theme.borderSubtle}`,
-            borderRadius: 8,
+            borderRadius: UI.radiusPanel,
             padding: 12,
             display: "grid",
             gap: 10,
@@ -1989,7 +1990,7 @@ export function UtilityModals(props: UtilityModalsProps) {
                   style={{
                     background: theme.bgCardAlt,
                     border: `1px solid ${theme.borderSubtle}`,
-                    borderRadius: 8,
+                    borderRadius: UI.radiusPanel,
                     padding: "10px 12px",
                     display: "grid",
                     gap: 4,
@@ -2002,7 +2003,7 @@ export function UtilityModals(props: UtilityModalsProps) {
                         fontSize: 10.5,
                         fontWeight: 600,
                         padding: "2px 8px",
-                        borderRadius: 5,
+                        borderRadius: UI.radiusChip,
                         background: badgeBg,
                         color: badgeColor,
                       }}
@@ -2126,7 +2127,7 @@ export function UtilityModals(props: UtilityModalsProps) {
           style={{
             background: theme.brandBlueSoft,
             color: theme.textPrimary,
-            borderRadius: 7,
+            borderRadius: UI.radiusControl,
             padding: "8px 11px",
             fontSize: 12,
             fontWeight: 500,
@@ -2136,7 +2137,7 @@ export function UtilityModals(props: UtilityModalsProps) {
         </div>
 
         {props.firewallCommand && (
-          <div style={{ background: theme.bgCardAlt, borderRadius: 7, padding: 10, fontSize: 11, wordBreak: "break-all" }}>
+          <div style={{ background: theme.bgCardAlt, borderRadius: UI.radiusControl, padding: 10, fontSize: 11, wordBreak: "break-all" }}>
             <div style={{ fontWeight: 600, marginBottom: 4 }}>OS Firewall Helper Command</div>
             <div>{props.firewallCommand}</div>
           </div>
@@ -2388,7 +2389,7 @@ export function QrConnectModal({
         <div style={{ display: "grid", gap: 12 }}>
           <div
             style={{
-              borderRadius: 8,
+              borderRadius: UI.radiusPanel,
               overflow: "hidden",
               background: "#111110",
               border: `1px solid ${theme.borderSubtle}`,
@@ -2494,7 +2495,7 @@ export function QrConnectModal({
             style={{
               position: "relative",
               padding: 14,
-              borderRadius: 10,
+              borderRadius: UI.radiusPanel,
               background: theme.bgCardAlt,
               border: `1px solid ${theme.borderSubtle}`,
             }}

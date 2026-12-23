@@ -1,7 +1,10 @@
 /* NexSend Desktop: type, surfaces, layout and motion. */
 
 :root {
+  /* Standard easing for state changes; "enter" decelerates into place, "spring" overshoots a little. */
   --ns-ease: cubic-bezier(0.2, 0, 0, 1);
+  --ns-ease-enter: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ns-ease-overshoot: cubic-bezier(0.34, 1.36, 0.64, 1);
   /* Older names, kept so existing rules and inline styles keep working. */
   --ns-ease-drawer: var(--ns-ease);
   --ns-ease-spring: var(--ns-ease);
@@ -10,10 +13,11 @@
   --ns-font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system,
     BlinkMacSystemFont, "Helvetica Neue", "Noto Sans", sans-serif;
   --ns-mono: "Cascadia Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --ns-radius-card: 10px;
-  --ns-radius-control: 7px;
-  --ns-accent: #c2410c;
-  --ns-focus: #c2410c;
+  --ns-radius-card: 16px;
+  --ns-radius-panel: 12px;
+  --ns-radius-control: 10px;
+  --ns-accent: #5448e0;
+  --ns-focus: #5448e0;
 }
 
 .ns-app-root {
@@ -28,10 +32,6 @@
   overflow-x: hidden;
   scrollbar-width: thin;
   scrollbar-color: var(--ns-scroll, rgba(120, 116, 110, 0.4)) transparent;
-}
-
-.ns-app-root[data-dark="true"] {
-  --ns-focus: #ff8b4c;
 }
 
 .ns-app-root button,
@@ -128,8 +128,8 @@
 /* ---------- Controls ---------- */
 
 .ns-pressable {
-  transition: background-color 120ms var(--ns-ease), border-color 120ms var(--ns-ease),
-    filter 120ms var(--ns-ease), box-shadow 120ms var(--ns-ease);
+  transition: background-color 160ms var(--ns-ease), border-color 160ms var(--ns-ease),
+    filter 160ms var(--ns-ease), box-shadow 160ms var(--ns-ease), transform 160ms var(--ns-ease);
 }
 
 .ns-pressable:hover:not(:disabled) {
@@ -142,10 +142,25 @@
 
 .ns-pressable:active:not(:disabled) {
   filter: brightness(0.93);
+  transform: scale(0.97);
 }
 
 .ns-app-root[data-dark="true"] .ns-pressable:active:not(:disabled) {
   filter: brightness(1.24);
+}
+
+.ns-icon-btn:hover:not(:disabled) {
+  background-color: var(--ns-hover) !important;
+  filter: none;
+}
+
+.ns-switch-thumb {
+  transition: transform 220ms var(--ns-ease-overshoot);
+}
+
+label:active .ns-switch-thumb {
+  transform-origin: center;
+  scale: 1.12;
 }
 
 .ns-pressable:focus-visible,
@@ -174,26 +189,32 @@ a:focus-visible,
 .ns-nav-btn {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 11px;
   width: 100%;
-  min-height: 32px;
-  padding: 5px 9px;
+  min-height: 36px;
+  padding: 6px 12px;
   border: 0;
-  border-radius: var(--ns-radius-control);
+  border-radius: 999px;
   background: transparent;
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   text-align: start;
-  transition: background-color 120ms var(--ns-ease), color 120ms var(--ns-ease);
+  transition: background-color 200ms var(--ns-ease), color 200ms var(--ns-ease),
+    transform 160ms var(--ns-ease);
 }
 
 .ns-nav-btn:hover {
   background-color: var(--ns-hover);
 }
 
+.ns-nav-btn:active {
+  transform: scale(0.98);
+}
+
 .ns-nav-btn.is-active {
-  background: var(--ns-pill);
+  background: var(--ns-nav-active);
+  color: var(--ns-nav-active-fg) !important;
   font-weight: 600;
 }
 
@@ -209,7 +230,7 @@ a:focus-visible,
 
 .ns-input:focus {
   border-color: var(--ns-focus) !important;
-  box-shadow: 0 0 0 3px var(--ns-focus-ring, rgba(194, 65, 12, 0.16));
+  box-shadow: 0 0 0 3px var(--ns-focus-ring, rgba(84, 72, 224, 0.16));
   outline: none;
 }
 
@@ -323,7 +344,7 @@ a:focus-visible,
 }
 
 .ns-transfer-item-card {
-  border-radius: 8px;
+  border-radius: var(--ns-radius-panel);
   padding: 9px 12px;
   display: grid;
   gap: 6px;
@@ -346,7 +367,7 @@ a:focus-visible,
 .ns-code-slot {
   width: 38px;
   height: 46px;
-  border-radius: 8px;
+  border-radius: var(--ns-radius-control);
   display: grid;
   place-items: center;
   font-family: var(--ns-mono);
@@ -357,22 +378,27 @@ a:focus-visible,
 }
 
 .ns-peer-row {
-  border-radius: 8px;
+  border-radius: var(--ns-radius-panel);
   padding: 10px 12px;
-  transition: border-color 120ms var(--ns-ease), background-color 120ms var(--ns-ease);
+  transition: border-color 160ms var(--ns-ease), background-color 160ms var(--ns-ease);
 }
 
 .ns-bento-tile {
   position: relative;
   overflow: hidden;
   border-radius: var(--ns-radius-card);
-  transition: border-color 120ms var(--ns-ease), background-color 120ms var(--ns-ease),
-    box-shadow 120ms var(--ns-ease);
+  transition: border-color 180ms var(--ns-ease), background-color 180ms var(--ns-ease),
+    box-shadow 180ms var(--ns-ease), transform 180ms var(--ns-ease);
 }
 
 .ns-bento-tile:hover {
   border-color: var(--ns-border-strong) !important;
-  box-shadow: 0 2px 8px rgba(27, 26, 24, 0.06);
+  box-shadow: var(--ns-shadow-lift);
+  transform: translateY(-2px);
+}
+
+.ns-bento-tile:active {
+  transform: translateY(0) scale(0.985);
 }
 
 /* ---------- Narrow window navigation ---------- */
@@ -390,8 +416,8 @@ a:focus-visible,
   max-width: calc(100vw - 24px);
   overflow-x: auto;
   scrollbar-width: none;
-  padding: 4px;
-  border-radius: 11px;
+  padding: 5px;
+  border-radius: 999px;
   gap: 2px;
   border: 1px solid var(--ns-border);
   box-shadow: var(--ns-shadow-overlay, 0 12px 32px rgba(27, 26, 24, 0.16));
@@ -492,7 +518,35 @@ a:focus-visible,
 
 /* ---------- Motion ---------- */
 
+/* Only opacity and transform are animated, so the compositor can run every frame at the
+   display's refresh rate without layout or paint. Entrances end with no transform left behind,
+   which keeps fixed and sticky descendants positioned against the window. */
+
 @keyframes nsViewEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes nsModalPop {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.96);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes nsFadeIn {
   from {
     opacity: 0;
   }
@@ -502,15 +556,15 @@ a:focus-visible,
   }
 }
 
-@keyframes nsModalPop {
+@keyframes nsToastIn {
   from {
     opacity: 0;
-    transform: translate3d(0, 6px, 0) scale(0.985);
+    transform: translate3d(0, 12px, 0) scale(0.96);
   }
 
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: none;
   }
 }
 
@@ -526,12 +580,42 @@ a:focus-visible,
   }
 }
 
-.ns-view-enter {
-  animation: nsViewEnter 120ms var(--ns-ease) both;
+/* A screen's sections arrive one after another, 35ms apart. */
+.ns-view-enter > * > * {
+  animation: nsViewEnter 320ms var(--ns-ease-enter) backwards;
+}
+
+.ns-view-enter > * > *:nth-child(2) {
+  animation-delay: 35ms;
+}
+
+.ns-view-enter > * > *:nth-child(3) {
+  animation-delay: 70ms;
+}
+
+.ns-view-enter > * > *:nth-child(4) {
+  animation-delay: 105ms;
+}
+
+.ns-view-enter > * > *:nth-child(n + 5) {
+  animation-delay: 140ms;
 }
 
 .ns-modal-pop {
-  animation: nsModalPop 150ms var(--ns-ease) both;
+  animation: nsModalPop 240ms var(--ns-ease-enter) backwards;
+}
+
+.ns-fade-in {
+  animation: nsFadeIn 200ms var(--ns-ease) backwards;
+}
+
+.ns-toast-in {
+  animation: nsToastIn 260ms var(--ns-ease-overshoot) backwards;
+}
+
+/* Content revealed by a disclosure ("Advanced", expanded rows). */
+.ns-reveal {
+  animation: nsViewEnter 260ms var(--ns-ease-enter) backwards;
 }
 
 /* ---------- Scrollbars ---------- */
