@@ -1216,8 +1216,8 @@ export function StartScreen(p: ScreenSharedProps) {
                 </div>
                 <div style={{ fontSize: 12, color: theme.textMuted }}>
                   {p.showAdvanced
-                    ? "Your own and trusted devices, with live status, folder sync and delivery when they come back online"
-                    : "Your own and trusted devices. Files sent while one is offline are delivered when it returns."}
+                    ? "Your own and trusted devices, with live status, folder sync and queuing for devices that are offline"
+                    : "Your own and trusted devices. Files queued for one that is offline are sent when it returns."}
                 </div>
               </div>
             </div>
