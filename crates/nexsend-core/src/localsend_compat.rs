@@ -28,7 +28,7 @@ use crate::transfer::{
 use crate::transport::{TransportEndpoint, TransportKind};
 use rand::RngCore;
 use rsa::pkcs8::{EncodePrivateKey, LineEnding};
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey as RsaPrivateKey;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::ring::default_provider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
@@ -99,9 +99,36 @@ pub struct LocalSendTlsIdentity {
 static LOCALSEND_TLS_ID: OnceLock<LocalSendTlsIdentity> = OnceLock::new();
 static LOCALSEND_TLS_INIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// The operating system's random number generator, in the shape `rsa` 0.10 takes
+/// (`rand_core` 0.10). The rest of the workspace is on `rand` 0.8, whose `OsRng` implements
+/// the older traits only; this passes each request straight through to it.
+struct OsEntropy;
+
+impl rsa::rand_core::TryRng for OsEntropy {
+    type Error = rand::Error;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        let mut bytes = [0u8; 4];
+        self.try_fill_bytes(&mut bytes)?;
+        Ok(u32::from_le_bytes(bytes))
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        let mut bytes = [0u8; 8];
+        self.try_fill_bytes(&mut bytes)?;
+        Ok(u64::from_le_bytes(bytes))
+    }
+
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+        rand::RngCore::try_fill_bytes(&mut rand::rngs::OsRng, dst)
+    }
+}
+
+impl rsa::rand_core::TryCryptoRng for OsEntropy {}
+
 impl LocalSendTlsIdentity {
     fn generate() -> CoreResult<Self> {
-        let mut rng = rand::rngs::OsRng;
+        let mut rng = OsEntropy;
         let rsa_key = RsaPrivateKey::new(&mut rng, 2048).map_err(|e| CoreError::IoError {
             message: format!("RSA keygen failed: {e}"),
         })?;
