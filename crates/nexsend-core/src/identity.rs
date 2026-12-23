@@ -136,8 +136,11 @@ impl LocalDeviceIdentity {
         form_factor: DeviceFormFactor,
         platform: DevicePlatform,
     ) -> Self {
-        let mut csprng = OsRng;
-        let signing_key = SigningKey::generate(&mut csprng);
+        // The key is built from OS entropy directly so key generation does not depend on which
+        // `rand_core` generation the signature crate happens to use.
+        let mut seed = zeroize::Zeroizing::new([0u8; 32]);
+        rand::RngCore::fill_bytes(&mut OsRng, &mut *seed);
+        let signing_key = SigningKey::from_bytes(&seed);
         Self::from_signing_key(signing_key, display_name, avatar_icon, form_factor, platform)
     }
 
