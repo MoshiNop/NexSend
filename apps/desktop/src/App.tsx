@@ -1168,9 +1168,9 @@ export function NexSendDesktopApp({
               style={{
                 border: "none",
                 borderRadius: 7,
-                padding: "10px 20px",
-                background: SoftPalette.Orange,
-                color: "#FFFFFF",
+                padding: "8px 16px",
+                background: theme.accentSolid,
+                color: theme.onAccent,
                 fontWeight: 600,
                 fontSize: 13,
                 cursor: "pointer",
@@ -1688,7 +1688,7 @@ export function NexSendDesktopApp({
                 width: 8,
                 height: 8,
                 borderRadius: "50%",
-                background: SoftPalette.Orange,
+                background: theme.accentSolid,
                 flexShrink: 0,
               }}
             />
