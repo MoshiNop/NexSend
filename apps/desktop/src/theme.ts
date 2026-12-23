@@ -4,18 +4,19 @@ import { ThemePreference } from "./bridge";
  * Brand and illustration colors.
  *
  * `Iris` is the interface's primary color, taken from the violet of the NexSend mark. `Orange`
- * is the mark's warm counterpart and appears in illustrations. Surfaces carry a faint iris tint
- * so the primary color and the page belong together; the pastel values are illustration-only.
+ * is the mark's warm counterpart and appears in illustrations. The page is a faintly iris-tinted
+ * canvas and content sits on it as flat, borderless surfaces, the way Material 3 layers a surface
+ * on a surface container; the pastel values are illustration-only.
  */
 export const SoftPalette = {
-  CanvasLight: "#F5F4FA",
+  CanvasLight: "#F3F1FA",
   CanvasDark: "#121117",
   CanvasAmoled: "#000000",
   SurfaceLight: "#FFFFFF",
-  SurfaceDark: "#1A1921",
-  SurfaceAmoled: "#0D0C12",
-  HairlineLight: "#E4E2EE",
-  HairlineDark: "#2F2E3B",
+  SurfaceDark: "#1D1C25",
+  SurfaceAmoled: "#111017",
+  HairlineLight: "#E3E0EE",
+  HairlineDark: "#31303D",
   Iris: "#5448E0",
   IrisDeep: "#463BC9",
   IrisBright: "#6459EA",
@@ -37,16 +38,16 @@ export const SoftPalette = {
 /** Shape and size constants shared by every screen. */
 export const UI = {
   /** Cards and dialogs. */
-  radiusCard: 16,
+  radiusCard: 20,
   /** Rows and panels nested inside a card. */
-  radiusPanel: 12,
+  radiusPanel: 14,
   /** Text fields and selects. */
-  radiusControl: 10,
+  radiusControl: 12,
   /** Badges and small tiles. */
   radiusChip: 8,
   /** Buttons are fully rounded, which sets them apart from fields at a glance. */
   radiusButton: 999,
-  controlHeight: 32,
+  controlHeight: 36,
 } as const;
 
 /**
@@ -100,6 +101,11 @@ export interface DesktopTheme {
   bgChrome: string;
   /** Row and control hover fill. */
   bgHover: string;
+  /** Fill of the most prominent surface on a screen, and the text that sits on it. */
+  primaryContainer: string;
+  onPrimaryContainer: string;
+  /** Border of an outlined control: stronger than `borderSubtle`, which only separates. */
+  outline: string;
   warnBg: string;
   warnText: string;
   shadowOverlay: string;
@@ -177,19 +183,19 @@ const LIGHT_THEME: DesktopTheme = {
   isAmoled: false,
   bgPage: SoftPalette.CanvasLight,
   bgCard: SoftPalette.SurfaceLight,
-  bgCardAlt: "#F6F5FB",
-  bgPill: "#ECEAF6",
+  bgCardAlt: "#F5F3FC",
+  bgPill: "#EAE7F6",
   glassBg: SoftPalette.CanvasLight,
   glassFrost: SoftPalette.SurfaceLight,
   glassRim: SoftPalette.HairlineLight,
   borderSubtle: SoftPalette.HairlineLight,
   textPrimary: "#1B1A22",
-  textMuted: "#64627A",
+  textMuted: "#5F5C74",
   brandBlue: SoftPalette.Iris,
   brandBlueEnd: SoftPalette.IrisDeep,
   brandBlueSoft: "rgba(84, 72, 224, 0.10)",
   accentText: "#463BC9",
-  sandBeige: "#F6F5FB",
+  sandBeige: "#F5F3FC",
   tilePhotos: SoftPalette.Pink,
   tilePhotosFg: SoftPalette.OnPastelInk,
   tileVideos: SoftPalette.Sky,
@@ -208,6 +214,9 @@ const LIGHT_THEME: DesktopTheme = {
   onAccent: "#FFFFFF",
   bgChrome: SoftPalette.CanvasLight,
   bgHover: "rgba(27, 26, 34, 0.05)",
+  primaryContainer: "#E5E1FF",
+  onPrimaryContainer: "#1D1470",
+  outline: "#CBC7DB",
   warnBg: "rgba(181, 121, 0, 0.12)",
   warnText: "#7A5200",
   shadowOverlay: "0 18px 44px rgba(34, 28, 84, 0.18), 0 2px 6px rgba(34, 28, 84, 0.08)",
@@ -215,7 +224,7 @@ const LIGHT_THEME: DesktopTheme = {
   dangerText: "#B42318",
   okBg: "rgba(29, 116, 80, 0.10)",
   okText: "#17603F",
-  shadowCard: "0 1px 2px rgba(34, 28, 84, 0.05), 0 2px 8px rgba(34, 28, 84, 0.03)",
+  shadowCard: "none",
   tones: tintedTones(SoftPalette.SurfaceLight, "#1B1A22", 0.07, LIGHT_TONE_ACCENTS),
 };
 
@@ -224,8 +233,8 @@ const DARK_THEME: DesktopTheme = {
   isAmoled: false,
   bgPage: SoftPalette.CanvasDark,
   bgCard: SoftPalette.SurfaceDark,
-  bgCardAlt: "#22212B",
-  bgPill: "#2B2A36",
+  bgCardAlt: "#262530",
+  bgPill: "#302F3B",
   glassBg: SoftPalette.CanvasDark,
   glassFrost: SoftPalette.SurfaceDark,
   glassRim: SoftPalette.HairlineDark,
@@ -236,7 +245,7 @@ const DARK_THEME: DesktopTheme = {
   brandBlueEnd: SoftPalette.IrisBright,
   brandBlueSoft: "rgba(164, 157, 255, 0.16)",
   accentText: "#B5AFFF",
-  sandBeige: "#22212B",
+  sandBeige: "#262530",
   tilePhotos: SoftPalette.Pink,
   tilePhotosFg: SoftPalette.OnPastelInk,
   tileVideos: SoftPalette.Sky,
@@ -255,6 +264,9 @@ const DARK_THEME: DesktopTheme = {
   onAccent: "#FFFFFF",
   bgChrome: SoftPalette.CanvasDark,
   bgHover: "rgba(236, 234, 243, 0.06)",
+  primaryContainer: "#322C7E",
+  onPrimaryContainer: "#E5E1FF",
+  outline: "#4B495A",
   warnBg: "rgba(226, 185, 83, 0.14)",
   warnText: "#E2B953",
   shadowOverlay: "0 16px 40px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.3)",
@@ -271,13 +283,15 @@ const AMOLED_THEME: DesktopTheme = {
   isAmoled: true,
   bgPage: SoftPalette.CanvasAmoled,
   bgCard: SoftPalette.SurfaceAmoled,
-  bgCardAlt: "#15141C",
-  bgPill: "#1F1E29",
+  bgCardAlt: "#1A1922",
+  bgPill: "#24232E",
   glassBg: SoftPalette.CanvasAmoled,
   glassFrost: SoftPalette.SurfaceAmoled,
   glassRim: "#25242F",
   borderSubtle: "#25242F",
-  sandBeige: "#15141C",
+  sandBeige: "#1A1922",
+  primaryContainer: "#27226A",
+  outline: "#3D3B4B",
   bgChrome: SoftPalette.CanvasAmoled,
   tones: tintedTones(SoftPalette.SurfaceAmoled, "#ECEAF3", 0.1, DARK_TONE_ACCENTS),
 };
