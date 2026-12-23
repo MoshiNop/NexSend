@@ -338,21 +338,10 @@ class NativeBridgeAndInstallerTest {
     }
 
     @Test
-    fun myDeviceWormholeOfflineQueueClipboardAndVcardBuildersMatchCoreContract() {
+    fun myDeviceOfflineQueueClipboardAndVcardBuildersMatchCoreContract() {
         assertEquals(
             """{"command":"set_peer_trust","device_id":"90F1571BA43323C2","trust_level":"MyDevice"}""",
             NexSendAndroidBridge.buildSetPeerTrustCommandJson("90F1571BA43323C2", "MyDevice")
-        )
-        assertEquals(
-            """{"command":"send_via_relay_wormhole","wormhole_code":"482-nexus-91","paths":["/storage/emulated/0/DCIM/a.jpg","/data/Contacts.vcf"]}""",
-            NexSendAndroidBridge.buildSendViaRelayWormholeCommandJson(
-                "482-nexus-91",
-                listOf("/storage/emulated/0/DCIM/a.jpg", "/data/Contacts.vcf")
-            )
-        )
-        assertEquals(
-            """{"command":"receive_via_relay_wormhole","wormhole_code":"482-nexus-91"}""",
-            NexSendAndroidBridge.buildReceiveViaRelayWormholeCommandJson(" 482-nexus-91 ")
         )
         assertEquals(
             """{"command":"queue_for_offline_peer","target_device_id":"DEADBEEF00112233","paths":["/tmp/report.pdf"]}""",
@@ -382,9 +371,6 @@ class NativeBridgeAndInstallerTest {
         assertTrue(NexSendAndroidBridge.shouldSkipClipboardPush("secret", isSensitiveExtra = true, lastRemoteHash = ""))
         assertTrue(NexSendAndroidBridge.shouldSkipClipboardPush("synced-from-laptop", isSensitiveExtra = false, lastRemoteHash = remoteHash))
         assertFalse(NexSendAndroidBridge.shouldSkipClipboardPush("fresh-phone-copy", isSensitiveExtra = false, lastRemoteHash = remoteHash))
-
-        val wormholeCode = NexSendAndroidBridge.generateWormholeCode()
-        assertTrue("Unexpected wormhole code format: $wormholeCode", Regex("""^\d{3}-[a-z]+-\d{2}$""").matches(wormholeCode))
 
         val vcard = NexSendAndroidBridge.buildVCard3Entry(
             displayName = "Ada; Lovelace",
