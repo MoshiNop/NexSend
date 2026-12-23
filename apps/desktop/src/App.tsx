@@ -57,6 +57,7 @@ import {
   LucideTabletSmartphone,
 } from "./components/LucideIcons";
 import { SoftPalette, UI, formatBytes, resolveDesktopTheme } from "./theme";
+import { useProgressQuietSnapshot } from "./utils/snapshotStability";
 import { selectActiveDesktopModal } from "./utils/transferHelpers";
 
 export type TabId = "start" | "browse" | "transfer" | "connect" | "utilities";
@@ -101,12 +102,25 @@ function isEditableFocusElement(node: EventTarget | Element | null): boolean {
   return Boolean(node.closest?.('[contenteditable="true"]'));
 }
 
+// Screens are large trees. Memoized, they render again only when one of their own props
+// changes, not on every state change of the shell around them.
+const MemoStartScreen = React.memo(StartScreen);
+const MemoBrowseScreen = React.memo(BrowseScreen);
+const MemoTransferScreen = React.memo(TransferScreen);
+const MemoCrossPlatformScreen = React.memo(CrossPlatformScreen);
+const MemoUtilitiesScreen = React.memo(UtilitiesScreen);
+
 export function NexSendDesktopApp({
   initialSnapshot,
 }: {
   initialSnapshot?: CoreStateSnapshot;
 } = {}) {
   const [snapshot, setSnapshot] = useState<CoreStateSnapshot | null>(initialSnapshot ?? null);
+  // Action handlers read the snapshot through this ref, so their identity does not change on
+  // every progress report and memoized screens are not rendered again for nothing.
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
+  const quietSnapshot = useProgressQuietSnapshot(snapshot);
   const [qrSvg, setQrSvg] = useState<string>("");
   const [pairingQrSvg, setPairingQrSvg] = useState<string>("");
   const [pairingUri, setPairingUri] = useState<string>("");
@@ -187,11 +201,13 @@ export function NexSendDesktopApp({
     if (dockEl) dockEl.inert = anyModalOpen;
   }, [anyModalOpen]);
 
+  const nearbyDevices = snapshot?.nearby_devices;
   useEffect(() => {
-    if (!snapshot) return;
-    const liveIds = new Set(snapshot.nearby_devices.map((d) => d.profile.device_id));
-    setSelectedMultiPeerIds((prev) => prev.filter((id) => liveIds.has(id)));
-  }, [snapshot]);
+    if (!nearbyDevices) return;
+    const liveIds = new Set(nearbyDevices.map((d) => d.profile.device_id));
+    // Keep the same array when nothing was removed: a new one would render the app again.
+    setSelectedMultiPeerIds((prev) => (prev.every((id) => liveIds.has(id)) ? prev : prev.filter((id) => liveIds.has(id))));
+  }, [nearbyDevices]);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -572,6 +588,7 @@ export function NexSendDesktopApp({
 
   const sendStagedToPeer = useCallback(
     async (deviceId: string) => {
+      const snapshot = snapshotRef.current;
       if (!snapshot) return;
       try {
         let itemRefs = snapshot.staged_send_items.map((i) => i.file_id);
@@ -590,11 +607,12 @@ export function NexSendDesktopApp({
         notify(err instanceof Error ? err.message : String(err));
       }
     },
-    [applySnapshotWithQr, notify, refreshSnapshot, snapshot],
+    [applySnapshotWithQr, notify, refreshSnapshot],
   );
 
   const sendStagedToMultiplePeers = useCallback(
     async (deviceIds: string[]) => {
+      const snapshot = snapshotRef.current;
       if (!snapshot || deviceIds.length === 0) return;
       try {
         let itemRefs = snapshot.staged_send_items.map((i) => i.file_id);
@@ -623,7 +641,7 @@ export function NexSendDesktopApp({
         notify(err instanceof Error ? err.message : String(err));
       }
     },
-    [applySnapshotWithQr, notify, refreshSnapshot, snapshot],
+    [applySnapshotWithQr, notify, refreshSnapshot],
   );
 
   const handleRetryTransfer = useCallback(
@@ -641,6 +659,7 @@ export function NexSendDesktopApp({
   );
 
   const handleShareStagedToRoom = useCallback(async () => {
+    const snapshot = snapshotRef.current;
     if (!snapshot?.active_room) return;
     const myId = snapshot.local_profile.device_id;
     const roomMemberIds = Object.keys(snapshot.active_room.members).filter((id) => id !== myId);
@@ -654,7 +673,7 @@ export function NexSendDesktopApp({
       return;
     }
     await sendStagedToMultiplePeers(targetIds);
-  }, [notify, sendStagedToMultiplePeers, snapshot]);
+  }, [notify, sendStagedToMultiplePeers]);
 
   const copyText = useCallback(
     (value: string, label: string) => {
@@ -817,6 +836,11 @@ export function NexSendDesktopApp({
     }
   }, [notify]);
 
+  const openDiagnostics = useCallback(() => {
+    setModal({ type: "diagnostics" });
+    void handleRunDiagnostics();
+  }, [handleRunDiagnostics]);
+
   const handleVaultLockPath = useCallback(
     async (path: string) => {
       try {
@@ -880,6 +904,7 @@ export function NexSendDesktopApp({
 
   const handleQueueForOfflinePeer = useCallback(
     async (deviceId: string) => {
+      const snapshot = snapshotRef.current;
       if (!snapshot) return;
       try {
         if (snapshot.staged_send_items.length === 0) {
@@ -895,11 +920,12 @@ export function NexSendDesktopApp({
         notify(err instanceof Error ? err.message : String(err));
       }
     },
-    [applySnapshotWithQr, notify, snapshot],
+    [applySnapshotWithQr, notify],
   );
 
   const handleSendStagedViaWormhole = useCallback(
     async (wormholeCode: string) => {
+      const snapshot = snapshotRef.current;
       if (!snapshot) return;
       const trimmed = wormholeCode.trim();
       if (trimmed.length < 4) {
@@ -921,7 +947,7 @@ export function NexSendDesktopApp({
         notify(err instanceof Error ? err.message : String(err));
       }
     },
-    [applySnapshotWithQr, notify, snapshot],
+    [applySnapshotWithQr, notify],
   );
 
   const handleSyncFolderDelta = useCallback(
@@ -1244,7 +1270,7 @@ export function NexSendDesktopApp({
 
   const sharedScreenProps = {
     theme,
-    snapshot,
+    snapshot: quietSnapshot ?? snapshot,
     qrSvg,
     retryableTransferIds,
     searchQuery,
@@ -1277,10 +1303,7 @@ export function NexSendDesktopApp({
     onUpdateSaveRules: handleUpdateSaveRules,
     onUpdateBandwidthLimits: handleUpdateBandwidthLimits,
     onCleanTempFiles: handleCleanTempFiles,
-    onRunDiagnostics: () => {
-      setModal({ type: "diagnostics" });
-      void handleRunDiagnostics();
-    },
+    onRunDiagnostics: openDiagnostics,
     onVaultLockPath: handleVaultLockPath,
     onTrashMovePath: handleTrashMovePath,
     onQueueForOfflinePeer: handleQueueForOfflinePeer,
@@ -1559,11 +1582,12 @@ export function NexSendDesktopApp({
 
           <main className="ns-main">
             <div key={tab} className="ns-view-enter">
-              {tab === "start" && <StartScreen {...sharedScreenProps} />}
-              {tab === "browse" && <BrowseScreen {...sharedScreenProps} />}
-              {tab === "transfer" && <TransferScreen {...sharedScreenProps} />}
-              {tab === "connect" && <CrossPlatformScreen {...sharedScreenProps} />}
-              {tab === "utilities" && <UtilitiesScreen {...sharedScreenProps} />}
+              {tab === "start" && <MemoStartScreen {...sharedScreenProps} />}
+              {tab === "browse" && <MemoBrowseScreen {...sharedScreenProps} />}
+              {/* The only screen that draws transfer progress, so it takes the live snapshot. */}
+              {tab === "transfer" && <MemoTransferScreen {...sharedScreenProps} snapshot={snapshot} />}
+              {tab === "connect" && <MemoCrossPlatformScreen {...sharedScreenProps} />}
+              {tab === "utilities" && <MemoUtilitiesScreen {...sharedScreenProps} />}
             </div>
           </main>
         </div>
