@@ -923,33 +923,6 @@ export function NexSendDesktopApp({
     [applySnapshotWithQr, notify],
   );
 
-  const handleSendStagedViaWormhole = useCallback(
-    async (wormholeCode: string) => {
-      const snapshot = snapshotRef.current;
-      if (!snapshot) return;
-      const trimmed = wormholeCode.trim();
-      if (trimmed.length < 4) {
-        notify("Enter or generate a Wormhole code (4+ characters) first.");
-        return;
-      }
-      try {
-        if (snapshot.staged_send_items.length === 0) {
-          const picked = await desktopApi.pickPaths(false);
-          if (picked.length === 0) return;
-          const staged = await desktopApi.stagePaths(picked, false);
-          applySnapshotWithQr(staged);
-        }
-        const updated = await desktopApi.sendStagedViaWormhole(trimmed);
-        applySnapshotWithQr(updated);
-        setTab("transfer");
-        notify(`Sending staged item(s) via E2EE Wormhole ${trimmed}...`);
-      } catch (err) {
-        notify(err instanceof Error ? err.message : String(err));
-      }
-    },
-    [applySnapshotWithQr, notify],
-  );
-
   const handleSyncFolderDelta = useCallback(
     async (deviceId: string) => {
       try {
@@ -1307,7 +1280,6 @@ export function NexSendDesktopApp({
     onVaultLockPath: handleVaultLockPath,
     onTrashMovePath: handleTrashMovePath,
     onQueueForOfflinePeer: handleQueueForOfflinePeer,
-    onSendStagedViaWormhole: handleSendStagedViaWormhole,
     onSyncFolderDelta: handleSyncFolderDelta,
     onPushClipboardNow: handlePushClipboardNow,
     onUpdateRelayConfig: handleUpdateRelayConfig,
