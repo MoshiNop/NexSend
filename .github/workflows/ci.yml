@@ -72,10 +72,11 @@ jobs:
       - name: Build 3-ABI JNI libraries
         run: |
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o apps/android/app/src/main/jniLibs build -p nexsend-ffi --release
-      - name: Build, Unit Test & Lint Android Debug & Release APKs
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.14.5"
-      - run: |
+      - name: Build, Unit Test & Lint Android Debug & Release APKs
+        run: |
           cd apps/android
           ./gradlew testDebugUnitTest lintVitalRelease assembleDebug assembleRelease -PskipRustBuild=true -PallowUnsignedOrDebugRelease=true --no-daemon

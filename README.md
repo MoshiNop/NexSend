@@ -4,11 +4,13 @@ Fast, private, cross-platform local file and text sharing powered by a shared Ru
 
 NexSend transfers files, nested folders, and text snippets directly over your local network or Wi-Fi Hotspot with zero accounts, zero cloud uploads, and zero telemetry.
 
+> **Network note:** PairDrop compatibility is enabled by default. While it is on, NexSend keeps a connection to a PairDrop signalling server (`https://pairdrop.net` unless you configure your own) so PairDrop browsers can find this device. Turn off PairDrop compatibility in Settings for a strictly local-network setup. LocalSend compatibility is also on by default and stays on the local network.
+
 ---
 
 ## Shipped Capabilities
 
-- **Shared Rust Engine (`nexsend-core`)**: Unified state machine, locale-independent multi-NIC discovery, `binary-chunk-v2` zero-Base64 encrypted transport, single-pass streaming `BLAKE3`, `deflate-v1` adaptive compression, bandwidth QoS token buckets, resumable `.part` chunk journals, incremental folder delta sync (`folder_sync`), opt-in LocalSend v2.1 interoperability (`:53317`), and self-hostable zero-knowledge E2EE Relay & Wormhole P2P (`relay_net`).
+- **Shared Rust Engine (`nexsend-core`)**: Unified state machine, locale-independent multi-NIC discovery, `binary-chunk-v2` zero-Base64 encrypted transport, single-pass streaming `BLAKE3`, `deflate-v1` adaptive compression, bandwidth QoS token buckets, resumable `.part` chunk journals, incremental folder delta sync (`folder_sync`), LocalSend v2.1 interoperability (`:53317`, on by default) and PairDrop interoperability (on by default), and self-hostable zero-knowledge E2EE Relay & Wormhole P2P (`relay_net`).
 - **End-to-End Encrypted Peer Transfers**: Ephemeral contributory X25519 key exchange + Ed25519 V2 full-profile signatures + ChaCha20-Poly1305 AEAD framing with length-header AAD, session-bound 6-digit + 4-emoji SAS verification, and per-chunk + full-file `BLAKE3` integrity checks.
 - **Hybrid Local, Offline & Cross-Network Connectivity**:
   - **Same Network**: Signed UDP beacons (`:53318` multicast `224.0.0.167` + per-NIC directed subnet broadcasts), RFC 6762 `_nexsend._tcp.local` mDNS (`:5353`), smart dual-purpose QR pairing, and targeted 6-digit pairing codes (including in `Hidden` mode).
@@ -17,7 +19,7 @@ NexSend transfers files, nested folders, and text snippets directly over your lo
 - **Folder Structure, Delta Sync & Metadata Preservation**: Preserves nested relative hierarchies, empty directories, and original file modification timestamps (`mtime`), supports fast metadata-first **Incremental Folder Delta Sync**, per-file subset acceptance & custom destination overrides, and `Rename` / `Overwrite` / `SkipIdentical` conflict policies.
 - **Zero-Install Browser Share Portal v2 (`:53320`)**: Embedded single-file web UI (`apps/web-share/index.html`) with `/api/v1/prepare-upload` batch upload approval, upload cancel + live speed/ETA, zero-temp streaming `STORE` ZIP64 downloads over chunked HTTP, 5-minute `"one-time"` `Range` leases, expiring `/s/<slug>` capability URLs, optional `#key=` client-side WebCrypto `AES-GCM` mode, DNS-rebinding `Host` & CSRF guards, and 9-locale + RTL rendering.
 - **Multi-Surface Clients & 9 Built-In Locales** (`en`, `es`, `fr`, `de`, `bn`, `ar` RTL, `hi`, `ja`, `zh`):
-  - **Android** (`apps/android`): Kotlin + Jetpack Compose Material You 3 (Dynamic Color + `#000000` AMOLED), 3-ABI JNI v3 (`arm64-v8a`, `armeabi-v7a`, `x86_64`), Direct Share targets, split-APK `.apks` `PackageInstaller`, Gallery `MediaStore` routing, Quick Settings Tile, and streaming Contacts `.vcf`/Media/Apps migration.
+  - **Android** (`apps/android`): Kotlin + Jetpack Compose with the NexSend Soft UI (light, dark and `#000000` AMOLED themes), 3-ABI JNI v3 (`arm64-v8a`, `armeabi-v7a`, `x86_64`), Direct Share targets, split-APK `.apks` `PackageInstaller`, Gallery `MediaStore` routing, Quick Settings Tile, and streaming Contacts `.vcf`/Media/Apps migration.
   - **Desktop** (`apps/desktop`): Windows & Linux native app (Tauri v2 + React 18 + TypeScript) with Windows DPAPI identity sealing, AEAD-encrypted `index.nxvault` (`NXVLT3` 16 MiB memory-hard KDF), native OS Recycle Bin/Trash, `Ctrl+V` screenshot/file/text paste, polite OS notifications, autostart, and opt-in `MyDevice` E2EE Clipboard Sync.
   - **Headless CLI** (`crates/nexsend-cli`): `discover`, `send`, `send-text`, `sync`, `receive`, `serve-web`, `serve-relay`, `wormhole-send`, `wormhole-receive`, `daemon`, `locales`, `snapshot`, and `diagnostics`.
 

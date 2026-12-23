@@ -38,13 +38,20 @@ base64 = "0.22"
 zeroize = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
-rustls-pki-types = "1"
 webpki-roots = "1.0"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 rsa = { version = "0.9", features = ["sha2"] }
 x509-parser = { version = "0.18", features = ["verify"] }
 unicode-normalization = "0.1"
-tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake", "__rustls-tls", "rustls-tls-webpki-roots"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
 futures-util = { version = "0.3", features = ["sink"] }
 str0m = { version = "0.25", default-features = false, features = ["rust-crypto"] }
 
+# Release builds ship to end users as the desktop app, the CLI and the Android JNI library.
+# Thin LTO with a single codegen unit and stripped symbols cuts binary size substantially.
+# `panic` stays at the default `unwind`: the FFI boundary relies on `catch_unwind` to keep a
+# Rust panic from crossing into the JVM.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
