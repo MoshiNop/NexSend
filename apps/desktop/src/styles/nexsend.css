@@ -261,9 +261,10 @@ a:focus-visible,
   align-items: center;
 }
 
+/* Pairs up while each side has room, stacks otherwise; follows its container, not the window. */
 .ns-split-2col {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
   gap: 12px;
 }
 
@@ -291,7 +292,7 @@ a:focus-visible,
 
 .ns-category-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
   gap: 10px;
 }
 
@@ -379,8 +380,11 @@ a:focus-visible,
 .ns-compact-dock {
   display: none;
   position: fixed;
-  left: 50%;
-  transform: translateX(-50%);
+  /* Centered with auto margins: a 50% offset would cap the width at half the window. */
+  left: 12px;
+  right: 12px;
+  margin: 0 auto;
+  width: fit-content;
   bottom: 12px;
   z-index: 40;
   max-width: calc(100vw - 24px);
@@ -475,8 +479,7 @@ a:focus-visible,
     padding: 16px;
   }
 
-  .ns-grid-home-radar,
-  .ns-split-2col {
+  .ns-grid-home-radar {
     grid-template-columns: minmax(0, 1fr);
   }
 }
