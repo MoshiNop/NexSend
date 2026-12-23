@@ -1949,6 +1949,19 @@ async fn handle_pairdrop_app_message(
                 return;
             }
             if let Some(ref mut cur) = inc.current_file {
+                // Never write more than the size the user consented to.
+                let within_declared_size = cur
+                    .received_bytes
+                    .checked_add(chunk.len() as u64)
+                    .is_some_and(|total| total <= cur.expected_size);
+                if !within_declared_size {
+                    let part = cur.staged.part_path.clone();
+                    let sid = inc.session_id.clone();
+                    *incoming = None;
+                    let _ = fs::remove_file(&part).await;
+                    core.fail_transfer(&sid, "PairDrop peer sent more data than it declared.");
+                    return;
+                }
                 if cur.writer.write_all(&chunk).await.is_err() {
                     let part = cur.staged.part_path.clone();
                     let sid = inc.session_id.clone();
@@ -2200,6 +2213,27 @@ async fn handle_pairdrop_app_message(
             let Ok(hdr) = serde_json::from_value::<PairDropFileHeaderMsg>(val) else {
                 return;
             };
+            // The user consented to the files listed in the `request`. Each `header` must
+            // announce the next of those files, unchanged, and only once the previous file is
+            // complete; otherwise a peer could swap the name or size after consent or leave
+            // orphaned partial files behind.
+            let matches_consent = inc.current_file.is_none()
+                && inc
+                    .headers
+                    .front()
+                    .is_some_and(|consented| consented.name == hdr.name && consented.size == hdr.size);
+            if !matches_consent {
+                let mut rejected = incoming.take().unwrap();
+                if let Some(cur) = rejected.current_file.take() {
+                    drop(cur.writer);
+                    let _ = fs::remove_file(&cur.staged.part_path).await;
+                }
+                core.fail_transfer(
+                    &rejected.session_id,
+                    "PairDrop file header did not match the accepted request.",
+                );
+                return;
+            }
             let idx = inc.saved_paths.len();
             let file_id = format!("pd-{idx}");
             let base_dir = inc

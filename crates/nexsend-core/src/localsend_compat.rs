@@ -1534,13 +1534,29 @@ async fn handle_localsend_http(
             }
             if let Some(sid) = cancelled_id {
                 core.fail_transfer(&sid, "Transfer cancelled by LocalSend sender.");
-            } else if let Some(sid) = sid_q {
-                core.fail_transfer(&sid, "Transfer cancelled by remote LocalSend peer.");
+            } else if let Some(local_transfer_id) = sid_q
+                .as_deref()
+                .and_then(|sid| outbound_transfer_for_remote_session(sid, peer_addr.ip()))
+            {
+                // Only the peer we are uploading to may cancel, and only that upload: the session
+                // id it sends is resolved to our own transfer id, never used as one directly.
+                core.fail_transfer(&local_transfer_id, "Transfer cancelled by remote LocalSend peer.");
             }
             write_simple_http(stream, 200, "OK", "application/json", b"{}", req.close_requested).await
         }
 
         ("POST", "/api/localsend/v2/prepare-download") => {
+            if !localsend_web_download_allowed(&snap, core.is_browser_share_expired(None, now_unix_ms())) {
+                return write_simple_http(
+                    stream,
+                    403,
+                    "Forbidden",
+                    "application/json",
+                    br#"{"message":"Web download not initialized."}"#,
+                    true,
+                )
+                .await;
+            }
             let supplied_pin = req.query.get("pin").map(String::as_str);
             let req_sid = req.query.get("sessionId").map(String::as_str);
             enum PrepDlAction {
@@ -1683,7 +1699,9 @@ async fn handle_localsend_http(
                     .and_then(|(_, sess)| sess.files.get(&fid))
                     .cloned()
             };
-            let Some((dto, disk_path)) = target else {
+            let still_allowed =
+                localsend_web_download_allowed(&snap, core.is_browser_share_expired(None, now_unix_ms()));
+            let Some((dto, disk_path)) = target.filter(|_| still_allowed) else {
                 return write_simple_http(
                     stream,
                     403,
@@ -1862,6 +1880,9 @@ pub async fn send_to_localsend_v2_peer(
         serde_json::from_slice(&prep_body).map_err(|e| CoreError::IoError {
             message: format!("Invalid LocalSend prepare-upload response: {e}"),
         })?;
+
+    let _outbound_session =
+        OutboundSessionGuard::register(&prep_resp.session_id, target_addr.ip(), &tid);
 
     // Pool(2) concurrent uploads matching official LocalSend app throughput
     let pool = Arc::new(Semaphore::new(2));
@@ -2926,13 +2947,87 @@ async fn read_json_body(
     Ok(out)
 }
 
+/// Outbound uploads in flight, keyed by the receiver-issued session id, so that a `/cancel`
+/// from that receiver can be mapped to the local transfer it refers to.
+fn outbound_sessions() -> &'static Mutex<HashMap<String, (IpAddr, String)>> {
+    static SESSIONS: OnceLock<Mutex<HashMap<String, (IpAddr, String)>>> = OnceLock::new();
+    SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Returns the local transfer id for `remote_session_id` when `peer_ip` is the receiver of it.
+fn outbound_transfer_for_remote_session(remote_session_id: &str, peer_ip: IpAddr) -> Option<String> {
+    let sessions = outbound_sessions().lock().unwrap_or_else(|e| e.into_inner());
+    sessions
+        .get(remote_session_id)
+        .filter(|(receiver_ip, _)| *receiver_ip == peer_ip)
+        .map(|(_, local_transfer_id)| local_transfer_id.clone())
+}
+
+/// Keeps an outbound session registered for as long as its upload runs.
+struct OutboundSessionGuard {
+    remote_session_id: String,
+}
+
+impl OutboundSessionGuard {
+    fn register(remote_session_id: &str, receiver_ip: IpAddr, local_transfer_id: &str) -> Self {
+        outbound_sessions()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                remote_session_id.to_string(),
+                (receiver_ip, local_transfer_id.to_string()),
+            );
+        Self {
+            remote_session_id: remote_session_id.to_string(),
+        }
+    }
+}
+
+impl Drop for OutboundSessionGuard {
+    fn drop(&mut self) {
+        outbound_sessions()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.remote_session_id);
+    }
+}
+
+/// Decides whether the LocalSend "download from sender" API may expose the Browser Share items.
+///
+/// Those items are the same files the Browser Share portal serves, so this route must not be a
+/// way around the portal's controls: the share has to be running and unexpired, and when the host
+/// protects the portal with a PIN or per-visitor approval, a LocalSend PIN must protect this route.
+fn localsend_web_download_allowed(snap: &crate::boundary::CoreStateSnapshot, share_expired: bool) -> bool {
+    let share = &snap.browser_share;
+    if share.status != crate::web_share::BrowserShareStatus::Running || share_expired {
+        return false;
+    }
+    let portal_is_gated = share.pin_code.is_some() || share.require_visitor_approval;
+    let has_localsend_pin = snap
+        .settings
+        .localsend_pin
+        .as_deref()
+        .is_some_and(|pin| !pin.trim().is_empty());
+    !portal_is_gated || has_localsend_pin
+}
+
+/// Longest chunk-size line (hex size plus extensions) accepted from a peer.
+const MAX_CHUNK_SIZE_LINE_BYTES: usize = 1024;
+
 async fn read_line_crlf(stream: &mut BoxedStream, buf: &mut Vec<u8>) -> CoreResult<String> {
     let mut tmp = [0u8; 256];
     loop {
-        if let Some(pos) = buf.windows(2).position(|w| w == b"\r\n") {
+        // A chunk-size line always starts at the front of `buf`, so only that window is searched.
+        let window = &buf[..buf.len().min(MAX_CHUNK_SIZE_LINE_BYTES + 2)];
+        if let Some(pos) = window.windows(2).position(|w| w == b"\r\n") {
             let line = String::from_utf8_lossy(&buf[..pos]).to_string();
             buf.drain(..pos + 2);
             return Ok(line);
+        }
+        if buf.len() > MAX_CHUNK_SIZE_LINE_BYTES {
+            return Err(CoreError::IoError {
+                message: "HTTP chunk size line is too long".to_string(),
+            });
         }
         let n = tokio::time::timeout(HTTP_IO_TIMEOUT, stream.read(&mut tmp))
             .await
@@ -2965,7 +3060,9 @@ async fn read_chunked_bytes_capped(
             let _ = read_line_crlf(stream, leftover).await;
             return Ok(out);
         }
-        if out.len() + chunk_len > max_bytes {
+        // `chunk_len` is peer-controlled; compare against the remaining budget so the
+        // arithmetic below cannot overflow.
+        if chunk_len > max_bytes.saturating_sub(out.len()) {
             return Err(CoreError::InvalidConfiguration {
                 reason: "Chunked JSON exceeds maximum limit".to_string(),
             });

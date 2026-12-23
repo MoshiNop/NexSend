@@ -244,11 +244,15 @@ pub fn decode_http_chunked(input: &[u8]) -> Vec<u8> {
             break;
         };
         pos += rel_end + 2;
-        if sz == 0 || pos + sz > input.len() {
+        // `sz` is peer-controlled: a size near `usize::MAX` must not wrap the bounds check.
+        let Some(chunk_end) = pos.checked_add(sz).filter(|end| *end <= input.len()) else {
+            break;
+        };
+        if sz == 0 {
             break;
         }
-        out.extend_from_slice(&input[pos..pos + sz]);
-        pos += sz + 2;
+        out.extend_from_slice(&input[pos..chunk_end]);
+        pos = chunk_end.saturating_add(2);
     }
     out
 }

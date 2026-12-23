@@ -411,6 +411,42 @@ async fn test_localsend_text_204_prepare_download_and_client_sender() {
         )
         .unwrap();
 
+    // Regression: while Browser Share is stopped, or gated by visitor approval with no LocalSend
+    // PIN, the LocalSend download route must not expose the shared items.
+    for make_reachable in [false, true] {
+        if make_reachable {
+            receiver
+                .dispatch(
+                    CoreCommand::SetBrowserShareStatus {
+                        status: crate::web_share::BrowserShareStatus::Running,
+                    },
+                    1_502,
+                )
+                .unwrap();
+        }
+        let (gated_code, _, _) = send_localsend_request_once(
+            addr,
+            "POST",
+            "/api/localsend/v2/prepare-download",
+            "application/json",
+            b"",
+            true,
+            Some(fp.clone()),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        assert_eq!(gated_code, 403);
+    }
+    receiver
+        .dispatch(
+            CoreCommand::SetBrowserShareRequireVisitorApproval {
+                require_approval: false,
+            },
+            1_503,
+        )
+        .unwrap();
+
     let (dl_pcode, dl_pbody, _) = send_localsend_request_once(
         addr,
         "POST",
@@ -1708,6 +1744,9 @@ async fn test_full_matrix_large_multifile_unicode_and_concurrent_transfers() {
     let chunked_raw = b"7\r\n{\"ok\":1\r\n1\r\n}\r\n0\r\n\r\n";
     let decoded = crate::compat_io::decode_http_chunked(chunked_raw);
     assert_eq!(decoded, br#"{"ok":1}"#);
+    // Regression: a hostile chunk size near `usize::MAX` must stop decoding, not overflow.
+    let hostile = b"2\r\nok\r\nffffffffffffffff\r\nxx\r\n0\r\n\r\n";
+    assert_eq!(crate::compat_io::decode_http_chunked(hostile), b"ok");
 
     ls_task.abort();
     nx_runtime.shutdown().await;
