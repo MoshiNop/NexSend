@@ -155,7 +155,7 @@
 }
 
 .ns-switch-thumb {
-  transition: transform 220ms var(--ns-ease-overshoot);
+  transition: transform 220ms var(--ns-ease-overshoot), scale 160ms var(--ns-ease);
 }
 
 label:active .ns-switch-thumb {
