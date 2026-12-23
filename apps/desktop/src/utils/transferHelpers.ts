@@ -517,20 +517,3 @@ export const SUPPORTED_UI_LOCALES: readonly { code: string; label: string }[] = 
   { code: "ja", label: "日本語 (ja)" },
   { code: "zh", label: "中文 (zh)" },
 ];
-
-export function generateWormholeCode(): string {
-  const wordsA = ["cobalt", "solar", "emerald", "quantum", "glacier", "velvet", "nordic", "amber"];
-  const wordsB = ["falcon", "orca", "lynx", "comet", "narwhal", "phoenix", "raven", "dolphin"];
-  const arr = new Uint32Array(3);
-  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
-    crypto.getRandomValues(arr);
-  } else {
-    arr[0] = Math.floor(Math.random() * 900);
-    arr[1] = Math.floor(Math.random() * wordsA.length);
-    arr[2] = Math.floor(Math.random() * wordsB.length);
-  }
-  const num = 100 + (arr[0] % 900);
-  const w1 = wordsA[arr[1] % wordsA.length];
-  const w2 = wordsB[arr[2] % wordsB.length];
-  return `${num}-${w1}-${w2}`;
-}
