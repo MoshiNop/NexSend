@@ -4,19 +4,22 @@ interface IconProps {
   size?: number;
   color?: string;
   className?: string;
+  /** Interior fill, for icons that have a filled state (a starred favorite). */
+  fill?: string;
 }
 
 const Base = ({
   size = 18,
   color = "currentColor",
   className,
+  fill = "none",
   children,
 }: React.PropsWithChildren<IconProps>) => (
   <svg
     width={size}
     height={size}
     viewBox="0 0 24 24"
-    fill="none"
+    fill={fill}
     stroke={color}
     strokeWidth={1.75}
     strokeLinecap="round"
