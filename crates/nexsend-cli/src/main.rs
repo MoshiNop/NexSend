@@ -47,8 +47,6 @@ struct CliParsed {
     dir: Option<PathBuf>,
     data_dir: Option<PathBuf>,
     pin: Option<String>,
-    relay: Option<String>,
-    code: Option<String>,
     auto_accept: bool,
     json_output: bool,
     timeout_secs: u64,
@@ -428,8 +426,6 @@ fn parse_cli_args(raw: &[String]) -> Result<CliParsed, String> {
     let mut dir = None;
     let mut data_dir = None;
     let mut pin = None;
-    let mut relay = None;
-    let mut code = None;
     let mut auto_accept = false;
     let mut json_output = false;
     let mut timeout_secs = 3u64;
@@ -447,8 +443,6 @@ fn parse_cli_args(raw: &[String]) -> Result<CliParsed, String> {
                     dir: None,
                     data_dir: None,
                     pin: None,
-                    relay: None,
-                    code: None,
                     auto_accept: false,
                     json_output: false,
                     timeout_secs,
@@ -483,20 +477,6 @@ fn parse_cli_args(raw: &[String]) -> Result<CliParsed, String> {
                 i += 1;
                 let val = raw.get(i).ok_or_else(|| "Missing value for --pin".to_string())?;
                 pin = Some(val.clone());
-            }
-            "--relay" => {
-                i += 1;
-                let val = raw
-                    .get(i)
-                    .ok_or_else(|| "Missing value for --relay".to_string())?;
-                relay = Some(val.clone());
-            }
-            "--code" => {
-                i += 1;
-                let val = raw
-                    .get(i)
-                    .ok_or_else(|| "Missing value for --code".to_string())?;
-                code = Some(val.clone());
             }
             "--timeout" => {
                 i += 1;
@@ -535,8 +515,6 @@ fn parse_cli_args(raw: &[String]) -> Result<CliParsed, String> {
         dir,
         data_dir,
         pin,
-        relay,
-        code,
         auto_accept,
         json_output,
         timeout_secs,
@@ -1346,60 +1324,6 @@ async fn execute_cli_send_text(
     Ok((tid, done))
 }
 
-fn resolve_cli_relay_addr(parsed: &CliParsed, core: &NexSendCore) -> Result<SocketAddr, String> {
-    let raw = parsed
-        .relay
-        .clone()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| core.state_snapshot(now_ms()).settings.relay_server_url);
-    if raw.trim().is_empty() {
-        return Err(
-            "Missing relay server address. Pass --relay <HOST:PORT> or configure relay_server_url."
-                .to_string(),
-        );
-    }
-    nexsend_core::relay_net::parse_relay_server_addr(&raw).map_err(|e| e.user_message())
-}
-
-async fn execute_cli_wormhole_send(
-    core: &NexSendCore,
-    relay_addr: SocketAddr,
-    code: &str,
-    paths: &[PathBuf],
-    auto_accept: bool,
-    json_output: bool,
-) -> Result<(String, CompletedLanTransfer), String> {
-    let _ = core.dispatch(CoreCommand::SetServerRunning { running: false }, now_ms());
-    let tid = next_transfer_id("cli-wh-send");
-    let assistant = spawn_cli_event_assistant(core.clone(), auto_accept, !json_output);
-    let res = nexsend_core::relay_net::send_via_wormhole(core, relay_addr, code, &tid, paths).await;
-    assistant.abort();
-    let done = res.map_err(|e| e.user_message())?;
-    Ok((tid, done))
-}
-
-async fn execute_cli_wormhole_receive(
-    core: &NexSendCore,
-    relay_addr: SocketAddr,
-    code: &str,
-    save_dir: &Path,
-    auto_accept: bool,
-    json_output: bool,
-) -> Result<CompletedLanTransfer, String> {
-    if auto_accept {
-        let _ = core.dispatch(
-            CoreCommand::SetQuickSaveMode {
-                mode: QuickSaveMode::On,
-            },
-            now_ms(),
-        );
-    }
-    let assistant = spawn_cli_event_assistant(core.clone(), auto_accept, !json_output);
-    let res = nexsend_core::relay_net::receive_via_wormhole(core, relay_addr, code, save_dir).await;
-    assistant.abort();
-    res.map_err(|e| e.user_message())
-}
-
 async fn execute_cli_folder_sync(
     core: &NexSendCore,
     target: &str,
@@ -1443,15 +1367,7 @@ fn print_help(topic: Option<&str>) {
         Some("serve-relay") => {
             println!("Usage: nexsend-cli serve-relay [--port 53325] [--json]");
             println!();
-            println!("Starts the self-hostable zero-knowledge E2EE NexSend Relay & Wormhole server.");
-            return;
-        }
-        Some("wormhole-send") => {
-            println!("Usage: nexsend-cli wormhole-send --relay <HOST:PORT> --code <CODE> <PATHS...> [-y] [--json]");
-            return;
-        }
-        Some("wormhole-receive") => {
-            println!("Usage: nexsend-cli wormhole-receive --relay <HOST:PORT> --code <CODE> [SAVE_DIR] [-y] [--json]");
+            println!("Starts the self-hostable zero-knowledge E2EE NexSend Relay server for paired devices.");
             return;
         }
         Some("send-text") => {
@@ -1484,9 +1400,7 @@ fn print_help(topic: Option<&str>) {
     println!("  send <target> <paths...>         Send files or folders (IP:Port, URI, 6-digit code, or peer name/ID)");
     println!("  sync <target> <folder>           Incrementally delta-sync a folder (skipping unchanged files)");
     println!("  send-text <target> <message>     Send a quick text/link snippet over encrypted LAN");
-    println!("  serve-relay [--port 53325]       Start self-hostable zero-knowledge E2EE relay & wormhole server");
-    println!("  wormhole-send <paths...>         Send files/folders cross-network (--relay <host:port> --code <code>)");
-    println!("  wormhole-receive [save_dir]      Receive cross-network wormhole transfer (--relay <host:port> --code <code>)");
+    println!("  serve-relay [--port 53325]       Start self-hostable zero-knowledge E2EE relay for paired devices");
     println!("  diagnostics [--json]             Run socket/firewall probes & privacy-scrubbed diagnostic check");
     println!("  locales [code]                   List supported locales and inspect localized strings");
     println!("  demo                             Run local loopback discovery & E2E verification");
@@ -1498,8 +1412,6 @@ fn print_help(topic: Option<&str>) {
     println!("  -d, --dir <path>                 Override downloads / save directory");
     println!("      --data-dir <path>            Override persistent state/identity directory");
     println!("      --pin <code>                 Set Browser Share PIN (4-32 chars)");
-    println!("      --relay <host:port>          Zero-knowledge E2EE relay server address");
-    println!("      --code <code>                Wormhole rendezvous code (4+ chars)");
     println!("  -y, --yes                        Auto-accept SAS pairing, LAN transfers, visitors & uploads");
     println!("      --trust-senders              With --yes: save auto-paired devices as trusted, which lets them");
     println!("                                   run incremental `sync` against files already in the save folder");
@@ -2180,149 +2092,6 @@ async fn main() {
             let _ = tokio::time::timeout(Duration::from_secs(2), run_task).await;
         }
 
-        "wormhole-send" => {
-            let Some(code) = parsed.code.clone().filter(|c| c.trim().len() >= 4) else {
-                eprintln!(
-                    "Usage: nexsend-cli wormhole-send --relay <HOST:PORT> --code <CODE> <PATHS...> [-y] [--json]"
-                );
-                std::process::exit(1);
-            };
-            if parsed.positionals.is_empty() {
-                eprintln!(
-                    "Usage: nexsend-cli wormhole-send --relay <HOST:PORT> --code <CODE> <PATHS...> [-y] [--json]"
-                );
-                std::process::exit(1);
-            }
-            let relay_addr = match resolve_cli_relay_addr(&parsed, &core) {
-                Ok(a) => a,
-                Err(e) => {
-                    eprintln!("Relay error: {e}");
-                    std::process::exit(1);
-                }
-            };
-            let paths: Vec<PathBuf> = parsed.positionals.iter().map(PathBuf::from).collect();
-            let res = execute_cli_wormhole_send(
-                &core,
-                relay_addr,
-                &code,
-                &paths,
-                effective_auto_accept,
-                parsed.json_output,
-            )
-            .await;
-            persist_cli_state(&core, &data_dir, quick_save_mode_to_persist);
-
-            match res {
-                Ok((tid, done)) => {
-                    if parsed.json_output {
-                        let out = serde_json::json!({
-                            "status": "sent-wormhole",
-                            "transfer_id": tid,
-                            "relay": relay_addr.to_string(),
-                            "total_bytes": done.total_bytes,
-                            "total_human": format_human_bytes(done.total_bytes),
-                            "peer_name": done.peer_profile.display_name,
-                            "peer_device_id": done.peer_profile.device_id,
-                            "sas_digits": done.sas.digits,
-                        });
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&out).unwrap_or_else(|_| "{}".to_string())
-                        );
-                    } else {
-                        println!(
-                            "Wormhole sent {} ({} bytes) to '{}' via relay {relay_addr} (SAS: {} {})",
-                            format_human_bytes(done.total_bytes),
-                            done.total_bytes,
-                            done.peer_profile.display_name,
-                            done.sas.digits,
-                            done.sas.emojis.join(" ")
-                        );
-                    }
-                }
-                Err(e) => {
-                    eprintln!("Wormhole send error: {e}");
-                    std::process::exit(1);
-                }
-            }
-        }
-
-        "wormhole-receive" => {
-            let Some(code) = parsed.code.clone().filter(|c| c.trim().len() >= 4) else {
-                eprintln!(
-                    "Usage: nexsend-cli wormhole-receive --relay <HOST:PORT> --code <CODE> [SAVE_DIR] [-y] [--json]"
-                );
-                std::process::exit(1);
-            };
-            if parsed.positionals.len() > 1 {
-                eprintln!(
-                    "Unexpected extra positional argument '{}'.",
-                    parsed.positionals[1]
-                );
-                std::process::exit(1);
-            }
-            let relay_addr = match resolve_cli_relay_addr(&parsed, &core) {
-                Ok(a) => a,
-                Err(e) => {
-                    eprintln!("Relay error: {e}");
-                    std::process::exit(1);
-                }
-            };
-            let save_dir = parsed
-                .dir
-                .clone()
-                .or_else(|| parsed.positionals.first().map(PathBuf::from))
-                .unwrap_or(fallback_save_dir);
-
-            let res = execute_cli_wormhole_receive(
-                &core,
-                relay_addr,
-                &code,
-                &save_dir,
-                effective_auto_accept,
-                parsed.json_output,
-            )
-            .await;
-            persist_cli_state(&core, &data_dir, quick_save_mode_to_persist);
-
-            match res {
-                Ok(done) => {
-                    if parsed.json_output {
-                        let out = serde_json::json!({
-                            "status": "received-wormhole",
-                            "relay": relay_addr.to_string(),
-                            "total_bytes": done.total_bytes,
-                            "total_human": format_human_bytes(done.total_bytes),
-                            "peer_name": done.peer_profile.display_name,
-                            "peer_device_id": done.peer_profile.device_id,
-                            "sas_digits": done.sas.digits,
-                            "saved_files": done.saved_files.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(),
-                        });
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&out).unwrap_or_else(|_| "{}".to_string())
-                        );
-                    } else {
-                        println!(
-                            "Wormhole received {} ({} bytes) from '{}' (SAS: {} {})",
-                            format_human_bytes(done.total_bytes),
-                            done.total_bytes,
-                            done.peer_profile.display_name,
-                            done.sas.digits,
-                            done.sas.emojis.join(" ")
-                        );
-                        for path in done.saved_files {
-                            println!("  Saved: {}", path.display());
-                        }
-                    }
-                }
-                Err(e) => {
-                    eprintln!("Wormhole receive error: {e}");
-                    std::process::exit(1);
-                }
-            }
-        }
-
         "demo" => {
             println!("=== NexSend Live Discovery + Encrypted LAN Transfer Verification ===");
 
@@ -2945,29 +2714,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_parses_relay_wormhole_and_sync_flags_and_subcommands() {
-        let wh_send: Vec<String> = [
-            "nexsend-cli",
-            "wormhole-send",
-            "--relay",
-            "127.0.0.1:53325",
-            "--code",
-            "ALPHA-9921",
-            "report.pdf",
-            "--yes",
-            "--json",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-        let parsed = parse_cli_args(&wh_send).unwrap();
-        assert_eq!(parsed.command, "wormhole-send");
-        assert_eq!(parsed.relay.as_deref(), Some("127.0.0.1:53325"));
-        assert_eq!(parsed.code.as_deref(), Some("ALPHA-9921"));
-        assert_eq!(parsed.positionals, vec!["report.pdf"]);
-        assert!(parsed.auto_accept);
-        assert!(parsed.json_output);
-
+    fn cli_parses_serve_relay_subcommand_and_port() {
         let relay_srv: Vec<String> = ["nexsend-cli", "serve-relay", "--port", "53325"]
             .iter()
             .map(|s| s.to_string())
@@ -2978,82 +2725,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cli_wormhole_send_receive_and_incremental_sync_end_to_end() {
+    async fn cli_incremental_sync_end_to_end() {
         let temp_root = std::env::temp_dir().join(format!(
-            "nexsend_cli_wh_sync_{}_{}",
+            "nexsend_cli_sync_{}_{}",
             std::process::id(),
             rand::random::<u32>()
         ));
         let src_folder = temp_root.join("ProjectSync");
-        let wormhole_inbox = temp_root.join("wh_inbox");
         let sync_inbox = temp_root.join("sync_inbox");
         tokio::fs::create_dir_all(&src_folder).await.unwrap();
-        tokio::fs::create_dir_all(&wormhole_inbox).await.unwrap();
         tokio::fs::create_dir_all(&sync_inbox).await.unwrap();
 
         let f1 = src_folder.join("notes.txt");
-        tokio::fs::write(&f1, b"Cross-network wormhole + CLI sync payload\n")
-            .await
-            .unwrap();
+        tokio::fs::write(&f1, b"CLI sync payload\n").await.unwrap();
 
-        // 1. Live self-hosted RelayServer + CLI wormhole-send / wormhole-receive
-        let relay = nexsend_core::relay_net::RelayServer::bind("127.0.0.1:0".parse().unwrap())
-            .await
-            .unwrap();
-        let relay_addr = relay.local_addr();
-        let relay_handle = relay.spawn();
-
-        let wh_sender = NexSendCore::new(
-            AppSettings {
-                device_name: "CLI Wormhole Sender".to_string(),
-                enable_lan_wifi: false,
-                ..AppSettings::default()
-            },
-            DeviceFormFactor::Desktop,
-            detect_host_platform(),
-            "127.0.0.1",
-            None,
-        );
-        let wh_receiver = NexSendCore::new(
-            AppSettings {
-                device_name: "CLI Wormhole Receiver".to_string(),
-                enable_lan_wifi: false,
-                ..AppSettings::default()
-            },
-            DeviceFormFactor::Desktop,
-            detect_host_platform(),
-            "127.0.0.1",
-            None,
-        );
-
-        let rx_core = wh_receiver.clone();
-        let rx_dir = wormhole_inbox.clone();
-        let rx_join = tokio::spawn(async move {
-            execute_cli_wormhole_receive(&rx_core, relay_addr, "CLI-WH-7742", &rx_dir, true, true)
-                .await
-        });
-
-        let (_wh_tid, wh_sent) = execute_cli_wormhole_send(
-            &wh_sender,
-            relay_addr,
-            "CLI-WH-7742",
-            std::slice::from_ref(&f1),
-            true,
-            true,
-        )
-        .await
-        .unwrap();
-        let wh_received = rx_join.await.unwrap().unwrap();
-        assert_eq!(wh_sent.sas.digits, wh_received.sas.digits);
-        assert_eq!(
-            tokio::fs::read(wormhole_inbox.join("notes.txt"))
-                .await
-                .unwrap(),
-            b"Cross-network wormhole + CLI sync payload\n"
-        );
-        relay_handle.shutdown().await;
-
-        // 2. CLI incremental `sync <TARGET> <FOLDER>`: Round 1 transfers 1 file, Round 2 transfers 0 files
+        // CLI incremental `sync <TARGET> <FOLDER>`: Round 1 transfers 1 file, Round 2 transfers 0 files
         let sync_rx_core = NexSendCore::new(
             AppSettings {
                 device_name: "CLI Sync Host".to_string(),
