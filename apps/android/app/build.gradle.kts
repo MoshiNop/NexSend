@@ -84,6 +84,27 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+        // ScreenGalleryTest renders the Compose screens on the JVM (Robolectric native graphics),
+        // which needs the merged resources (fonts, themes) on the unit-test classpath.
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all { test ->
+            test.maxHeapSize = "1024m"
+            // Render through the hardware pipeline so shadows and elevation are drawn.
+            test.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
+            // The gallery writes only from the debug variant; elsewhere the test skips itself.
+            if (test.name == "testDebugUnitTest") {
+                val galleryDir = layout.buildDirectory.dir("gallery").get().asFile
+                test.systemProperty("gallery.outputDir", galleryDir.absolutePath)
+                // Deleting build/gallery makes the task run again instead of reporting UP-TO-DATE.
+                test.outputs.dir(galleryDir)
+                // -Pgallery=..., -Pgallery.width=... and the other -Pgallery.* switches reach the test.
+                project.properties
+                    .filterKeys { it == "gallery" || it.startsWith("gallery.") }
+                    .forEach { (key, value) ->
+                        if (value != null) test.systemProperty(key, value.toString())
+                    }
+            }
+        }
     }
 
     compileOptions {
@@ -320,4 +341,9 @@ dependencies {
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     testImplementation("junit:junit:4.13.2")
+    // JVM screenshot and text-overflow harness (ScreenGalleryTest). Test classpath only.
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi:1.43.1")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    testImplementation("androidx.test:core:1.6.1")
 }
