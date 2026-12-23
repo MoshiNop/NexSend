@@ -514,7 +514,6 @@ data class AndroidUiState(
     val maxDownloadBytesPerSec: Long = 0L,
     val enableInternetRelayOptIn: Boolean = false,
     val relayServerUrl: String = "",
-    val activeWormholeCode: String = "",
     val enableClipboardSync: Boolean = false,
     val enableLocalSendCompat: Boolean = true,
     val localSendPin: String = "",
@@ -5942,7 +5941,7 @@ class NexSendAndroidBridge(
     }
 
     // =========================================================================
-    // Cross-Network Wormhole / Relay & Offline Queue
+    // Cross-Network Relay & Offline Queue
     // =========================================================================
     fun setRelaySettings(optInEnabled: Boolean, relayServerUrl: String) {
         val cleanUrl = relayServerUrl.trim()
@@ -5962,55 +5961,6 @@ class NexSendAndroidBridge(
         ) { settings ->
             settings.put("enable_internet_relay_opt_in", optInEnabled)
             settings.put("relay_server_url", cleanUrl)
-        }
-    }
-
-    fun sendStagedViaWormhole(wormholeCode: String) {
-        val cleanCode = wormholeCode.trim()
-        if (cleanCode.isBlank()) {
-            showToast("Enter or generate a Wormhole Code first")
-            return
-        }
-        scope.launch {
-            awaitNativeReady()
-            val paths = resolveStagedPathsForAction()
-            if (paths.isEmpty()) {
-                showToast("Stage at least one file first to send via Wormhole")
-                return@launch
-            }
-            if (!_uiState.value.enableInternetRelayOptIn) {
-                syncPrefs.edit().putBoolean(KEY_RELAY_OPT_IN_MIRROR, true).apply()
-                _uiState.update { it.copy(enableInternetRelayOptIn = true) }
-            }
-            _uiState.update { it.copy(activeWormholeCode = cleanCode) }
-            NexSendAppHolder.startBackgroundService(context)
-            val cmdJson = buildSendViaRelayWormholeCommandJson(cleanCode, paths)
-            dispatchCommandSuspend(
-                cmdJson,
-                "Sending ${paths.size} file(s) via E2EE Wormhole ($cleanCode)..."
-            )
-        }
-    }
-
-    fun receiveViaWormhole(wormholeCode: String) {
-        val cleanCode = wormholeCode.trim()
-        if (cleanCode.isBlank()) {
-            showToast("Enter the sender's Wormhole Code to receive")
-            return
-        }
-        scope.launch {
-            awaitNativeReady()
-            if (!_uiState.value.enableInternetRelayOptIn) {
-                syncPrefs.edit().putBoolean(KEY_RELAY_OPT_IN_MIRROR, true).apply()
-                _uiState.update { it.copy(enableInternetRelayOptIn = true) }
-            }
-            _uiState.update { it.copy(activeWormholeCode = cleanCode) }
-            NexSendAppHolder.startBackgroundService(context)
-            val cmdJson = buildReceiveViaRelayWormholeCommandJson(cleanCode)
-            dispatchCommandSuspend(
-                cmdJson,
-                "Connecting to E2EE Wormhole ($cleanCode)..."
-            )
         }
     }
 
@@ -6602,12 +6552,6 @@ class NexSendAndroidBridge(
             "zh" to "中文"
         )
 
-        private val WORMHOLE_WORDS = arrayOf(
-            "amber", "aurora", "breeze", "cobalt", "comet", "coral", "cosmos", "delta",
-            "ember", "falcon", "fjord", "glacier", "harbor", "horizon", "lotus", "nebula",
-            "nexus", "onyx", "orbit", "photon", "prism", "quartz", "radar", "zenith"
-        )
-
         fun normalizeLocaleCode(raw: String): String {
             val base = raw.trim().lowercase(Locale.US)
                 .substringBefore('-')
@@ -6734,36 +6678,11 @@ class NexSendAndroidBridge(
             return false
         }
 
-        fun generateWormholeCode(): String {
-            val rng = SecureRandom()
-            val n1 = 100 + rng.nextInt(900)
-            val word = WORMHOLE_WORDS[rng.nextInt(WORMHOLE_WORDS.size)]
-            val n2 = 10 + rng.nextInt(90)
-            return "$n1-$word-$n2"
-        }
-
         fun buildSetPeerTrustCommandJson(deviceId: String, trustLevel: String): String = buildString {
             append("""{"command":"set_peer_trust","device_id":""")
             append(escapeJsonString(deviceId.trim()))
             append(""","trust_level":""")
             append(escapeJsonString(trustLevel.trim()))
-            append('}')
-        }
-
-        fun buildSendViaRelayWormholeCommandJson(wormholeCode: String, paths: List<String>): String = buildString {
-            append("""{"command":"send_via_relay_wormhole","wormhole_code":""")
-            append(escapeJsonString(wormholeCode.trim()))
-            append(""","paths":[""")
-            paths.forEachIndexed { idx, p ->
-                if (idx > 0) append(',')
-                append(escapeJsonString(p))
-            }
-            append("]}")
-        }
-
-        fun buildReceiveViaRelayWormholeCommandJson(wormholeCode: String): String = buildString {
-            append("""{"command":"receive_via_relay_wormhole","wormhole_code":""")
-            append(escapeJsonString(wormholeCode.trim()))
             append('}')
         }
 

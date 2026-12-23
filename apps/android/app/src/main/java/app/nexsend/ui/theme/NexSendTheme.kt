@@ -210,14 +210,6 @@ object SoftType {
         lineHeight = 34.sp,
         fontFeatureSettings = "tnum",
     )
-    val wormholeCode = TextStyle(
-        fontFamily = Jakarta,
-        fontWeight = FontWeight.ExtraBold,
-        fontSize = 32.sp,
-        lineHeight = 36.sp,
-        letterSpacing = 0.8.sp,
-        fontFeatureSettings = "tnum",
-    )
     val sheetTitle = TextStyle(
         fontFamily = Jakarta,
         fontWeight = FontWeight.Bold,
