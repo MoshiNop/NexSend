@@ -201,7 +201,9 @@ pub struct AppSettings {
     pub enable_localsend_compat: bool,
     #[serde(default)]
     pub localsend_pin: Option<String>,
-    #[serde(default = "default_true")]
+    /// PairDrop compatibility keeps a connection to a signalling server outside the local
+    /// network (`pairdrop_server_url`), so it is opt-in: off unless the user turns it on.
+    #[serde(default)]
     pub enable_pairdrop_compat: bool,
     #[serde(default = "default_pairdrop_server_url")]
     pub pairdrop_server_url: String,
@@ -338,7 +340,7 @@ impl Default for AppSettings {
             enable_clipboard_sync: false,
             enable_localsend_compat: true,
             localsend_pin: None,
-            enable_pairdrop_compat: true,
+            enable_pairdrop_compat: false,
             pairdrop_server_url: default_pairdrop_server_url(),
             pairdrop_room_secrets: Vec::new(),
         }
