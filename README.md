@@ -4,13 +4,13 @@ Fast, private, cross-platform local file and text sharing powered by a shared Ru
 
 NexSend transfers files, nested folders, and text snippets directly over your local network or Wi-Fi Hotspot with zero accounts, zero cloud uploads, and zero telemetry.
 
-> **Network note:** PairDrop compatibility is enabled by default. While it is on, NexSend keeps a connection to a PairDrop signalling server (`https://pairdrop.net` unless you configure your own) so PairDrop browsers can find this device. Turn off PairDrop compatibility in Settings for a strictly local-network setup. LocalSend compatibility is also on by default and stays on the local network.
+> **Network note:** PairDrop compatibility is opt-in. When you turn it on, NexSend keeps a connection to a PairDrop signalling server (`https://pairdrop.net` unless you configure your own) so PairDrop browsers can find this device. LocalSend compatibility is on by default and stays on the local network.
 
 ---
 
 ## Shipped Capabilities
 
-- **Shared Rust Engine (`nexsend-core`)**: Unified state machine, locale-independent multi-NIC discovery, `binary-chunk-v2` zero-Base64 encrypted transport, single-pass streaming `BLAKE3`, `deflate-v1` adaptive compression, bandwidth QoS token buckets, resumable `.part` chunk journals, incremental folder delta sync (`folder_sync`), LocalSend v2.1 interoperability (`:53317`, on by default) and PairDrop interoperability (on by default), and self-hostable zero-knowledge E2EE Relay & Wormhole P2P (`relay_net`).
+- **Shared Rust Engine (`nexsend-core`)**: Unified state machine, locale-independent multi-NIC discovery, `binary-chunk-v2` zero-Base64 encrypted transport, single-pass streaming `BLAKE3`, `deflate-v1` adaptive compression, bandwidth QoS token buckets, resumable `.part` chunk journals, incremental folder delta sync (`folder_sync`), LocalSend v2.1 interoperability (`:53317`, on by default) and opt-in PairDrop interoperability, and self-hostable zero-knowledge E2EE Relay & Wormhole P2P (`relay_net`).
 - **End-to-End Encrypted Peer Transfers**: Ephemeral contributory X25519 key exchange + Ed25519 V2 full-profile signatures + ChaCha20-Poly1305 AEAD framing with length-header AAD, session-bound 6-digit + 4-emoji SAS verification, and per-chunk + full-file `BLAKE3` integrity checks.
 - **Hybrid Local, Offline & Cross-Network Connectivity**:
   - **Same Network**: Signed UDP beacons (`:53318` multicast `224.0.0.167` + per-NIC directed subnet broadcasts), RFC 6762 `_nexsend._tcp.local` mDNS (`:5353`), smart dual-purpose QR pairing, and targeted 6-digit pairing codes (including in `Hidden` mode).
