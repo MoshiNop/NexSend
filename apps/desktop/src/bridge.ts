@@ -452,8 +452,6 @@ export type CoreCommand =
   | { command: "set_clipboard_sync_enabled"; enabled: boolean }
   | { command: "push_clipboard_to_my_devices"; text_content: string }
   | { command: "sync_folder_delta"; target_device_id: string; folder_path: string }
-  | { command: "send_via_relay_wormhole"; wormhole_code: string; paths: string[] }
-  | { command: "receive_via_relay_wormhole"; wormhole_code: string }
   | { command: "queue_for_offline_peer"; target_device_id: string; paths: string[] }
   | { command: "set_browser_share_status"; status: BrowserShareStatus }
   | { command: "set_browser_share_pin"; pin: string | null }
@@ -524,11 +522,6 @@ export const desktopApi = {
   queueForOfflinePeer: (targetDeviceId: string, paths?: string[]) =>
     tauriInvoke<SnapshotWithQr>("cmd_queue_for_offline_peer", {
       targetDeviceId,
-      paths: paths ?? null,
-    }),
-  sendStagedViaWormhole: (wormholeCode: string, paths?: string[]) =>
-    tauriInvoke<SnapshotWithQr>("cmd_send_staged_via_wormhole", {
-      wormholeCode,
       paths: paths ?? null,
     }),
   writeClipboardText: (text: string) => tauriInvoke<void>("cmd_write_clipboard_text", { text }),
