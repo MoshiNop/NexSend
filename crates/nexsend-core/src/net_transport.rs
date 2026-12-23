@@ -39,7 +39,7 @@ use chacha20poly1305::{
 };
 use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -711,6 +711,94 @@ pub(crate) fn resolve_effective_chunk_size(
     }
 }
 
+/// Longest transfer or file identifier accepted from a peer.
+const MAX_OFFER_IDENTIFIER_BYTES: usize = 256;
+
+/// Validates the peer-controlled parts of a `TransferOffer` before any state is created for it,
+/// returning the total payload size computed from the items.
+///
+/// Rejects: an out-of-range chunk size, oversized identifiers, duplicate file ids, a chunk count
+/// larger than the declared size allows (the receiver iterates and allocates by that count), a
+/// total size that overflows, and two files that would be staged at the same path (compared
+/// case-insensitively after sanitization, because the partial file is addressed by that path).
+pub(crate) fn validate_incoming_offer(
+    transfer_id: &str,
+    items: &[TransferItemManifest],
+    chunk_size_bytes: u32,
+) -> CoreResult<u64> {
+    let invalid = |reason: String| CoreError::InvalidConfiguration { reason };
+    if chunk_size_bytes == 0 || chunk_size_bytes > 16 * 1024 * 1024 {
+        return Err(invalid(format!(
+            "Invalid chunk_size_bytes {chunk_size_bytes} in TransferOffer"
+        )));
+    }
+    if transfer_id.is_empty() || transfer_id.len() > MAX_OFFER_IDENTIFIER_BYTES {
+        return Err(invalid("Invalid transfer identifier in TransferOffer".to_string()));
+    }
+    let mut seen_file_ids: HashSet<&str> = HashSet::with_capacity(items.len());
+    let mut seen_file_paths: HashSet<String> = HashSet::with_capacity(items.len());
+    let mut total_bytes = 0u64;
+    for item in items {
+        if item.file_id.is_empty() || item.file_id.len() > MAX_OFFER_IDENTIFIER_BYTES {
+            return Err(invalid("Invalid file identifier in TransferOffer".to_string()));
+        }
+        if !seen_file_ids.insert(item.file_id.as_str()) {
+            return Err(invalid("Duplicate file identifier in TransferOffer".to_string()));
+        }
+        if item.content_kind == TransferContentKind::Directory {
+            if item.size_bytes != 0 || item.total_chunks != 0 {
+                return Err(invalid(format!(
+                    "Directory manifest '{}' must have zero size and zero chunks",
+                    item.relative_path
+                )));
+            }
+            continue;
+        }
+        let max_chunks = item.size_bytes.div_ceil(u64::from(chunk_size_bytes)).max(1);
+        if u64::from(item.total_chunks) > max_chunks {
+            return Err(invalid(format!(
+                "Chunk count of '{}' does not match its declared size",
+                item.relative_path
+            )));
+        }
+        let clean_rel = sanitize_relative_path(&item.relative_path)?;
+        if !seen_file_paths.insert(clean_rel.to_lowercase()) {
+            return Err(invalid(format!(
+                "TransferOffer lists the file path '{clean_rel}' more than once"
+            )));
+        }
+        total_bytes = total_bytes
+            .checked_add(item.size_bytes)
+            .ok_or_else(|| invalid("TransferOffer total size is out of range".to_string()))?;
+    }
+    Ok(total_bytes)
+}
+
+/// Returns `clean_rel`, or a ` (n)`-suffixed variant of it, such that no two files of one offer
+/// share a path (compared case-insensitively). Two picked files with the same name would
+/// otherwise be staged into one partial file on the receiver.
+fn unique_offer_relative_path(clean_rel: &str, seen_lower: &mut HashSet<String>) -> String {
+    if seen_lower.insert(clean_rel.to_lowercase()) {
+        return clean_rel.to_string();
+    }
+    let (dir, name) = match clean_rel.rfind('/') {
+        Some(idx) => (&clean_rel[..=idx], &clean_rel[idx + 1..]),
+        None => ("", clean_rel),
+    };
+    let (stem, ext) = match name.rfind('.') {
+        Some(idx) if idx > 0 => (&name[..idx], &name[idx..]),
+        _ => (name, ""),
+    };
+    let mut counter = 1u32;
+    loop {
+        let candidate = format!("{dir}{stem} ({counter}){ext}");
+        if seen_lower.insert(candidate.to_lowercase()) {
+            return candidate;
+        }
+        counter = counter.saturating_add(1);
+    }
+}
+
 pub(crate) async fn build_outgoing_manifests(
     sender_core: &NexSendCore,
     tid: &str,
@@ -721,6 +809,7 @@ pub(crate) async fn build_outgoing_manifests(
     let mut total_bytes = 0u64;
     let mut offer_thumbs_count = 0usize;
     let mut offer_thumbs_b64_bytes = 0usize;
+    let mut offered_file_paths: HashSet<String> = HashSet::with_capacity(files.len());
     for spec in files {
         if sender_core.is_transfer_stopped(tid) {
             return Err(CoreError::IoError {
@@ -814,7 +903,7 @@ pub(crate) async fn build_outgoing_manifests(
         };
         manifests.push(TransferItemManifest {
             file_id: spec.file_id.clone(),
-            relative_path: clean_rel,
+            relative_path: unique_offer_relative_path(&clean_rel, &mut offered_file_paths),
             size_bytes,
             mime_type: spec.mime_type.clone(),
             content_kind: spec.content_kind,
@@ -934,6 +1023,7 @@ pub(crate) async fn send_files_over_stream_prepared(
     }
 
     // 2. Exchange signed Hello / HelloAck, enforce key pinning & blocked peer check, and run PairVerify if needed
+    sender_core.verify_outgoing_peer_identity(&tid, &channel.peer_profile)?;
     let agreed_caps = initiator_hello_and_sas(sender_core, &mut channel, &local_id).await?;
     send_files_over_established_channel(
         sender_core,
@@ -1508,6 +1598,7 @@ pub(crate) async fn send_text_over_native_lan(
             message: "Cancelled by sender".to_string(),
         });
     }
+    sender_core.verify_outgoing_peer_identity(&tid, &channel.peer_profile)?;
     let _agreed_caps = initiator_hello_and_sas(sender_core, &mut channel, &local_id).await?;
 
     let raw_bytes = text_content.as_bytes();
@@ -1722,6 +1813,7 @@ pub async fn send_room_drop_and_sync_over_lan(
             message: "Cancelled by sender".to_string(),
         });
     }
+    sender_core.verify_outgoing_peer_identity(&tid, &channel.peer_profile)?;
     let _agreed_caps = initiator_hello_and_sas(sender_core, &mut channel, &local_id).await?;
 
     channel
@@ -1901,6 +1993,35 @@ pub async fn receive_stream_with_transport(
     save_dir: &Path,
     pre_existing_resume_bitmap: BTreeMap<String, Vec<u32>>,
 ) -> CoreResult<Option<CompletedLanTransfer>> {
+    let mut registered_transfer_id: Option<String> = None;
+    let result = receive_stream_with_transport_inner(
+        receiver_core,
+        stream,
+        transport_kind,
+        save_dir,
+        pre_existing_resume_bitmap,
+        &mut registered_transfer_id,
+    )
+    .await;
+    if let (Err(err), Some(transfer_id)) = (&result, &registered_transfer_id) {
+        // Whatever ended the connection (disk full, permission denied, a dropped socket), the
+        // session this connection registered must not stay "in progress" forever. This is a
+        // no-op when the failing path already settled the session.
+        receiver_core.fail_transfer(transfer_id, err.to_string());
+    }
+    result
+}
+
+/// Body of [`receive_stream_with_transport`]. Sets `registered_transfer_id` once this
+/// connection owns a transfer session in the core.
+async fn receive_stream_with_transport_inner(
+    receiver_core: &NexSendCore,
+    stream: TcpStream,
+    transport_kind: TransportKind,
+    save_dir: &Path,
+    pre_existing_resume_bitmap: BTreeMap<String, Vec<u32>>,
+    registered_transfer_id: &mut Option<String>,
+) -> CoreResult<Option<CompletedLanTransfer>> {
     ensure_no_symlink_root(save_dir).await?;
     let local_id = receiver_core.local_identity();
     let mut channel = EncryptedPeerChannel::handshake(stream, &local_id, false).await?;
@@ -1914,7 +2035,9 @@ pub async fn receive_stream_with_transport(
 
     // 2. Process pre-offer or standalone frames (`RoomManifestSync`, `ClipboardSyncPush`, `FolderSyncQuery`)
     // and then evaluate `TransferOffer` consent in `NexSendCore`.
-    let mut force_overwrite_for_delta_sync = false;
+    // Paths the receiver itself asked for in a folder-sync plan. Only those may replace an
+    // existing file regardless of the user's conflict policy.
+    let mut delta_sync_planned_paths: Option<HashSet<String>> = None;
     let offer = loop {
         let Some(next_frame) = channel
             .recv_optional_first_frame_with_timeout(SOCKET_IO_TIMEOUT)
@@ -1987,6 +2110,7 @@ pub async fn receive_stream_with_transport(
                     )
                     .await?;
                 let has_needed = !needed_relative_paths.is_empty();
+                let planned_paths: HashSet<String> = needed_relative_paths.iter().cloned().collect();
                 channel
                     .send_frame(&ProtocolFrame::FolderSyncPlan {
                         needed_relative_paths,
@@ -1996,7 +2120,7 @@ pub async fn receive_stream_with_transport(
                 if !has_needed {
                     return Ok(None);
                 }
-                force_overwrite_for_delta_sync = true;
+                delta_sync_planned_paths = Some(planned_paths);
             }
             ProtocolFrame::TransferComplete { .. } => {
                 return Ok(None);
@@ -2007,7 +2131,6 @@ pub async fn receive_stream_with_transport(
     let ProtocolFrame::TransferOffer {
         transfer_id,
         mut items,
-        mut total_bytes,
         chunk_size_bytes,
         text_preview,
         ..
@@ -2018,23 +2141,9 @@ pub async fn receive_stream_with_transport(
         });
     };
 
-    if chunk_size_bytes == 0 || chunk_size_bytes > 16 * 1024 * 1024 {
-        return Err(CoreError::InvalidConfiguration {
-            reason: format!("Invalid chunk_size_bytes {chunk_size_bytes} in TransferOffer"),
-        });
-    }
-    for item in &items {
-        if item.content_kind == TransferContentKind::Directory
-            && (item.size_bytes != 0 || item.total_chunks != 0)
-        {
-            return Err(CoreError::InvalidConfiguration {
-                reason: format!(
-                    "Directory manifest '{}' must have zero size and zero chunks",
-                    item.relative_path
-                ),
-            });
-        }
-    }
+    // The peer's own `total_bytes` is not trusted: the storage check and progress accounting
+    // use the checked sum of the item sizes.
+    let mut total_bytes = validate_incoming_offer(&transfer_id, &items, chunk_size_bytes)?;
 
     let core_storage = receiver_core.clone();
     let save_dir_owned = save_dir.to_path_buf();
@@ -2060,6 +2169,7 @@ pub async fn receive_stream_with_transport(
         Some(save_dir),
         now,
     )?;
+    *registered_transfer_id = Some(transfer_id.clone());
 
     let initial_status = receiver_core
         .state_snapshot(now)
@@ -2300,10 +2410,11 @@ pub async fn receive_stream_with_transport(
             journal.record_verified_chunk(fid, idx);
         }
     }
-    let conflict_policy = if force_overwrite_for_delta_sync {
+    let user_conflict_policy = receiver_core.conflict_resolution_policy();
+    let conflict_policy = if delta_sync_planned_paths.is_some() {
         ConflictResolutionPolicy::Overwrite
     } else {
-        receiver_core.conflict_resolution_policy()
+        user_conflict_policy
     };
     let mut skipped_identical_paths: BTreeMap<String, PathBuf> = BTreeMap::new();
     if conflict_policy == ConflictResolutionPolicy::SkipIdentical {
@@ -2514,23 +2625,24 @@ pub async fn receive_stream_with_transport(
                 compressed,
                 payload_base64,
             }),
+            // A control frame always applies to the transfer carried by this connection. The
+            // transfer id inside the frame is peer-supplied and is deliberately ignored: honouring
+            // it would let one accepted transfer pause, resume, or cancel any other session,
+            // including one that is still waiting for the user's approval.
             ReceivedWireFrame::Control(ProtocolFrame::TransferControl {
-                transfer_id: tid,
                 action: TransferControlAction::Cancel { reason },
+                ..
             }) => {
                 open_part_files.clear();
                 cleanup_part_files(save_dir, &items, &resume_storage_id).await;
                 if resume_storage_id != transfer_id {
                     cleanup_part_files(save_dir, &items, &transfer_id).await;
                 }
-                receiver_core.fail_transfer(&tid, reason);
+                receiver_core.fail_transfer(&transfer_id, reason);
                 return Ok(None);
             }
-            ReceivedWireFrame::Control(ProtocolFrame::TransferControl {
-                transfer_id: tid,
-                action,
-            }) => {
-                receiver_core.apply_remote_transfer_control(&tid, &action, now_unix_ms());
+            ReceivedWireFrame::Control(ProtocolFrame::TransferControl { action, .. }) => {
+                receiver_core.apply_remote_transfer_control(&transfer_id, &action, now_unix_ms());
                 None
             }
             ReceivedWireFrame::Control(ProtocolFrame::TransferComplete { .. }) => {
@@ -2935,6 +3047,17 @@ pub async fn receive_stream_with_transport(
                 message: e.to_string(),
             })?;
 
+        // A folder-sync query does not bind the offer that follows it: a file the plan did not
+        // ask for is saved under the user's own conflict policy, never force-overwritten.
+        let conflict_policy = match &delta_sync_planned_paths {
+            Some(planned)
+                if !sanitize_relative_path(&manifest.relative_path)
+                    .is_ok_and(|clean_rel| planned.contains(&clean_rel)) =>
+            {
+                user_conflict_policy
+            }
+            _ => conflict_policy,
+        };
         let final_path = if conflict_policy == ConflictResolutionPolicy::Overwrite {
             let candidate = actual_parent.join(&file_name);
             ensure_no_symlink_within_root(&dest_base, &candidate).await?;
@@ -3812,12 +3935,16 @@ async fn await_pipelined_chunk_ack(
                 verified_ok: false,
                 ..
             } => {
-                if let Some(pos) = in_flight
+                // Only a chunk that is actually awaiting its ack can be rejected. The file id and
+                // chunk index are peer-supplied; resending an index we never sent would read
+                // past the end of the file (and, for a huge index, overflow the offset math).
+                let Some(pos) = in_flight
                     .iter()
                     .position(|(fid, cid, _)| fid == &bad_file_id && *cid == bad_chunk_index)
-                {
-                    in_flight.remove(pos);
-                }
+                else {
+                    return Ok(());
+                };
+                in_flight.remove(pos);
                 let attempts = retry_counts
                     .entry((bad_file_id.clone(), bad_chunk_index))
                     .or_insert(0);

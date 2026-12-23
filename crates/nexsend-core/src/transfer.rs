@@ -243,7 +243,10 @@ impl TransferSession {
         items: Vec<TransferItemManifest>,
         chunk_size_bytes: u32,
     ) -> Self {
-        let total_bytes = items.iter().map(|i| i.size_bytes).sum();
+        // Sizes can be peer-declared; a plain `sum()` would overflow (and panic in debug builds).
+        let total_bytes = items
+            .iter()
+            .fold(0u64, |acc, i| acc.saturating_add(i.size_bytes));
         let effective_chunk = chunk_size_bytes.max(1);
         let mut verified_chunks = BTreeMap::new();
         for item in &items {

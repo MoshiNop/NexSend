@@ -2635,8 +2635,9 @@ mod tests {
         .await;
         let paused_json: serde_json::Value =
             serde_json::from_str(paused_info.split("\r\n\r\n").nth(1).unwrap()).unwrap();
-        assert_eq!(paused_json["url"], "");
-        assert_eq!(paused_json["short_access_code"], "");
+        assert!(paused_json.get("url").is_none());
+        assert!(paused_json.get("short_access_code").is_none());
+        assert!(paused_json.get("share_url_with_slug").is_none());
         assert_eq!(paused_json["shared_items"].as_array().unwrap().len(), 0);
 
         let paused_dl = send_raw(
@@ -9051,8 +9052,390 @@ mod tests {
             .await
             .starts_with("HTTP/1.1 200 OK"));
 
+        // Regression: with a PIN configured, the slug alone must not mint a session cookie.
+        reloaded
+            .dispatch(
+                CoreCommand::SetBrowserSharePin {
+                    pin: Some("7391".to_string()),
+                },
+                1_330,
+            )
+            .unwrap();
+        let pin_slug_resp = http_get(format!("/s/{}", snap2.share_slug)).await;
+        assert!(pin_slug_resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(
+            !pin_slug_resp.to_ascii_lowercase().contains("set-cookie:"),
+            "capability slug must not bypass the configured PIN"
+        );
+
         srv_task.abort();
         let _ = tokio::fs::remove_dir_all(&temp_root).await;
     }
-}
 
+    fn audit_test_item(file_id: &str, relative_path: &str, size_bytes: u64) -> TransferItemManifest {
+        TransferItemManifest {
+            file_id: file_id.to_string(),
+            relative_path: relative_path.to_string(),
+            size_bytes,
+            mime_type: "application/octet-stream".to_string(),
+            content_kind: TransferContentKind::File,
+            total_chunks: 1,
+            full_file_blake3_hex: "00".repeat(32),
+            thumbnail_base64: None,
+            is_executable_warning: false,
+            modified_unix_ms: None,
+        }
+    }
+
+    fn audit_test_receiver() -> (NexSendCore, crate::identity::DeviceProfile) {
+        let core = NexSendCore::new(
+            AppSettings {
+                quick_save_mode: crate::settings::QuickSaveMode::Off,
+                require_sas_verification_on_first_connect: false,
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "127.0.0.1",
+            None,
+        );
+        let sender = LocalDeviceIdentity::generate(
+            "Audit Sender",
+            "laptop",
+            DeviceFormFactor::Laptop,
+            DevicePlatform::Linux,
+        )
+        .profile;
+        (core, sender)
+    }
+
+    fn audit_transfer_status(core: &NexSendCore, transfer_id: &str) -> Option<TransferStatus> {
+        core.state_snapshot(10_000)
+            .active_transfers
+            .into_iter()
+            .find(|t| t.transfer_id == transfer_id)
+            .map(|t| t.status)
+    }
+
+    /// Regression: a pause/resume pair (from the peer or from the local UI) must never turn a
+    /// transfer that is still awaiting approval into an accepted one.
+    #[test]
+    fn test_pause_resume_cannot_accept_transfer_awaiting_approval() {
+        use crate::protocol::TransferControlAction;
+
+        let (core, sender) = audit_test_receiver();
+        core.handle_incoming_transfer_offer_with_options(
+            "tx-pending",
+            sender,
+            vec![audit_test_item("f1", "a.bin", 16)],
+            None,
+            TransportKind::Lan,
+            65_536,
+            b"nonce",
+            false,
+            None,
+            1_000,
+        )
+        .unwrap();
+        assert_eq!(
+            audit_transfer_status(&core, "tx-pending"),
+            Some(TransferStatus::AwaitingReceiverApproval)
+        );
+
+        core.apply_remote_transfer_control(
+            "tx-pending",
+            &TransferControlAction::Pause { file_id: None },
+            1_100,
+        );
+        core.apply_remote_transfer_control(
+            "tx-pending",
+            &TransferControlAction::Resume { file_id: None },
+            1_200,
+        );
+        assert_eq!(
+            audit_transfer_status(&core, "tx-pending"),
+            Some(TransferStatus::AwaitingReceiverApproval),
+            "remote pause/resume must not approve a pending transfer"
+        );
+
+        for action in [
+            TransferControlAction::Pause { file_id: None },
+            TransferControlAction::Resume { file_id: None },
+        ] {
+            core.dispatch(
+                CoreCommand::ControlTransfer {
+                    transfer_id: "tx-pending".to_string(),
+                    action,
+                },
+                1_300,
+            )
+            .expect("a control request that does not apply is ignored");
+        }
+        assert_eq!(
+            audit_transfer_status(&core, "tx-pending"),
+            Some(TransferStatus::AwaitingReceiverApproval),
+            "local pause/resume must not approve a pending transfer"
+        );
+    }
+
+    /// Regression: a second offer that reuses a live transfer id must not replace the session
+    /// the user is being asked about.
+    #[test]
+    fn test_offer_reusing_live_transfer_id_is_rejected() {
+        let (core, sender) = audit_test_receiver();
+        let offer = |core: &NexSendCore, rel: &str| {
+            core.handle_incoming_transfer_offer_with_options(
+                "tx-dup",
+                sender.clone(),
+                vec![audit_test_item("f1", rel, 16)],
+                None,
+                TransportKind::Lan,
+                65_536,
+                b"nonce",
+                false,
+                None,
+                1_000,
+            )
+        };
+        offer(&core, "shown-to-user.txt").unwrap();
+        assert!(offer(&core, "swapped.txt").is_err());
+        let live = core
+            .state_snapshot(2_000)
+            .active_transfers
+            .into_iter()
+            .find(|t| t.transfer_id == "tx-dup")
+            .unwrap();
+        assert_eq!(live.items[0].relative_path, "shown-to-user.txt");
+
+        // Once the first transfer is finished the id may be used again.
+        core.dispatch(
+            CoreCommand::RespondToIncomingTransfer {
+                transfer_id: "tx-dup".to_string(),
+                decision: ReceiverDecisionChoice::Decline,
+            },
+            3_000,
+        )
+        .unwrap();
+        offer(&core, "second-attempt.txt").unwrap();
+    }
+
+    #[test]
+    fn test_incoming_offer_validation_rejects_hostile_manifests() {
+        use crate::net_transport::validate_incoming_offer;
+        const CHUNK: u32 = 65_536;
+
+        let ok = vec![
+            audit_test_item("f1", "a.bin", 10),
+            TransferItemManifest {
+                total_chunks: 2,
+                ..audit_test_item("f2", "dir/b.bin", u64::from(CHUNK) + 1)
+            },
+            TransferItemManifest {
+                content_kind: TransferContentKind::Directory,
+                total_chunks: 0,
+                ..audit_test_item("d1", "dir", 0)
+            },
+        ];
+        assert_eq!(
+            validate_incoming_offer("tx-1", &ok, CHUNK).unwrap(),
+            10 + u64::from(CHUNK) + 1
+        );
+
+        assert!(validate_incoming_offer("tx-1", &ok, 0).is_err());
+        assert!(validate_incoming_offer("", &ok, CHUNK).is_err());
+        assert!(validate_incoming_offer(&"t".repeat(300), &ok, CHUNK).is_err());
+
+        let duplicate_ids = vec![audit_test_item("f1", "a.bin", 1), audit_test_item("f1", "b.bin", 1)];
+        assert!(validate_incoming_offer("tx-1", &duplicate_ids, CHUNK).is_err());
+
+        // A chunk count far beyond what the size allows drives receiver-side loops and bitmaps.
+        let inflated_chunks = vec![TransferItemManifest {
+            total_chunks: u32::MAX,
+            ..audit_test_item("f1", "a.bin", 10)
+        }];
+        assert!(validate_incoming_offer("tx-1", &inflated_chunks, CHUNK).is_err());
+
+        let overflowing = vec![
+            TransferItemManifest {
+                total_chunks: 0,
+                ..audit_test_item("f1", "a.bin", u64::MAX)
+            },
+            TransferItemManifest {
+                total_chunks: 0,
+                ..audit_test_item("f2", "b.bin", u64::MAX)
+            },
+        ];
+        assert!(validate_incoming_offer("tx-1", &overflowing, CHUNK).is_err());
+
+        // Both names are staged at the same partial-file path on case-insensitive filesystems.
+        let colliding_paths = vec![
+            audit_test_item("f1", "Docs/Report.pdf", 1),
+            audit_test_item("f2", "docs/report.PDF", 1),
+        ];
+        assert!(validate_incoming_offer("tx-1", &colliding_paths, CHUNK).is_err());
+    }
+
+    /// Regression: a pairing code that already resolves to a visible device cannot be taken
+    /// over by a different device announcing the same code.
+    #[test]
+    fn test_pairing_code_ticket_cannot_be_hijacked_by_second_announcer() {
+        use crate::crypto::TrustStore;
+        use crate::discovery::DiscoveryRegistry;
+
+        let now = 1_000_000u64;
+        let mut registry = DiscoveryRegistry::new(VisibilityMode::Everyone);
+        let mut trust_store = TrustStore::new();
+        let make_peer = |name: &str| {
+            LocalDeviceIdentity::generate(name, "laptop", DeviceFormFactor::Laptop, DevicePlatform::Linux)
+                .profile
+        };
+        let endpoint = |address: &str| TransportEndpoint {
+            kind: TransportKind::Lan,
+            address: address.to_string(),
+            rtt_ms: Some(2),
+        };
+        let owner = make_peer("Owner");
+        let attacker = make_peer("Attacker");
+        for (profile, address) in [(&owner, "192.168.1.10:53319"), (&attacker, "192.168.1.66:53319")] {
+            registry.record_peer_observation(
+                profile.clone(),
+                DiscoveryMethod::UdpBroadcast,
+                vec![endpoint(address)],
+                &mut trust_store,
+                now,
+            );
+        }
+        let ticket = |profile: &crate::identity::DeviceProfile, address: &str, code: &str| ManualConnectTicket {
+            profile: profile.clone(),
+            endpoints: vec![endpoint(address)],
+            short_code: code.to_string(),
+            expires_at_unix_ms: now + 600_000,
+        };
+
+        registry.register_manual_ticket(ticket(&owner, "192.168.1.10:53319", "482910"), now);
+        registry.register_manual_ticket(ticket(&attacker, "192.168.1.66:53319", "482910"), now + 1);
+        // Malformed codes are ignored outright.
+        registry.register_manual_ticket(ticket(&attacker, "192.168.1.66:53319", "not a code!"), now + 1);
+
+        let resolved = registry
+            .connect_by_short_code("482-910", &mut trust_store, now + 2)
+            .expect("code resolves");
+        assert_eq!(resolved.profile.device_id, owner.device_id);
+
+        // When the owner rotates its code, the old one no longer reserves the slot.
+        registry.register_manual_ticket(ticket(&owner, "192.168.1.10:53319", "135790"), now + 3);
+        registry.register_manual_ticket(ticket(&attacker, "192.168.1.66:53319", "482910"), now + 4);
+        let after_rotation = registry
+            .connect_by_short_code("482910", &mut trust_store, now + 5)
+            .expect("code resolves");
+        assert_eq!(after_rotation.profile.device_id, attacker.device_id);
+    }
+
+
+    /// Regression: the last chunk acknowledgement must not report success on its own, so that a
+    /// receiver-side verification failure still fails the sender's transfer.
+    #[test]
+    fn test_outgoing_transfer_is_not_completed_by_chunk_acks_alone() {
+        let (core, peer) = audit_test_receiver();
+        core.register_outgoing_transfer_with_chunk_size(
+            "tx-out",
+            &peer,
+            TransportKind::Lan,
+            vec![audit_test_item("f1", "a.bin", 16)],
+            65_536,
+            1_000,
+        );
+        core.mark_outgoing_chunk_acked("tx-out", "f1", 0, 16, 1_100).unwrap();
+        assert_eq!(
+            audit_transfer_status(&core, "tx-out"),
+            Some(TransferStatus::VerifyingIntegrity)
+        );
+
+        core.fail_transfer("tx-out", "Receiver reported full-file integrity verification failure");
+        assert!(matches!(
+            audit_transfer_status(&core, "tx-out"),
+            Some(TransferStatus::Failed { .. })
+        ));
+
+        // A late acknowledgement must not revive the failed session.
+        core.mark_outgoing_chunk_acked("tx-out", "f1", 0, 16, 1_200).unwrap();
+        assert!(matches!(
+            audit_transfer_status(&core, "tx-out"),
+            Some(TransferStatus::Failed { .. })
+        ));
+    }
+
+
+    /// Regression: an outgoing transfer queued for one device must not be delivered to a
+    /// different identity that answers at the same address.
+    #[test]
+    fn test_outgoing_transfer_is_bound_to_selected_device_identity() {
+        let (core, selected) = audit_test_receiver();
+        let impostor = LocalDeviceIdentity::generate(
+            "Impostor",
+            "laptop",
+            DeviceFormFactor::Laptop,
+            DevicePlatform::Linux,
+        )
+        .profile;
+        core.register_outgoing_transfer_with_chunk_size(
+            "tx-bound",
+            &selected,
+            TransportKind::Lan,
+            vec![audit_test_item("f1", "a.bin", 16)],
+            65_536,
+            1_000,
+        );
+        assert!(core.verify_outgoing_peer_identity("tx-bound", &selected).is_ok());
+        assert!(core.verify_outgoing_peer_identity("tx-bound", &impostor).is_err());
+
+        // Sends that were never queued for a known identity stay unbound.
+        assert!(core.verify_outgoing_peer_identity("tx-unknown", &impostor).is_ok());
+        let mut placeholder = selected.clone();
+        placeholder.device_id = "PENDING-192.168.1.9:53319".to_string();
+        core.register_outgoing_transfer_with_chunk_size(
+            "tx-manual",
+            &placeholder,
+            TransportKind::Lan,
+            vec![audit_test_item("f1", "a.bin", 16)],
+            65_536,
+            1_000,
+        );
+        assert!(core.verify_outgoing_peer_identity("tx-manual", &impostor).is_ok());
+    }
+
+
+    /// Regression: one entry whose name cannot be sanitized must not truncate the whole archive.
+    #[tokio::test]
+    async fn web_share_zip_skips_unnameable_entry_and_still_finishes_archive() {
+        use std::path::PathBuf;
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("nexsend_zip_skip_{}", rand::random::<u32>()));
+        tokio::fs::create_dir_all(&temp_dir).await.unwrap();
+        let file = temp_dir.join("unit.bin");
+        tokio::fs::write(&file, b"payload").await.unwrap();
+
+        let unnameable = "..".to_string();
+        assert!(sanitize_relative_path(&unnameable).is_err());
+        let sources: Vec<(String, PathBuf)> = vec![
+            ("first.bin".to_string(), file.clone()),
+            (unnameable, file.clone()),
+            ("last.bin".to_string(), file.clone()),
+        ];
+
+        let mut bytes = Vec::new();
+        let zip_size = crate::zip_stream::stream_store_zip64(&mut bytes, &sources, None)
+            .await
+            .expect("archive completes despite the bad entry");
+        assert_eq!(bytes.len() as u64, zip_size);
+        let contains = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+        assert!(contains(b"first.bin"));
+        assert!(contains(b"last.bin"));
+        // The archive is terminated by its end-of-central-directory record.
+        let eocd = &bytes[bytes.len() - 22..];
+        assert_eq!(&eocd[0..4], &0x0605_4b50u32.to_le_bytes());
+
+        let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+    }
+}

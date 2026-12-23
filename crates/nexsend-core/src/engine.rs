@@ -894,8 +894,16 @@ impl NexSendCore {
                             let whole_transfer = file_id.is_none();
                             if let Some(fid) = file_id {
                                 session.paused_files.insert(fid);
-                            } else {
+                            } else if matches!(
+                                session.status,
+                                TransferStatus::InProgress | TransferStatus::Queued
+                            ) {
                                 session.status = TransferStatus::Paused;
+                            } else {
+                                // Pausing a finished or not-yet-approved transfer would leave it
+                                // in a state no worker ever moves it out of. The request can
+                                // legitimately race with completion, so it is ignored, not failed.
+                                return Ok(Vec::new());
                             }
                             events.push(CoreEvent::TransferProgressUpdated {
                                 progress: session.snapshot(now_unix_ms),
@@ -910,8 +918,13 @@ impl NexSendCore {
                             let whole_transfer = file_id.is_none();
                             if let Some(fid) = file_id {
                                 session.paused_files.remove(&fid);
-                            } else {
+                            } else if session.status == TransferStatus::Paused {
                                 session.status = TransferStatus::InProgress;
+                            } else {
+                                // Resuming anything but a paused transfer would revive a finished
+                                // session or accept one that is still awaiting approval. The
+                                // request can race with completion, so it is ignored, not failed.
+                                return Ok(Vec::new());
                             }
                             events.push(CoreEvent::TransferProgressUpdated {
                                 progress: session.snapshot(now_unix_ms),
@@ -2872,6 +2885,23 @@ impl NexSendCore {
         };
 
         let tid = transfer_id.into();
+        // The transfer id is chosen by the sender. Replacing a live session under the same id
+        // would let a second offer ride on the consent given to the first, or overwrite one of
+        // our own outgoing transfers.
+        let collides_with_live_session = guard.transfers.get(&tid).is_some_and(|existing| {
+            !matches!(
+                existing.status,
+                TransferStatus::Completed
+                    | TransferStatus::Declined
+                    | TransferStatus::Cancelled
+                    | TransferStatus::Failed { .. }
+            )
+        });
+        if collides_with_live_session {
+            return Err(CoreError::InvalidConfiguration {
+                reason: "A transfer with this identifier is already in progress.".to_string(),
+            });
+        }
         let mut session = TransferSession::new_with_chunk_size(
             &tid,
             &sender.device_id,
@@ -3235,7 +3265,7 @@ impl NexSendCore {
     /// Registers a manual connection ticket (for QR scan or 6-character code entry).
     pub fn register_manual_ticket(&self, ticket: crate::discovery::ManualConnectTicket) {
         let mut guard = self.inner.lock().expect("core mutex poisoned");
-        guard.discovery.register_manual_ticket(ticket);
+        guard.discovery.register_manual_ticket(ticket, wall_clock_ms());
     }
 
     /// Emits `IncomingTextReceived` to subscribed UI shells and records it in history.
@@ -3579,6 +3609,43 @@ impl NexSendCore {
         }
     }
 
+    /// Checks that the peer authenticated on an outgoing connection is the device the user
+    /// chose for `transfer_id`.
+    ///
+    /// The address a send connects to comes from discovery (the source address of a beacon), so
+    /// whoever currently answers there is not necessarily the selected device. Without this
+    /// check any other identity reachable at that address would receive the files, subject only
+    /// to its own trust state. Transfers that were not queued for a known device identity
+    /// (direct address sends, `PENDING-` manual placeholders, wormhole sessions) are not bound.
+    pub fn verify_outgoing_peer_identity(
+        &self,
+        transfer_id: &str,
+        authenticated_peer: &DeviceProfile,
+    ) -> CoreResult<()> {
+        let expected_device_id = {
+            let guard = self.inner.lock().expect("core mutex poisoned");
+            guard
+                .transfers
+                .get(transfer_id)
+                .filter(|session| session.direction == TransferDirection::Sending)
+                .map(|session| session.peer_device_id.clone())
+        };
+        let Some(expected_device_id) = expected_device_id else {
+            return Ok(());
+        };
+        let is_native_device_id = expected_device_id.len() == 16
+            && expected_device_id.bytes().all(|b| b.is_ascii_hexdigit());
+        if !is_native_device_id || expected_device_id == authenticated_peer.device_id {
+            return Ok(());
+        }
+        Err(CoreError::ActionUnavailable {
+            message: format!(
+                "The device at this address identified itself as '{}', not the device you selected. Nothing was sent.",
+                authenticated_peer.display_name
+            ),
+        })
+    }
+
     /// Updates progress for an acknowledged outgoing chunk on the sender side.
     pub fn mark_outgoing_chunk_acked(
         &self,
@@ -3596,8 +3663,19 @@ impl NexSendCore {
                 }
             })?;
             session.verified_chunks.entry(file_id.to_string()).or_default().insert(chunk_index);
-            if session.is_all_chunks_verified() {
-                session.status = TransferStatus::Completed;
+            // Every chunk being acknowledged is not success yet: the receiver still has to verify
+            // the whole files and may report a failure. `complete_outgoing_transfer*` is the only
+            // place that marks an outgoing transfer `Completed`, so a later `fail_transfer` is
+            // not swallowed, and a cancelled or failed session is never revived here. A pause
+            // has nothing left to hold back once every chunk is delivered, so it ends here too;
+            // otherwise a later resume would send a control frame to a receiver that may already
+            // have finished and closed the connection.
+            if matches!(
+                session.status,
+                TransferStatus::InProgress | TransferStatus::Paused
+            ) && session.is_all_chunks_verified()
+            {
+                session.status = TransferStatus::VerifyingIntegrity;
             }
             session.snapshot(now_unix_ms)
         };
@@ -3761,7 +3839,10 @@ impl NexSendCore {
             let mut guard = self.inner.lock().expect("core mutex poisoned");
             if let Some(session) = guard.transfers.get_mut(transfer_id) {
                 session.items.retain(|i| subset.contains(i.file_id.as_str()));
-                session.total_bytes = session.items.iter().map(|i| i.size_bytes).sum();
+                session.total_bytes = session
+                    .items
+                    .iter()
+                    .fold(0u64, |acc, i| acc.saturating_add(i.size_bytes));
                 session
                     .verified_chunks
                     .retain(|fid, _| subset.contains(fid.as_str()));
@@ -3928,9 +4009,12 @@ impl NexSendCore {
                     let Some(session) = guard.transfers.get_mut(transfer_id) else {
                         return;
                     };
+                    // Only a running transfer can be paused. In particular a session that is
+                    // still awaiting the user's approval must never become `Paused`, because
+                    // resuming it would mark it `InProgress` without consent.
                     let changed = if let Some(fid) = file_id {
                         session.paused_files.insert(fid.clone())
-                    } else if session.status != TransferStatus::Paused {
+                    } else if session.status == TransferStatus::InProgress {
                         session.status = TransferStatus::Paused;
                         true
                     } else {
@@ -4565,7 +4649,10 @@ fn apply_incoming_transfer_response(
                 session
                     .items
                     .retain(|i| allowed.contains(i.file_id.as_str()));
-                session.total_bytes = session.items.iter().map(|i| i.size_bytes).sum();
+                session.total_bytes = session
+                    .items
+                    .iter()
+                    .fold(0u64, |acc, i| acc.saturating_add(i.size_bytes));
                 session
                     .verified_chunks
                     .retain(|fid, _| allowed.contains(fid.as_str()));

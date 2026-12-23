@@ -133,6 +133,9 @@ pub struct ManualConnectTicket {
     pub expires_at_unix_ms: u64,
 }
 
+/// Upper bound on cached pairing-code tickets (one per nearby device is the normal case).
+const MAX_SHORT_CODE_TICKETS: usize = 512;
+
 /// Manages visibility state, temporary 10-minute timer, and the live table of nearby devices.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscoveryRegistry {
@@ -475,6 +478,11 @@ impl DiscoveryRegistry {
         for id in &stale_ids {
             self.peers.remove(id);
         }
+        if !stale_ids.is_empty() {
+            // A code must stop resolving once the device that announced it is gone.
+            self.short_code_tickets
+                .retain(|_, ticket| !stale_ids.contains(&ticket.profile.device_id));
+        }
         stale_ids
     }
 
@@ -499,9 +507,36 @@ impl DiscoveryRegistry {
     }
 
     /// Registers a manual connection ticket (for QR scan or 6-character code entry).
-    pub fn register_manual_ticket(&mut self, ticket: ManualConnectTicket) {
+    ///
+    /// Short codes arrive in unauthenticated-by-content beacons: any device may claim any code.
+    /// To keep a later announcer from redirecting a code that is already in use, a live ticket
+    /// held by one device is never replaced by a different device. Malformed codes are ignored
+    /// and the table is bounded so a beacon flood cannot grow it without limit.
+    pub fn register_manual_ticket(&mut self, ticket: ManualConnectTicket, now_unix_ms: u64) {
+        if !Self::is_short_pairing_code(&ticket.short_code) {
+            return;
+        }
+        let key = ticket.short_code.to_uppercase();
+        if let Some(existing) = self.short_code_tickets.get(&key) {
+            let held_by_other_live_device = existing.profile.device_id != ticket.profile.device_id
+                && existing.expires_at_unix_ms > now_unix_ms
+                && self.peers.contains_key(&existing.profile.device_id);
+            if held_by_other_live_device {
+                return;
+            }
+        } else if self.short_code_tickets.len() >= MAX_SHORT_CODE_TICKETS {
+            self.short_code_tickets
+                .retain(|_, t| t.expires_at_unix_ms > now_unix_ms);
+            if self.short_code_tickets.len() >= MAX_SHORT_CODE_TICKETS {
+                return;
+            }
+        }
+        // A device announces a single code: forget any earlier one it held so a rotated code
+        // stops resolving (and stops reserving that code against other devices).
+        let device_id = ticket.profile.device_id.clone();
         self.short_code_tickets
-            .insert(ticket.short_code.to_uppercase(), ticket);
+            .retain(|code, held| *code == key || held.profile.device_id != device_id);
+        self.short_code_tickets.insert(key, ticket);
     }
 
     /// Returns `true` when `raw` looks like a 6-character device pairing code (e.g. `482-910` or `482910`).

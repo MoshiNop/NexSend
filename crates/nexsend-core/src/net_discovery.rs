@@ -293,6 +293,8 @@ impl UdpDiscoveryNode {
                 })?;
         let _ = raw_sock.set_reuse_address(true);
         let _ = raw_sock.set_broadcast(true);
+        #[cfg(windows)]
+        disable_udp_connreset(&raw_sock);
         raw_sock
             .set_nonblocking(true)
             .map_err(|e| CoreError::ConnectionFailed {
@@ -1127,6 +1129,34 @@ fn looks_like_vpn_or_virtual_adapter(name: &str, description: &str) -> bool {
         "nordlynx",
     ];
     desc_tokens.iter().any(|t| d.contains(t))
+}
+
+/// Stops Windows from reporting an ICMP "port unreachable" answer to an earlier `send_to` as a
+/// `WSAECONNRESET` error on a later, unrelated `recv_from`. Discovery probes many hosts that are
+/// not listening, so without this a single closed port makes the next receive fail.
+#[cfg(windows)]
+fn disable_udp_connreset(socket: &socket2::Socket) {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{WSAIoctl, SIO_UDP_CONNRESET};
+
+    let report_resets: u32 = 0;
+    let mut bytes_returned: u32 = 0;
+    // SAFETY: the socket handle is valid for the duration of the call, the input buffer is a live
+    // 4-byte BOOL, and no output buffer or overlapped I/O is requested. Failure is non-fatal: the
+    // socket then keeps the default behaviour.
+    unsafe {
+        WSAIoctl(
+            socket.as_raw_socket() as usize,
+            SIO_UDP_CONNRESET,
+            std::ptr::from_ref(&report_resets).cast(),
+            std::mem::size_of::<u32>() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut bytes_returned,
+            std::ptr::null_mut(),
+            None,
+        );
+    }
 }
 
 #[cfg(windows)]

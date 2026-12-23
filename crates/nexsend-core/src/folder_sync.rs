@@ -296,6 +296,7 @@ pub async fn sync_folder_delta_over_stream(
             message: "Cancelled by sender".to_string(),
         });
     }
+    sender_core.verify_outgoing_peer_identity(&tid, &channel.peer_profile)?;
     let agreed_caps = initiator_hello_and_sas(sender_core, &mut channel, &local_id).await?;
 
     channel
