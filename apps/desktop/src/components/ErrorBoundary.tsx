@@ -48,11 +48,11 @@ export class AppErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorB
           textAlign: "center",
         }}
       >
-        <h1 style={{ margin: 0, fontSize: 22, fontWeight: 600 }}>NexSend hit a display problem</h1>
-        <p style={{ margin: 0, maxWidth: 460, color: theme.textMuted, lineHeight: 1.5 }}>
+        <h1 style={{ margin: 0, fontSize: 26, fontWeight: 800, letterSpacing: -0.6 }}>NexSend hit a display problem</h1>
+        <p style={{ margin: 0, maxWidth: 460, color: theme.textMuted, fontWeight: 500, lineHeight: 1.5 }}>
           Transfers keep running in the background. Reload the window to continue.
         </p>
-        <p style={{ margin: 0, maxWidth: 460, color: theme.textMuted, fontSize: 12, wordBreak: "break-word" }}>
+        <p style={{ margin: 0, maxWidth: 460, color: theme.textMuted, fontSize: 12.5, wordBreak: "break-word" }}>
           {error.message}
         </p>
         <button
@@ -60,14 +60,15 @@ export class AppErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorB
           onClick={() => window.location.reload()}
           style={{
             border: "none",
-            borderRadius: 7,
-            padding: "10px 22px",
+            borderRadius: 999,
+            minHeight: 44,
+            padding: "0 26px",
             fontFamily: "inherit",
             fontSize: 14,
-            fontWeight: 500,
+            fontWeight: 700,
             cursor: "pointer",
-            background: theme.brandBlue,
-            color: "#FFFFFF",
+            background: theme.accentSolid,
+            color: theme.onAccent,
           }}
         >
           Reload
