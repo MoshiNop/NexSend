@@ -150,8 +150,8 @@ export function SegmentedCodeStrip({
           key={`${idx}-${ch}`}
           className="ns-code-slot"
           style={{
-            background: dark ? "#2E2926" : "#EDE7E1",
-            color: dark ? "#F6F1EC" : "#1E1B1A",
+            background: dark ? "#2B2A28" : "#F7F6F4",
+            color: dark ? "#ECEBE8" : "#1B1A18",
           }}
         >
           {ch}
@@ -221,7 +221,7 @@ export function CircularTransferRing({
             fontSize: 26,
             fontWeight: 800,
             lineHeight: 1.05,
-            color: dark ? "#F6F1EC" : "#1E1B1A",
+            color: dark ? "#ECEBE8" : "#1B1A18",
             fontVariantNumeric: "tabular-nums",
           }}
         >
