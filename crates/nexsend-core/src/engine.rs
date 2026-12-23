@@ -3263,6 +3263,24 @@ impl NexSendCore {
         guard.browser_share.is_expired(item_id, now_unix_ms)
     }
 
+    /// Returns whether Browser Share may move bytes right now: the server is on and the
+    /// portal is `Running` (neither paused nor stopped).
+    pub(crate) fn is_browser_share_serving(&self) -> bool {
+        let guard = self.inner.lock().expect("core mutex poisoned");
+        guard.server_running && guard.browser_share.status == BrowserShareStatus::Running
+    }
+
+    /// Returns whether a time-bound Browser Share link (`1h`, `24h`, `7d`) has run out.
+    /// Unlike `is_browser_share_expired` this ignores one-time download limits, which are
+    /// reached as soon as the permitted download starts streaming.
+    pub(crate) fn is_browser_share_link_timed_out(&self, now_unix_ms: u64) -> bool {
+        let guard = self.inner.lock().expect("core mutex poisoned");
+        guard
+            .browser_share
+            .expires_at_unix_ms()
+            .is_some_and(|expires_at| now_unix_ms > expires_at)
+    }
+
     /// Atomically verifies non-expiry and reserves one-time download slots before streaming bytes.
     pub fn try_reserve_browser_download(
         &self,

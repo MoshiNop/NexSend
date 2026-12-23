@@ -47,6 +47,11 @@ const PIN_RATE_WINDOW_MS: u64 = 60_000;
 const PIN_MAX_FAILURES: u32 = 5;
 const MAX_CONCURRENT_SSE_STREAMS: usize = 32;
 const MAX_SSE_STREAMS_PER_IP: usize = 4;
+const MAX_BATCH_UPLOAD_TOKENS_PER_SESSION: usize = 8;
+/// Upper bound on how long an in-flight request can outlive the share when nothing signals
+/// the change (a link running out, or a status set by the listener sync).
+const SHARE_CLOSED_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const SSE_CLOSE_NOTICE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Public JSON payload returned by `GET /api/v1/info`. It never carries the host `local_path`,
 /// the share URLs, the capability slug, or the device pairing code: the portal needs none of them.
@@ -242,6 +247,39 @@ impl Drop for TempFileGuard {
     }
 }
 
+/// Resolves once Browser Share may no longer move bytes for a request it already admitted:
+/// the host stopped or paused it, the server was turned off, or (with `or_link_timed_out`)
+/// a time-bound link ran out.
+async fn wait_until_share_closed(core: &NexSendCore, or_link_timed_out: bool) {
+    let mut reconfig_rx = core.subscribe_reconfig();
+    loop {
+        if !core.is_browser_share_serving()
+            || (or_link_timed_out && core.is_browser_share_link_timed_out(now_unix_ms()))
+        {
+            return;
+        }
+        // Status commands signal `reconfig`; the interval covers the changes that do not.
+        let _ = tokio::time::timeout(SHARE_CLOSED_POLL_INTERVAL, reconfig_rx.changed()).await;
+    }
+}
+
+/// Runs one step of a request that moves shared bytes or waits for the host, and abandons it
+/// as soon as the share closes. The error takes the caller's normal failure path, so a cut
+/// transfer is cleaned up like any other failed one and the socket is closed.
+async fn stop_when_share_closes<T>(
+    core: &NexSendCore,
+    step: impl std::future::Future<Output = CoreResult<T>>,
+) -> CoreResult<T> {
+    tokio::select! {
+        biased;
+        _ = wait_until_share_closed(core, true) => Err(CoreError::ActionUnavailable {
+            message: "Browser sharing was stopped, paused or expired during the request."
+                .to_string(),
+        }),
+        res = step => res,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn await_visitor_approval(
     core: &NexSendCore,
@@ -266,7 +304,12 @@ async fn await_visitor_approval(
         content_length,
         now,
     )?;
-    if approval.approved.is_none() && !core.wait_for_browser_upload_decision(&req_id).await {
+    if approval.approved.is_none()
+        && !stop_when_share_closes(core, async {
+            Ok(core.wait_for_browser_upload_decision(&req_id).await)
+        })
+        .await?
+    {
         write_http_response(
             stream,
             403,
@@ -947,12 +990,15 @@ async fn handle_http_connection(
                     item.display_name
                 ));
                 let disposition = build_content_disposition_attachment(&safe_zip_name);
-                if let Err(e) = stream_zip64_chunked_response(
-                    stream,
-                    &sources,
-                    &disposition,
-                    set_cookie_hdr,
-                    &upload_limiter,
+                if let Err(e) = stop_when_share_closes(
+                    core,
+                    stream_zip64_chunked_response(
+                        stream,
+                        &sources,
+                        &disposition,
+                        set_cookie_hdr,
+                        &upload_limiter,
+                    ),
                 )
                 .await
                 {
@@ -969,14 +1015,17 @@ async fn handle_http_connection(
 
             let safe_disp_name = sanitize_content_disposition_filename(&item.display_name);
             let disposition = build_content_disposition_attachment(&safe_disp_name);
-            if let Err(e) = stream_disk_file_range_response(
-                stream,
-                range_hdr,
-                Path::new(&item.local_path),
-                &item.mime_type,
-                &disposition,
-                set_cookie_hdr,
-                &upload_limiter,
+            if let Err(e) = stop_when_share_closes(
+                core,
+                stream_disk_file_range_response(
+                    stream,
+                    range_hdr,
+                    Path::new(&item.local_path),
+                    &item.mime_type,
+                    &disposition,
+                    set_cookie_hdr,
+                    &upload_limiter,
+                ),
             )
             .await
             {
@@ -1053,12 +1102,15 @@ async fn handle_http_connection(
             }
             let core_lim = core.clone();
             let upload_limiter = AsyncBandwidthLimiter::new(move || core_lim.max_upload_bytes_per_sec());
-            if let Err(e) = stream_zip64_chunked_response(
-                stream,
-                &sources,
-                "attachment; filename=\"NexSend_Shared_Items.zip\"",
-                set_cookie_hdr,
-                &upload_limiter,
+            if let Err(e) = stop_when_share_closes(
+                core,
+                stream_zip64_chunked_response(
+                    stream,
+                    &sources,
+                    "attachment; filename=\"NexSend_Shared_Items.zip\"",
+                    set_cookie_hdr,
+                    &upload_limiter,
+                ),
             )
             .await
             {
@@ -1161,6 +1213,7 @@ async fn handle_http_connection(
             }
 
             let mut raw_names = Vec::with_capacity(parsed.files.len());
+            let mut approved_files: HashMap<String, Vec<u64>> = HashMap::new();
             let mut sum_bytes = 0u64;
             let mut first_clean_name = String::new();
             for (idx, f) in parsed.files.iter().enumerate() {
@@ -1187,8 +1240,9 @@ async fn handle_http_connection(
                     .await;
                 };
                 if idx == 0 {
-                    first_clean_name = clean;
+                    first_clean_name = clean.clone();
                 }
+                approved_files.entry(clean).or_default().push(f.size);
                 raw_names.push(f.name.clone());
                 sum_bytes = sum_bytes.saturating_add(f.size);
             }
@@ -1230,7 +1284,10 @@ async fn handle_http_connection(
                     now,
                 )?;
                 if approval.approved.is_none()
-                    && !core.wait_for_browser_upload_decision(&req_id).await
+                    && !stop_when_share_closes(core, async {
+                        Ok(core.wait_for_browser_upload_decision(&req_id).await)
+                    })
+                    .await?
                 {
                     return write_http_response_with_cookie(
                         stream,
@@ -1245,12 +1302,21 @@ async fn handle_http_connection(
                 }
             }
 
-            let upload_token = issue_batch_upload_token(
-                &auth.session_id,
-                parsed.files.len() as u32,
-                effective_total,
-                now,
-            );
+            let upload_token = if snap.browser_share.require_upload_approval {
+                issue_batch_upload_token(
+                    &auth.session_id,
+                    &snap.browser_share.share_slug,
+                    approved_files,
+                    now,
+                )
+            } else {
+                // Nothing was approved, so nothing is recorded. Each upload is judged by the
+                // approval setting in force when it arrives.
+                new_batch_upload_token(
+                    &auth.session_id,
+                    now.saturating_add(BATCH_UPLOAD_TOKEN_TTL_MS),
+                )
+            };
             let resp = PrepareUploadResponse {
                 approved: true,
                 upload_token,
@@ -1345,14 +1411,31 @@ async fn handle_http_connection(
                 .await;
             };
 
-            let token_approved = req
-                .headers
-                .get("x-nexsend-upload-token")
-                .is_some_and(|tok| {
-                    try_consume_batch_upload_token(tok, &auth.session_id, req.content_length, now)
-                });
+            let token_verdict = match req.headers.get("x-nexsend-upload-token") {
+                Some(tok) => check_batch_upload_token(
+                    tok,
+                    &auth.session_id,
+                    &snap.browser_share.share_slug,
+                    &clean_rel,
+                    req.content_length,
+                    now,
+                ),
+                None => BatchTokenVerdict::NoApproval,
+            };
+            if matches!(token_verdict, BatchTokenVerdict::NotCovered) {
+                return write_http_response_with_cookie(
+                    stream,
+                    403,
+                    "Forbidden",
+                    "application/json",
+                    br#"{"error":"This upload does not match the batch approved by the host."}"#,
+                    None,
+                    set_cookie_hdr,
+                )
+                .await;
+            }
 
-            if !token_approved
+            if !matches!(token_verdict, BatchTokenVerdict::Approved)
                 && !await_visitor_approval(
                     core,
                     stream,
@@ -1405,12 +1488,15 @@ async fn handle_http_connection(
             let core_lim = core.clone();
             let download_limiter =
                 AsyncBandwidthLimiter::new(move || core_lim.max_download_bytes_per_sec());
-            let (written, digest) = stream_body_to_file(
-                stream,
-                &req.initial_body,
-                req.content_length,
-                &part_path,
-                &download_limiter,
+            let (written, digest) = stop_when_share_closes(
+                core,
+                stream_body_to_file(
+                    stream,
+                    &req.initial_body,
+                    req.content_length,
+                    &part_path,
+                    &download_limiter,
+                ),
             )
             .await?;
 
@@ -1527,8 +1613,11 @@ async fn handle_http_connection(
                 return Ok(());
             }
 
-            let body = read_bounded_body(stream, &req.initial_body, req.content_length as usize)
-                .await?;
+            let body = stop_when_share_closes(
+                core,
+                read_bounded_body(stream, &req.initial_body, req.content_length as usize),
+            )
+            .await?;
             let snippet = String::from_utf8_lossy(&body).to_string();
             let digest = compute_blake3_hex(&body);
             let visitor_label = format!("Browser ({})", peer_addr.ip());
@@ -1856,8 +1945,26 @@ async fn serve_sse_events(
     keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     keepalive.tick().await;
 
+    // The stream carries no shared content, so a link that merely ran out leaves it open:
+    // the portal page itself stays reachable then, too.
+    let share_closed = wait_until_share_closed(core, false);
+    tokio::pin!(share_closed);
+
     loop {
         tokio::select! {
+            _ = &mut share_closed => {
+                // Let an approved page re-read the portal state before the stream goes away.
+                if last_decision == Some(true) {
+                    let _ = tokio::time::timeout(SSE_CLOSE_NOTICE_TIMEOUT, async {
+                        stream
+                            .write_all(b"event: refresh\ndata: {\"updated\":true}\n\n")
+                            .await?;
+                        stream.flush().await
+                    })
+                    .await;
+                }
+                break;
+            }
             _ = keepalive.tick() => {
                 if core.browser_visitor_access_decision(session_id) == Some(false) {
                     break;
@@ -2313,11 +2420,26 @@ fn authorize_visitor(
     })
 }
 
+/// A batch the host approved, held until its files are uploaded or it expires.
 struct BatchUploadTokenEntry {
     session_id: String,
-    remaining_files: u32,
-    remaining_bytes: u64,
+    /// Capability slug of the share session the approval was given in. Stopping the share
+    /// replaces the slug, which withdraws the approval.
+    share_slug: String,
+    /// Approved files not uploaded yet: sanitized relative name -> approved sizes, one per
+    /// manifest entry, so a name listed twice may be uploaded twice.
+    pending_files: HashMap<String, Vec<u64>>,
     expires_ms: u64,
+}
+
+/// What a presented batch upload token says about one upload.
+enum BatchTokenVerdict {
+    /// The file is part of the approved batch and has not been uploaded yet.
+    Approved,
+    /// The token is live but does not cover this name with this size.
+    NotCovered,
+    /// Not a live token of this visitor and share session: the upload needs its own approval.
+    NoApproval,
 }
 
 fn batch_upload_tokens() -> &'static Mutex<HashMap<String, BatchUploadTokenEntry>> {
@@ -2325,27 +2447,46 @@ fn batch_upload_tokens() -> &'static Mutex<HashMap<String, BatchUploadTokenEntry
     TOKENS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn issue_batch_upload_token(
-    session_id: &str,
-    remaining_files: u32,
-    remaining_bytes: u64,
-    now_ms: u64,
-) -> String {
+fn new_batch_upload_token(session_id: &str, expires_ms: u64) -> String {
     let mut nonce = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut nonce);
     let nonce_hex = hex::encode(nonce);
-    let expires_ms = now_ms.saturating_add(BATCH_UPLOAD_TOKEN_TTL_MS);
     let mac = hmac_sha256(
         web_share_hmac_key(),
         format!("batch|{session_id}|{expires_ms}|{nonce_hex}").as_bytes(),
     );
-    let token = format!("{nonce_hex}.{}", hex::encode(&mac[..16]));
+    format!("{nonce_hex}.{}", hex::encode(&mac[..16]))
+}
+
+/// Records a host-approved batch and returns the token that lets `session_id` upload exactly
+/// `approved_files` (sanitized relative name -> approved sizes) during this share session.
+fn issue_batch_upload_token(
+    session_id: &str,
+    share_slug: &str,
+    approved_files: HashMap<String, Vec<u64>>,
+    now_ms: u64,
+) -> String {
+    let expires_ms = now_ms.saturating_add(BATCH_UPLOAD_TOKEN_TTL_MS);
+    let token = new_batch_upload_token(session_id, expires_ms);
 
     let mut guard = batch_upload_tokens()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    // An entry holds a whole manifest, so one visitor may keep only a few of them.
+    let mut session_tokens: Vec<(u64, String)> = guard
+        .iter()
+        .filter(|(_, v)| v.session_id == session_id)
+        .map(|(k, v)| (v.expires_ms, k.clone()))
+        .collect();
+    if session_tokens.len() >= MAX_BATCH_UPLOAD_TOKENS_PER_SESSION {
+        session_tokens.sort();
+        let surplus = session_tokens.len() + 1 - MAX_BATCH_UPLOAD_TOKENS_PER_SESSION;
+        for (_, oldest) in session_tokens.into_iter().take(surplus) {
+            guard.remove(&oldest);
+        }
+    }
     if guard.len() >= 1024 {
-        guard.retain(|_, v| now_ms < v.expires_ms && v.remaining_files > 0);
+        guard.retain(|_, v| now_ms < v.expires_ms);
         if guard.len() >= 1024 {
             if let Some(evict) = guard.keys().next().cloned() {
                 guard.remove(&evict);
@@ -2356,42 +2497,45 @@ fn issue_batch_upload_token(
         token.clone(),
         BatchUploadTokenEntry {
             session_id: session_id.to_string(),
-            remaining_files,
-            remaining_bytes,
+            share_slug: share_slug.to_string(),
+            pending_files: approved_files,
             expires_ms,
         },
     );
     token
 }
 
-fn try_consume_batch_upload_token(
+/// Checks one upload against the batch recorded for `raw_token`. An approved file is taken
+/// off the batch, so each manifest entry admits a single upload of exactly its declared size
+/// (the portal page declares the byte length it then sends). The uploads under one token can
+/// therefore never add up to more than the total the host was shown.
+fn check_batch_upload_token(
     raw_token: &str,
     session_id: &str,
+    share_slug: &str,
+    clean_name: &str,
     file_size: u64,
     now_ms: u64,
-) -> bool {
+) -> BatchTokenVerdict {
     let trimmed = raw_token.trim();
     if trimmed.is_empty() || trimmed.len() > 128 {
-        return false;
+        return BatchTokenVerdict::NoApproval;
     }
     let mut guard = batch_upload_tokens()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let Some(entry) = guard.get_mut(trimmed) else {
-        return false;
+        return BatchTokenVerdict::NoApproval;
     };
-    if now_ms >= entry.expires_ms
-        || entry.session_id != session_id
-        || entry.remaining_files == 0
-        || file_size > entry.remaining_bytes
-    {
-        if now_ms >= entry.expires_ms || entry.remaining_files == 0 {
-            guard.remove(trimmed);
-        }
-        return false;
+    if entry.session_id != session_id {
+        return BatchTokenVerdict::NoApproval;
+    }
+    if now_ms >= entry.expires_ms || entry.share_slug != share_slug {
+        guard.remove(trimmed);
+        return BatchTokenVerdict::NoApproval;
     }
     let Some((nonce_hex, mac_hex)) = trimmed.split_once('.') else {
-        return false;
+        return BatchTokenVerdict::NoApproval;
     };
     let expected = hmac_sha256(
         web_share_hmac_key(),
@@ -2399,15 +2543,23 @@ fn try_consume_batch_upload_token(
     );
     let expected_hex = hex::encode(&expected[..16]);
     if !ct_eq(mac_hex.as_bytes(), expected_hex.as_bytes()) {
-        return false;
+        return BatchTokenVerdict::NoApproval;
     }
 
-    entry.remaining_files -= 1;
-    entry.remaining_bytes -= file_size;
-    if entry.remaining_files == 0 {
+    let Some(sizes) = entry.pending_files.get_mut(clean_name) else {
+        return BatchTokenVerdict::NotCovered;
+    };
+    let Some(pos) = sizes.iter().position(|&approved| approved == file_size) else {
+        return BatchTokenVerdict::NotCovered;
+    };
+    sizes.swap_remove(pos);
+    if sizes.is_empty() {
+        entry.pending_files.remove(clean_name);
+    }
+    if entry.pending_files.is_empty() {
         guard.remove(trimmed);
     }
-    true
+    BatchTokenVerdict::Approved
 }
 
 fn sanitize_content_disposition_filename(name: &str) -> String {
@@ -2733,7 +2885,667 @@ fn now_unix_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::build_content_disposition_attachment;
+    use super::{
+        build_content_disposition_attachment, now_unix_ms, serve_http_stream,
+        BrowserShareHttpServer,
+    };
+    use crate::boundary::{CoreCommand, CoreEvent};
+    use crate::engine::NexSendCore;
+    use crate::identity::{DeviceFormFactor, DevicePlatform};
+    use crate::settings::AppSettings;
+    use crate::web_share::{BrowserShareStatus, BrowserSharedItem};
+    use std::net::SocketAddr;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    /// How long a test waits for the portal to react. Far below the time the throttled
+    /// transfers below would need to finish on their own.
+    const REACTION_LIMIT: Duration = Duration::from_secs(8);
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "nexsend_ws_{tag}_{}_{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn open_portal_settings() -> AppSettings {
+        AppSettings {
+            browser_share_require_upload_approval: false,
+            browser_share_require_visitor_approval: false,
+            ..AppSettings::default()
+        }
+    }
+
+    fn running_core(settings: AppSettings) -> NexSendCore {
+        let core = NexSendCore::new(
+            settings,
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "127.0.0.1",
+            None,
+        );
+        set_status(&core, BrowserShareStatus::Running);
+        core
+    }
+
+    fn set_status(core: &NexSendCore, status: BrowserShareStatus) {
+        core.dispatch(CoreCommand::SetBrowserShareStatus { status }, now_unix_ms())
+            .unwrap();
+    }
+
+    /// Serves the portal the way the runtime does: one detached task per connection.
+    async fn spawn_portal(
+        core: &NexSendCore,
+        save_dir: &Path,
+    ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        let server =
+            BrowserShareHttpServer::bind("127.0.0.1:0".parse().unwrap(), save_dir.to_path_buf())
+                .await
+                .unwrap();
+        let addr = server.local_addr().unwrap();
+        let core = core.clone();
+        let accept_loop = tokio::spawn(async move {
+            while let Ok((stream, peer_addr, dir)) = server.accept_connection().await {
+                let core = core.clone();
+                tokio::spawn(async move {
+                    let _ = serve_http_stream(stream, peer_addr, core, dir).await;
+                });
+            }
+        });
+        (addr, accept_loop)
+    }
+
+    /// Reads up to the end of the response headers. Returns the header text and any body
+    /// bytes that arrived with it.
+    async fn read_response_head(stream: &mut TcpStream) -> (String, Vec<u8>) {
+        let mut got = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = tokio::time::timeout(REACTION_LIMIT, stream.read(&mut buf))
+                .await
+                .expect("timed out waiting for response headers")
+                .unwrap();
+            assert!(n > 0, "connection closed before response headers");
+            got.extend_from_slice(&buf[..n]);
+            if let Some(end) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+                let body = got[end + 4..].to_vec();
+                return (String::from_utf8_lossy(&got[..end]).to_string(), body);
+            }
+        }
+    }
+
+    /// Reads until the server closes or resets the connection. `None` means the connection
+    /// was still open after `REACTION_LIMIT`.
+    async fn read_until_closed(stream: &mut TcpStream) -> Option<Vec<u8>> {
+        let deadline = tokio::time::Instant::now() + REACTION_LIMIT;
+        let mut got = Vec::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            match tokio::time::timeout_at(deadline, stream.read(&mut buf)).await {
+                Err(_) => return None,
+                Ok(Ok(0)) | Ok(Err(_)) => return Some(got),
+                Ok(Ok(n)) => got.extend_from_slice(&buf[..n]),
+            }
+        }
+    }
+
+    /// Sends one request and returns the whole response.
+    async fn roundtrip(addr: SocketAddr, request: String) -> String {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let resp = read_until_closed(&mut stream)
+            .await
+            .expect("timed out waiting for the response");
+        String::from_utf8_lossy(&resp).to_string()
+    }
+
+    fn files_under(dir: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return found;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                found.extend(files_under(&path));
+            } else {
+                found.push(path);
+            }
+        }
+        found
+    }
+
+    /// Polls `files_under(dir)` until `done` accepts it or `REACTION_LIMIT` passes.
+    async fn wait_for_files(dir: &Path, done: impl Fn(&[PathBuf]) -> bool) -> Vec<PathBuf> {
+        let deadline = tokio::time::Instant::now() + REACTION_LIMIT;
+        loop {
+            let files = files_under(dir);
+            if done(&files) || tokio::time::Instant::now() >= deadline {
+                return files;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Closing {
+        Stop,
+        Pause,
+        LinkTimesOut,
+    }
+
+    const SLOW_DOWNLOAD_LEN: usize = 4 * 1024 * 1024;
+
+    /// Starts a download throttled to about a minute, closes the share, and expects the
+    /// connection to end early. Returns the core and portal for follow-up checks.
+    async fn start_download_then_close(
+        closing: Closing,
+        as_folder: bool,
+        expiry_mode: &str,
+    ) -> (NexSendCore, SocketAddr, tokio::task::JoinHandle<()>, PathBuf) {
+        let root = temp_root("dl");
+        let shared_dir = root.join("album");
+        std::fs::create_dir_all(&shared_dir).unwrap();
+        let shared_file = shared_dir.join("big.bin");
+        std::fs::write(&shared_file, vec![7u8; SLOW_DOWNLOAD_LEN]).unwrap();
+
+        let core = running_core(AppSettings {
+            max_upload_bytes_per_sec: 64 * 1024,
+            ..open_portal_settings()
+        });
+        let shared_path = if as_folder { &shared_dir } else { &shared_file };
+        core.dispatch(
+            CoreCommand::AddBrowserSharedItem {
+                item: BrowserSharedItem {
+                    item_id: "item-1".to_string(),
+                    display_name: if as_folder { "album" } else { "big.bin" }.to_string(),
+                    local_path: shared_path.display().to_string(),
+                    size_bytes: SLOW_DOWNLOAD_LEN as u64,
+                    mime_type: "application/octet-stream".to_string(),
+                    is_folder: as_folder,
+                },
+            },
+            now_unix_ms(),
+        )
+        .unwrap();
+        // Backdating the start of a one-hour link leaves it 1.5 s to live.
+        let link_started_ms = match closing {
+            Closing::LinkTimesOut => now_unix_ms() - 3_600_000 + 1_500,
+            _ => now_unix_ms(),
+        };
+        core.dispatch(
+            CoreCommand::SetLargeFileLinkOptions {
+                expiry: expiry_mode.to_string(),
+                password_enabled: false,
+                password: String::new(),
+            },
+            link_started_ms,
+        )
+        .unwrap();
+
+        let (addr, portal) = spawn_portal(&core, &root).await;
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream
+            .write_all(b"GET /api/v1/download/item-1 HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let (head, mut body) = read_response_head(&mut stream).await;
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{closing:?}: {head}");
+
+        match closing {
+            Closing::Stop => set_status(&core, BrowserShareStatus::Stopped),
+            Closing::Pause => set_status(&core, BrowserShareStatus::Paused),
+            Closing::LinkTimesOut => {}
+        }
+        let rest = read_until_closed(&mut stream).await.unwrap_or_else(|| {
+            panic!("{closing:?} (folder: {as_folder}): download kept streaming after the share closed")
+        });
+        body.extend_from_slice(&rest);
+        assert!(
+            body.len() < SLOW_DOWNLOAD_LEN,
+            "{closing:?}: the whole file was delivered"
+        );
+        (core, addr, portal, root)
+    }
+
+    #[tokio::test]
+    async fn in_flight_file_download_is_cut_on_stop_pause_and_link_timeout() {
+        for closing in [Closing::Stop, Closing::Pause, Closing::LinkTimesOut] {
+            let (_core, _addr, portal, root) =
+                start_download_then_close(closing, false, "1h").await;
+            portal.abort();
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[tokio::test]
+    async fn in_flight_folder_zip_download_is_cut_on_stop_and_pause() {
+        for closing in [Closing::Stop, Closing::Pause] {
+            let (_core, _addr, portal, root) =
+                start_download_then_close(closing, true, "1h").await;
+            portal.abort();
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    /// A download cut by the host did not deliver the file, so a one-time link must still
+    /// allow it afterwards, exactly as after any other failed stream.
+    #[tokio::test]
+    async fn cut_download_gives_back_its_one_time_slot() {
+        let (core, addr, portal, root) =
+            start_download_then_close(Closing::Pause, false, "one-time").await;
+        set_status(&core, BrowserShareStatus::Running);
+
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream
+            .write_all(b"GET /api/v1/download/item-1 HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let (head, _) = read_response_head(&mut stream).await;
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+
+        portal.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn in_flight_upload_is_cut_and_leaves_no_file_on_stop_and_pause() {
+        for status in [BrowserShareStatus::Stopped, BrowserShareStatus::Paused] {
+            let root = temp_root("up");
+            let core = running_core(open_portal_settings());
+            let (addr, portal) = spawn_portal(&core, &root).await;
+
+            // Announce 1 MiB but send only a quarter, so the upload stays in flight.
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            stream
+                .write_all(
+                    b"POST /api/v1/upload HTTP/1.1\r\nHost: localhost\r\nX-NexSend-Filename: clip.bin\r\nContent-Length: 1048576\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            stream.write_all(&vec![9u8; 256 * 1024]).await.unwrap();
+            let in_progress = wait_for_files(&root, |files| !files.is_empty()).await;
+            assert!(!in_progress.is_empty(), "upload never reached the disk");
+
+            set_status(&core, status);
+            let resp = read_until_closed(&mut stream)
+                .await
+                .unwrap_or_else(|| panic!("{status:?}: upload stayed open after the share closed"));
+            assert!(
+                !String::from_utf8_lossy(&resp).starts_with("HTTP/1.1 200"),
+                "{status:?}: a cut upload must not be reported as saved"
+            );
+            let leftovers = wait_for_files(&root, |files| files.is_empty()).await;
+            assert!(leftovers.is_empty(), "{status:?}: left behind {leftovers:?}");
+            assert!(core.state_snapshot(now_unix_ms()).history.is_empty());
+
+            portal.abort();
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    /// An upload still waiting for the host's answer when the share is paused must not be
+    /// saved, even if the host then answers yes.
+    #[tokio::test]
+    async fn upload_awaiting_approval_is_dropped_when_share_pauses() {
+        let root = temp_root("up_wait");
+        let core = running_core(AppSettings {
+            browser_share_require_upload_approval: true,
+            ..open_portal_settings()
+        });
+        let (addr, portal) = spawn_portal(&core, &root).await;
+        let mut events = core.subscribe_events();
+
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream
+            .write_all(
+                b"POST /api/v1/upload HTTP/1.1\r\nHost: localhost\r\nX-NexSend-Filename: late.txt\r\nContent-Length: 5\r\n\r\nhello",
+            )
+            .await
+            .unwrap();
+        let request_id = tokio::time::timeout(REACTION_LIMIT, async {
+            loop {
+                if let Ok(CoreEvent::BrowserUploadApprovalRequested { request }) =
+                    events.recv().await
+                {
+                    return request.request_id;
+                }
+            }
+        })
+        .await
+        .expect("host was never asked to approve the upload");
+
+        set_status(&core, BrowserShareStatus::Paused);
+        let _ = core.dispatch(
+            CoreCommand::RespondToBrowserUpload {
+                request_id,
+                approve: true,
+                trust_session: false,
+            },
+            now_unix_ms(),
+        );
+        let resp = read_until_closed(&mut stream)
+            .await
+            .expect("upload stayed open after the share paused");
+        assert!(!String::from_utf8_lossy(&resp).starts_with("HTTP/1.1 200"));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(files_under(&root).is_empty(), "{:?}", files_under(&root));
+
+        portal.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn event_stream_is_closed_on_stop_and_pause() {
+        for status in [BrowserShareStatus::Stopped, BrowserShareStatus::Paused] {
+            let root = temp_root("sse");
+            let core = running_core(open_portal_settings());
+            let (addr, portal) = spawn_portal(&core, &root).await;
+
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            stream
+                .write_all(b"GET /api/v1/events HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .await
+                .unwrap();
+            let (head, mut body) = read_response_head(&mut stream).await;
+            assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+
+            set_status(&core, status);
+            let rest = read_until_closed(&mut stream)
+                .await
+                .unwrap_or_else(|| panic!("{status:?}: event stream stayed open"));
+            body.extend_from_slice(&rest);
+            // The page is told to re-read the portal state before the stream goes away.
+            let text = String::from_utf8_lossy(&body);
+            assert!(
+                text.matches("event: refresh").count() >= 2,
+                "{status:?}: {text}"
+            );
+
+            portal.abort();
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    /// Fetches the portal info to obtain the session cookie (`nexsend_sid=...`).
+    async fn open_session(addr: SocketAddr) -> String {
+        let resp = roundtrip(
+            addr,
+            "GET /api/v1/info HTTP/1.1\r\nHost: localhost\r\n\r\n".to_string(),
+        )
+        .await;
+        resp.lines()
+            .find(|l| l.to_ascii_lowercase().starts_with("set-cookie:"))
+            .unwrap_or_else(|| panic!("no session cookie in: {resp}"))
+            .split(':')
+            .nth(1)
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .trim()
+            .to_string()
+    }
+
+    /// Posts a batch manifest and returns the upload token from the `200` response.
+    async fn prepare_batch(addr: SocketAddr, cookie: &str, manifest: &str) -> String {
+        let resp = roundtrip(
+            addr,
+            format!(
+                "POST /api/v1/prepare-upload HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\nX-NexSend-Requested-With: nexsend-web\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{manifest}",
+                manifest.len()
+            ),
+        )
+        .await;
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        let json: serde_json::Value =
+            serde_json::from_str(resp.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        json["upload_token"].as_str().unwrap().to_string()
+    }
+
+    /// Uploads `body` as `name` under `token` and returns the response status line.
+    async fn upload_with_token(
+        addr: SocketAddr,
+        cookie: &str,
+        token: &str,
+        name: &str,
+        body: &str,
+    ) -> String {
+        let resp = roundtrip(
+            addr,
+            format!(
+                "POST /api/v1/upload HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\nX-NexSend-Requested-With: nexsend-web\r\nX-NexSend-Upload-Token: {token}\r\nX-NexSend-Filename: {name}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+        )
+        .await;
+        resp.lines().next().unwrap_or_default().to_string()
+    }
+
+    /// Answers upload prompts like a host who approves the first one and declines the rest.
+    /// Returns the number of prompts seen so far.
+    fn spawn_host_approving_first_prompt(core: &NexSendCore) -> Arc<AtomicUsize> {
+        let prompts = Arc::new(AtomicUsize::new(0));
+        let seen = prompts.clone();
+        let core = core.clone();
+        let mut events = core.subscribe_events();
+        tokio::spawn(async move {
+            while let Ok(ev) = events.recv().await {
+                if let CoreEvent::BrowserUploadApprovalRequested { request } = ev {
+                    let first = seen.fetch_add(1, Ordering::SeqCst) == 0;
+                    let _ = core.dispatch(
+                        CoreCommand::RespondToBrowserUpload {
+                            request_id: request.request_id,
+                            approve: first,
+                            trust_session: false,
+                        },
+                        now_unix_ms(),
+                    );
+                }
+            }
+        });
+        prompts
+    }
+
+    fn approval_required_settings() -> AppSettings {
+        AppSettings {
+            browser_share_require_upload_approval: true,
+            ..open_portal_settings()
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_token_only_admits_the_approved_names_and_sizes() {
+        let root = temp_root("tok");
+        let core = running_core(approval_required_settings());
+        let (addr, portal) = spawn_portal(&core, &root).await;
+        let prompts = spawn_host_approving_first_prompt(&core);
+
+        let cookie = open_session(addr).await;
+        let token = prepare_batch(
+            addr,
+            &cookie,
+            r#"{"files":[{"name":"Trip/a.txt","size":5},{"name":"Trip/b.txt","size":6}],"total_bytes":11}"#,
+        )
+        .await;
+        assert_eq!(prompts.load(Ordering::SeqCst), 1);
+
+        // A name the host never saw.
+        let status = upload_with_token(addr, &cookie, &token, "evil.exe", "12345").await;
+        assert!(status.starts_with("HTTP/1.1 403"), "unapproved name: {status}");
+        // An approved name with a size other than the approved one, still inside the batch total.
+        let status = upload_with_token(addr, &cookie, &token, "Trip/a.txt", "123456").await;
+        assert!(status.starts_with("HTTP/1.1 403"), "unapproved size: {status}");
+        // The rejected attempts did not use up the approval.
+        let status = upload_with_token(addr, &cookie, &token, "Trip/a.txt", "hello").await;
+        assert!(status.starts_with("HTTP/1.1 200"), "approved file: {status}");
+        // Each approved file can be uploaded once.
+        let status = upload_with_token(addr, &cookie, &token, "Trip/a.txt", "again").await;
+        assert!(status.starts_with("HTTP/1.1 403"), "reused name: {status}");
+        let status = upload_with_token(addr, &cookie, &token, "Trip/b.txt", "world!").await;
+        assert!(status.starts_with("HTTP/1.1 200"), "approved file: {status}");
+
+        assert_eq!(prompts.load(Ordering::SeqCst), 1, "host was prompted again");
+        let mut saved: Vec<String> = files_under(&root)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        saved.sort();
+        assert_eq!(saved, ["a.txt", "b.txt"]);
+
+        portal.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn batch_token_entries_are_single_use_and_bound_to_session_share_and_time() {
+        use super::{
+            check_batch_upload_token, issue_batch_upload_token, BatchTokenVerdict,
+            BATCH_UPLOAD_TOKEN_TTL_MS, MAX_BATCH_UPLOAD_TOKENS_PER_SESSION,
+        };
+        use std::collections::HashMap;
+
+        // Random names keep this test apart from others using the shared token table.
+        let session = format!("sess-{}", rand::random::<u64>());
+        let slug = format!("slug-{}", rand::random::<u64>());
+        let batch = || HashMap::from([("x.txt".to_string(), vec![1u64, 2]), ("y.txt".to_string(), vec![3])]);
+        let check = |token: &str, session: &str, slug: &str, name: &str, size: u64, now: u64| {
+            check_batch_upload_token(token, session, slug, name, size, now)
+        };
+
+        let token = issue_batch_upload_token(&session, &slug, batch(), 1_000);
+        assert!(matches!(
+            check(&token, "other-session", &slug, "x.txt", 1, 1_001),
+            BatchTokenVerdict::NoApproval
+        ));
+        assert!(matches!(
+            check(&token, &session, &slug, "x.txt", 3, 1_001),
+            BatchTokenVerdict::NotCovered
+        ));
+        // A name listed twice is admitted once per listed size.
+        assert!(matches!(check(&token, &session, &slug, "x.txt", 2, 1_001), BatchTokenVerdict::Approved));
+        assert!(matches!(check(&token, &session, &slug, "x.txt", 2, 1_001), BatchTokenVerdict::NotCovered));
+        assert!(matches!(check(&token, &session, &slug, "x.txt", 1, 1_001), BatchTokenVerdict::Approved));
+        assert!(matches!(check(&token, &session, &slug, "x.txt", 1, 1_001), BatchTokenVerdict::NotCovered));
+        assert!(matches!(check(&token, &session, &slug, "y.txt", 3, 1_001), BatchTokenVerdict::Approved));
+        // The batch is used up, so the token is gone.
+        assert!(matches!(check(&token, &session, &slug, "y.txt", 3, 1_001), BatchTokenVerdict::NoApproval));
+
+        let expired = issue_batch_upload_token(&session, &slug, batch(), 1_000);
+        assert!(matches!(
+            check(&expired, &session, &slug, "y.txt", 3, 1_000 + BATCH_UPLOAD_TOKEN_TTL_MS),
+            BatchTokenVerdict::NoApproval
+        ));
+        let other_share = issue_batch_upload_token(&session, &slug, batch(), 1_000);
+        assert!(matches!(
+            check(&other_share, &session, "rotated-slug", "y.txt", 3, 1_001),
+            BatchTokenVerdict::NoApproval
+        ));
+        // A stale token is dropped when it is seen, not kept for the old share session.
+        assert!(matches!(
+            check(&other_share, &session, &slug, "y.txt", 3, 1_001),
+            BatchTokenVerdict::NoApproval
+        ));
+
+        // One visitor keeps only the newest few batches.
+        let hoarder = format!("sess-{}", rand::random::<u64>());
+        let tokens: Vec<String> = (0..MAX_BATCH_UPLOAD_TOKENS_PER_SESSION as u64 + 1)
+            .map(|i| issue_batch_upload_token(&hoarder, &slug, batch(), 2_000 + i))
+            .collect();
+        assert!(matches!(
+            check(&tokens[0], &hoarder, &slug, "y.txt", 3, 3_000),
+            BatchTokenVerdict::NoApproval
+        ));
+        assert!(matches!(
+            check(tokens.last().unwrap(), &hoarder, &slug, "y.txt", 3, 3_000),
+            BatchTokenVerdict::Approved
+        ));
+    }
+
+    /// Stopping the share withdraws every approval; a token from before must not carry over
+    /// into the next share session.
+    #[tokio::test]
+    async fn batch_token_does_not_survive_a_stopped_share() {
+        let root = temp_root("tok_stop");
+        let core = running_core(approval_required_settings());
+        let (addr, portal) = spawn_portal(&core, &root).await;
+        let prompts = spawn_host_approving_first_prompt(&core);
+
+        let cookie = open_session(addr).await;
+        let token =
+            prepare_batch(addr, &cookie, r#"{"files":[{"name":"c.txt","size":3}],"total_bytes":3}"#)
+                .await;
+        set_status(&core, BrowserShareStatus::Stopped);
+        set_status(&core, BrowserShareStatus::Running);
+
+        let status = upload_with_token(addr, &cookie, &token, "c.txt", "abc").await;
+        assert!(status.starts_with("HTTP/1.1 403"), "{status}");
+        assert_eq!(prompts.load(Ordering::SeqCst), 2, "host must be asked again");
+        assert!(files_under(&root).is_empty());
+
+        portal.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A token handed out while uploads needed no approval is not an approval: once the host
+    /// turns approval on, uploads under it are put to the host.
+    #[tokio::test]
+    async fn token_issued_without_approval_does_not_bypass_approval_enabled_later() {
+        let root = temp_root("tok_late");
+        let core = running_core(open_portal_settings());
+        let (addr, portal) = spawn_portal(&core, &root).await;
+        let prompts = Arc::new(AtomicUsize::new(0));
+        {
+            // This host declines everything.
+            let seen = prompts.clone();
+            let core = core.clone();
+            let mut events = core.subscribe_events();
+            tokio::spawn(async move {
+                while let Ok(ev) = events.recv().await {
+                    if let CoreEvent::BrowserUploadApprovalRequested { request } = ev {
+                        seen.fetch_add(1, Ordering::SeqCst);
+                        let _ = core.dispatch(
+                            CoreCommand::RespondToBrowserUpload {
+                                request_id: request.request_id,
+                                approve: false,
+                                trust_session: false,
+                            },
+                            now_unix_ms(),
+                        );
+                    }
+                }
+            });
+        }
+
+        let cookie = open_session(addr).await;
+        let token =
+            prepare_batch(addr, &cookie, r#"{"files":[{"name":"d.txt","size":3}],"total_bytes":3}"#)
+                .await;
+        assert_eq!(prompts.load(Ordering::SeqCst), 0);
+        core.dispatch(
+            CoreCommand::SetBrowserShareRequireApproval {
+                require_approval: true,
+            },
+            now_unix_ms(),
+        )
+        .unwrap();
+
+        let status = upload_with_token(addr, &cookie, &token, "d.txt", "abc").await;
+        assert!(status.starts_with("HTTP/1.1 403"), "{status}");
+        assert_eq!(prompts.load(Ordering::SeqCst), 1);
+        assert!(files_under(&root).is_empty());
+
+        portal.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn content_disposition_preserves_utf8_and_spaces_via_rfc5987() {
