@@ -1410,7 +1410,7 @@ export function UtilityModals(props: UtilityModalsProps) {
         subtitle={
           props.vaultStatus.initialized
             ? props.vaultStatus.unlocked
-              ? "Vault unlocked — NXVLT3 memory-hard KDF + encrypted index & per-file ChaCha20-Poly1305"
+              ? "Vault unlocked. Files and the file list are encrypted on disk."
               : "Enter your personal vault passcode to unlock"
             : "Create a personal vault passcode (minimum 6 characters)"
         }
