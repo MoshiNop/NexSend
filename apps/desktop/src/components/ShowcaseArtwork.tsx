@@ -1,6 +1,7 @@
 import React from "react";
 import nexsendIconUrl from "../assets/nexsend-icon.png";
-import { SoftPalette } from "../theme";
+import { DesktopTheme, SoftPalette, mixHex } from "../theme";
+import { LucideGlobe, LucideLaptop, LucideMonitor, LucideSmartphone } from "./LucideIcons";
 
 export function NexSendLogoMark({ size = 38 }: { size?: number }) {
   return (
@@ -35,15 +36,6 @@ export function NexSendLogoMark({ size = 38 }: { size?: number }) {
   );
 }
 
-const FACE_BG_POOL = [
-  SoftPalette.Butter,
-  SoftPalette.Lavender,
-  SoftPalette.Mint,
-  SoftPalette.Peach,
-  SoftPalette.Pink,
-  SoftPalette.Sky,
-];
-
 function hashSeed(seed: string): number {
   let h = 0;
   for (let i = 0; i < seed.length; i += 1) {
@@ -52,86 +44,53 @@ function hashSeed(seed: string): number {
   return Math.abs(h);
 }
 
-export function SoftFaceAvatar({
-  seed = "NexSend",
-  size = 38,
-  bg,
-}: {
-  seed?: string;
-  size?: number;
-  bg?: string;
-}) {
-  const idx = hashSeed(seed) % FACE_BG_POOL.length;
-  const fill = bg ?? FACE_BG_POOL[idx];
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 44 44"
-      fill="none"
-      aria-hidden="true"
-      style={{ flexShrink: 0, display: "block" }}
-    >
-      <circle cx="22" cy="22" r="21" fill={fill} stroke="rgba(30, 27, 26, 0.08)" strokeWidth="1.5" />
-      <circle cx="16.2" cy="19.5" r="2.2" fill="#1E1B1A" />
-      <circle cx="27.8" cy="19.5" r="2.2" fill="#1E1B1A" />
-      <path
-        d="M15.5 26.2C17.2 29.2 26.8 29.2 28.5 26.2"
-        stroke="#1E1B1A"
-        strokeWidth="2.3"
-        strokeLinecap="round"
-      />
-    </svg>
-  );
-}
+const AVATAR_TONES = ["lavender", "ice", "sage", "peach", "blush", "honey", "blue"] as const;
 
-export function SoftHeroArtwork({ size = 128 }: { size?: number }) {
+/**
+ * A device shown as a tinted disc with its platform's icon. The tint is picked from the device's
+ * name, so the same device keeps its color everywhere it appears.
+ */
+export function DeviceAvatar({
+  platform,
+  seed,
+  theme,
+  size = 40,
+  selected = false,
+}: {
+  platform: string;
+  seed: string;
+  theme: DesktopTheme;
+  size?: number;
+  selected?: boolean;
+}) {
+  const tone = theme.tones[AVATAR_TONES[Math.abs(hashSeed(seed)) % AVATAR_TONES.length]];
+  const iconSize = Math.round(size * 0.48);
+  const fg = selected ? theme.onAccent : tone.accent;
+  const Icon =
+    platform === "Android" || platform === "Ios"
+      ? LucideSmartphone
+      : platform === "MacOs"
+      ? LucideLaptop
+      : platform === "Windows" || platform === "Linux"
+      ? LucideMonitor
+      : LucideGlobe;
   return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 140 140"
-      fill="none"
+    <span
       aria-hidden="true"
-      style={{ flexShrink: 0, display: "block" }}
+      style={{
+        width: size,
+        height: size,
+        borderRadius: "50%",
+        background: selected ? theme.accentSolid : mixHex(theme.bgCard, tone.accent, theme.isDark ? 0.22 : 0.14),
+        color: fg,
+        display: "grid",
+        placeItems: "center",
+        flexShrink: 0,
+        transition: "background-color 200ms cubic-bezier(0.2, 0, 0, 1)",
+      }}
     >
-      {/* Back butter file card */}
-      <rect
-        x="18"
-        y="30"
-        width="64"
-        height="76"
-        rx="18"
-        transform="rotate(-8 18 30)"
-        fill={SoftPalette.Butter}
-        stroke="#1E1B1A"
-        strokeWidth="2.5"
-      />
-      {/* Front warm paper card */}
-      <rect
-        x="48"
-        y="34"
-        width="70"
-        height="82"
-        rx="20"
-        fill="#FFFFFF"
-        stroke="#1E1B1A"
-        strokeWidth="2.5"
-      />
-      <rect x="62" y="54" width="38" height="7" rx="3.5" fill="#E9E2DB" />
-      <rect x="62" y="68" width="28" height="7" rx="3.5" fill="#E9E2DB" />
-      {/* Action orange send badge */}
-      <circle cx="96" cy="96" r="20" fill={SoftPalette.Orange} stroke="#1E1B1A" strokeWidth="2.5" />
-      <path
-        d="M90 102L102 90M102 90H92.5M102 90V99.5"
-        stroke="#FFFFFF"
-        strokeWidth="2.8"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      {/* Mint sparkle accent */}
-      <circle cx="34" cy="112" r="7" fill={SoftPalette.Mint} stroke="#1E1B1A" strokeWidth="2" />
-    </svg>
+      <Icon size={iconSize} color={fg} />
+    </span>
   );
 }
 
