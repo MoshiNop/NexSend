@@ -503,7 +503,7 @@ impl DesktopShellState {
                     self.require_user_authorized_inputs(&[dir])?;
                 }
             }
-            "send_via_relay_wormhole" | "queue_for_offline_peer" => {
+            "queue_for_offline_peer" => {
                 let paths: Vec<String> = command
                     .get("paths")
                     .and_then(|v| v.as_array())
@@ -1277,7 +1277,7 @@ impl DesktopShellState {
         }))
     }
 
-    /// Unified JSON command executor used by `cmd_dispatch`, Wormhole, Offline Queue, and Clipboard Sync.
+    /// Unified JSON command executor used by `cmd_dispatch`, Offline Queue, and Clipboard Sync.
     pub async fn execute_json_command(&self, command: serde_json::Value) -> Result<(), String> {
         let cmd_tag = command
             .get("command")
@@ -2018,29 +2018,6 @@ fn parse_or_adapt_core_command(raw: serde_json::Value) -> Result<Option<CoreComm
             let _ = (target, folder);
             return Ok(None);
         }
-        "send_via_relay_wormhole" => {
-            let code = raw
-                .get("wormhole_code")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "Missing 'wormhole_code' field.".to_string())?;
-            let _paths = raw
-                .get("paths")
-                .and_then(|v| v.as_array())
-                .ok_or_else(|| "Missing 'paths' array.".to_string())?;
-            let _ = code;
-            return Ok(None);
-        }
-        "receive_via_relay_wormhole" => {
-            let _code = raw
-                .get("wormhole_code")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "Missing 'wormhole_code' field.".to_string())?;
-            return Ok(None);
-        }
         "queue_for_offline_peer" => {
             let _target = raw
                 .get("target_device_id")
@@ -2107,42 +2084,6 @@ async fn cmd_queue_for_offline_peer(
         .execute_json_command(serde_json::json!({
             "command": "queue_for_offline_peer",
             "target_device_id": target,
-            "paths": resolved_paths,
-        }))
-        .await?;
-    Ok(state.snapshot_with_qr())
-}
-
-#[tauri::command]
-async fn cmd_send_staged_via_wormhole(
-    state: tauri::State<'_, Arc<DesktopShellState>>,
-    wormhole_code: String,
-    paths: Option<Vec<String>>,
-) -> Result<SnapshotWithQr, String> {
-    let code = wormhole_code.trim();
-    if code.len() < 4 {
-        return Err("Wormhole code must be at least 4 characters.".to_string());
-    }
-    if let Some(ref provided) = paths {
-        state.require_user_authorized_inputs(provided)?;
-    }
-    let resolved_paths: Vec<String> = match paths {
-        Some(ref provided) if !provided.is_empty() => state
-            .resolve_staged_or_disk_paths(provided)?
-            .into_iter()
-            .map(|p| p.to_string_lossy().to_string())
-            .collect(),
-        _ => state.current_staged_disk_paths(),
-    };
-    if resolved_paths.is_empty() {
-        return Err(
-            "Stage at least one file or folder before sending via Wormhole.".to_string(),
-        );
-    }
-    state
-        .execute_json_command(serde_json::json!({
-            "command": "send_via_relay_wormhole",
-            "wormhole_code": code,
             "paths": resolved_paths,
         }))
         .await?;
@@ -3745,7 +3686,6 @@ pub fn run() {
             cmd_dispatch,
             cmd_get_staged_paths,
             cmd_queue_for_offline_peer,
-            cmd_send_staged_via_wormhole,
             cmd_write_clipboard_text,
             cmd_push_clipboard_now,
             cmd_update_relay_config,
@@ -4307,12 +4247,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_clipboard_sync_dedup_wormhole_staging_and_relay_compat_settings() {
+    async fn test_clipboard_sync_dedup_staging_and_relay_compat_settings() {
         let temp_dir =
-            std::env::temp_dir().join(format!("nx_clip_wormhole_{}", rand::random::<u32>()));
+            std::env::temp_dir().join(format!("nx_clip_staging_{}", rand::random::<u32>()));
         std::fs::create_dir_all(&temp_dir).unwrap();
         let staged_doc = temp_dir.join("contract.pdf");
-        std::fs::write(&staged_doc, b"wormhole & offline queue payload").unwrap();
+        std::fs::write(&staged_doc, b"offline queue payload").unwrap();
 
         let shell = Arc::new(DesktopShellState::load_or_init(
             temp_dir.join("data"),
@@ -4420,7 +4360,7 @@ mod tests {
         assert_eq!(updated.relay_server_url, "127.0.0.1:53325");
         assert!(updated.enable_localsend_compat);
 
-        // 4. Wormhole, offline queue, folder delta, locale & compatibility JSON contracts validate cleanly
+        // 4. Offline queue, folder delta, locale & compatibility JSON contracts validate cleanly
         for cmd in [
             serde_json::json!({
                 "command": "sync_folder_delta",
@@ -4431,15 +4371,6 @@ mod tests {
                 "command": "queue_for_offline_peer",
                 "target_device_id": peer_id,
                 "paths": staged_paths,
-            }),
-            serde_json::json!({
-                "command": "send_via_relay_wormhole",
-                "wormhole_code": "742-cobalt-falcon",
-                "paths": shell.current_staged_disk_paths(),
-            }),
-            serde_json::json!({
-                "command": "receive_via_relay_wormhole",
-                "wormhole_code": "742-cobalt-falcon",
             }),
             serde_json::json!({
                 "command": "set_locale",
@@ -4567,7 +4498,6 @@ mod tests {
         let picked_text = picked_dir.to_string_lossy().to_string();
         for blocked in [
             serde_json::json!({"command": "sync_folder_delta", "target_device_id": "X", "folder_path": private_text}),
-            serde_json::json!({"command": "send_via_relay_wormhole", "wormhole_code": "abcd", "paths": [secret_text]}),
             serde_json::json!({"command": "queue_for_offline_peer", "target_device_id": "X", "paths": [secret_text]}),
             serde_json::json!({"command": "respond_to_incoming_transfer_with_options", "override_save_dir": private_text}),
             serde_json::json!({"command": "update_settings", "settings": {"save_rules": {"default_download_dir": private_text}}}),
