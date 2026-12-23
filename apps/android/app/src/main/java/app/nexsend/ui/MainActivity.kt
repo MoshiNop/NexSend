@@ -10,6 +10,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -38,6 +39,8 @@ import app.nexsend.ui.viewmodel.NexSendViewModel
 class MainActivity : ComponentActivity() {
     private val viewModel: NexSendViewModel by viewModels()
     private var requestedTabState by mutableStateOf<String?>(null)
+
+    private var uiStoppedAtElapsedMs: Long = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -323,11 +326,21 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         NexSendAppHolder.onUiStarted()
-        viewModel.ensureLiveBridge()
+        val bridge = viewModel.ensureLiveBridge()
+        // An unlocked Safe Vault does not stay open indefinitely once the app is out of sight.
+        // A short absence (a file picker, a permission dialog) does not lock it.
+        val stoppedAt = uiStoppedAtElapsedMs
+        if (stoppedAt > 0L &&
+            SystemClock.elapsedRealtime() - stoppedAt >= NexSendAndroidBridge.VAULT_BACKGROUND_AUTO_LOCK_MS
+        ) {
+            bridge.lockSafeVaultSession()
+        }
+        uiStoppedAtElapsedMs = 0L
         NexSendAppHolder.warmUpAsync(applicationContext)
     }
 
     override fun onStop() {
+        uiStoppedAtElapsedMs = SystemClock.elapsedRealtime()
         NexSendAppHolder.onUiStopped()
         super.onStop()
     }
