@@ -250,6 +250,11 @@ class NexSendTransferService : Service() {
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
                     )
                 }
+            } catch (notAllowed: IllegalStateException) {
+                // ForegroundServiceStartNotAllowedException (Android 12+): the system refused a
+                // background start, e.g. on a sticky restart. Stop instead of crashing the process.
+                NexSendDiagLog.warn("TransferService", "Foreground start not allowed; stopping service", notAllowed)
+                stopSelf()
             }
         } else {
             startForeground(NOTIFICATION_ID, notification)

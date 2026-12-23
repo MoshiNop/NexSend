@@ -125,15 +125,14 @@ class RealAndroidHardwareAdapter(private val context: Context) : AndroidPlatform
         return pm.isIgnoringBatteryOptimizations(context.packageName)
     }
 
-    @SuppressLint("BatteryLife")
     fun buildBatteryOptimizationSettingsIntent(): Intent {
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val isIgnoring = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
         return if (!isIgnoring) {
-            Intent(
-                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                Uri.parse("package:${context.packageName}")
-            ).apply {
+            // The direct "allow" dialog (ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS) only opens
+            // for apps that declare REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, which NexSend does not
+            // (it is a restricted permission). Open the system list instead, which needs none.
+            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         } else {
@@ -636,6 +635,7 @@ class RealAndroidHardwareAdapter(private val context: Context) : AndroidPlatform
         }
     }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
     private fun readSoftApSsid(softAp: SoftApConfiguration): String {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val bytes = softAp.wifiSsid?.bytes

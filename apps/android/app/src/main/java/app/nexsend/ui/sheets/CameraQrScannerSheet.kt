@@ -407,6 +407,7 @@ fun CameraQrScannerSheet(
 }
 
 @Composable
+@androidx.annotation.OptIn(markerClass = [androidx.camera.core.ExperimentalGetImage::class])
 private fun LiveCameraQrViewfinder(
     torchEnabled: Boolean,
     useFrontCamera: Boolean,

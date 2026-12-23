@@ -82,6 +82,9 @@ class NexSendQuickTileService : TileService() {
         super.onDestroy()
     }
 
+    // The Intent overload of startActivityAndCollapse is only reached below API 34, where the
+    // PendingIntent overload does not exist.
+    @android.annotation.SuppressLint("StartActivityAndCollapseDeprecated")
     override fun onClick() {
         super.onClick()
         val currentMode = NexSendAppHolder.getIfAlive()

@@ -48,7 +48,14 @@ class MainActivity : ComponentActivity() {
 
         NexSendAppHolder.warmUpAsync(applicationContext)
         app.nexsend.ui.theme.SoftMotionSettings.load(applicationContext)
-        handleIncomingIntent(intent)
+        // A share intent is acted on once. When the activity is recreated from saved state or
+        // reopened from Recents, Android hands back the original intent; staging (and for a
+        // direct share, sending) the same files again would be a duplicate the user never asked for.
+        val reopenedFromHistory =
+            ((intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        if (savedInstanceState == null && !reopenedFromHistory) {
+            handleIncomingIntent(intent)
+        }
 
         setContent {
             val liveBridgeOpt by viewModel.bridgeFlow.collectAsState()

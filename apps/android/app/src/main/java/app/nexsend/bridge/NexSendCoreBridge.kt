@@ -2096,6 +2096,20 @@ class NexSendAndroidBridge(
      * directly in Rust (`nativeCopyFdToFile`) when available, falling back to `openInputStream`
      * for virtual/pipe providers.
      */
+    private fun isStageableUri(uri: Uri): Boolean {
+        val canonicalFilePath = if (uri.scheme.equals("file", ignoreCase = true)) {
+            uri.path?.let { rawPath ->
+                safeCatching("CoreBridge", "canonicalize shared file path") { File(rawPath).canonicalPath }
+            }
+        } else {
+            null
+        }
+        val sharedStorageRoot = safeCatching("CoreBridge", "resolve shared storage root") {
+            Environment.getExternalStorageDirectory().canonicalPath
+        }
+        return isStageableUriTarget(uri.scheme, canonicalFilePath, sharedStorageRoot)
+    }
+
     private fun copyContentUriToFileFast(uri: Uri, destFile: File): Boolean {
         if (NexSendNative.isLoaded) {
             val fdCopied = safeCatching("CoreBridge", "copyContentUri via detached FD") {
@@ -2352,7 +2366,12 @@ class NexSendAndroidBridge(
             _uiState.update { it.copy(isStagingFiles = true, stagingFileCount = uris.size) }
             try {
                 val batch = mutableListOf<PendingBatchStageItem>()
-                for (uri in uris) {
+                // URIs can come from any app through the exported share activities. NexSend opens
+                // them with its own identity, so a `file://` URI that points into NexSend's private
+                // storage (identity key, vault preferences) must never be staged and sent.
+                val stageableUris = uris.filter { isStageableUri(it) }
+                var unreadableCount = uris.size - stageableUris.size
+                for (uri in stageableUris) {
                     val meta = resolveUriMetadataFull(uri)
                     val safeName = sanitizeSingleName(meta.displayName)
                     val itemDir = File(stageDir, "item_${nextUniqueId("f")}")
@@ -2375,6 +2394,7 @@ class NexSendAndroidBridge(
                             )
                         )
                     } else {
+                        unreadableCount += 1
                         safeCatching("CoreBridge", "delete incomplete staged file") {
                             destFile.delete()
                             pruneEmptyStageParents(itemDir)
@@ -2385,12 +2405,37 @@ class NexSendAndroidBridge(
                 registerStagedItemsBatch(batch)
                 refreshStorageAndLocalCollections()
 
+                // A peer id carried by the launching intent is chosen by whichever app sent that
+                // intent. Sending straight away is only safe to a device the user already trusts;
+                // for any other device the files are staged and the user confirms with a tap.
+                val peerChosenByIntent = !directSharePeerId.isNullOrBlank() ||
+                    !pendingDirectSharePeerId.isNullOrBlank()
                 val targetPeer = resolveDirectSharePeer(directSharePeerId)
-                if (targetPeer != null && batch.isNotEmpty()) {
-                    refreshFromRustSuspend("Sending ${batch.size} file(s) to ${targetPeer.displayName}...")
-                    sendStagedToPeer(targetPeer)
+                val unreadableNote = if (unreadableCount > 0) {
+                    " ($unreadableCount item(s) could not be read)"
                 } else {
-                    refreshFromRustSuspend("Ready to send ${batch.size} file(s) via LAN or Web Link")
+                    ""
+                }
+                if (batch.isEmpty()) {
+                    refreshFromRustSuspend(
+                        if (unreadableCount > 0) "Could not read the shared item(s)" else null
+                    )
+                } else if (targetPeer != null &&
+                    (!peerChosenByIntent || isPeerTrustedForAutoSend(targetPeer.trustLevel, targetPeer.isFavorite))
+                ) {
+                    refreshFromRustSuspend(
+                        "Sending ${batch.size} file(s) to ${targetPeer.displayName}...$unreadableNote"
+                    )
+                    sendStagedToPeer(targetPeer)
+                } else if (targetPeer != null) {
+                    _uiState.update { it.copy(pendingTargetPeer = targetPeer) }
+                    refreshFromRustSuspend(
+                        "Ready to send ${batch.size} file(s) to ${targetPeer.displayName} - tap Send to confirm$unreadableNote"
+                    )
+                } else {
+                    refreshFromRustSuspend(
+                        "Ready to send ${batch.size} file(s) via LAN or Web Link$unreadableNote"
+                    )
                 }
             } finally {
                 _uiState.update { it.copy(isStagingFiles = false, stagingFileCount = 0) }
@@ -3318,7 +3363,7 @@ class NexSendAndroidBridge(
         val clean = raw
             .replace('\\', '_')
             .replace('/', '_')
-            .replace(Regex("[*?\"<>|:\u0000]"), "_")
+            .replace(Regex("[*?\"<>|:\u0000-\u001F\u007F]"), "_")
             .trim()
         return if (clean.isBlank() || clean == "." || clean == "..") "file.bin" else clean
     }
@@ -5337,10 +5382,12 @@ class NexSendAndroidBridge(
                     val pObj = peersArr.getJSONObject(i)
                     val prof = pObj.getJSONObject("profile")
                     val eps = pObj.optJSONArray("endpoints")
+                    // No endpoint means no address: an invented one would make a send connect to
+                    // an unrelated host. Send paths already refuse an address without a port.
                     val firstEp = if (eps != null && eps.length() > 0) {
-                        eps.getJSONObject(0).optString("address", "192.168.1.100:53319")
+                        eps.getJSONObject(0).optString("address", "")
                     } else {
-                        "192.168.1.100:53319"
+                        ""
                     }
                     peers.add(
                         PeerUiModel(
@@ -6454,6 +6501,30 @@ class NexSendAndroidBridge(
     }
 
     companion object {
+        /**
+         * Decides whether a shared URI may be opened and staged for sending.
+         *
+         * `content://` is mediated by the providing app's permissions. `file://` is opened with
+         * NexSend's own identity, so it is accepted only when its canonical path lies in shared
+         * storage; anything else (NexSend's private data directory, `/proc`, other schemes) is
+         * refused.
+         */
+        fun isStageableUriTarget(
+            scheme: String?,
+            canonicalFilePath: String?,
+            sharedStorageRoot: String?
+        ): Boolean {
+            if (scheme.equals("content", ignoreCase = true)) return true
+            if (!scheme.equals("file", ignoreCase = true)) return false
+            val path = canonicalFilePath ?: return false
+            val root = sharedStorageRoot?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: return false
+            return path.startsWith("$root/")
+        }
+
+        /** A device that may be sent to without a confirming tap when another app names it. */
+        fun isPeerTrustedForAutoSend(trustLevel: String, isFavorite: Boolean): Boolean =
+            isFavorite || trustLevel == "Trusted" || trustLevel == "MyDevice"
+
         private const val VAULT_PBKDF2_ROUNDS = 100_000
         private const val NET_CACHE_TTL_MS = 3_000L
         private const val KEY_CUSTOM_TREE_URI = "custom_download_tree_uri"
