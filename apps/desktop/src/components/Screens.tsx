@@ -16,6 +16,7 @@ import type { TabId } from "../App";
 import {
   DesktopTheme,
   SoftPalette,
+  UI,
   formatBytes,
   formatDateTime,
   formatEta,
@@ -38,6 +39,7 @@ import {
   LucideSlidersHorizontal,
   LucideSparkles,
   LucideTrash2,
+  LucideChevronRight,
   LucideZap,
 } from "./LucideIcons";
 import {
@@ -121,8 +123,8 @@ function cardStyle(theme: DesktopTheme, bg?: string): React.CSSProperties {
   return {
     background: bg ?? theme.bgCard,
     border: `1px solid ${theme.borderSubtle}`,
-    borderRadius: 24,
-    padding: 18,
+    borderRadius: UI.radiusCard,
+    padding: 16,
     color: theme.textPrimary,
     boxShadow: theme.shadowCard,
   };
@@ -134,40 +136,21 @@ function btnStyle(
   disabled = false,
 ): React.CSSProperties {
   const map = {
-    primary: {
-      bg: SoftPalette.Orange,
-      fg: "#FFFFFF",
-      border: SoftPalette.Orange,
-      shadow: "0 4px 14px rgba(232, 89, 12, 0.24)",
-    },
-    neutral: {
-      bg: theme.bgCardAlt,
-      fg: theme.textPrimary,
-      border: theme.borderSubtle,
-      shadow: "none",
-    },
-    danger: {
-      bg: theme.dangerBg,
-      fg: theme.dangerText,
-      border: "rgba(217, 45, 32, 0.22)",
-      shadow: "none",
-    },
-    soft: {
-      bg: theme.brandBlueSoft,
-      fg: theme.accentText,
-      border: "rgba(232, 89, 12, 0.22)",
-      shadow: "none",
-    },
+    primary: { bg: theme.accentSolid, fg: theme.onAccent, border: theme.accentSolid },
+    neutral: { bg: theme.bgCard, fg: theme.textPrimary, border: theme.borderSubtle },
+    danger: { bg: theme.dangerBg, fg: theme.dangerText, border: "transparent" },
+    soft: { bg: theme.brandBlueSoft, fg: theme.accentText, border: "transparent" },
   }[tone];
   return {
     border: `1px solid ${map.border}`,
-    borderRadius: 999,
-    padding: "8px 15px",
+    borderRadius: UI.radiusControl,
+    minHeight: UI.controlHeight,
+    padding: "0 12px",
     fontSize: 12.5,
-    fontWeight: 700,
+    fontWeight: tone === "primary" ? 600 : 500,
+    lineHeight: 1.2,
     background: map.bg,
     color: map.fg,
-    boxShadow: map.shadow,
     cursor: disabled ? "not-allowed" : "pointer",
     opacity: disabled ? 0.5 : 1,
     whiteSpace: "nowrap",
@@ -198,15 +181,15 @@ function SwitchToggle({
         justifyContent: "space-between",
         alignItems: "center",
         gap: 12,
-        padding: "11px 14px",
-        borderRadius: 16,
+        padding: "10px 12px",
+        borderRadius: 8,
         background: theme.bgCardAlt,
         border: `1px solid ${theme.borderSubtle}`,
         cursor: "pointer",
       }}
     >
       <div style={{ minWidth: 0 }}>
-        <div style={{ fontSize: 13, fontWeight: 700, color: theme.textPrimary }}>{label}</div>
+        <div style={{ fontSize: 13, fontWeight: 500, color: theme.textPrimary }}>{label}</div>
         {hint && <div style={{ fontSize: 11.5, color: theme.textMuted, marginTop: 2 }}>{hint}</div>}
       </div>
       <div style={{ position: "relative", flexShrink: 0 }}>
@@ -218,8 +201,8 @@ function SwitchToggle({
           style={{
             position: "absolute",
             opacity: 0,
-            width: 48,
-            height: 28,
+            width: 36,
+            height: 20,
             margin: 0,
             cursor: "pointer",
           }}
@@ -227,13 +210,13 @@ function SwitchToggle({
         <div
           className="ns-switch-track"
           style={{
-            width: 48,
-            height: 28,
+            width: 36,
+            height: 20,
             borderRadius: 999,
-            background: checked ? SoftPalette.Orange : theme.bgPill,
-            border: `1px solid ${checked ? SoftPalette.Orange : theme.borderSubtle}`,
-            transition: "background 200ms cubic-bezier(0.32, 0.72, 0, 1)",
-            padding: 3,
+            background: checked ? theme.accentSolid : theme.isDark ? "#4A4844" : "#BDB9B2",
+            border: "none",
+            transition: "background 140ms cubic-bezier(0.2, 0, 0, 1)",
+            padding: 2,
             boxSizing: "border-box",
             display: "flex",
             alignItems: "center",
@@ -242,11 +225,11 @@ function SwitchToggle({
         >
           <div
             style={{
-              width: 20,
-              height: 20,
+              width: 16,
+              height: 16,
               borderRadius: "50%",
               background: "#FFFFFF",
-              boxShadow: "0 1px 4px rgba(30, 27, 26, 0.22)",
+              boxShadow: "0 1px 2px rgba(27, 26, 24, 0.3)",
             }}
           />
         </div>
@@ -308,6 +291,9 @@ export function StartScreen(p: ScreenSharedProps) {
       ? "ShareViaLink"
       : "SingleRecipient";
 
+  const stagedCount = snapshot.staged_send_items.length;
+  const stagedBytes = snapshot.staged_send_items.reduce((sum, item) => sum + item.size_bytes, 0);
+
   const radarPeers = peers.slice(0, 8);
   const radarPositions = computeRadarPeerPositions(radarPeers.length);
 
@@ -337,70 +323,27 @@ export function StartScreen(p: ScreenSharedProps) {
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-      {/* NexSend Soft Lavender Hero Card */}
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      {/* Send panel: the primary action and the settings that govern it */}
       <section className="ns-glass-hero ns-hero-layout">
-        <div style={{ display: "flex", flexDirection: "column", gap: 10, zIndex: 1 }}>
-          <div
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 6,
-              alignSelf: "flex-start",
-              padding: "5px 12px",
-              borderRadius: 999,
-              background: "rgba(255, 255, 255, 0.72)",
-              color: SoftPalette.OnPastelInk,
-              fontSize: 11.5,
-              fontWeight: 700,
-              letterSpacing: 0.1,
-            }}
-          >
-            <span><LucideZap size={13} color={SoftPalette.Orange} /></span>
-            <span>Encrypted LAN & Browser Share</span>
-            {snapshot.staged_send_items.length > 0 && (
-              <span>• {snapshot.staged_send_items.length} staged</span>
-            )}
+        <div style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0 }}>
+          <div>
+            <h1 style={{ margin: 0, fontSize: 17, fontWeight: 600, letterSpacing: -0.2, lineHeight: 1.3 }}>
+              {stagedCount > 0
+                ? `${stagedCount} item${stagedCount === 1 ? "" : "s"} ready to send`
+                : "Send files"}
+            </h1>
+            <p style={{ margin: "3px 0 0", fontSize: 12.5, color: theme.textMuted, maxWidth: 520 }}>
+              {stagedCount > 0
+                ? `${formatBytes(stagedBytes)} staged. Choose a device below, or review the queue first.`
+                : "Drop files or folders anywhere in this window, or choose them here. Transfers are encrypted end to end."}
+            </p>
           </div>
-          <h1
-            style={{
-              margin: 0,
-              fontSize: 30,
-              fontWeight: 800,
-              letterSpacing: -0.9,
-              lineHeight: 1.08,
-              color: SoftPalette.OnPastelInk,
-            }}
-          >
-            <span style={{ fontWeight: 400 }}>Share Files </span>Anywhere
-          </h1>
-          <p
-            style={{
-              margin: 0,
-              fontSize: 13.5,
-              color: SoftPalette.OnPastelMuted,
-              maxWidth: 480,
-              lineHeight: 1.45,
-            }}
-          >
-            Pick files or drop folders anywhere in the window for instant encrypted
-            peer transfers or zero-install Web Share links.
-          </p>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 10, marginTop: 4 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
             <button
               className="ns-pressable"
               onClick={() => void handlePrimaryHeroAction()}
-              style={{
-                border: "none",
-                borderRadius: 999,
-                background: SoftPalette.Orange,
-                color: "#FFFFFF",
-                padding: "11px 22px",
-                fontSize: 13.5,
-                fontWeight: 800,
-                cursor: "pointer",
-                boxShadow: "0 8px 20px rgba(232, 89, 12, 0.26)",
-              }}
+              style={{ ...btnStyle(theme, "primary"), minHeight: 34, padding: "0 14px", fontSize: 13 }}
             >
               {isWebLinkMode
                 ? snapshot.staged_send_items.length > 0
@@ -414,55 +357,126 @@ export function StartScreen(p: ScreenSharedProps) {
             </button>
             <button
               className="ns-pressable"
-              onClick={() => p.onDispatch({ command: "enable_everyone_for_ten_minutes" })}
-              style={{
-                border: "1px solid rgba(30, 27, 26, 0.14)",
-                borderRadius: 999,
-                background: "rgba(255, 255, 255, 0.78)",
-                color: SoftPalette.OnPastelInk,
-                padding: "11px 18px",
-                fontSize: 13.5,
-                fontWeight: 700,
-                cursor: "pointer",
-              }}
+              onClick={() => p.onPickAndStage(true, !isWebLinkMode, isWebLinkMode)}
+              style={{ ...btnStyle(theme, "neutral"), minHeight: 34 }}
             >
-              {snapshot.effective_visibility === "Everyone"
-                ? `Open to Receive (${formatTimer(snapshot.visibility_timer_remaining_secs)})`
-                : snapshot.effective_visibility === "ContactsOnly"
-                ? "Receive: Trusted Only"
-                : "Receive: Hidden"}
+              <LucideFolderPlus size={15} />
+              <span>Add Folder</span>
             </button>
             <button
               className="ns-pressable"
-              onClick={() => p.onPickAndStage(true, !isWebLinkMode, isWebLinkMode)}
-              style={{
-                border: "1px solid rgba(30, 27, 26, 0.14)",
-                borderRadius: 999,
-                background: "rgba(30, 27, 26, 0.08)",
-                color: SoftPalette.OnPastelInk,
-                padding: "11px 18px",
-                fontSize: 13,
-                fontWeight: 700,
-                cursor: "pointer",
-              }}
+              style={{ ...btnStyle(theme, "neutral"), minHeight: 34 }}
+              onClick={() => p.onOpenModal({ type: "send_text", preselectedDeviceId: selectedPeer?.profile.device_id })}
             >
-              + Folder
+              Send Text / Link
             </button>
           </div>
         </div>
 
-        <div style={{ display: "grid", placeItems: "center", zIndex: 1 }}>
-          <SoftHeroArtwork size={132} />
-        </div>
+        <dl
+          style={{
+            margin: 0,
+            display: "grid",
+            gridTemplateColumns: "auto minmax(0, 1fr)",
+            columnGap: 14,
+            rowGap: 6,
+            alignItems: "center",
+            paddingInlineStart: 20,
+            borderInlineStart: `1px solid ${theme.borderSubtle}`,
+            minWidth: 250,
+          }}
+        >
+          {[
+            {
+              label: "Receiving",
+              value:
+                snapshot.effective_visibility === "Everyone"
+                  ? `Open to Receive (${formatTimer(snapshot.visibility_timer_remaining_secs)})`
+                  : snapshot.effective_visibility === "ContactsOnly"
+                  ? "Receive: Trusted Only"
+                  : "Receive: Hidden",
+              hint: "Make this device visible to everyone nearby for 10 minutes",
+              emphasis: snapshot.effective_visibility === "Everyone",
+              onClick: () => p.onDispatch({ command: "enable_everyone_for_ten_minutes" }),
+            },
+            {
+              label: "Visibility",
+              value:
+                snapshot.effective_visibility === "Everyone"
+                  ? "Everyone"
+                  : snapshot.effective_visibility === "ContactsOnly"
+                  ? "Trusted Only"
+                  : "Hidden",
+              hint: "Who can see this device. Click to change.",
+              emphasis: false,
+              onClick: () =>
+                p.onDispatch({
+                  command: "set_visibility_mode",
+                  mode:
+                    snapshot.effective_visibility === "Everyone"
+                      ? "ContactsOnly"
+                      : snapshot.effective_visibility === "ContactsOnly"
+                      ? "Hidden"
+                      : "Everyone",
+                }),
+            },
+            {
+              label: "Auto-Accept",
+              value:
+                snapshot.settings.quick_save_mode === "Off"
+                  ? "Ask First"
+                  : snapshot.settings.quick_save_mode === "Favorites"
+                  ? "Trusted Favorites"
+                  : "All Nearby",
+              hint: "Whether incoming transfers need your approval. Click to change.",
+              emphasis: snapshot.settings.quick_save_mode !== "Off",
+              onClick: () => p.onDispatch({ command: "set_quick_save_mode", mode: nextQuickSaveMode }),
+            },
+            {
+              label: "Send Mode",
+              value:
+                sendMode === "SingleRecipient"
+                  ? "One Device"
+                  : sendMode === "MultipleRecipients"
+                  ? "Multiple Devices"
+                  : "Web Link",
+              hint: "Send to one device, several at once, or publish a web link. Click to change.",
+              emphasis: sendMode !== "SingleRecipient",
+              onClick: () => p.onDispatch({ command: "set_send_mode", mode: nextSendMode }),
+            },
+          ].map((row) => (
+            <React.Fragment key={row.label}>
+              <dt style={{ fontSize: 12, color: theme.textMuted, whiteSpace: "nowrap" }}>{row.label}</dt>
+              <dd style={{ margin: 0, minWidth: 0 }}>
+                <button
+                  className="ns-pressable"
+                  title={row.hint}
+                  aria-label={`${row.label}: ${row.value}`}
+                  onClick={row.onClick}
+                  style={{
+                    ...btnStyle(theme, row.emphasis ? "soft" : "neutral"),
+                    minHeight: 26,
+                    padding: "0 9px",
+                    fontSize: 12,
+                    width: "100%",
+                    justifyContent: "space-between",
+                  }}
+                >
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{row.value}</span>
+                  <LucideChevronRight size={13} color={row.emphasis ? theme.accentText : theme.textMuted} />
+                </button>
+              </dd>
+            </React.Fragment>
+          ))}
+        </dl>
       </section>
 
-      {/* 4-Tile Quick Methods Bento */}
+      {/* Ways to connect */}
       <div className="ns-method-grid">
         {[
           {
             id: "folder",
-            icon: <LucideFolderPlus size={18} />,
-            watermark: <LucideFolderPlus size={56} />,
+            icon: <LucideFolderPlus size={17} />,
             title: "Send Folder",
             subtitle: "Stage an entire folder cleanly",
             tone: theme.tones.blue,
@@ -471,8 +485,7 @@ export function StartScreen(p: ScreenSharedProps) {
           },
           {
             id: "code",
-            icon: <LucideHash size={18} />,
-            watermark: <LucideHash size={56} />,
+            icon: <LucideHash size={17} />,
             title: "Manual / Code",
             subtitle: "Pair via IP:Port or short code",
             tone: theme.tones.lavender,
@@ -481,8 +494,7 @@ export function StartScreen(p: ScreenSharedProps) {
           },
           {
             id: "qr",
-            icon: <LucideQrCode size={18} />,
-            watermark: <LucideQrCode size={56} />,
+            icon: <LucideQrCode size={17} />,
             title: "Scan / Show QR",
             subtitle: `Access code ${snapshot.browser_share.short_access_code}`,
             tone: theme.tones.ice,
@@ -491,10 +503,9 @@ export function StartScreen(p: ScreenSharedProps) {
           },
           {
             id: "web",
-            icon: <LucideGlobe size={18} />,
-            watermark: <LucideGlobe size={56} />,
+            icon: <LucideGlobe size={17} />,
             title: "Web Link",
-            subtitle: `${snapshot.browser_share.status} • Open Web Share`,
+            subtitle: `${snapshot.browser_share.status} · Open Web Share`,
             tone: theme.tones.peach,
             active: snapshot.browser_share.status === "Running",
             onClick: () => p.onNavigateTab("connect"),
@@ -507,126 +518,60 @@ export function StartScreen(p: ScreenSharedProps) {
             style={{
               background: tile.tone.bg,
               border: `1px solid ${tile.tone.edge}`,
-              boxShadow: "0 2px 10px rgba(30, 27, 26, 0.04)",
-              padding: 16,
+              padding: "11px 12px",
               textAlign: "start",
               cursor: "pointer",
-              display: "grid",
-              gap: 10,
-              color: SoftPalette.OnPastelInk,
+              display: "flex",
+              alignItems: "center",
+              gap: 11,
+              color: theme.textPrimary,
+              minWidth: 0,
             }}
           >
             <span
               aria-hidden="true"
               style={{
-                position: "absolute",
-                insetInlineEnd: -6,
-                top: -10,
-                color: SoftPalette.OnPastelInk,
-                opacity: 0.08,
-                transform: "rotate(-12deg)",
-                pointerEvents: "none",
-                lineHeight: 1,
+                width: 34,
+                height: 34,
+                borderRadius: 8,
+                background: theme.bgCardAlt,
+                border: `1px solid ${theme.borderSubtle}`,
+                color: tile.tone.accent,
+                display: "grid",
+                placeItems: "center",
+                flexShrink: 0,
               }}
             >
-              {tile.watermark}
+              {tile.icon}
             </span>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", zIndex: 1 }}>
-              <div
+            <span style={{ minWidth: 0, flex: 1 }}>
+              <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <span style={{ fontSize: 13, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {tile.title}
+                </span>
+                {tile.active && (
+                  <span
+                    title="Active"
+                    aria-label="Active"
+                    style={{ width: 7, height: 7, borderRadius: "50%", background: theme.accentText, flexShrink: 0 }}
+                  />
+                )}
+              </span>
+              <span
                 style={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: 12,
-                  background: "rgba(255, 255, 255, 0.86)",
-                  border: `1px solid ${tile.tone.edge}`,
-                  color: SoftPalette.OnPastelInk,
-                  display: "grid",
-                  placeItems: "center",
-                  fontWeight: 800,
+                  display: "block",
+                  fontSize: 11.5,
+                  color: theme.textMuted,
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
                 }}
               >
-                {tile.icon}
-              </div>
-              {tile.active && (
-                <span
-                  style={{
-                    fontSize: 10,
-                    fontWeight: 800,
-                    padding: "2px 8px",
-                    borderRadius: 999,
-                    background: SoftPalette.Orange,
-                    color: "#FFFFFF",
-                  }}
-                >
-                  Active
-                </span>
-              )}
-            </div>
-            <div style={{ zIndex: 1 }}>
-              <div style={{ fontSize: 14.5, fontWeight: 800, color: SoftPalette.OnPastelInk }}>{tile.title}</div>
-              <div style={{ fontSize: 11.5, color: SoftPalette.OnPastelMuted, lineHeight: 1.35, marginTop: 2 }}>
                 {tile.subtitle}
-              </div>
-            </div>
+              </span>
+            </span>
           </button>
         ))}
-      </div>
-
-      {/* Quick Control Pills */}
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-        <button
-          className="ns-pressable"
-          style={btnStyle(theme, "neutral")}
-          onClick={() => p.onOpenModal({ type: "send_text", preselectedDeviceId: selectedPeer?.profile.device_id })}
-        >
-          Send Text / Link
-        </button>
-        <button
-          className="ns-pressable"
-          style={btnStyle(theme, snapshot.settings.quick_save_mode !== "Off" ? "soft" : "neutral")}
-          onClick={() => p.onDispatch({ command: "set_quick_save_mode", mode: nextQuickSaveMode })}
-        >
-          Auto-Accept:{" "}
-          {snapshot.settings.quick_save_mode === "Off"
-            ? "Ask First"
-            : snapshot.settings.quick_save_mode === "Favorites"
-            ? "Trusted Favorites"
-            : "All Nearby"}
-        </button>
-        <button
-          className="ns-pressable"
-          style={btnStyle(theme, sendMode !== "SingleRecipient" ? "soft" : "neutral")}
-          onClick={() => p.onDispatch({ command: "set_send_mode", mode: nextSendMode })}
-        >
-          Send Mode:{" "}
-          {sendMode === "SingleRecipient"
-            ? "One Device"
-            : sendMode === "MultipleRecipients"
-            ? "Multiple Devices"
-            : "Web Link"}
-        </button>
-        <button
-          className="ns-pressable"
-          style={btnStyle(theme, "neutral")}
-          onClick={() =>
-            p.onDispatch({
-              command: "set_visibility_mode",
-              mode:
-                snapshot.effective_visibility === "Everyone"
-                  ? "ContactsOnly"
-                  : snapshot.effective_visibility === "ContactsOnly"
-                  ? "Hidden"
-                  : "Everyone",
-            })
-          }
-        >
-          Visibility:{" "}
-          {snapshot.effective_visibility === "Everyone"
-            ? "Everyone"
-            : snapshot.effective_visibility === "ContactsOnly"
-            ? "Trusted Only"
-            : "Hidden"}
-        </button>
       </div>
 
       {/* Main Two-Column Home Workspace */}
@@ -635,7 +580,7 @@ export function StartScreen(p: ScreenSharedProps) {
         <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 14 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
             <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 16.5, fontWeight: 800 }}>Nearby Radar & Devices</div>
+              <div style={{ fontSize: 16.5, fontWeight: 600 }}>Nearby Radar & Devices</div>
               <div style={{ fontSize: 12, color: theme.textMuted }}>
                 {peers.length === 0
                   ? "No local peers detected yet — scan subnet or add manually"
@@ -655,7 +600,7 @@ export function StartScreen(p: ScreenSharedProps) {
                 border: `1px solid ${theme.borderSubtle}`,
               }}
             >
-              <div style={{ fontSize: 12.5, fontWeight: 700, color: theme.accentText }}>
+              <div style={{ fontSize: 12.5, fontWeight: 600, color: theme.accentText }}>
                 Multiple Devices Mode: {p.selectedMultiPeerIds.length} peer(s) selected
               </div>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -702,7 +647,7 @@ export function StartScreen(p: ScreenSharedProps) {
                 border: `1px solid ${theme.borderSubtle}`,
               }}
             >
-              <div style={{ fontSize: 12.5, fontWeight: 700, color: theme.accentText }}>
+              <div style={{ fontSize: 12.5, fontWeight: 600, color: theme.accentText }}>
                 Web Link Mode Active — publish files to a zero-install browser link & QR
               </div>
               <button
@@ -759,7 +704,7 @@ export function StartScreen(p: ScreenSharedProps) {
                   color: "#FFFFFF",
                   display: "grid",
                   placeItems: "center",
-                  fontWeight: 800,
+                  fontWeight: 600,
                   fontSize: 11,
                   zIndex: 2,
                   boxShadow: "0 6px 18px rgba(232, 89, 12, 0.30)",
@@ -793,10 +738,10 @@ export function StartScreen(p: ScreenSharedProps) {
                       border: isSelected ? `2px solid ${theme.brandBlue}` : `1px solid ${theme.borderSubtle}`,
                       background: isSelected ? theme.brandBlueSoft : theme.glassFrost,
                       color: theme.textPrimary,
-                      borderRadius: 999,
+                      borderRadius: 5,
                       padding: "3px 8px",
                       fontSize: 10.5,
-                      fontWeight: 700,
+                      fontWeight: 600,
                       cursor: "pointer",
                       zIndex: 3,
                       maxWidth: 74,
@@ -817,9 +762,9 @@ export function StartScreen(p: ScreenSharedProps) {
                     bottom: 8,
                     insetInlineEnd: 10,
                     fontSize: 10.5,
-                    fontWeight: 700,
+                    fontWeight: 600,
                     padding: "2px 8px",
-                    borderRadius: 999,
+                    borderRadius: 5,
                     background: theme.glassFrost,
                     border: `1px solid ${theme.borderSubtle}`,
                     color: theme.accentText,
@@ -837,7 +782,7 @@ export function StartScreen(p: ScreenSharedProps) {
                 <div
                   style={{
                     padding: 18,
-                    borderRadius: 18,
+                    borderRadius: 8,
                     background: theme.bgCardAlt,
                     color: theme.textMuted,
                     fontSize: 12.5,
@@ -864,7 +809,7 @@ export function StartScreen(p: ScreenSharedProps) {
                       style={{
                         background: isSelected ? theme.brandBlueSoft : theme.bgCardAlt,
                         border: `1.5px solid ${isSelected ? theme.brandBlue : theme.borderSubtle}`,
-                        borderRadius: 16,
+                        borderRadius: 8,
                         padding: "10px 12px",
                         display: "flex",
                         justifyContent: "space-between",
@@ -905,7 +850,7 @@ export function StartScreen(p: ScreenSharedProps) {
                           <div
                             style={{
                               fontSize: 13.5,
-                              fontWeight: 700,
+                              fontWeight: 600,
                               overflow: "hidden",
                               textOverflow: "ellipsis",
                               whiteSpace: "nowrap",
@@ -921,9 +866,9 @@ export function StartScreen(p: ScreenSharedProps) {
                               <span
                                 style={{
                                   fontSize: 10,
-                                  fontWeight: 700,
+                                  fontWeight: 600,
                                   padding: "1px 6px",
-                                  borderRadius: 999,
+                                  borderRadius: 5,
                                   background: theme.brandBlueSoft,
                                   color: theme.accentText,
                                   flexShrink: 0,
@@ -1034,7 +979,7 @@ export function StartScreen(p: ScreenSharedProps) {
           <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 10 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <div>
-                <div style={{ fontSize: 15, fontWeight: 800 }}>Instant Pair Code</div>
+                <div style={{ fontSize: 15, fontWeight: 600 }}>Instant Pair Code</div>
                 <div style={{ fontSize: 11.5, color: theme.textMuted }}>
                   {codeRevealed ? "Share with a nearby NexSend app" : "Hidden by default"}
                 </div>
@@ -1068,7 +1013,7 @@ export function StartScreen(p: ScreenSharedProps) {
 
           <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 10 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <div style={{ fontSize: 15, fontWeight: 800 }}>Recent Transfers</div>
+              <div style={{ fontSize: 15, fontWeight: 600 }}>Recent Transfers</div>
               <div style={{ display: "flex", gap: 6 }}>
                 <button
                   className="ns-pressable"
@@ -1115,7 +1060,7 @@ export function StartScreen(p: ScreenSharedProps) {
                         justifyContent: "space-between",
                         gap: 10,
                         padding: "8px 11px",
-                        borderRadius: 14,
+                        borderRadius: 8,
                         background: theme.bgCardAlt,
                         border: `1px solid ${theme.borderSubtle}`,
                       }}
@@ -1127,12 +1072,12 @@ export function StartScreen(p: ScreenSharedProps) {
                           style={{
                             width: 28,
                             height: 28,
-                            borderRadius: 10,
+                            borderRadius: 6,
                             background: badgeBg,
                             color: badgeFg,
                             display: "grid",
                             placeItems: "center",
-                            fontWeight: 800,
+                            fontWeight: 600,
                             fontSize: 13,
                             flexShrink: 0,
                           }}
@@ -1143,7 +1088,7 @@ export function StartScreen(p: ScreenSharedProps) {
                           <div
                             style={{
                               fontSize: 12.5,
-                              fontWeight: 700,
+                              fontWeight: 600,
                               overflow: "hidden",
                               textOverflow: "ellipsis",
                               whiteSpace: "nowrap",
@@ -1159,7 +1104,7 @@ export function StartScreen(p: ScreenSharedProps) {
                       <span
                         style={{
                           fontSize: 11,
-                          fontWeight: 700,
+                          fontWeight: 600,
                           color: theme.accentText,
                           flexShrink: 0,
                         }}
@@ -1190,7 +1135,7 @@ export function StartScreen(p: ScreenSharedProps) {
               }}
             >
               <div>
-                <div style={{ fontSize: 16.5, fontWeight: 800 }}>
+                <div style={{ fontSize: 16.5, fontWeight: 600 }}>
                   My & Paired Devices ({pairedDevices.length})
                 </div>
                 <div style={{ fontSize: 12, color: theme.textMuted }}>
@@ -1211,7 +1156,7 @@ export function StartScreen(p: ScreenSharedProps) {
               <div
                 style={{
                   padding: "14px 16px",
-                  borderRadius: 16,
+                  borderRadius: 8,
                   background: theme.bgCardAlt,
                   border: `1px solid ${theme.borderSubtle}`,
                   fontSize: 12.5,
@@ -1236,7 +1181,7 @@ export function StartScreen(p: ScreenSharedProps) {
                       style={{
                         background: theme.bgCardAlt,
                         border: `1px solid ${isMyDevice ? theme.brandBlue : theme.borderSubtle}`,
-                        borderRadius: 16,
+                        borderRadius: 8,
                         padding: "11px 14px",
                         display: "flex",
                         justifyContent: "space-between",
@@ -1254,7 +1199,7 @@ export function StartScreen(p: ScreenSharedProps) {
                             <span
                               style={{
                                 fontSize: 13.5,
-                                fontWeight: 800,
+                                fontWeight: 600,
                                 overflow: "hidden",
                                 textOverflow: "ellipsis",
                                 whiteSpace: "nowrap",
@@ -1265,9 +1210,9 @@ export function StartScreen(p: ScreenSharedProps) {
                             <span
                               style={{
                                 fontSize: 10.5,
-                                fontWeight: 800,
+                                fontWeight: 600,
                                 padding: "2px 8px",
-                                borderRadius: 999,
+                                borderRadius: 5,
                                 background: isMyDevice ? theme.brandBlueSoft : theme.bgPill,
                                 color: isMyDevice ? theme.accentText : theme.textPrimary,
                               }}
@@ -1277,9 +1222,9 @@ export function StartScreen(p: ScreenSharedProps) {
                             <span
                               style={{
                                 fontSize: 10.5,
-                                fontWeight: 800,
+                                fontWeight: 600,
                                 padding: "2px 8px",
-                                borderRadius: 999,
+                                borderRadius: 5,
                                 background: entry.isOnline ? theme.okBg : theme.bgPill,
                                 color: entry.isOnline ? theme.okText : theme.textMuted,
                               }}
@@ -1551,7 +1496,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
         <div style={{ minWidth: 0 }}>
-          <h1 style={{ margin: 0, fontSize: 22, fontWeight: 800, letterSpacing: -0.4 }}>Explore Downloads</h1>
+          <h1 style={{ margin: 0, fontSize: 22, fontWeight: 600, letterSpacing: -0.4 }}>Explore Downloads</h1>
           <div
             style={{
               fontSize: 12,
@@ -1592,10 +1537,10 @@ export function BrowseScreen(p: ScreenSharedProps) {
           style={{
             background: theme.dangerBg,
             color: theme.dangerText,
-            borderRadius: 16,
+            borderRadius: 8,
             padding: "10px 14px",
             fontSize: 12.5,
-            fontWeight: 600,
+            fontWeight: 500,
           }}
         >
           Could not scan downloads folder: {p.filesLoadError}
@@ -1620,7 +1565,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
                 boxShadow: active
                   ? "0 8px 22px rgba(232, 89, 12, 0.22)"
                   : "0 2px 10px rgba(30, 27, 26, 0.04)",
-                color: SoftPalette.OnPastelInk,
+                color: theme.textPrimary,
                 padding: 15,
                 textAlign: "start",
                 cursor: "pointer",
@@ -1634,7 +1579,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
                   position: "absolute",
                   insetInlineEnd: -5,
                   top: -9,
-                  color: SoftPalette.OnPastelInk,
+                  color: theme.textPrimary,
                   opacity: 0.08,
                   transform: "rotate(-12deg)",
                   pointerEvents: "none",
@@ -1648,13 +1593,13 @@ export function BrowseScreen(p: ScreenSharedProps) {
                   style={{
                     width: 34,
                     height: 34,
-                    borderRadius: 11,
+                    borderRadius: 7,
                     background: "rgba(255, 255, 255, 0.86)",
                     border: `1px solid ${cat.tone.edge}`,
-                    color: SoftPalette.OnPastelInk,
+                    color: theme.textPrimary,
                     display: "grid",
                     placeItems: "center",
-                    fontWeight: 800,
+                    fontWeight: 600,
                   }}
                 >
                   {cat.icon}
@@ -1672,8 +1617,8 @@ export function BrowseScreen(p: ScreenSharedProps) {
                 )}
               </div>
               <div style={{ zIndex: 1 }}>
-                <div style={{ fontSize: 14.5, fontWeight: 800, color: SoftPalette.OnPastelInk }}>{cat.name}</div>
-                <div style={{ fontSize: 11.5, color: SoftPalette.OnPastelMuted, marginTop: 2 }}>
+                <div style={{ fontSize: 14.5, fontWeight: 600, color: theme.textPrimary }}>{cat.name}</div>
+                <div style={{ fontSize: 11.5, color: theme.textMuted, marginTop: 2 }}>
                   {counts[cat.name] ?? 0} files • {cat.subtitle}
                 </div>
               </div>
@@ -1693,7 +1638,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
               border: `1px solid ${theme.tones.lavender.edge}`,
               boxShadow: "0 2px 10px rgba(30, 27, 26, 0.04)",
               padding: 18,
-              color: SoftPalette.OnPastelInk,
+              color: theme.textPrimary,
               textAlign: "start",
               cursor: "pointer",
               display: "grid",
@@ -1704,10 +1649,10 @@ export function BrowseScreen(p: ScreenSharedProps) {
               style={{
                 width: 36,
                 height: 36,
-                borderRadius: 12,
+                borderRadius: 7,
                 background: "rgba(255, 255, 255, 0.86)",
                 border: `1px solid ${theme.tones.lavender.edge}`,
-                color: SoftPalette.OnPastelInk,
+                color: theme.textPrimary,
                 display: "grid",
                 placeItems: "center",
               }}
@@ -1715,8 +1660,8 @@ export function BrowseScreen(p: ScreenSharedProps) {
               <LucideLock size={17} />
             </div>
             <div>
-              <div style={{ fontSize: 15, fontWeight: 800, color: SoftPalette.OnPastelInk }}>Safe Vault</div>
-              <div style={{ fontSize: 12, color: SoftPalette.OnPastelMuted, marginTop: 4, lineHeight: 1.4 }}>
+              <div style={{ fontSize: 15, fontWeight: 600, color: theme.textPrimary }}>Safe Vault</div>
+              <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4, lineHeight: 1.4 }}>
                 PIN-protected ChaCha20-Poly1305 encrypted file storage
               </div>
             </div>
@@ -1730,7 +1675,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
               border: `1px solid ${theme.tones.blush.edge}`,
               boxShadow: "0 2px 10px rgba(30, 27, 26, 0.04)",
               padding: 18,
-              color: SoftPalette.OnPastelInk,
+              color: theme.textPrimary,
               textAlign: "start",
               cursor: "pointer",
               display: "grid",
@@ -1741,10 +1686,10 @@ export function BrowseScreen(p: ScreenSharedProps) {
               style={{
                 width: 36,
                 height: 36,
-                borderRadius: 12,
+                borderRadius: 7,
                 background: "rgba(255, 255, 255, 0.86)",
                 border: `1px solid ${theme.tones.blush.edge}`,
-                color: SoftPalette.OnPastelInk,
+                color: theme.textPrimary,
                 display: "grid",
                 placeItems: "center",
               }}
@@ -1752,8 +1697,8 @@ export function BrowseScreen(p: ScreenSharedProps) {
               <LucideTrash2 size={17} />
             </div>
             <div>
-              <div style={{ fontSize: 15, fontWeight: 800, color: SoftPalette.OnPastelInk }}>Trash & Restore</div>
-              <div style={{ fontSize: 12, color: SoftPalette.OnPastelMuted, marginTop: 4, lineHeight: 1.4 }}>
+              <div style={{ fontSize: 15, fontWeight: 600, color: theme.textPrimary }}>Trash & Restore</div>
+              <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4, lineHeight: 1.4 }}>
                 Recover moved downloads or empty permanently
               </div>
             </div>
@@ -1761,7 +1706,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
         </div>
 
         <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 10 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 13.5, fontWeight: 700 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 13.5, fontWeight: 600 }}>
             <span>Downloads Storage</span>
             <span style={{ color: SoftPalette.Orange }}>
               {p.storageReport
@@ -1817,7 +1762,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-            <div style={{ fontSize: 15.5, fontWeight: 800 }}>
+            <div style={{ fontSize: 15.5, fontWeight: 600 }}>
               {p.selectedCategory === "All"
                 ? "Recent Downloads"
                 : `${normalizeBrowseCategory(p.selectedCategory)} (${filtered.length})`}
@@ -1838,7 +1783,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
                 {allVisibleSelected ? "Deselect All" : "Select All"}
               </button>
             )}
-            <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: theme.textMuted, fontWeight: 600 }}>
+            <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: theme.textMuted, fontWeight: 500 }}>
               <span>Sort:</span>
               <select
                 className="ns-select ns-input"
@@ -1846,13 +1791,13 @@ export function BrowseScreen(p: ScreenSharedProps) {
                 value={sortMode}
                 onChange={(e) => setSortMode(e.target.value as BrowseSortMode)}
                 style={{
-                  borderRadius: 12,
+                  borderRadius: 7,
                   border: `1px solid ${theme.borderSubtle}`,
                   background: theme.bgCardAlt,
                   color: theme.textPrimary,
                   padding: "6px 10px",
                   fontSize: 12,
-                  fontWeight: 600,
+                  fontWeight: 500,
                 }}
               >
                 <option value="date_desc">Date (Newest)</option>
@@ -1876,7 +1821,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
               marginBottom: 12,
             }}
           >
-            <div style={{ fontSize: 12.5, fontWeight: 800, color: theme.accentText }}>
+            <div style={{ fontSize: 12.5, fontWeight: 600, color: theme.accentText }}>
               {selectedPaths.length} selected ({formatBytes(selectedTotalBytes)})
             </div>
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -1950,7 +1895,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
           <div
             style={{
               padding: "24px 16px",
-              borderRadius: 18,
+              borderRadius: 8,
               background: theme.bgCardAlt,
               textAlign: "center",
               fontSize: 13,
@@ -1970,7 +1915,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
                 style={{
                   background: theme.bgCardAlt,
                   border: `1px solid ${theme.borderSubtle}`,
-                  borderRadius: 14,
+                  borderRadius: 8,
                   padding: "10px 12px",
                   marginBottom: 10,
                   display: "flex",
@@ -2025,7 +1970,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
                     style={{
                       background: checked ? theme.brandBlueSoft : theme.bgCardAlt,
                       border: `1px solid ${checked ? theme.brandBlue : theme.borderSubtle}`,
-                      borderRadius: 16,
+                      borderRadius: 8,
                       padding: "10px 14px",
                       display: "flex",
                       justifyContent: "space-between",
@@ -2052,7 +1997,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
                           style={{
                             width: 40,
                             height: 40,
-                            borderRadius: 10,
+                            borderRadius: 6,
                             objectFit: "cover",
                             flexShrink: 0,
                             border: `1px solid ${theme.borderSubtle}`,
@@ -2064,14 +2009,14 @@ export function BrowseScreen(p: ScreenSharedProps) {
                           style={{
                             width: 40,
                             height: 40,
-                            borderRadius: 10,
+                            borderRadius: 6,
                             background: theme.isDark ? "rgba(255,255,255,0.08)" : "rgba(255,255,255,0.82)",
                             border: `1px solid ${theme.borderSubtle}`,
                             color: categoryBadgeTone(normCat),
                             display: "grid",
                             placeItems: "center",
                             fontSize: 10,
-                            fontWeight: 800,
+                            fontWeight: 600,
                             letterSpacing: 0.2,
                             flexShrink: 0,
                           }}
@@ -2083,7 +2028,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
                         <div
                           style={{
                             fontSize: 13.5,
-                            fontWeight: 700,
+                            fontWeight: 600,
                             overflow: "hidden",
                             textOverflow: "ellipsis",
                             whiteSpace: "nowrap",
@@ -2210,7 +2155,7 @@ export const ActiveTransferItemRow = React.memo(function ActiveTransferItemRow({
         <div
           style={{
             fontSize: 12.5,
-            fontWeight: 700,
+            fontWeight: 600,
             overflow: "hidden",
             textOverflow: "ellipsis",
             whiteSpace: "nowrap",
@@ -2223,9 +2168,9 @@ export const ActiveTransferItemRow = React.memo(function ActiveTransferItemRow({
         <span
           style={{
             fontSize: 11,
-            fontWeight: 700,
+            fontWeight: 600,
             padding: "2px 8px",
-            borderRadius: 999,
+            borderRadius: 5,
             background: itemToneBg,
             color: itemToneFg,
             flexShrink: 0,
@@ -2273,7 +2218,7 @@ export const ActiveTransferItemRow = React.memo(function ActiveTransferItemRow({
         <span>
           {formatBytes(item.bytes_transferred)} / {formatBytes(item.total_bytes)}
         </span>
-        <span style={{ fontWeight: 700, color: theme.textPrimary }}>{pct}%</span>
+        <span style={{ fontWeight: 600, color: theme.textPrimary }}>{pct}%</span>
       </div>
     </div>
   );
@@ -2308,7 +2253,7 @@ export const SecondaryTransferCard = React.memo(function SecondaryTransferCard({
       style={{
         background: theme.glassFrost,
         border: `1px solid ${theme.borderSubtle}`,
-        borderRadius: 16,
+        borderRadius: 8,
         padding: "10px 14px",
         display: "grid",
         gap: 8,
@@ -2316,7 +2261,7 @@ export const SecondaryTransferCard = React.memo(function SecondaryTransferCard({
     >
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
         <div style={{ minWidth: 0 }}>
-          <div style={{ fontSize: 13.5, fontWeight: 700 }}>
+          <div style={{ fontSize: 13.5, fontWeight: 600 }}>
             {t.direction} {t.files_completed}/{t.total_files} • {t.peer_display_name} ({speedText})
           </div>
           <div style={{ fontSize: 11.5, color: theme.textMuted }}>
@@ -2492,7 +2437,7 @@ export function TransferScreen(p: ScreenSharedProps) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
-        <h1 style={{ margin: 0, fontSize: 22, fontWeight: 800, letterSpacing: -0.4 }}>
+        <h1 style={{ margin: 0, fontSize: 22, fontWeight: 600, letterSpacing: -0.4 }}>
           {snapshot.localized_bundle?.strings["nav.transfers"] ?? "Transfers & History"} ({active.length} active)
         </h1>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -2549,7 +2494,7 @@ export function TransferScreen(p: ScreenSharedProps) {
             })()}
 
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-              <div style={{ fontSize: 18, fontWeight: 800 }}>
+              <div style={{ fontSize: 18, fontWeight: 600 }}>
                 {primaryTransfer.direction} {primaryTransfer.files_completed}/{primaryTransfer.total_files}{" "}
                 file(s) • {primaryTransfer.peer_display_name}
               </div>
@@ -2561,7 +2506,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                     primaryTransfer.status.toLowerCase().includes("paused"),
                 )}
               </div>
-              <div style={{ fontSize: 12, color: theme.accentText, fontWeight: 700 }}>
+              <div style={{ fontSize: 12, color: theme.accentText, fontWeight: 600 }}>
                 {primaryTransfer.transport_status_text}
               </div>
               <div style={{ display: "flex", gap: 8, marginTop: 4, flexWrap: "wrap" }}>
@@ -2661,7 +2606,7 @@ export function TransferScreen(p: ScreenSharedProps) {
 
           {primaryTransfer.items && primaryTransfer.items.length > 0 && (
             <div style={{ position: "relative", zIndex: 1, marginTop: 16, display: "grid", gap: 8 }}>
-              <div style={{ fontSize: 12, fontWeight: 700, color: theme.textMuted }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: theme.textMuted }}>
                 Files in Transfer ({primaryTransfer.items.length})
               </div>
               {primaryTransfer.items.map((item) => (
@@ -2708,7 +2653,7 @@ export function TransferScreen(p: ScreenSharedProps) {
           }}
         >
           <div style={{ position: "relative", zIndex: 1 }}>
-            <div style={{ fontSize: 17, fontWeight: 800 }}>Ready for High-Speed LAN Transfer</div>
+            <div style={{ fontSize: 17, fontWeight: 600 }}>Ready for High-Speed LAN Transfer</div>
             <div style={{ fontSize: 13, color: theme.textMuted, marginTop: 4 }}>
               No active transfers right now. Drop files anywhere on the window or stage below.
             </div>
@@ -2729,7 +2674,7 @@ export function TransferScreen(p: ScreenSharedProps) {
         {/* File Queue */}
         <div className="ns-glass-card" style={cardStyle(theme)}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, gap: 8, flexWrap: "wrap" }}>
-            <div style={{ fontSize: 15.5, fontWeight: 800 }}>
+            <div style={{ fontSize: 15.5, fontWeight: 600 }}>
               Staged Queue ({snapshot.staged_send_items.length})
             </div>
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -2799,7 +2744,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                   style={{
                     background: theme.bgCardAlt,
                     border: `1px solid ${theme.borderSubtle}`,
-                    borderRadius: 14,
+                    borderRadius: 8,
                     padding: "9px 12px",
                     display: "flex",
                     justifyContent: "space-between",
@@ -2810,7 +2755,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                 >
                   <span
                     style={{
-                      fontWeight: 700,
+                      fontWeight: 600,
                       minWidth: 0,
                       overflow: "hidden",
                       textOverflow: "ellipsis",
@@ -2840,7 +2785,7 @@ export function TransferScreen(p: ScreenSharedProps) {
         <div style={{ display: "grid", gap: 14 }}>
           <div className="ns-glass-card" style={cardStyle(theme)}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10, gap: 8, flexWrap: "wrap" }}>
-              <span style={{ fontSize: 15, fontWeight: 800 }}>
+              <span style={{ fontSize: 15, fontWeight: 600 }}>
                 Target Peer {isMulti ? "(Multi-Select)" : isWebLinkMode ? "(Web Link Mode)" : ""}
               </span>
               <div style={{ display: "flex", gap: 6 }}>
@@ -2905,10 +2850,10 @@ export function TransferScreen(p: ScreenSharedProps) {
                         border: chosen ? `2px solid ${theme.brandBlue}` : `1px solid ${theme.borderSubtle}`,
                         background: chosen ? theme.brandBlueSoft : theme.bgCardAlt,
                         color: chosen ? theme.accentText : theme.textPrimary,
-                        borderRadius: 999,
+                        borderRadius: 7,
                         padding: "7px 14px",
                         fontSize: 12.5,
-                        fontWeight: 700,
+                        fontWeight: 600,
                         cursor: isBlocked ? "not-allowed" : "pointer",
                         opacity: isBlocked ? 0.5 : 1,
                       }}
@@ -2926,7 +2871,7 @@ export function TransferScreen(p: ScreenSharedProps) {
           </div>
 
           <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 10 }}>
-            <div style={{ fontSize: 15, fontWeight: 800 }}>Queue Behavior</div>
+            <div style={{ fontSize: 15, fontWeight: 600 }}>Queue Behavior</div>
             <SwitchToggle
               theme={theme}
               label="Auto-clear completed transfers"
@@ -2968,7 +2913,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                   border: "none",
                   background: "transparent",
                   color: theme.accentText,
-                  fontWeight: 700,
+                  fontWeight: 600,
                   fontSize: 12,
                   cursor: "pointer",
                   padding: 0,
@@ -2986,7 +2931,7 @@ export function TransferScreen(p: ScreenSharedProps) {
       <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 12 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           <div>
-            <div style={{ fontSize: 16.5, fontWeight: 800 }}>
+            <div style={{ fontSize: 16.5, fontWeight: 600 }}>
               Transfer History ({filteredHistory.length})
             </div>
             <div style={{ fontSize: 12, color: theme.textMuted }}>
@@ -3067,7 +3012,7 @@ export function TransferScreen(p: ScreenSharedProps) {
               minWidth: 220,
               flex: "1 1 220px",
               maxWidth: 320,
-              borderRadius: 12,
+              borderRadius: 7,
               border: `1px solid ${theme.borderSubtle}`,
               background: theme.bgCardAlt,
               color: theme.textPrimary,
@@ -3081,7 +3026,7 @@ export function TransferScreen(p: ScreenSharedProps) {
           <div
             style={{
               padding: "20px 14px",
-              borderRadius: 16,
+              borderRadius: 8,
               background: theme.bgCardAlt,
               textAlign: "center",
               fontSize: 12.5,
@@ -3118,7 +3063,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                   style={{
                     background: theme.bgCardAlt,
                     border: `1px solid ${theme.borderSubtle}`,
-                    borderRadius: 16,
+                    borderRadius: 8,
                     padding: "10px 14px",
                     fontSize: 12,
                   }}
@@ -3139,12 +3084,12 @@ export function TransferScreen(p: ScreenSharedProps) {
                         style={{
                           width: 30,
                           height: 30,
-                          borderRadius: 10,
+                          borderRadius: 6,
                           background: badgeBg,
                           color: badgeFg,
                           display: "grid",
                           placeItems: "center",
-                          fontWeight: 800,
+                          fontWeight: 600,
                           fontSize: 13.5,
                           flexShrink: 0,
                         }}
@@ -3154,7 +3099,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                       <div style={{ minWidth: 0, flex: 1 }}>
                         <div
                           style={{
-                            fontWeight: 700,
+                            fontWeight: 600,
                             fontSize: 13,
                             overflow: "hidden",
                             textOverflow: "ellipsis",
@@ -3264,14 +3209,14 @@ export function TransferScreen(p: ScreenSharedProps) {
                               alignItems: "center",
                               gap: 8,
                               padding: "6px 10px",
-                              borderRadius: 10,
+                              borderRadius: 6,
                               background: theme.glassFrost,
                               flexWrap: "wrap",
                             }}
                           >
                             <span
                               style={{
-                                fontWeight: 600,
+                                fontWeight: 500,
                                 minWidth: 0,
                                 overflow: "hidden",
                                 textOverflow: "ellipsis",
@@ -3390,7 +3335,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
-        <h1 style={{ fontSize: 22, fontWeight: 800, letterSpacing: -0.4, margin: 0 }}>
+        <h1 style={{ fontSize: 22, fontWeight: 600, letterSpacing: -0.4, margin: 0 }}>
           {locStrings["connect.title"] ?? "Web Share & Cross-OS"}
         </h1>
         <button
@@ -3417,7 +3362,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
           style={{
             position: "relative",
             padding: 16,
-            borderRadius: 22,
+            borderRadius: 10,
             background: theme.isDark ? "#0B1224" : "#FFFFFF",
             border: `1px solid ${theme.borderSubtle}`,
             display: "grid",
@@ -3430,13 +3375,13 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
 
         <div style={{ display: "flex", flexDirection: "column", gap: 10, minWidth: 0 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-            <div style={{ fontSize: 18, fontWeight: 800 }}>Web Share Link</div>
+            <div style={{ fontSize: 18, fontWeight: 600 }}>Web Share Link</div>
             <span
               style={{
                 padding: "4px 10px",
-                borderRadius: 999,
+                borderRadius: 5,
                 fontSize: 12,
-                fontWeight: 700,
+                fontWeight: 600,
                 background:
                   b.status === "Running"
                     ? b.has_approved_visitor
@@ -3463,13 +3408,13 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                 gap: 10,
                 flexWrap: "wrap",
                 padding: "8px 11px",
-                borderRadius: 14,
+                borderRadius: 8,
                 background: theme.bgCardAlt,
                 border: `1px solid ${theme.borderSubtle}`,
               }}
             >
               <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 11, fontWeight: 800, color: theme.accentText }}>
+                <div style={{ fontSize: 11, fontWeight: 600, color: theme.accentText }}>
                   Expiring Capability Link
                 </div>
                 <div style={{ fontSize: 12, color: theme.textPrimary, wordBreak: "break-all" }}>
@@ -3491,7 +3436,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
             <b>{b.shared_items.length}</b>
           </div>
           {b.link_expired && (
-            <div style={{ fontSize: 12, color: theme.dangerText, fontWeight: 700 }}>
+            <div style={{ fontSize: 12, color: theme.dangerText, fontWeight: 600 }}>
               Current Web Share link expired or one-time download consumed. Change expiry or toggle server to refresh.
             </div>
           )}
@@ -3535,7 +3480,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                     fontSize: 12,
                     background: theme.bgCardAlt,
                     border: `1px solid ${theme.borderSubtle}`,
-                    borderRadius: 12,
+                    borderRadius: 7,
                     padding: "6px 10px",
                     gap: 8,
                   }}
@@ -3574,7 +3519,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
           }}
         >
           <div>
-            <div style={{ fontSize: 16.5, fontWeight: 800 }}>
+            <div style={{ fontSize: 16.5, fontWeight: 600 }}>
               Cross-Network Wormhole & E2EE Relay
             </div>
             <div style={{ fontSize: 12, color: theme.textMuted }}>
@@ -3585,9 +3530,9 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
             <span
               style={{
                 padding: "4px 10px",
-                borderRadius: 999,
+                borderRadius: 5,
                 fontSize: 11.5,
-                fontWeight: 700,
+                fontWeight: 600,
                 background: snapshot.settings.enable_internet_relay_opt_in
                   ? theme.okBg
                   : theme.bgCardAlt,
@@ -3621,7 +3566,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
             placeholder="Enter or generate Wormhole code (e.g. 742-cobalt-falcon)"
             style={{
               flex: "1 1 240px",
-              borderRadius: 12,
+              borderRadius: 7,
               border: `1px solid ${theme.borderSubtle}`,
               background: theme.bgCardAlt,
               color: theme.textPrimary,
@@ -3693,7 +3638,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
       {/* Group Room File Sharing + Masked Web Access Security */}
       <div className="ns-grid-2col">
         <div className="ns-glass-card" style={cardStyle(theme)}>
-          <div style={{ fontSize: 15.5, fontWeight: 800, marginBottom: 4 }}>Local LAN Group Room</div>
+          <div style={{ fontSize: 15.5, fontWeight: 600, marginBottom: 4 }}>Local LAN Group Room</div>
           <div style={{ fontSize: 12, color: theme.textMuted, marginBottom: 10 }}>
             Send real staged files directly to discovered room members or share quick room notes.
           </div>
@@ -3722,10 +3667,10 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                     style={{
                       background: theme.brandBlueSoft,
                       color: theme.accentText,
-                      borderRadius: 999,
+                      borderRadius: 5,
                       padding: "4px 10px",
                       fontSize: 11.5,
-                      fontWeight: 700,
+                      fontWeight: 600,
                     }}
                   >
                     {m.display_name}
@@ -3739,7 +3684,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                       key={item.item_id}
                       style={{
                         background: theme.bgCardAlt,
-                        borderRadius: 10,
+                        borderRadius: 6,
                         padding: "6px 10px",
                         fontSize: 11.5,
                         display: "flex",
@@ -3767,7 +3712,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                   aria-label="Send chat note to room"
                   style={{
                     flex: 1,
-                    borderRadius: 12,
+                    borderRadius: 7,
                     border: `1px solid ${theme.borderSubtle}`,
                     background: theme.bgCardAlt,
                     color: theme.textPrimary,
@@ -3810,7 +3755,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                 aria-label="Room code"
                 style={{
                   flex: 1,
-                  borderRadius: 12,
+                  borderRadius: 7,
                   border: `1px solid ${theme.borderSubtle}`,
                   background: theme.bgCardAlt,
                   color: theme.textPrimary,
@@ -3829,10 +3774,10 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
         </div>
 
         <div className="ns-glass-card" style={cardStyle(theme)}>
-          <div style={{ fontSize: 15.5, fontWeight: 800, marginBottom: 10 }}>Web Access & Link Security</div>
+          <div style={{ fontSize: 15.5, fontWeight: 600, marginBottom: 10 }}>Web Access & Link Security</div>
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 13 }}>
-              <label htmlFor="ns-web-expiry" style={{ fontWeight: 600 }}>Expiry</label>
+              <label htmlFor="ns-web-expiry" style={{ fontWeight: 500 }}>Expiry</label>
               <select
                 id="ns-web-expiry"
                 value={normalizedExpiry}
@@ -3850,7 +3795,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                   });
                 }}
                 style={{
-                  borderRadius: 12,
+                  borderRadius: 7,
                   border: `1px solid ${theme.borderSubtle}`,
                   background: theme.bgCardAlt,
                   color: theme.textPrimary,
@@ -3935,7 +3880,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                     placeholder="Web share PIN (4+ chars)"
                     style={{
                       flex: "1 1 140px",
-                      borderRadius: 12,
+                      borderRadius: 7,
                       border: `1px solid ${isPinDirty ? theme.brandBlue : theme.borderSubtle}`,
                       background: theme.bgCardAlt,
                       color: theme.textPrimary,
@@ -3960,7 +3905,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                   </button>
                 </form>
                 {isPinDirty && (
-                  <div style={{ fontSize: 11.5, color: theme.accentText, fontWeight: 700 }}>
+                  <div style={{ fontSize: 11.5, color: theme.accentText, fontWeight: 600 }}>
                     Unsaved PIN edits — click Apply PIN to update Web Share protection.
                   </div>
                 )}
@@ -4038,7 +3983,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-      <h1 style={{ fontSize: 22, fontWeight: 800, letterSpacing: -0.4, margin: 0 }}>
+      <h1 style={{ fontSize: 22, fontWeight: 600, letterSpacing: -0.4, margin: 0 }}>
         {locStrings["nav.settings"] ?? "Toolbox & Settings"}
       </h1>
 
@@ -4051,7 +3996,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
             background: theme.tones.ice.bg,
             border: `1px solid ${theme.tones.ice.edge}`,
             boxShadow: "0 2px 10px rgba(30, 27, 26, 0.04)",
-            color: SoftPalette.OnPastelInk,
+            color: theme.textPrimary,
             padding: 18,
             textAlign: "start",
             cursor: "pointer",
@@ -4063,10 +4008,10 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
             style={{
               width: 36,
               height: 36,
-              borderRadius: 12,
+              borderRadius: 7,
               background: "rgba(255, 255, 255, 0.86)",
               border: `1px solid ${theme.tones.ice.edge}`,
-              color: SoftPalette.OnPastelInk,
+              color: theme.textPrimary,
               display: "grid",
               placeItems: "center",
             }}
@@ -4074,8 +4019,8 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
             <LucideSlidersHorizontal size={17} />
           </div>
           <div>
-            <div style={{ fontSize: 15.5, fontWeight: 800, color: SoftPalette.OnPastelInk }}>LAN Share & Ports</div>
-            <div style={{ fontSize: 12, color: SoftPalette.OnPastelMuted, marginTop: 4 }}>
+            <div style={{ fontSize: 15.5, fontWeight: 600, color: theme.textPrimary }}>LAN Share & Ports</div>
+            <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
               Ports {snapshot.settings.discovery_port}/{snapshot.settings.transfer_port} • Firewall helper
             </div>
           </div>
@@ -4088,7 +4033,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
             background: theme.tones.lavender.bg,
             border: `1px solid ${theme.tones.lavender.edge}`,
             boxShadow: "0 2px 10px rgba(30, 27, 26, 0.04)",
-            color: SoftPalette.OnPastelInk,
+            color: theme.textPrimary,
             padding: 18,
             textAlign: "start",
             cursor: "pointer",
@@ -4100,10 +4045,10 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
             style={{
               width: 36,
               height: 36,
-              borderRadius: 12,
+              borderRadius: 7,
               background: "rgba(255, 255, 255, 0.86)",
               border: `1px solid ${theme.tones.lavender.edge}`,
-              color: SoftPalette.OnPastelInk,
+              color: theme.textPrimary,
               display: "grid",
               placeItems: "center",
             }}
@@ -4111,8 +4056,8 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
             <LucideCompass size={17} />
           </div>
           <div>
-            <div style={{ fontSize: 15.5, fontWeight: 800, color: SoftPalette.OnPastelInk }}>Network Diagnostics</div>
-            <div style={{ fontSize: 12, color: SoftPalette.OnPastelMuted, marginTop: 4 }}>
+            <div style={{ fontSize: 15.5, fontWeight: 600, color: theme.textPrimary }}>Network Diagnostics</div>
+            <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
               Check TCP/UDP sockets, firewall rule & LAN health
             </div>
           </div>
@@ -4125,7 +4070,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
             background: theme.tones.sage.bg,
             border: `1px solid ${theme.tones.sage.edge}`,
             boxShadow: "0 2px 10px rgba(30, 27, 26, 0.04)",
-            color: SoftPalette.OnPastelInk,
+            color: theme.textPrimary,
             padding: 18,
             textAlign: "start",
             cursor: "pointer",
@@ -4137,10 +4082,10 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
             style={{
               width: 36,
               height: 36,
-              borderRadius: 12,
+              borderRadius: 7,
               background: "rgba(255, 255, 255, 0.86)",
               border: `1px solid ${theme.tones.sage.edge}`,
-              color: SoftPalette.OnPastelInk,
+              color: theme.textPrimary,
               display: "grid",
               placeItems: "center",
             }}
@@ -4148,8 +4093,8 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
             <LucideSparkles size={17} />
           </div>
           <div>
-            <div style={{ fontSize: 15.5, fontWeight: 800, color: SoftPalette.OnPastelInk }}>Clean Incomplete / Temp Files</div>
-            <div style={{ fontSize: 12, color: SoftPalette.OnPastelMuted, marginTop: 4 }}>
+            <div style={{ fontSize: 15.5, fontWeight: 600, color: theme.textPrimary }}>Clean Incomplete / Temp Files</div>
+            <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
               Sweep orphaned .part chunks, resume journals & paste cache
               {p.storageReport?.part_files_bytes
                 ? ` (${formatBytes(p.storageReport.part_files_bytes)} detected)`
@@ -4163,7 +4108,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
       <div className="ns-grid-2col">
         <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
           <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 12 }}>
-            <div style={{ fontSize: 15.5, fontWeight: 800 }}>Security, Speed & Bandwidth</div>
+            <div style={{ fontSize: 15.5, fontWeight: 600 }}>Security, Speed & Bandwidth</div>
             <div
               style={{
                 display: "flex",
@@ -4171,13 +4116,13 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                 alignItems: "center",
                 gap: 10,
                 padding: "10px 12px",
-                borderRadius: 16,
+                borderRadius: 8,
                 background: theme.bgCardAlt,
                 border: `1px solid ${theme.borderSubtle}`,
               }}
             >
               <div>
-                <div style={{ fontSize: 13, fontWeight: 700 }}>End-to-End Encryption (ChaCha20-Poly1305)</div>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>End-to-End Encryption (ChaCha20-Poly1305)</div>
                 <div style={{ fontSize: 11.5, color: theme.textMuted }}>
                   All LAN transfers and shared rooms are authenticated and encrypted automatically
                 </div>
@@ -4186,10 +4131,10 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                 style={{
                   background: theme.okBg,
                   color: theme.okText,
-                  borderRadius: 999,
+                  borderRadius: 5,
                   padding: "4px 10px",
                   fontSize: 11,
-                  fontWeight: 800,
+                  fontWeight: 600,
                   flexShrink: 0,
                 }}
               >
@@ -4221,20 +4166,20 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
               style={{
                 background: theme.bgCardAlt,
                 border: `1px solid ${theme.borderSubtle}`,
-                borderRadius: 16,
+                borderRadius: 8,
                 padding: 12,
                 display: "grid",
                 gap: 10,
               }}
             >
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                <div style={{ fontSize: 13, fontWeight: 700 }}>Bandwidth Limits (QoS)</div>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>Bandwidth Limits (QoS)</div>
                 <span style={{ fontSize: 11.5, color: theme.textMuted }}>
                   Leave blank or 0 for Unlimited
                 </span>
               </div>
               <div className="ns-split-2col">
-                <label style={{ display: "grid", gap: 4, fontSize: 11.5, color: theme.textMuted, fontWeight: 600 }}>
+                <label style={{ display: "grid", gap: 4, fontSize: 11.5, color: theme.textMuted, fontWeight: 500 }}>
                   <span>Max Upload (MB/s)</span>
                   <input
                     type="number"
@@ -4246,7 +4191,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                     value={uploadLimitMbps}
                     onChange={(e) => setUploadLimitMbps(e.target.value)}
                     style={{
-                      borderRadius: 10,
+                      borderRadius: 6,
                       border: `1px solid ${theme.borderSubtle}`,
                       background: theme.glassFrost,
                       color: theme.textPrimary,
@@ -4255,7 +4200,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                     }}
                   />
                 </label>
-                <label style={{ display: "grid", gap: 4, fontSize: 11.5, color: theme.textMuted, fontWeight: 600 }}>
+                <label style={{ display: "grid", gap: 4, fontSize: 11.5, color: theme.textMuted, fontWeight: 500 }}>
                   <span>Max Download (MB/s)</span>
                   <input
                     type="number"
@@ -4267,7 +4212,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                     value={downloadLimitMbps}
                     onChange={(e) => setDownloadLimitMbps(e.target.value)}
                     style={{
-                      borderRadius: 10,
+                      borderRadius: 6,
                       border: `1px solid ${theme.borderSubtle}`,
                       background: theme.glassFrost,
                       color: theme.textPrimary,
@@ -4303,7 +4248,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
 
           <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 10 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-              <div style={{ fontSize: 15.5, fontWeight: 800 }}>Save Folder, Storage & Cleanup</div>
+              <div style={{ fontSize: 15.5, fontWeight: 600 }}>Save Folder, Storage & Cleanup</div>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                 <button className="ns-pressable" style={btnStyle(theme, "neutral")} onClick={() => void p.onCleanTempFiles()}>
                   Clean Incomplete / Temp Files
@@ -4319,7 +4264,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                 color: theme.textMuted,
                 background: theme.bgCardAlt,
                 border: `1px solid ${theme.borderSubtle}`,
-                borderRadius: 12,
+                borderRadius: 7,
                 padding: "8px 10px",
                 wordBreak: "break-all",
               }}
@@ -4357,7 +4302,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
               onChange={(checked) => void p.onUpdateSaveRules({ ...saveRules, create_per_sender_subfolder: checked })}
             />
             <div>
-              <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 7 }}>Duplicate-file conflict policy</div>
+              <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 7 }}>Duplicate-file conflict policy</div>
               <div style={{ display: "flex", gap: 7, flexWrap: "wrap" }}>
                 {(
                   [
@@ -4386,7 +4331,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
 
         <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
           <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 14, alignContent: "start" }}>
-            <div style={{ fontSize: 15.5, fontWeight: 800 }}>
+            <div style={{ fontSize: 15.5, fontWeight: 600 }}>
               {locStrings["settings.theme"] ?? "Appearance, Language & Identity"}
             </div>
 
@@ -4398,14 +4343,14 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                 alignItems: "center",
                 gap: 10,
                 padding: "10px 12px",
-                borderRadius: 16,
+                borderRadius: 8,
                 background: theme.bgCardAlt,
                 border: `1px solid ${theme.borderSubtle}`,
                 flexWrap: "wrap",
               }}
             >
               <div>
-                <div style={{ fontSize: 13, fontWeight: 700 }}>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>
                   {locStrings["settings.language"] ?? "Language"}
                 </div>
                 <div style={{ fontSize: 11.5, color: theme.textMuted }}>
@@ -4423,13 +4368,13 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                   })
                 }
                 style={{
-                  borderRadius: 12,
+                  borderRadius: 7,
                   border: `1px solid ${theme.borderSubtle}`,
                   background: theme.glassFrost,
                   color: theme.textPrimary,
                   padding: "7px 12px",
                   fontSize: 12.5,
-                  fontWeight: 700,
+                  fontWeight: 600,
                 }}
               >
                 {SUPPORTED_UI_LOCALES.map((loc) => (
@@ -4441,7 +4386,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
             </div>
 
             <div>
-              <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 7 }}>Theme</div>
+              <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 7 }}>Theme</div>
               <div style={{ display: "flex", gap: 7, flexWrap: "wrap" }}>
                 {themes.map((t) => (
                   <button
@@ -4464,14 +4409,14 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                 alignItems: "center",
                 gap: 10,
                 padding: "10px 12px",
-                borderRadius: 16,
+                borderRadius: 8,
                 background: theme.bgCardAlt,
                 border: `1px solid ${theme.borderSubtle}`,
                 flexWrap: "wrap",
               }}
             >
               <div>
-                <div style={{ fontSize: 13, fontWeight: 700 }}>Device Cryptographic Keypair</div>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>Device Cryptographic Keypair</div>
                 <div style={{ fontSize: 11.5, color: theme.textMuted }}>
                   ID: {snapshot.local_profile.device_id.slice(0, 14)}…
                 </div>
@@ -4512,7 +4457,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
 
           {/* Clipboard Sync, LocalSend v2 & Cross-Network Relay Card */}
           <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 12 }}>
-            <div style={{ fontSize: 15.5, fontWeight: 800 }}>
+            <div style={{ fontSize: 15.5, fontWeight: 600 }}>
               Clipboard Sync, Relay & Interoperability
             </div>
 
@@ -4562,7 +4507,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                 style={{
                   background: theme.bgCardAlt,
                   border: `1px solid ${theme.borderSubtle}`,
-                  borderRadius: 14,
+                  borderRadius: 8,
                   padding: "10px 12px",
                   display: "grid",
                   gap: 8,
@@ -4596,7 +4541,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                       onChange={(e) => setLsPinInput(e.target.value.slice(0, 32))}
                       style={{
                         flex: "1 1 140px",
-                        borderRadius: 10,
+                        borderRadius: 6,
                         border: `1px solid ${theme.borderSubtle}`,
                         background: theme.bgCard,
                         color: theme.textPrimary,
@@ -4704,13 +4649,13 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
               style={{
                 background: theme.bgCardAlt,
                 border: `1px solid ${theme.borderSubtle}`,
-                borderRadius: 16,
+                borderRadius: 8,
                 padding: 12,
                 display: "grid",
                 gap: 8,
               }}
             >
-              <label style={{ display: "grid", gap: 4, fontSize: 11.5, color: theme.textMuted, fontWeight: 600 }}>
+              <label style={{ display: "grid", gap: 4, fontSize: 11.5, color: theme.textMuted, fontWeight: 500 }}>
                 <span>Relay Server Endpoint (e.g. 127.0.0.1:53325 or custom self-hosted relay)</span>
                 <input
                   className="ns-input"
@@ -4719,7 +4664,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                   value={relayUrlInput}
                   onChange={(e) => setRelayUrlInput(e.target.value)}
                   style={{
-                    borderRadius: 10,
+                    borderRadius: 6,
                     border: `1px solid ${relayDirty ? theme.brandBlue : theme.borderSubtle}`,
                     background: theme.glassFrost,
                     color: theme.textPrimary,
@@ -4741,7 +4686,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
           </div>
 
           <div className="ns-glass-card" style={cardStyle(theme)}>
-            <div style={{ fontSize: 15.5, fontWeight: 800, marginBottom: 10 }}>
+            <div style={{ fontSize: 15.5, fontWeight: 600, marginBottom: 10 }}>
               My & Paired / Blocked Peers ({filteredPeers.length})
             </div>
             {filteredPeers.length === 0 ? (
@@ -4764,7 +4709,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                       style={{
                         background: theme.bgCardAlt,
                         border: `1px solid ${isMyDevice ? theme.brandBlue : theme.borderSubtle}`,
-                        borderRadius: 14,
+                        borderRadius: 8,
                         padding: "10px 12px",
                         display: "flex",
                         justifyContent: "space-between",
@@ -4777,7 +4722,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                       <div style={{ minWidth: 0 }}>
                         <div
                           style={{
-                            fontWeight: 700,
+                            fontWeight: 600,
                             overflow: "hidden",
                             textOverflow: "ellipsis",
                             whiteSpace: "nowrap",
@@ -4904,7 +4849,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
             }}
           >
             <div>
-              <div style={{ fontSize: 14.5, fontWeight: 800 }}>
+              <div style={{ fontSize: 14.5, fontWeight: 600 }}>
                 Transfer History ({snapshot.history.length})
               </div>
               <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 2 }}>
@@ -4938,13 +4883,13 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
         <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
           <NexSendLogoMark size={48} />
           <div>
-            <div style={{ fontSize: 16, fontWeight: 800, letterSpacing: -0.3 }}>NexSend</div>
+            <div style={{ fontSize: 16, fontWeight: 600, letterSpacing: -0.3 }}>NexSend</div>
             <div style={{ fontSize: 12.5, color: theme.textMuted, marginTop: 2 }}>
               Version 0.1.0 • Encrypted Cross-Platform LAN & Web Share
             </div>
           </div>
         </div>
-        <div style={{ fontSize: 11.5, color: theme.textMuted, fontWeight: 600 }}>
+        <div style={{ fontSize: 11.5, color: theme.textMuted, fontWeight: 500 }}>
           ChaCha20-Poly1305 • Ed25519 Identity • Local Discovery
         </div>
       </div>
