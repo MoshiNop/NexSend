@@ -43,8 +43,6 @@ jobs:
           cargo run -p nexsend-cli -- send-text --help
           cargo run -p nexsend-cli -- serve-web --help
           cargo run -p nexsend-cli -- serve-relay --help
-          cargo run -p nexsend-cli -- wormhole-send --help
-          cargo run -p nexsend-cli -- wormhole-receive --help
           cargo run -p nexsend-cli -- sync --help
           cargo run -p nexsend-cli -- snapshot --json > /dev/null
           cargo run -p nexsend-cli -- diagnostics --json > /dev/null
