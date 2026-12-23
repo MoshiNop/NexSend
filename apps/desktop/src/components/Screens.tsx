@@ -27,6 +27,7 @@ import {
   LucideFileArchive,
   LucideFileText,
   LucideFilm,
+  LucideFolderOpen,
   LucideFolderPlus,
   LucideGlobe,
   LucideHash,
@@ -40,6 +41,7 @@ import {
   LucideTrash2,
   LucideChevronRight,
   LucideRotateCw,
+  LucideSend,
   LucideStar,
   LucideZap,
 } from "./LucideIcons";
@@ -116,6 +118,11 @@ export interface ScreenSharedProps {
   onUpdateRelayConfig?: (enableInternetRelayOptIn: boolean, relayServerUrl: string) => Promise<void>;
   onSetLocalSendCompat?: (enabled: boolean) => Promise<void>;
   onNotify: (msg: string) => void;
+  /** Whether the less common controls are shown. A view preference, kept by the window. */
+  showAdvanced: boolean;
+  onSetShowAdvanced: (next: boolean) => void;
+  reduceMotion: boolean;
+  onSetReduceMotion: (next: boolean) => void;
 }
 
 function cardStyle(theme: DesktopTheme, bg?: string): React.CSSProperties {
@@ -142,9 +149,9 @@ function btnStyle(
   }[tone];
   return {
     border: `1px solid ${map.border}`,
-    borderRadius: UI.radiusControl,
+    borderRadius: UI.radiusButton,
     minHeight: UI.controlHeight,
-    padding: "0 12px",
+    padding: "0 14px",
     fontSize: 12.5,
     fontWeight: tone === "primary" ? 600 : 500,
     lineHeight: 1.2,
@@ -157,6 +164,18 @@ function btnStyle(
     alignItems: "center",
     justifyContent: "center",
     gap: 6,
+  };
+}
+
+/** A round, icon-only button. Give it an `aria-label` and a `title`: the icon alone names nothing. */
+function iconBtnStyle(theme: DesktopTheme, tone: "neutral" | "danger" | "soft" = "neutral"): React.CSSProperties {
+  return {
+    ...btnStyle(theme, tone),
+    width: UI.controlHeight,
+    minWidth: UI.controlHeight,
+    padding: 0,
+    border: "1px solid transparent",
+    background: tone === "neutral" ? "transparent" : btnStyle(theme, tone).background,
   };
 }
 
@@ -181,7 +200,7 @@ function SwitchToggle({
         alignItems: "center",
         gap: 12,
         padding: "10px 12px",
-        borderRadius: 8,
+        borderRadius: UI.radiusPanel,
         background: theme.bgCardAlt,
         border: `1px solid ${theme.borderSubtle}`,
         cursor: "pointer",
@@ -211,24 +230,25 @@ function SwitchToggle({
           style={{
             width: 36,
             height: 20,
-            borderRadius: 999,
-            background: checked ? theme.accentSolid : theme.isDark ? "#4A4844" : "#BDB9B2",
+            borderRadius: UI.radiusButton,
+            background: checked ? theme.accentSolid : theme.isDark ? "#4B4959" : "#BDBACB",
             border: "none",
-            transition: "background 140ms cubic-bezier(0.2, 0, 0, 1)",
+            transition: "background-color 200ms cubic-bezier(0.2, 0, 0, 1)",
             padding: 2,
             boxSizing: "border-box",
             display: "flex",
             alignItems: "center",
-            justifyContent: checked ? "flex-end" : "flex-start",
           }}
         >
           <div
+            className="ns-switch-thumb"
             style={{
               width: 16,
               height: 16,
               borderRadius: "50%",
               background: "#FFFFFF",
-              boxShadow: "0 1px 2px rgba(27, 26, 24, 0.3)",
+              boxShadow: "0 1px 2px rgba(27, 26, 34, 0.3)",
+              transform: checked ? "translateX(16px)" : "translateX(0)",
             }}
           />
         </div>
@@ -449,7 +469,10 @@ export function StartScreen(p: ScreenSharedProps) {
               emphasis: sendMode !== "SingleRecipient",
               onClick: () => p.onDispatch({ command: "set_send_mode", mode: nextSendMode }),
             },
-          ].map((row) => (
+          ]
+            // Stays visible while a non-default mode is active, so it can always be switched back.
+            .filter((row) => row.label !== "Send Mode" || p.showAdvanced || sendMode !== "SingleRecipient")
+            .map((row) => (
             <React.Fragment key={row.label}>
               <dt style={{ fontSize: 12, color: theme.textMuted, whiteSpace: "nowrap" }}>{row.label}</dt>
               <dd style={{ margin: 0, minWidth: 0 }}>
@@ -538,7 +561,7 @@ export function StartScreen(p: ScreenSharedProps) {
               style={{
                 width: 34,
                 height: 34,
-                borderRadius: 8,
+                borderRadius: UI.radiusPanel,
                 background: theme.bgCardAlt,
                 border: `1px solid ${theme.borderSubtle}`,
                 color: tile.tone.accent,
@@ -743,7 +766,7 @@ export function StartScreen(p: ScreenSharedProps) {
                       border: `1px solid ${isSelected ? theme.accentText : theme.borderSubtle}`,
                       background: theme.glassFrost,
                       color: theme.textPrimary,
-                      borderRadius: 5,
+                      borderRadius: UI.radiusChip,
                       padding: "3px 8px",
                       fontSize: 10.5,
                       fontWeight: 600,
@@ -769,7 +792,7 @@ export function StartScreen(p: ScreenSharedProps) {
                     fontSize: 10.5,
                     fontWeight: 600,
                     padding: "2px 8px",
-                    borderRadius: 5,
+                    borderRadius: UI.radiusChip,
                     background: theme.glassFrost,
                     border: `1px solid ${theme.borderSubtle}`,
                     color: theme.accentText,
@@ -787,7 +810,7 @@ export function StartScreen(p: ScreenSharedProps) {
                 <div
                   style={{
                     padding: 18,
-                    borderRadius: 8,
+                    borderRadius: UI.radiusPanel,
                     background: theme.bgCardAlt,
                     color: theme.textMuted,
                     fontSize: 12.5,
@@ -975,7 +998,7 @@ export function StartScreen(p: ScreenSharedProps) {
                           >
                             {isBlocked ? "Unblock" : isTrusted ? "Block" : "Trust"}
                           </button>
-                          {!isBlocked && (
+                          {!isBlocked && p.showAdvanced && (
                             <button
                               className="ns-pressable"
                               style={rowActionStyle}
@@ -1091,7 +1114,7 @@ export function StartScreen(p: ScreenSharedProps) {
                           style={{
                             width: 24,
                             height: 24,
-                            borderRadius: 6,
+                            borderRadius: UI.radiusChip,
                             background: badgeBg,
                             color: badgeFg,
                             display: "grid",
@@ -1165,7 +1188,9 @@ export function StartScreen(p: ScreenSharedProps) {
                   My & Paired Devices ({pairedDevices.length})
                 </div>
                 <div style={{ fontSize: 12, color: theme.textMuted }}>
-                  Persistent MyDevice & Trusted peers with live LAN/Relay status, folder delta sync, and offline auto-queue
+                  {p.showAdvanced
+                    ? "Your own and trusted devices, with live status, folder sync and delivery when they come back online"
+                    : "Your own and trusted devices. Files sent while one is offline are delivered when it returns."}
                 </div>
               </div>
             </div>
@@ -1174,7 +1199,7 @@ export function StartScreen(p: ScreenSharedProps) {
               <div
                 style={{
                   padding: "14px 16px",
-                  borderRadius: 8,
+                  borderRadius: UI.radiusPanel,
                   background: theme.bgCardAlt,
                   border: `1px solid ${theme.borderSubtle}`,
                   fontSize: 12.5,
@@ -1182,9 +1207,8 @@ export function StartScreen(p: ScreenSharedProps) {
                   lineHeight: 1.5,
                 }}
               >
-                No persistent paired devices saved yet. Click <b>Mark as My Device</b> or <b>Trust</b> on any
-                nearby peer above to pin it here for 1-click delta folder sync, opt-in E2EE clipboard sync, and
-                offline transfer queuing.
+                No paired devices yet. Select a nearby device above and choose <b>Mark as My Device</b> or{" "}
+                <b>Trust</b> to keep it here.
               </div>
             ) : (
               <div style={{ display: "grid", gap: 8 }}>
@@ -1199,7 +1223,7 @@ export function StartScreen(p: ScreenSharedProps) {
                       style={{
                         background: theme.bgCard,
                         border: `1px solid ${theme.borderSubtle}`,
-                        borderRadius: 8,
+                        borderRadius: UI.radiusPanel,
                         padding: "11px 14px",
                         display: "flex",
                         justifyContent: "space-between",
@@ -1230,7 +1254,7 @@ export function StartScreen(p: ScreenSharedProps) {
                                 fontSize: 10.5,
                                 fontWeight: 600,
                                 padding: "2px 8px",
-                                borderRadius: 5,
+                                borderRadius: UI.radiusChip,
                                 background: isMyDevice ? theme.brandBlueSoft : theme.bgPill,
                                 color: isMyDevice ? theme.accentText : theme.textPrimary,
                               }}
@@ -1242,7 +1266,7 @@ export function StartScreen(p: ScreenSharedProps) {
                                 fontSize: 10.5,
                                 fontWeight: 600,
                                 padding: "2px 8px",
-                                borderRadius: 5,
+                                borderRadius: UI.radiusChip,
                                 background: entry.isOnline ? theme.okBg : theme.bgPill,
                                 color: entry.isOnline ? theme.okText : theme.textMuted,
                               }}
@@ -1252,15 +1276,14 @@ export function StartScreen(p: ScreenSharedProps) {
                           </div>
                           <div style={{ fontSize: 11.5, color: theme.textMuted, marginTop: 2 }}>
                             {entry.profile.platform}
-                            {entry.endpointAddress ? ` • ${entry.endpointAddress}` : ""}
-                            {" • "}
-                            {id.slice(0, 12)}…
+                            {p.showAdvanced && entry.endpointAddress ? ` • ${entry.endpointAddress}` : ""}
+                            {p.showAdvanced ? ` • ${id.slice(0, 12)}…` : ""}
                           </div>
                         </div>
                       </div>
 
                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
-                        {isMyDevice ? (
+                        {!p.showAdvanced ? null : isMyDevice ? (
                           <button
                             type="button"
                             className="ns-pressable"
@@ -1305,14 +1328,16 @@ export function StartScreen(p: ScreenSharedProps) {
                         >
                           Untrust
                         </button>
-                        <button
-                          type="button"
-                          className="ns-pressable"
-                          style={btnStyle(theme, "neutral")}
-                          onClick={() => void p.onSyncFolderDelta?.(id)}
-                        >
-                          Sync Folder (Delta)
-                        </button>
+                        {p.showAdvanced && (
+                          <button
+                            type="button"
+                            className="ns-pressable"
+                            style={btnStyle(theme, "neutral")}
+                            onClick={() => void p.onSyncFolderDelta?.(id)}
+                          >
+                            Sync Folder (Delta)
+                          </button>
+                        )}
                         {entry.isOnline ? (
                           <button
                             type="button"
@@ -1493,7 +1518,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
         <div style={{ minWidth: 0 }}>
-          <h1 style={{ margin: 0, fontSize: 18, fontWeight: 600, letterSpacing: -0.2 }}>Explore Downloads</h1>
+          <h1 style={{ margin: 0, fontSize: 18, fontWeight: 600, letterSpacing: -0.2 }}>Files</h1>
           <div
             style={{
               fontSize: 12,
@@ -1534,7 +1559,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
           style={{
             background: theme.dangerBg,
             color: theme.dangerText,
-            borderRadius: 8,
+            borderRadius: UI.radiusPanel,
             padding: "10px 14px",
             fontSize: 12.5,
             fontWeight: 500,
@@ -1573,7 +1598,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
                 style={{
                   width: 32,
                   height: 32,
-                  borderRadius: 8,
+                  borderRadius: UI.radiusPanel,
                   background: theme.bgCardAlt,
                   border: `1px solid ${theme.borderSubtle}`,
                   color: cat.tone.accent,
@@ -1596,7 +1621,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
                     textOverflow: "ellipsis",
                   }}
                 >
-                  {counts[cat.name] ?? 0} files
+                  {(counts[cat.name] ?? 0) === 1 ? "1 file" : `${counts[cat.name] ?? 0} files`}
                 </span>
               </span>
             </button>
@@ -1625,7 +1650,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
               style={{
                 width: 36,
                 height: 36,
-                borderRadius: 7,
+                borderRadius: UI.radiusControl,
                 background: theme.bgCardAlt,
                 border: `1px solid ${theme.borderSubtle}`,
                 color: theme.tones.lavender.accent,
@@ -1638,7 +1663,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
             <div>
               <div style={{ fontSize: 13.5, fontWeight: 600, color: theme.textPrimary }}>Safe Vault</div>
               <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4, lineHeight: 1.4 }}>
-                PIN-protected ChaCha20-Poly1305 encrypted file storage
+                Encrypted storage for private files, opened with your passcode
               </div>
             </div>
           </button>
@@ -1661,7 +1686,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
               style={{
                 width: 36,
                 height: 36,
-                borderRadius: 7,
+                borderRadius: UI.radiusControl,
                 background: theme.bgCardAlt,
                 border: `1px solid ${theme.borderSubtle}`,
                 color: theme.tones.blush.accent,
@@ -1689,13 +1714,13 @@ export function BrowseScreen(p: ScreenSharedProps) {
                 : "Calculating..."}
             </span>
           </div>
-          <div style={{ height: 10, borderRadius: 99, background: theme.bgPill, overflow: "hidden" }}>
+          <div style={{ height: 10, borderRadius: UI.radiusButton, background: theme.bgPill, overflow: "hidden" }}>
             <div
               style={{
                 width: `${usedPct}%`,
                 height: "100%",
                 background: theme.accentSolid,
-                borderRadius: 99,
+                borderRadius: UI.radiusButton,
                 transition: "width 380ms cubic-bezier(0.32, 0.72, 0, 1)",
               }}
             />
@@ -1766,7 +1791,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
                 value={sortMode}
                 onChange={(e) => setSortMode(e.target.value as BrowseSortMode)}
                 style={{
-                  borderRadius: 7,
+                  borderRadius: UI.radiusControl,
                   border: `1px solid ${theme.borderSubtle}`,
                   background: theme.bgCardAlt,
                   color: theme.textPrimary,
@@ -1870,7 +1895,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
           <div
             style={{
               padding: "24px 16px",
-              borderRadius: 8,
+              borderRadius: UI.radiusPanel,
               background: theme.bgCardAlt,
               textAlign: "center",
               fontSize: 13,
@@ -1890,7 +1915,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
                 style={{
                   background: theme.bgCardAlt,
                   border: `1px solid ${theme.borderSubtle}`,
-                  borderRadius: 8,
+                  borderRadius: UI.radiusPanel,
                   padding: "10px 12px",
                   marginBottom: 10,
                   display: "flex",
@@ -1945,7 +1970,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
                     style={{
                       background: checked ? theme.brandBlueSoft : theme.bgCardAlt,
                       border: `1px solid ${checked ? theme.brandBlue : theme.borderSubtle}`,
-                      borderRadius: 8,
+                      borderRadius: UI.radiusPanel,
                       padding: "10px 14px",
                       display: "flex",
                       justifyContent: "space-between",
@@ -1972,7 +1997,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
                           style={{
                             width: 40,
                             height: 40,
-                            borderRadius: 6,
+                            borderRadius: UI.radiusChip,
                             objectFit: "cover",
                             flexShrink: 0,
                             border: `1px solid ${theme.borderSubtle}`,
@@ -1984,7 +2009,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
                           style={{
                             width: 40,
                             height: 40,
-                            borderRadius: 6,
+                            borderRadius: UI.radiusChip,
                             background: theme.bgCard,
                             border: `1px solid ${theme.borderSubtle}`,
                             color: categoryBadgeTone(normCat),
@@ -2026,36 +2051,44 @@ export function BrowseScreen(p: ScreenSharedProps) {
                         Open
                       </button>
                       <button
-                        className="ns-pressable"
-                        style={btnStyle(theme, "neutral")}
+                        className="ns-pressable ns-icon-btn"
+                        style={iconBtnStyle(theme)}
+                        aria-label="Show in Folder"
+                        title="Show in Folder"
                         onClick={() => void p.onRevealInFolder(file.path)}
                       >
-                        Show in Folder
+                        <LucideFolderOpen size={16} color={theme.textMuted} />
                       </button>
                       <button
-                        className="ns-pressable"
-                        style={btnStyle(theme, "soft")}
+                        className="ns-pressable ns-icon-btn"
+                        style={iconBtnStyle(theme)}
+                        aria-label="Stage to send"
+                        title="Stage to send"
                         onClick={() => void p.onStagePaths([file.path])}
                       >
-                        Stage
+                        <LucideSend size={16} color={theme.accentText} />
                       </button>
                       <button
-                        className="ns-pressable"
-                        style={btnStyle(theme, "neutral")}
+                        className="ns-pressable ns-icon-btn"
+                        style={iconBtnStyle(theme)}
+                        aria-label="Move to Vault"
+                        title="Move to Vault"
                         onClick={() =>
                           setConfirmFileAction({ paths: [file.path], label: `"${file.name}"`, kind: "vault" })
                         }
                       >
-                        Vault
+                        <LucideLock size={16} color={theme.textMuted} />
                       </button>
                       <button
-                        className="ns-pressable"
-                        style={btnStyle(theme, "danger")}
+                        className="ns-pressable ns-icon-btn"
+                        style={iconBtnStyle(theme)}
+                        aria-label="Move to Trash"
+                        title="Move to Trash"
                         onClick={() =>
                           setConfirmFileAction({ paths: [file.path], label: `"${file.name}"`, kind: "trash" })
                         }
                       >
-                        Trash
+                        <LucideTrash2 size={16} color={theme.dangerText} />
                       </button>
                     </div>
                   </div>
@@ -2145,7 +2178,7 @@ export const ActiveTransferItemRow = React.memo(function ActiveTransferItemRow({
             fontSize: 11,
             fontWeight: 600,
             padding: "2px 8px",
-            borderRadius: 5,
+            borderRadius: UI.radiusChip,
             background: itemToneBg,
             color: itemToneFg,
             flexShrink: 0,
@@ -2173,12 +2206,12 @@ export const ActiveTransferItemRow = React.memo(function ActiveTransferItemRow({
             </button>
           )}
       </div>
-      <div style={{ height: 6, borderRadius: 999, background: theme.bgCardAlt, overflow: "hidden" }}>
+      <div style={{ height: 6, borderRadius: UI.radiusButton, background: theme.bgCardAlt, overflow: "hidden" }}>
         <div
           style={{
             width: `${pct}%`,
             height: "100%",
-            borderRadius: 999,
+            borderRadius: UI.radiusButton,
             background:
               item.status === "Failed" || item.status === "Cancelled"
                 ? theme.dangerText
@@ -2228,7 +2261,7 @@ export const SecondaryTransferCard = React.memo(function SecondaryTransferCard({
       style={{
         background: theme.glassFrost,
         border: `1px solid ${theme.borderSubtle}`,
-        borderRadius: 8,
+        borderRadius: UI.radiusPanel,
         padding: "10px 14px",
         display: "grid",
         gap: 8,
@@ -2719,7 +2752,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                   style={{
                     background: theme.bgCardAlt,
                     border: `1px solid ${theme.borderSubtle}`,
-                    borderRadius: 8,
+                    borderRadius: UI.radiusPanel,
                     padding: "9px 12px",
                     display: "flex",
                     justifyContent: "space-between",
@@ -2761,9 +2794,11 @@ export function TransferScreen(p: ScreenSharedProps) {
           <div className="ns-glass-card" style={cardStyle(theme)}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10, gap: 8, flexWrap: "wrap" }}>
               <span style={{ fontSize: 14, fontWeight: 600 }}>
-                Target Peer {isMulti ? "(Multi-Select)" : isWebLinkMode ? "(Web Link Mode)" : ""}
+                Send to {isMulti ? "(several devices)" : isWebLinkMode ? "(web link)" : ""}
               </span>
-              <div style={{ display: "flex", gap: 6 }}>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                {/* Stays visible while a non-default mode is active, so it can always be switched back. */}
+                {(p.showAdvanced || isMulti || isWebLinkMode) && (
                 <button
                   className="ns-pressable"
                   style={btnStyle(theme, "neutral")}
@@ -2782,6 +2817,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                   Mode:{" "}
                   {isMulti ? "Multi" : isWebLinkMode ? "Web Link" : "Single"}
                 </button>
+                )}
                 <button
                   className="ns-pressable"
                   style={btnStyle(theme, "soft")}
@@ -2789,7 +2825,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                 >
                   + IP / Code
                 </button>
-                {targetPeer && targetPeer.trust_level !== "Blocked" && (
+                {p.showAdvanced && targetPeer && targetPeer.trust_level !== "Blocked" && (
                   <button
                     className="ns-pressable"
                     style={btnStyle(theme, "neutral")}
@@ -2825,7 +2861,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                         border: chosen ? `2px solid ${theme.brandBlue}` : `1px solid ${theme.borderSubtle}`,
                         background: chosen ? theme.brandBlueSoft : theme.bgCardAlt,
                         color: chosen ? theme.accentText : theme.textPrimary,
-                        borderRadius: 7,
+                        borderRadius: UI.radiusControl,
                         padding: "7px 14px",
                         fontSize: 12.5,
                         fontWeight: 600,
@@ -2846,11 +2882,11 @@ export function TransferScreen(p: ScreenSharedProps) {
           </div>
 
           <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 10 }}>
-            <div style={{ fontSize: 14, fontWeight: 600 }}>Queue Behavior</div>
+            <div style={{ fontSize: 14, fontWeight: 600 }}>When a transfer finishes</div>
             <SwitchToggle
               theme={theme}
               label="Auto-clear completed transfers"
-              hint="Clears finished transfers from active view automatically after 3 seconds"
+              hint="Removes finished transfers from this list after 3 seconds. They stay in History."
               checked={snapshot.settings.auto_close_when_done}
               onChange={(checked) =>
                 p.onDispatch({
@@ -2860,6 +2896,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                 })
               }
             />
+            {p.showAdvanced && (
             <div
               style={{
                 display: "flex",
@@ -2898,6 +2935,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                 Tune in Settings →
               </button>
             </div>
+            )}
           </div>
         </div>
       </div>
@@ -2987,7 +3025,7 @@ export function TransferScreen(p: ScreenSharedProps) {
               minWidth: 220,
               flex: "1 1 220px",
               maxWidth: 320,
-              borderRadius: 7,
+              borderRadius: UI.radiusControl,
               border: `1px solid ${theme.borderSubtle}`,
               background: theme.bgCardAlt,
               color: theme.textPrimary,
@@ -3001,7 +3039,7 @@ export function TransferScreen(p: ScreenSharedProps) {
           <div
             style={{
               padding: "20px 14px",
-              borderRadius: 8,
+              borderRadius: UI.radiusPanel,
               background: theme.bgCardAlt,
               textAlign: "center",
               fontSize: 12.5,
@@ -3038,7 +3076,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                   style={{
                     background: theme.bgCardAlt,
                     border: `1px solid ${theme.borderSubtle}`,
-                    borderRadius: 8,
+                    borderRadius: UI.radiusPanel,
                     padding: "10px 14px",
                     fontSize: 12,
                   }}
@@ -3059,7 +3097,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                         style={{
                           width: 30,
                           height: 30,
-                          borderRadius: 6,
+                          borderRadius: UI.radiusChip,
                           background: badgeBg,
                           color: badgeFg,
                           display: "grid",
@@ -3184,7 +3222,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                               alignItems: "center",
                               gap: 8,
                               padding: "6px 10px",
-                              borderRadius: 6,
+                              borderRadius: UI.radiusChip,
                               background: theme.glassFrost,
                               flexWrap: "wrap",
                             }}
@@ -3310,7 +3348,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
         <h1 style={{ fontSize: 18, fontWeight: 600, letterSpacing: -0.2, margin: 0 }}>
-          {locStrings["connect.title"] ?? "Web Share & Cross-OS"}
+          {locStrings["connect.title"] ?? "Share with a browser"}
         </h1>
         <button
           className="ns-pressable"
@@ -3336,7 +3374,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
           style={{
             position: "relative",
             padding: 16,
-            borderRadius: 10,
+            borderRadius: UI.radiusPanel,
             background: theme.bgCardAlt,
             border: `1px solid ${theme.borderSubtle}`,
             display: "grid",
@@ -3352,7 +3390,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
             <span
               style={{
                 padding: "4px 10px",
-                borderRadius: 5,
+                borderRadius: UI.radiusChip,
                 fontSize: 12,
                 fontWeight: 600,
                 background:
@@ -3381,7 +3419,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                 gap: 10,
                 flexWrap: "wrap",
                 padding: "8px 11px",
-                borderRadius: 8,
+                borderRadius: UI.radiusPanel,
                 background: theme.bgCardAlt,
                 border: `1px solid ${theme.borderSubtle}`,
               }}
@@ -3453,7 +3491,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                     fontSize: 12,
                     background: theme.bgCardAlt,
                     border: `1px solid ${theme.borderSubtle}`,
-                    borderRadius: 7,
+                    borderRadius: UI.radiusControl,
                     padding: "6px 10px",
                     gap: 8,
                   }}
@@ -3482,6 +3520,8 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
 
       {/* Group Room File Sharing + Masked Web Access Security */}
       <div className="ns-grid-2col">
+        {/* A room the user is already in stays visible whatever the view preference. */}
+        {(p.showAdvanced || snapshot.active_room) && (
         <div className="ns-glass-card" style={cardStyle(theme)}>
           <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 4 }}>Local LAN Group Room</div>
           <div style={{ fontSize: 12, color: theme.textMuted, marginBottom: 10 }}>
@@ -3512,7 +3552,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                     style={{
                       background: theme.brandBlueSoft,
                       color: theme.accentText,
-                      borderRadius: 5,
+                      borderRadius: UI.radiusChip,
                       padding: "4px 10px",
                       fontSize: 11.5,
                       fontWeight: 600,
@@ -3529,7 +3569,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                       key={item.item_id}
                       style={{
                         background: theme.bgCardAlt,
-                        borderRadius: 6,
+                        borderRadius: UI.radiusChip,
                         padding: "6px 10px",
                         fontSize: 11.5,
                         display: "flex",
@@ -3557,7 +3597,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                   aria-label="Send chat note to room"
                   style={{
                     flex: 1,
-                    borderRadius: 7,
+                    borderRadius: UI.radiusControl,
                     border: `1px solid ${theme.borderSubtle}`,
                     background: theme.bgCardAlt,
                     color: theme.textPrimary,
@@ -3600,7 +3640,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                 aria-label="Room code"
                 style={{
                   flex: 1,
-                  borderRadius: 7,
+                  borderRadius: UI.radiusControl,
                   border: `1px solid ${theme.borderSubtle}`,
                   background: theme.bgCardAlt,
                   color: theme.textPrimary,
@@ -3617,6 +3657,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
             </form>
           )}
         </div>
+        )}
 
         <div className="ns-glass-card" style={cardStyle(theme)}>
           <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 10 }}>Web Access & Link Security</div>
@@ -3640,7 +3681,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                   });
                 }}
                 style={{
-                  borderRadius: 7,
+                  borderRadius: UI.radiusControl,
                   border: `1px solid ${theme.borderSubtle}`,
                   background: theme.bgCardAlt,
                   color: theme.textPrimary,
@@ -3725,7 +3766,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                     placeholder="Web share PIN (4+ chars)"
                     style={{
                       flex: "1 1 140px",
-                      borderRadius: 7,
+                      borderRadius: UI.radiusControl,
                       border: `1px solid ${isPinDirty ? theme.brandBlue : theme.borderSubtle}`,
                       background: theme.bgCardAlt,
                       color: theme.textPrimary,
@@ -3829,128 +3870,17 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
       <h1 style={{ fontSize: 18, fontWeight: 600, letterSpacing: -0.2, margin: 0 }}>
-        {locStrings["nav.settings"] ?? "Toolbox & Settings"}
+        {locStrings["nav.settings"] ?? "Settings"}
       </h1>
 
-      {/* 3-Card Honest Desktop Utility Bento Grid */}
-      <div className="ns-utility-bento-grid">
-        <button
-          className="ns-bento-tile ns-pressable"
-          onClick={() => p.onOpenModal({ type: "lan_config" })}
-          style={{
-            background: theme.tones.ice.bg,
-            border: `1px solid ${theme.tones.ice.edge}`,
-            color: theme.textPrimary,
-            padding: 18,
-            textAlign: "start",
-            cursor: "pointer",
-            display: "grid",
-            gap: 10,
-          }}
-        >
-          <div
-            style={{
-              width: 36,
-              height: 36,
-              borderRadius: 7,
-              background: theme.bgCardAlt,
-              border: `1px solid ${theme.borderSubtle}`,
-              color: theme.tones.ice.accent,
-              display: "grid",
-              placeItems: "center",
-            }}
-          >
-            <LucideSlidersHorizontal size={17} />
-          </div>
-          <div>
-            <div style={{ fontSize: 13.5, fontWeight: 600, color: theme.textPrimary }}>LAN Share & Ports</div>
-            <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
-              Ports {snapshot.settings.discovery_port}/{snapshot.settings.transfer_port} • Firewall helper
-            </div>
-          </div>
-        </button>
-
-        <button
-          className="ns-bento-tile ns-pressable"
-          onClick={p.onRunDiagnostics}
-          style={{
-            background: theme.tones.lavender.bg,
-            border: `1px solid ${theme.tones.lavender.edge}`,
-            color: theme.textPrimary,
-            padding: 18,
-            textAlign: "start",
-            cursor: "pointer",
-            display: "grid",
-            gap: 10,
-          }}
-        >
-          <div
-            style={{
-              width: 36,
-              height: 36,
-              borderRadius: 7,
-              background: theme.bgCardAlt,
-              border: `1px solid ${theme.borderSubtle}`,
-              color: theme.tones.lavender.accent,
-              display: "grid",
-              placeItems: "center",
-            }}
-          >
-            <LucideCompass size={17} />
-          </div>
-          <div>
-            <div style={{ fontSize: 13.5, fontWeight: 600, color: theme.textPrimary }}>Network Diagnostics</div>
-            <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
-              Check TCP/UDP sockets, firewall rule & LAN health
-            </div>
-          </div>
-        </button>
-
-        <button
-          className="ns-bento-tile ns-pressable"
-          onClick={() => void p.onCleanTempFiles()}
-          style={{
-            background: theme.tones.sage.bg,
-            border: `1px solid ${theme.tones.sage.edge}`,
-            color: theme.textPrimary,
-            padding: 18,
-            textAlign: "start",
-            cursor: "pointer",
-            display: "grid",
-            gap: 10,
-          }}
-        >
-          <div
-            style={{
-              width: 36,
-              height: 36,
-              borderRadius: 7,
-              background: theme.bgCardAlt,
-              border: `1px solid ${theme.borderSubtle}`,
-              color: theme.tones.sage.accent,
-              display: "grid",
-              placeItems: "center",
-            }}
-          >
-            <LucideSparkles size={17} />
-          </div>
-          <div>
-            <div style={{ fontSize: 13.5, fontWeight: 600, color: theme.textPrimary }}>Clean Incomplete / Temp Files</div>
-            <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
-              Sweep orphaned .part chunks, resume journals & paste cache
-              {p.storageReport?.part_files_bytes
-                ? ` (${formatBytes(p.storageReport.part_files_bytes)} detected)`
-                : ""}
-            </div>
-          </div>
-        </button>
-      </div>
-
-      {/* Grouped Frosted Settings Cards */}
       <div className="ns-grid-2col">
         <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-          <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 12 }}>
-            <div style={{ fontSize: 14, fontWeight: 600 }}>Security, Speed & Bandwidth</div>
+          <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 14, alignContent: "start" }}>
+            <div style={{ fontSize: 14, fontWeight: 600 }}>
+              {locStrings["settings.theme"] ?? "Appearance"}
+            </div>
+
+            {/* Multi-Language UI & RTL Selector */}
             <div
               style={{
                 display: "flex",
@@ -3958,139 +3888,76 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                 alignItems: "center",
                 gap: 10,
                 padding: "10px 12px",
-                borderRadius: 8,
+                borderRadius: UI.radiusPanel,
                 background: theme.bgCardAlt,
                 border: `1px solid ${theme.borderSubtle}`,
+                flexWrap: "wrap",
               }}
             >
               <div>
-                <div style={{ fontSize: 13, fontWeight: 600 }}>End-to-End Encryption (ChaCha20-Poly1305)</div>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>
+                  {locStrings["settings.language"] ?? "Language"}
+                </div>
                 <div style={{ fontSize: 11.5, color: theme.textMuted }}>
-                  All LAN transfers and shared rooms are authenticated and encrypted automatically
+                  UI locale & automatic RTL layout direction
                 </div>
               </div>
-              <span
+              <select
+                className="ns-select ns-input"
+                aria-label="Language"
+                value={activeLocale}
+                onChange={(e) =>
+                  void p.onDispatch({
+                    command: "set_locale",
+                    locale_code: e.target.value,
+                  })
+                }
                 style={{
-                  background: theme.okBg,
-                  color: theme.okText,
-                  borderRadius: 5,
-                  padding: "4px 10px",
-                  fontSize: 11,
+                  borderRadius: UI.radiusControl,
+                  border: `1px solid ${theme.borderSubtle}`,
+                  background: theme.glassFrost,
+                  color: theme.textPrimary,
+                  padding: "7px 12px",
+                  fontSize: 12.5,
                   fontWeight: 600,
-                  flexShrink: 0,
                 }}
               >
-                Always Active
-              </span>
+                {SUPPORTED_UI_LOCALES.map((loc) => (
+                  <option key={loc.code} value={loc.code}>
+                    {loc.label}
+                  </option>
+                ))}
+              </select>
             </div>
 
-            {/* Deduplicated Accurate Speed Boost Copy */}
+            <div>
+              <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 7 }}>Theme</div>
+              <div style={{ display: "flex", gap: 7, flexWrap: "wrap" }}>
+                {themes.map((t) => (
+                  <button
+                    key={t}
+                    aria-pressed={snapshot.settings.theme === t}
+                    className="ns-pressable"
+                    style={btnStyle(theme, snapshot.settings.theme === t ? "primary" : "neutral")}
+                    onClick={() => p.onDispatch({ command: "set_theme_preference", theme: t })}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
+            </div>
             <SwitchToggle
               theme={theme}
-              label="Speed Boost"
-              hint="1 MiB pipelined chunks vs 64 KiB conservative mode"
-              checked={snapshot.settings.speed_boost_enabled}
-              onChange={(checked) =>
-                void p.onDispatch({
-                  command: "set_transfer_options",
-                  speed_boost_enabled: checked,
-                  auto_close_when_done: snapshot.settings.auto_close_when_done,
-                })
-              }
+              checked={p.reduceMotion}
+              onChange={p.onSetReduceMotion}
+              label="Reduce motion"
+              hint="Turn off interface animations"
             />
-
-            {/* Upload & Download Bandwidth Rate Limits */}
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void p.onUpdateBandwidthLimits(pendingUpBytes, pendingDownBytes);
-              }}
-              style={{
-                background: theme.bgCardAlt,
-                border: `1px solid ${theme.borderSubtle}`,
-                borderRadius: 8,
-                padding: 12,
-                display: "grid",
-                gap: 10,
-              }}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                <div style={{ fontSize: 13, fontWeight: 600 }}>Bandwidth Limits (QoS)</div>
-                <span style={{ fontSize: 11.5, color: theme.textMuted }}>
-                  Leave blank or 0 for Unlimited
-                </span>
-              </div>
-              <div className="ns-split-2col">
-                <label style={{ display: "grid", gap: 4, fontSize: 11.5, color: theme.textMuted, fontWeight: 500 }}>
-                  <span>Max Upload (MB/s)</span>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.5"
-                    className="ns-input"
-                    aria-label="Max Upload MB/s"
-                    placeholder="Unlimited"
-                    value={uploadLimitMbps}
-                    onChange={(e) => setUploadLimitMbps(e.target.value)}
-                    style={{
-                      borderRadius: 6,
-                      border: `1px solid ${theme.borderSubtle}`,
-                      background: theme.glassFrost,
-                      color: theme.textPrimary,
-                      padding: "7px 10px",
-                      fontSize: 12.5,
-                    }}
-                  />
-                </label>
-                <label style={{ display: "grid", gap: 4, fontSize: 11.5, color: theme.textMuted, fontWeight: 500 }}>
-                  <span>Max Download (MB/s)</span>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.5"
-                    className="ns-input"
-                    aria-label="Max Download MB/s"
-                    placeholder="Unlimited"
-                    value={downloadLimitMbps}
-                    onChange={(e) => setDownloadLimitMbps(e.target.value)}
-                    style={{
-                      borderRadius: 6,
-                      border: `1px solid ${theme.borderSubtle}`,
-                      background: theme.glassFrost,
-                      color: theme.textPrimary,
-                      padding: "7px 10px",
-                      fontSize: 12.5,
-                    }}
-                  />
-                </label>
-              </div>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                <button
-                  type="button"
-                  className="ns-pressable"
-                  style={btnStyle(theme, "neutral")}
-                  onClick={() => {
-                    setUploadLimitMbps("");
-                    setDownloadLimitMbps("");
-                    void p.onUpdateBandwidthLimits(0, 0);
-                  }}
-                >
-                  Reset Unlimited
-                </button>
-                <button
-                  type="submit"
-                  className="ns-pressable"
-                  style={btnStyle(theme, limitsDirty ? "primary" : "soft")}
-                >
-                  {limitsDirty ? "Apply Limits *" : "Limits Saved ✓"}
-                </button>
-              </div>
-            </form>
           </div>
 
           <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 10 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-              <div style={{ fontSize: 14, fontWeight: 600 }}>Save Folder, Storage & Cleanup</div>
+              <div style={{ fontSize: 14, fontWeight: 600 }}>Downloads folder</div>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                 <button className="ns-pressable" style={btnStyle(theme, "neutral")} onClick={() => void p.onCleanTempFiles()}>
                   Clean Incomplete / Temp Files
@@ -4106,7 +3973,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                 color: theme.textMuted,
                 background: theme.bgCardAlt,
                 border: `1px solid ${theme.borderSubtle}`,
-                borderRadius: 7,
+                borderRadius: UI.radiusControl,
                 padding: "8px 10px",
                 wordBreak: "break-all",
               }}
@@ -4172,364 +4039,9 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-          <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 14, alignContent: "start" }}>
-            <div style={{ fontSize: 14, fontWeight: 600 }}>
-              {locStrings["settings.theme"] ?? "Appearance, Language & Identity"}
-            </div>
-
-            {/* Multi-Language UI & RTL Selector */}
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                gap: 10,
-                padding: "10px 12px",
-                borderRadius: 8,
-                background: theme.bgCardAlt,
-                border: `1px solid ${theme.borderSubtle}`,
-                flexWrap: "wrap",
-              }}
-            >
-              <div>
-                <div style={{ fontSize: 13, fontWeight: 600 }}>
-                  {locStrings["settings.language"] ?? "Language"}
-                </div>
-                <div style={{ fontSize: 11.5, color: theme.textMuted }}>
-                  UI locale & automatic RTL layout direction
-                </div>
-              </div>
-              <select
-                className="ns-select ns-input"
-                aria-label="Language"
-                value={activeLocale}
-                onChange={(e) =>
-                  void p.onDispatch({
-                    command: "set_locale",
-                    locale_code: e.target.value,
-                  })
-                }
-                style={{
-                  borderRadius: 7,
-                  border: `1px solid ${theme.borderSubtle}`,
-                  background: theme.glassFrost,
-                  color: theme.textPrimary,
-                  padding: "7px 12px",
-                  fontSize: 12.5,
-                  fontWeight: 600,
-                }}
-              >
-                {SUPPORTED_UI_LOCALES.map((loc) => (
-                  <option key={loc.code} value={loc.code}>
-                    {loc.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 7 }}>Theme</div>
-              <div style={{ display: "flex", gap: 7, flexWrap: "wrap" }}>
-                {themes.map((t) => (
-                  <button
-                    key={t}
-                    aria-pressed={snapshot.settings.theme === t}
-                    className="ns-pressable"
-                    style={btnStyle(theme, snapshot.settings.theme === t ? "primary" : "neutral")}
-                    onClick={() => p.onDispatch({ command: "set_theme_preference", theme: t })}
-                  >
-                    {t}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                gap: 10,
-                padding: "10px 12px",
-                borderRadius: 8,
-                background: theme.bgCardAlt,
-                border: `1px solid ${theme.borderSubtle}`,
-                flexWrap: "wrap",
-              }}
-            >
-              <div>
-                <div style={{ fontSize: 13, fontWeight: 600 }}>Device Cryptographic Keypair</div>
-                <div style={{ fontSize: 11.5, color: theme.textMuted }}>
-                  ID: {snapshot.local_profile.device_id.slice(0, 14)}…
-                </div>
-              </div>
-              <div style={{ display: "flex", gap: 6 }}>
-                {confirmRegenId ? (
-                  <>
-                    <button
-                      className="ns-pressable"
-                      style={btnStyle(theme, "danger")}
-                      onClick={() => {
-                        setConfirmRegenId(false);
-                        void p.onDispatch({ command: "regenerate_identity" });
-                      }}
-                    >
-                      Confirm Regenerate
-                    </button>
-                    <button
-                      className="ns-pressable"
-                      style={btnStyle(theme, "neutral")}
-                      onClick={() => setConfirmRegenId(false)}
-                    >
-                      Cancel
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    className="ns-pressable"
-                    style={btnStyle(theme, "danger")}
-                    onClick={() => setConfirmRegenId(true)}
-                  >
-                    Regenerate Identity
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* Clipboard Sync, LocalSend v2 & Cross-Network Relay Card */}
-          <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 12 }}>
-            <div style={{ fontSize: 14, fontWeight: 600 }}>
-              Clipboard Sync, Relay & Interoperability
-            </div>
-
-            <SwitchToggle
-              theme={theme}
-              label="Real-Time Clipboard Sync (My Devices Only)"
-              hint="Opt-in E2EE text clipboard sync strictly between your own MyDevice peers (BLAKE3 deduplicated)"
-              checked={Boolean(snapshot.settings.enable_clipboard_sync)}
-              onChange={(checked) =>
-                void p.onDispatch({
-                  command: "set_clipboard_sync_enabled",
-                  enabled: checked,
-                })
-              }
-            />
-
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <span style={{ fontSize: 11.5, color: theme.textMuted }}>
-                Send current copied text immediately to all online MyDevice peers:
-              </span>
-              <button
-                type="button"
-                className="ns-pressable"
-                style={btnStyle(theme, "soft")}
-                onClick={() => void p.onPushClipboardNow?.()}
-              >
-                Push Clipboard Now
-              </button>
-            </div>
-
-            <SwitchToggle
-              theme={theme}
-              label="LocalSend v2 Compatibility (:53317)"
-              hint="Discover and transfer files with LocalSend v2 devices on port 53317"
-              checked={Boolean(snapshot.settings.enable_localsend_compat)}
-              onChange={(checked) =>
-                void p.onDispatch({
-                  command: "set_localsend_compat",
-                  enabled: checked,
-                  pin: requireIncomingLsPin ? lsPinInput.trim() || null : null,
-                })
-              }
-            />
-
-            {snapshot.settings.enable_localsend_compat && (
-              <div
-                style={{
-                  background: theme.bgCardAlt,
-                  border: `1px solid ${theme.borderSubtle}`,
-                  borderRadius: 8,
-                  padding: "10px 12px",
-                  display: "grid",
-                  gap: 8,
-                }}
-              >
-                <SwitchToggle
-                  theme={theme}
-                  label="Require PIN for incoming LocalSend transfers"
-                  hint="Outbound transfers prompt dynamically when a LocalSend receiver asks for a PIN"
-                  checked={requireIncomingLsPin || Boolean(snapshot.settings.localsend_pin)}
-                  onChange={(checked) => {
-                    setRequireIncomingLsPin(checked);
-                    if (!checked) {
-                      setLsPinInput("");
-                      void p.onDispatch({
-                        command: "set_localsend_compat",
-                        enabled: true,
-                        pin: null,
-                      });
-                    }
-                  }}
-                />
-                {(requireIncomingLsPin || Boolean(snapshot.settings.localsend_pin)) && (
-                  <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                    <input
-                      type={showLsPin ? "text" : "password"}
-                      className="ns-input"
-                      aria-label="Incoming LocalSend PIN"
-                      placeholder="Enter PIN for incoming transfers"
-                      value={lsPinInput}
-                      onChange={(e) => setLsPinInput(e.target.value.slice(0, 32))}
-                      style={{
-                        flex: "1 1 140px",
-                        borderRadius: 6,
-                        border: `1px solid ${theme.borderSubtle}`,
-                        background: theme.bgCard,
-                        color: theme.textPrimary,
-                        padding: "6px 10px",
-                        fontSize: 12,
-                      }}
-                    />
-                    <button
-                      type="button"
-                      className="ns-pressable"
-                      style={btnStyle(theme, "neutral")}
-                      onClick={() => setShowLsPin((v) => !v)}
-                    >
-                      {showLsPin ? "Hide" : "Show"}
-                    </button>
-                    <button
-                      type="button"
-                      className="ns-pressable"
-                      style={btnStyle(theme, "soft")}
-                      disabled={!lsPinInput.trim()}
-                      onClick={() =>
-                        void p.onDispatch({
-                          command: "set_localsend_compat",
-                          enabled: true,
-                          pin: lsPinInput.trim() || null,
-                        })
-                      }
-                    >
-                      Save PIN
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 10,
-                flexWrap: "wrap",
-              }}
-            >
-              <div style={{ flex: "1 1 240px", minWidth: 0 }}>
-                <SwitchToggle
-                  theme={theme}
-                  label="PairDrop Compatibility (WebRTC + Signaling)"
-                  hint={
-                    snapshot.pairdrop_status?.connected
-                      ? `Connected to ${snapshot.pairdrop_status.server_url}${
-                          snapshot.pairdrop_status.display_name
-                            ? ` as ${snapshot.pairdrop_status.display_name}`
-                            : ""
-                        }${
-                          snapshot.pairdrop_status.public_room_id
-                            ? ` • Room: ${snapshot.pairdrop_status.public_room_id}`
-                            : ""
-                        }`
-                      : "Exchange files & text with PairDrop web and mobile users"
-                  }
-                  checked={Boolean(snapshot.settings.enable_pairdrop_compat)}
-                  onChange={(checked) => {
-                    void p.onDispatch({
-                      command: "set_pairdrop_compat",
-                      enabled: checked,
-                      server_url: snapshot.settings.pairdrop_server_url ?? "https://pairdrop.net",
-                    });
-                    if (checked) {
-                      p.onOpenModal({ type: "pairdrop_settings" });
-                    }
-                  }}
-                />
-              </div>
-              {snapshot.settings.enable_pairdrop_compat && (
-                <button
-                  type="button"
-                  className="ns-pressable"
-                  style={btnStyle(theme, "soft")}
-                  onClick={() => p.onOpenModal({ type: "pairdrop_settings" })}
-                >
-                  PairDrop Settings
-                </button>
-              )}
-            </div>
-
-            <SwitchToggle
-              theme={theme}
-              label="Enable E2EE Internet Relay (Opt-In)"
-              hint="Reach your paired devices through an encrypted relay when they are not on this network"
-              checked={Boolean(snapshot.settings.enable_internet_relay_opt_in)}
-              onChange={(checked) =>
-                void p.onUpdateRelayConfig?.(checked, relayUrlInput)
-              }
-            />
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void p.onUpdateRelayConfig?.(
-                  Boolean(snapshot.settings.enable_internet_relay_opt_in),
-                  relayUrlInput,
-                );
-              }}
-              style={{
-                background: theme.bgCardAlt,
-                border: `1px solid ${theme.borderSubtle}`,
-                borderRadius: 8,
-                padding: 12,
-                display: "grid",
-                gap: 8,
-              }}
-            >
-              <label style={{ display: "grid", gap: 4, fontSize: 11.5, color: theme.textMuted, fontWeight: 500 }}>
-                <span>Relay Server Endpoint (e.g. 127.0.0.1:53325 or custom self-hosted relay)</span>
-                <input
-                  className="ns-input"
-                  aria-label="Relay server URL"
-                  placeholder="127.0.0.1:53325"
-                  value={relayUrlInput}
-                  onChange={(e) => setRelayUrlInput(e.target.value)}
-                  style={{
-                    borderRadius: 6,
-                    border: `1px solid ${relayDirty ? theme.brandBlue : theme.borderSubtle}`,
-                    background: theme.glassFrost,
-                    color: theme.textPrimary,
-                    padding: "7px 10px",
-                    fontSize: 12.5,
-                  }}
-                />
-              </label>
-              <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                <button
-                  type="submit"
-                  className="ns-pressable"
-                  style={btnStyle(theme, relayDirty ? "primary" : "soft")}
-                >
-                  {relayDirty ? "Save Relay Endpoint *" : "Relay Saved ✓"}
-                </button>
-              </div>
-            </form>
-          </div>
-
           <div className="ns-glass-card" style={cardStyle(theme)}>
             <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 10 }}>
-              My & Paired / Blocked Peers ({filteredPeers.length})
+              Paired & blocked devices ({filteredPeers.length})
             </div>
             {filteredPeers.length === 0 ? (
               <div style={{ fontSize: 12.5, color: theme.textMuted }}>
@@ -4551,7 +4063,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                       style={{
                         background: theme.bgCard,
                         border: `1px solid ${theme.borderSubtle}`,
-                        borderRadius: 8,
+                        borderRadius: UI.radiusPanel,
                         padding: "10px 12px",
                         display: "flex",
                         justifyContent: "space-between",
@@ -4679,36 +4191,566 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
             )}
           </div>
 
-          <div
-            className="ns-glass-card"
-            style={{
-              ...cardStyle(theme),
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              gap: 12,
-              flexWrap: "wrap",
-            }}
-          >
-            <div>
-              <div style={{ fontSize: 14.5, fontWeight: 600 }}>
-                Transfer History ({snapshot.history.length})
-              </div>
-              <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 2 }}>
-                View, filter, retry, or reveal multi-file transfers in Transfers & History
-              </div>
-            </div>
-            <button
-              type="button"
-              className="ns-pressable"
-              style={btnStyle(theme, "soft")}
-              onClick={() => p.onNavigateTab("transfer")}
-            >
-              Open Transfers & History →
-            </button>
+          <div className="ns-glass-card" style={cardStyle(theme)}>
+            <SwitchToggle
+              theme={theme}
+              checked={p.showAdvanced}
+              onChange={p.onSetShowAdvanced}
+              label="Show advanced options"
+              hint="Network tools, speed limits, clipboard sync, compatibility with other apps, relay, sending to several devices and folder sync"
+            />
           </div>
         </div>
       </div>
+
+      {p.showAdvanced && (
+        <div className="ns-reveal" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+          <div className="ns-section-label">Advanced</div>
+
+          {/* 3-Card Honest Desktop Utility Bento Grid */}
+          <div className="ns-utility-bento-grid">
+            <button
+              className="ns-bento-tile ns-pressable"
+              onClick={() => p.onOpenModal({ type: "lan_config" })}
+              style={{
+                background: theme.tones.ice.bg,
+                border: `1px solid ${theme.tones.ice.edge}`,
+                color: theme.textPrimary,
+                padding: 18,
+                textAlign: "start",
+                cursor: "pointer",
+                display: "grid",
+                gap: 10,
+              }}
+            >
+              <div
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: UI.radiusControl,
+                  background: theme.bgCardAlt,
+                  border: `1px solid ${theme.borderSubtle}`,
+                  color: theme.tones.ice.accent,
+                  display: "grid",
+                  placeItems: "center",
+                }}
+              >
+                <LucideSlidersHorizontal size={17} />
+              </div>
+              <div>
+                <div style={{ fontSize: 13.5, fontWeight: 600, color: theme.textPrimary }}>LAN Share & Ports</div>
+                <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
+                  Ports {snapshot.settings.discovery_port}/{snapshot.settings.transfer_port} • Firewall helper
+                </div>
+              </div>
+            </button>
+
+            <button
+              className="ns-bento-tile ns-pressable"
+              onClick={p.onRunDiagnostics}
+              style={{
+                background: theme.tones.lavender.bg,
+                border: `1px solid ${theme.tones.lavender.edge}`,
+                color: theme.textPrimary,
+                padding: 18,
+                textAlign: "start",
+                cursor: "pointer",
+                display: "grid",
+                gap: 10,
+              }}
+            >
+              <div
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: UI.radiusControl,
+                  background: theme.bgCardAlt,
+                  border: `1px solid ${theme.borderSubtle}`,
+                  color: theme.tones.lavender.accent,
+                  display: "grid",
+                  placeItems: "center",
+                }}
+              >
+                <LucideCompass size={17} />
+              </div>
+              <div>
+                <div style={{ fontSize: 13.5, fontWeight: 600, color: theme.textPrimary }}>Network Diagnostics</div>
+                <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
+                  Check TCP/UDP sockets, firewall rule & LAN health
+                </div>
+              </div>
+            </button>
+
+            <button
+              className="ns-bento-tile ns-pressable"
+              onClick={() => void p.onCleanTempFiles()}
+              style={{
+                background: theme.tones.sage.bg,
+                border: `1px solid ${theme.tones.sage.edge}`,
+                color: theme.textPrimary,
+                padding: 18,
+                textAlign: "start",
+                cursor: "pointer",
+                display: "grid",
+                gap: 10,
+              }}
+            >
+              <div
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: UI.radiusControl,
+                  background: theme.bgCardAlt,
+                  border: `1px solid ${theme.borderSubtle}`,
+                  color: theme.tones.sage.accent,
+                  display: "grid",
+                  placeItems: "center",
+                }}
+              >
+                <LucideSparkles size={17} />
+              </div>
+              <div>
+                <div style={{ fontSize: 13.5, fontWeight: 600, color: theme.textPrimary }}>Clean Incomplete / Temp Files</div>
+                <div style={{ fontSize: 12, color: theme.textMuted, marginTop: 4 }}>
+                  Sweep orphaned .part chunks, resume journals & paste cache
+                  {p.storageReport?.part_files_bytes
+                    ? ` (${formatBytes(p.storageReport.part_files_bytes)} detected)`
+                    : ""}
+                </div>
+              </div>
+            </button>
+          </div>
+
+          <div className="ns-grid-2col">
+            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 12 }}>
+                <div style={{ fontSize: 14, fontWeight: 600 }}>Speed & bandwidth</div>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 10,
+                    padding: "10px 12px",
+                    borderRadius: UI.radiusPanel,
+                    background: theme.bgCardAlt,
+                    border: `1px solid ${theme.borderSubtle}`,
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 600 }}>End-to-End Encryption (ChaCha20-Poly1305)</div>
+                    <div style={{ fontSize: 11.5, color: theme.textMuted }}>
+                      All LAN transfers and shared rooms are authenticated and encrypted automatically
+                    </div>
+                  </div>
+                  <span
+                    style={{
+                      background: theme.okBg,
+                      color: theme.okText,
+                      borderRadius: UI.radiusChip,
+                      padding: "4px 10px",
+                      fontSize: 11,
+                      fontWeight: 600,
+                      flexShrink: 0,
+                    }}
+                  >
+                    Always Active
+                  </span>
+                </div>
+
+                {/* Deduplicated Accurate Speed Boost Copy */}
+                <SwitchToggle
+                  theme={theme}
+                  label="Speed Boost"
+                  hint="1 MiB pipelined chunks vs 64 KiB conservative mode"
+                  checked={snapshot.settings.speed_boost_enabled}
+                  onChange={(checked) =>
+                    void p.onDispatch({
+                      command: "set_transfer_options",
+                      speed_boost_enabled: checked,
+                      auto_close_when_done: snapshot.settings.auto_close_when_done,
+                    })
+                  }
+                />
+
+                {/* Upload & Download Bandwidth Rate Limits */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void p.onUpdateBandwidthLimits(pendingUpBytes, pendingDownBytes);
+                  }}
+                  style={{
+                    background: theme.bgCardAlt,
+                    border: `1px solid ${theme.borderSubtle}`,
+                    borderRadius: UI.radiusPanel,
+                    padding: 12,
+                    display: "grid",
+                    gap: 10,
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <div style={{ fontSize: 13, fontWeight: 600 }}>Bandwidth Limits (QoS)</div>
+                    <span style={{ fontSize: 11.5, color: theme.textMuted }}>
+                      Leave blank or 0 for Unlimited
+                    </span>
+                  </div>
+                  <div className="ns-split-2col">
+                    <label style={{ display: "grid", gap: 4, fontSize: 11.5, color: theme.textMuted, fontWeight: 500 }}>
+                      <span>Max Upload (MB/s)</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.5"
+                        className="ns-input"
+                        aria-label="Max Upload MB/s"
+                        placeholder="Unlimited"
+                        value={uploadLimitMbps}
+                        onChange={(e) => setUploadLimitMbps(e.target.value)}
+                        style={{
+                          borderRadius: UI.radiusChip,
+                          border: `1px solid ${theme.borderSubtle}`,
+                          background: theme.glassFrost,
+                          color: theme.textPrimary,
+                          padding: "7px 10px",
+                          fontSize: 12.5,
+                        }}
+                      />
+                    </label>
+                    <label style={{ display: "grid", gap: 4, fontSize: 11.5, color: theme.textMuted, fontWeight: 500 }}>
+                      <span>Max Download (MB/s)</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.5"
+                        className="ns-input"
+                        aria-label="Max Download MB/s"
+                        placeholder="Unlimited"
+                        value={downloadLimitMbps}
+                        onChange={(e) => setDownloadLimitMbps(e.target.value)}
+                        style={{
+                          borderRadius: UI.radiusChip,
+                          border: `1px solid ${theme.borderSubtle}`,
+                          background: theme.glassFrost,
+                          color: theme.textPrimary,
+                          padding: "7px 10px",
+                          fontSize: 12.5,
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="ns-pressable"
+                      style={btnStyle(theme, "neutral")}
+                      onClick={() => {
+                        setUploadLimitMbps("");
+                        setDownloadLimitMbps("");
+                        void p.onUpdateBandwidthLimits(0, 0);
+                      }}
+                    >
+                      Reset Unlimited
+                    </button>
+                    <button
+                      type="submit"
+                      className="ns-pressable"
+                      style={btnStyle(theme, limitsDirty ? "primary" : "soft")}
+                    >
+                      {limitsDirty ? "Apply Limits *" : "Limits Saved ✓"}
+                    </button>
+                  </div>
+                </form>
+              </div>
+
+              <div className="ns-glass-card" style={cardStyle(theme)}>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 10,
+                    padding: "10px 12px",
+                    borderRadius: UI.radiusPanel,
+                    background: theme.bgCardAlt,
+                    border: `1px solid ${theme.borderSubtle}`,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 600 }}>Device Cryptographic Keypair</div>
+                    <div style={{ fontSize: 11.5, color: theme.textMuted }}>
+                      ID: {snapshot.local_profile.device_id.slice(0, 14)}…
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    {confirmRegenId ? (
+                      <>
+                        <button
+                          className="ns-pressable"
+                          style={btnStyle(theme, "danger")}
+                          onClick={() => {
+                            setConfirmRegenId(false);
+                            void p.onDispatch({ command: "regenerate_identity" });
+                          }}
+                        >
+                          Confirm Regenerate
+                        </button>
+                        <button
+                          className="ns-pressable"
+                          style={btnStyle(theme, "neutral")}
+                          onClick={() => setConfirmRegenId(false)}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        className="ns-pressable"
+                        style={btnStyle(theme, "danger")}
+                        onClick={() => setConfirmRegenId(true)}
+                      >
+                        Regenerate Identity
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              {/* Clipboard Sync, LocalSend v2 & Cross-Network Relay Card */}
+              <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 12 }}>
+                <div style={{ fontSize: 14, fontWeight: 600 }}>
+                  Clipboard, compatibility & relay
+                </div>
+
+                <SwitchToggle
+                  theme={theme}
+                  label="Real-Time Clipboard Sync (My Devices Only)"
+                  hint="Opt-in E2EE text clipboard sync strictly between your own MyDevice peers (BLAKE3 deduplicated)"
+                  checked={Boolean(snapshot.settings.enable_clipboard_sync)}
+                  onChange={(checked) =>
+                    void p.onDispatch({
+                      command: "set_clipboard_sync_enabled",
+                      enabled: checked,
+                    })
+                  }
+                />
+
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <span style={{ fontSize: 11.5, color: theme.textMuted }}>
+                    Send current copied text immediately to all online MyDevice peers:
+                  </span>
+                  <button
+                    type="button"
+                    className="ns-pressable"
+                    style={btnStyle(theme, "soft")}
+                    onClick={() => void p.onPushClipboardNow?.()}
+                  >
+                    Push Clipboard Now
+                  </button>
+                </div>
+
+                <SwitchToggle
+                  theme={theme}
+                  label="LocalSend v2 Compatibility (:53317)"
+                  hint="Discover and transfer files with LocalSend v2 devices on port 53317"
+                  checked={Boolean(snapshot.settings.enable_localsend_compat)}
+                  onChange={(checked) =>
+                    void p.onDispatch({
+                      command: "set_localsend_compat",
+                      enabled: checked,
+                      pin: requireIncomingLsPin ? lsPinInput.trim() || null : null,
+                    })
+                  }
+                />
+
+                {snapshot.settings.enable_localsend_compat && (
+                  <div
+                    style={{
+                      background: theme.bgCardAlt,
+                      border: `1px solid ${theme.borderSubtle}`,
+                      borderRadius: UI.radiusPanel,
+                      padding: "10px 12px",
+                      display: "grid",
+                      gap: 8,
+                    }}
+                  >
+                    <SwitchToggle
+                      theme={theme}
+                      label="Require PIN for incoming LocalSend transfers"
+                      hint="Outbound transfers prompt dynamically when a LocalSend receiver asks for a PIN"
+                      checked={requireIncomingLsPin || Boolean(snapshot.settings.localsend_pin)}
+                      onChange={(checked) => {
+                        setRequireIncomingLsPin(checked);
+                        if (!checked) {
+                          setLsPinInput("");
+                          void p.onDispatch({
+                            command: "set_localsend_compat",
+                            enabled: true,
+                            pin: null,
+                          });
+                        }
+                      }}
+                    />
+                    {(requireIncomingLsPin || Boolean(snapshot.settings.localsend_pin)) && (
+                      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                        <input
+                          type={showLsPin ? "text" : "password"}
+                          className="ns-input"
+                          aria-label="Incoming LocalSend PIN"
+                          placeholder="Enter PIN for incoming transfers"
+                          value={lsPinInput}
+                          onChange={(e) => setLsPinInput(e.target.value.slice(0, 32))}
+                          style={{
+                            flex: "1 1 140px",
+                            borderRadius: UI.radiusChip,
+                            border: `1px solid ${theme.borderSubtle}`,
+                            background: theme.bgCard,
+                            color: theme.textPrimary,
+                            padding: "6px 10px",
+                            fontSize: 12,
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="ns-pressable"
+                          style={btnStyle(theme, "neutral")}
+                          onClick={() => setShowLsPin((v) => !v)}
+                        >
+                          {showLsPin ? "Hide" : "Show"}
+                        </button>
+                        <button
+                          type="button"
+                          className="ns-pressable"
+                          style={btnStyle(theme, "soft")}
+                          disabled={!lsPinInput.trim()}
+                          onClick={() =>
+                            void p.onDispatch({
+                              command: "set_localsend_compat",
+                              enabled: true,
+                              pin: lsPinInput.trim() || null,
+                            })
+                          }
+                        >
+                          Save PIN
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 10,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <div style={{ flex: "1 1 240px", minWidth: 0 }}>
+                    <SwitchToggle
+                      theme={theme}
+                      label="PairDrop Compatibility (WebRTC + Signaling)"
+                      hint={
+                        snapshot.pairdrop_status?.connected
+                          ? `Connected to ${snapshot.pairdrop_status.server_url}${
+                              snapshot.pairdrop_status.display_name
+                                ? ` as ${snapshot.pairdrop_status.display_name}`
+                                : ""
+                            }${
+                              snapshot.pairdrop_status.public_room_id
+                                ? ` • Room: ${snapshot.pairdrop_status.public_room_id}`
+                                : ""
+                            }`
+                          : "Exchange files & text with PairDrop web and mobile users"
+                      }
+                      checked={Boolean(snapshot.settings.enable_pairdrop_compat)}
+                      onChange={(checked) => {
+                        void p.onDispatch({
+                          command: "set_pairdrop_compat",
+                          enabled: checked,
+                          server_url: snapshot.settings.pairdrop_server_url ?? "https://pairdrop.net",
+                        });
+                        if (checked) {
+                          p.onOpenModal({ type: "pairdrop_settings" });
+                        }
+                      }}
+                    />
+                  </div>
+                  {snapshot.settings.enable_pairdrop_compat && (
+                    <button
+                      type="button"
+                      className="ns-pressable"
+                      style={btnStyle(theme, "soft")}
+                      onClick={() => p.onOpenModal({ type: "pairdrop_settings" })}
+                    >
+                      PairDrop Settings
+                    </button>
+                  )}
+                </div>
+
+                <SwitchToggle
+                  theme={theme}
+                  label="Enable E2EE Internet Relay (Opt-In)"
+                  hint="Reach your paired devices through an encrypted relay when they are not on this network"
+                  checked={Boolean(snapshot.settings.enable_internet_relay_opt_in)}
+                  onChange={(checked) =>
+                    void p.onUpdateRelayConfig?.(checked, relayUrlInput)
+                  }
+                />
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void p.onUpdateRelayConfig?.(
+                      Boolean(snapshot.settings.enable_internet_relay_opt_in),
+                      relayUrlInput,
+                    );
+                  }}
+                  style={{
+                    background: theme.bgCardAlt,
+                    border: `1px solid ${theme.borderSubtle}`,
+                    borderRadius: UI.radiusPanel,
+                    padding: 12,
+                    display: "grid",
+                    gap: 8,
+                  }}
+                >
+                  <label style={{ display: "grid", gap: 4, fontSize: 11.5, color: theme.textMuted, fontWeight: 500 }}>
+                    <span>Relay Server Endpoint (e.g. 127.0.0.1:53325 or custom self-hosted relay)</span>
+                    <input
+                      className="ns-input"
+                      aria-label="Relay server URL"
+                      placeholder="127.0.0.1:53325"
+                      value={relayUrlInput}
+                      onChange={(e) => setRelayUrlInput(e.target.value)}
+                      style={{
+                        borderRadius: UI.radiusChip,
+                        border: `1px solid ${relayDirty ? theme.brandBlue : theme.borderSubtle}`,
+                        background: theme.glassFrost,
+                        color: theme.textPrimary,
+                        padding: "7px 10px",
+                        fontSize: 12.5,
+                      }}
+                    />
+                  </label>
+                  <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                    <button
+                      type="submit"
+                      className="ns-pressable"
+                      style={btnStyle(theme, relayDirty ? "primary" : "soft")}
+                    >
+                      {relayDirty ? "Save Relay Endpoint *" : "Relay Saved ✓"}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* About NexSend */}
       <div

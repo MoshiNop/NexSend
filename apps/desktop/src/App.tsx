@@ -156,6 +156,13 @@ export function NexSendDesktopApp({
       return false;
     }
   });
+  const [showAdvanced, setShowAdvanced] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("nexsend.showAdvanced") === "true";
+    } catch {
+      return false;
+    }
+  });
   const [toast, setToast] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [filesLoadError, setFilesLoadError] = useState<string | null>(null);
@@ -1035,6 +1042,14 @@ export function NexSendDesktopApp({
   }, [reduceMotion]);
 
   useEffect(() => {
+    try {
+      window.localStorage.setItem("nexsend.showAdvanced", String(showAdvanced));
+    } catch {
+      // Storage can be unavailable; the preference then lasts for this window only.
+    }
+  }, [showAdvanced]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (anyModalOpenRef.current) return;
       if (!(e.ctrlKey || e.metaKey)) return;
@@ -1118,11 +1133,17 @@ export function NexSendDesktopApp({
     "--ns-muted": theme.textMuted,
     "--ns-hover": theme.bgHover,
     "--ns-pill": theme.bgPill,
-    "--ns-border-strong": theme.isDark ? "#45433F" : "#CFCCC6",
-    "--ns-focus-ring": theme.isDark ? "rgba(255, 139, 76, 0.22)" : "rgba(194, 65, 12, 0.16)",
+    "--ns-border-strong": theme.isDark ? "#474558" : "#CDCADC",
+    "--ns-focus": theme.isDark ? "#A49DFF" : theme.accentSolid,
+    "--ns-focus-ring": theme.brandBlueSoft,
+    "--ns-nav-active": theme.brandBlueSoft,
+    "--ns-nav-active-fg": theme.accentText,
     "--ns-shadow-overlay": theme.shadowOverlay,
-    "--ns-scroll": theme.isDark ? "rgba(236, 235, 232, 0.22)" : "rgba(27, 26, 24, 0.22)",
-    "--ns-scroll-hover": theme.isDark ? "rgba(236, 235, 232, 0.38)" : "rgba(27, 26, 24, 0.38)",
+    "--ns-shadow-lift": theme.isDark
+      ? "0 6px 18px rgba(0, 0, 0, 0.45)"
+      : "0 6px 18px rgba(34, 28, 84, 0.10), 0 1px 3px rgba(34, 28, 84, 0.06)",
+    "--ns-scroll": theme.isDark ? "rgba(236, 234, 243, 0.22)" : "rgba(27, 26, 34, 0.22)",
+    "--ns-scroll-hover": theme.isDark ? "rgba(236, 234, 243, 0.38)" : "rgba(27, 26, 34, 0.38)",
   } as React.CSSProperties;
 
   if (!snapshot) {
@@ -1166,7 +1187,7 @@ export function NexSendDesktopApp({
               onClick={() => void refreshSnapshot()}
               style={{
                 border: "none",
-                borderRadius: 7,
+                borderRadius: UI.radiusControl,
                 padding: "8px 16px",
                 background: theme.accentSolid,
                 color: theme.onAccent,
@@ -1200,9 +1221,9 @@ export function NexSendDesktopApp({
     { id: "utilities", label: locStrings["nav.settings"] ?? "Settings" },
   ];
 
-  const renderNavIcon = (id: TabId, active: boolean, compact = false) => {
-    const color = active ? (compact ? theme.accentText : theme.textPrimary) : theme.textMuted;
-    const size = 16;
+  const renderNavIcon = (id: TabId, active: boolean) => {
+    const color = active ? theme.accentText : theme.textMuted;
+    const size = 17;
     switch (id) {
       case "start":
         return <LucideHouse size={size} color={color} />;
@@ -1227,7 +1248,7 @@ export function NexSendDesktopApp({
   };
   const topbarButtonStyle: React.CSSProperties = {
     border: `1px solid ${theme.borderSubtle}`,
-    borderRadius: UI.radiusControl,
+    borderRadius: UI.radiusButton,
     height: UI.controlHeight + 2,
     background: theme.bgCard,
     color: theme.textPrimary,
@@ -1285,6 +1306,10 @@ export function NexSendDesktopApp({
     onUpdateRelayConfig: handleUpdateRelayConfig,
     onSetLocalSendCompat: handleSetLocalSendCompat,
     onNotify: notify,
+    showAdvanced,
+    onSetShowAdvanced: setShowAdvanced,
+    reduceMotion,
+    onSetReduceMotion: setReduceMotion,
   };
 
   return (
@@ -1323,17 +1348,20 @@ export function NexSendDesktopApp({
             title={`Pick and stage files (${MOD_SHORTCUT_PREFIX}O)`}
             style={{
               border: `1px solid ${theme.accentSolid}`,
-              borderRadius: UI.radiusControl,
-              minHeight: 34,
-              padding: "0 10px",
+              borderRadius: UI.radiusButton,
+              minHeight: 42,
+              padding: "0 16px 0 14px",
               background: theme.accentSolid,
               color: theme.onAccent,
-              fontWeight: 500,
-              fontSize: 13,
+              fontWeight: 600,
+              fontSize: 13.5,
               cursor: "pointer",
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
+              boxShadow: theme.isDark
+                ? "0 4px 14px rgba(0, 0, 0, 0.4)"
+                : "0 4px 14px rgba(84, 72, 224, 0.28)",
             }}
           >
             <span style={{ display: "flex", alignItems: "center", gap: 7 }}>
@@ -1380,19 +1408,6 @@ export function NexSendDesktopApp({
           </nav>
 
           <div style={{ marginTop: "auto", display: "grid", gap: 2 }}>
-            <button
-              className="ns-nav-btn"
-              onClick={() => setReduceMotion((v) => !v)}
-              title="Toggle reduced UI animations"
-              aria-pressed={reduceMotion}
-              style={{ color: theme.textMuted, justifyContent: "space-between", fontSize: 12.5 }}
-            >
-              <span>Fluid Motion</span>
-              <span style={{ color: theme.textPrimary, fontWeight: 500 }}>
-                {reduceMotion ? "Reduced" : "On"}
-              </span>
-            </button>
-
             <button
               className="ns-nav-btn"
               onClick={() =>
@@ -1510,7 +1525,7 @@ export function NexSendDesktopApp({
                     transform: "translateY(-50%)",
                     width: 22,
                     height: 22,
-                    borderRadius: 5,
+                    borderRadius: UI.radiusChip,
                     border: "none",
                     background: "transparent",
                     color: theme.textMuted,
@@ -1585,8 +1600,8 @@ export function NexSendDesktopApp({
               className="ns-pressable"
               style={{
                 border: "none",
-                borderRadius: UI.radiusControl,
-                padding: "7px 11px",
+                borderRadius: UI.radiusButton,
+                padding: "8px 13px",
                 background: active ? theme.brandBlueSoft : "transparent",
                 color: active ? theme.accentText : theme.textMuted,
                 fontSize: 12,
@@ -1598,7 +1613,7 @@ export function NexSendDesktopApp({
                 flexShrink: 0,
               }}
             >
-              {renderNavIcon(item.id, active, true)}
+              {renderNavIcon(item.id, active)}
               <span>{item.label}</span>
             </button>
           );
@@ -1612,7 +1627,7 @@ export function NexSendDesktopApp({
             position: "fixed",
             inset: 12,
             zIndex: 95,
-            borderRadius: 7,
+            borderRadius: UI.radiusControl,
             border: `2px dashed ${theme.accentText}`,
             background: theme.isDark ? "rgba(20, 20, 19, 0.86)" : "rgba(245, 244, 241, 0.88)",
             display: "grid",
@@ -1660,18 +1675,18 @@ export function NexSendDesktopApp({
           <button
             type="button"
             onClick={() => setToast(null)}
-            className="ns-modal-pop ns-pressable"
+            className="ns-toast-in ns-pressable"
             style={{
               pointerEvents: "auto",
               display: "inline-flex",
               alignItems: "center",
               gap: 10,
               maxWidth: 520,
-              background: theme.isDark ? "#2B2A28" : "#1B1A18",
-              color: "#F5F4F1",
-              border: `1px solid ${theme.isDark ? "#45433F" : "rgba(255, 255, 255, 0.10)"}`,
-              borderRadius: 8,
-              padding: "9px 14px 9px 12px",
+              background: theme.isDark ? "#2B2A36" : "#1B1A22",
+              color: "#F5F4FA",
+              border: `1px solid ${theme.isDark ? "#474558" : "rgba(255, 255, 255, 0.10)"}`,
+              borderRadius: UI.radiusButton,
+              padding: "10px 18px 10px 14px",
               fontSize: 12.5,
               fontWeight: 500,
               textAlign: "start",
