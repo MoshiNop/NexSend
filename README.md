@@ -63,7 +63,10 @@ cargo run -p nexsend-cli -- send 192.168.1.25:53319 ./Photos ./Report.pdf
 # Host files/folders in the Browser Share portal
 cargo run -p nexsend-cli -- serve-web ./SharedFolder ./Archive.zip --pin 482910
 
-# Incremental delta-sync a folder to a peer (transfers only new/modified files)
+# Incremental delta-sync a folder to a peer (transfers only new/modified files).
+# The receiver compares against its existing files only for a device it trusts; an unattended
+# CLI receiver opts in with `receive --yes --trust-senders`. Otherwise everything is sent and saved
+# under the receiver's normal conflict policy.
 cargo run -p nexsend-cli -- sync 192.168.1.25:53319 ./ProjectDir
 
 # Self-host a zero-knowledge E2EE Relay & send across networks via Wormhole code
