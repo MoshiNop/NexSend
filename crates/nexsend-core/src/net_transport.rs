@@ -119,6 +119,16 @@ impl KeyExchangeInit {
     }
 }
 
+/// Size of the commitment the initiator sends before either key-exchange message is revealed.
+const KEY_EXCHANGE_COMMITMENT_BYTES: usize = 32;
+
+/// Commitment to a serialized key-exchange message. The message contains a fresh 32-byte
+/// ephemeral public key, so the hash reveals nothing useful and cannot be opened to a second
+/// message.
+fn key_exchange_commitment(kx_bytes: &[u8]) -> [u8; KEY_EXCHANGE_COMMITMENT_BYTES] {
+    blake3::derive_key("NEXSEND-V1-KX-COMMITMENT", kx_bytes)
+}
+
 /// Leading plaintext magic byte identifying a compact `"binary-chunk-v2"` frame (`0xB2` vs JSON `0x7B`).
 pub const BINARY_CHUNK_V2_MAGIC: u8 = 0xB2;
 
@@ -265,15 +275,14 @@ impl EncryptedPeerChannel {
             message: e.to_string(),
         })?;
 
+        // Commit, then reveal. The initiator first sends only a hash of its key-exchange
+        // message, the responder answers with its own message in full, and only then does the
+        // initiator reveal the message it committed to. Neither side can pick its message after
+        // seeing the other's, so someone in the middle cannot try values until the short
+        // verification codes of two separate sessions happen to match.
         let peer_kx_bytes = if is_initiator {
-            write_raw_packet_with_timeout(&mut stream, &local_kx_bytes, HANDSHAKE_IO_TIMEOUT).await?;
-            read_raw_packet_bounded_with_timeout(
-                &mut stream,
-                MAX_PRE_AUTH_FRAME_BYTES,
-                HANDSHAKE_IO_TIMEOUT,
-            )
-            .await?
-        } else {
+            let commitment = key_exchange_commitment(&local_kx_bytes);
+            write_raw_packet_with_timeout(&mut stream, &commitment, HANDSHAKE_IO_TIMEOUT).await?;
             let received = read_raw_packet_bounded_with_timeout(
                 &mut stream,
                 MAX_PRE_AUTH_FRAME_BYTES,
@@ -282,6 +291,27 @@ impl EncryptedPeerChannel {
             .await?;
             write_raw_packet_with_timeout(&mut stream, &local_kx_bytes, HANDSHAKE_IO_TIMEOUT).await?;
             received
+        } else {
+            let commitment = read_raw_packet_bounded_with_timeout(
+                &mut stream,
+                KEY_EXCHANGE_COMMITMENT_BYTES,
+                HANDSHAKE_IO_TIMEOUT,
+            )
+            .await?;
+            if commitment.len() != KEY_EXCHANGE_COMMITMENT_BYTES {
+                return Err(CoreError::AuthenticationFailed);
+            }
+            write_raw_packet_with_timeout(&mut stream, &local_kx_bytes, HANDSHAKE_IO_TIMEOUT).await?;
+            let revealed = read_raw_packet_bounded_with_timeout(
+                &mut stream,
+                MAX_PRE_AUTH_FRAME_BYTES,
+                HANDSHAKE_IO_TIMEOUT,
+            )
+            .await?;
+            if key_exchange_commitment(&revealed).as_slice() != commitment.as_slice() {
+                return Err(CoreError::AuthenticationFailed);
+            }
+            revealed
         };
 
         let peer_kx: KeyExchangeInit =
@@ -4025,3 +4055,136 @@ fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
+#[cfg(test)]
+mod handshake_commitment_tests {
+    use super::*;
+    use crate::identity::{DeviceFormFactor, DevicePlatform};
+    use tokio::net::TcpListener;
+
+    fn test_identity(name: &str) -> LocalDeviceIdentity {
+        LocalDeviceIdentity::generate(
+            name,
+            "laptop",
+            DeviceFormFactor::Laptop,
+            DevicePlatform::Linux,
+        )
+    }
+
+    fn signed_kx_bytes(identity: &LocalDeviceIdentity) -> Vec<u8> {
+        let secret = X25519Secret::from([7u8; 32]);
+        let public = X25519PublicKey::from(&secret);
+        serde_json::to_vec(&KeyExchangeInit::new_signed(identity, &public)).unwrap()
+    }
+
+    async fn responder_result(listener: TcpListener) -> CoreResult<()> {
+        let (stream, _) = listener.accept().await.unwrap();
+        EncryptedPeerChannel::handshake(stream, &test_identity("Responder"), false)
+            .await
+            .map(|_| ())
+    }
+
+    /// Regression: the responder used to accept whatever key-exchange message arrived, so a
+    /// man in the middle could choose it after seeing the responder's. It must now match the
+    /// commitment sent before the responder revealed anything.
+    #[tokio::test]
+    async fn responder_rejects_key_exchange_that_does_not_match_commitment() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let responder = tokio::spawn(responder_result(listener));
+
+        let attacker = test_identity("Grinder");
+        let committed = signed_kx_bytes(&attacker);
+        // A second, equally valid message: same keys, different serialization.
+        let mut swapped = committed.clone();
+        swapped.push(b' ');
+        assert!(serde_json::from_slice::<KeyExchangeInit>(&swapped)
+            .unwrap()
+            .verify()
+            .is_ok());
+
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        write_raw_packet_with_timeout(
+            &mut stream,
+            &key_exchange_commitment(&committed),
+            HANDSHAKE_IO_TIMEOUT,
+        )
+        .await
+        .unwrap();
+        let responder_kx = read_raw_packet_bounded_with_timeout(
+            &mut stream,
+            MAX_PRE_AUTH_FRAME_BYTES,
+            HANDSHAKE_IO_TIMEOUT,
+        )
+        .await
+        .unwrap();
+        assert!(serde_json::from_slice::<KeyExchangeInit>(&responder_kx).is_ok());
+        write_raw_packet_with_timeout(&mut stream, &swapped, HANDSHAKE_IO_TIMEOUT)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            responder.await.unwrap(),
+            Err(CoreError::AuthenticationFailed)
+        );
+    }
+
+    #[tokio::test]
+    async fn responder_rejects_key_exchange_sent_without_commitment() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let responder = tokio::spawn(responder_result(listener));
+
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let kx = signed_kx_bytes(&test_identity("No Commitment"));
+        write_raw_packet_with_timeout(&mut stream, &kx, HANDSHAKE_IO_TIMEOUT)
+            .await
+            .unwrap();
+        assert!(responder.await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn initiator_reveals_its_key_exchange_only_after_the_responders() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let initiator = tokio::spawn(async move {
+            let stream = TcpStream::connect(addr).await.unwrap();
+            EncryptedPeerChannel::handshake(stream, &test_identity("Initiator"), true)
+                .await
+                .map(|_| ())
+        });
+
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let commitment = read_raw_packet_bounded_with_timeout(
+            &mut stream,
+            MAX_PRE_AUTH_FRAME_BYTES,
+            HANDSHAKE_IO_TIMEOUT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(commitment.len(), KEY_EXCHANGE_COMMITMENT_BYTES);
+        // Nothing else arrives until the responder has shown its own message.
+        let mut probe = [0u8; 1];
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), stream.peek(&mut probe))
+                .await
+                .is_err()
+        );
+
+        let responder_kx = signed_kx_bytes(&test_identity("Responder"));
+        write_raw_packet_with_timeout(&mut stream, &responder_kx, HANDSHAKE_IO_TIMEOUT)
+            .await
+            .unwrap();
+        let revealed = read_raw_packet_bounded_with_timeout(
+            &mut stream,
+            MAX_PRE_AUTH_FRAME_BYTES,
+            HANDSHAKE_IO_TIMEOUT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            key_exchange_commitment(&revealed).as_slice(),
+            commitment.as_slice()
+        );
+        assert!(initiator.await.unwrap().is_ok());
+    }
+}
