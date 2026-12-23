@@ -70,6 +70,150 @@ pub struct DiscoveryBeacon {
     pub signature_hex: String,
 }
 
+/// Most trusted contacts named in one rendezvous datagram.
+pub const MAX_CONTACT_RENDEZVOUS_TAGS: usize = 64;
+
+/// What a `ContactsOnly` device broadcasts instead of a signed `Presence` beacon.
+///
+/// It carries no name, device id or key. Each tag is a hash over a fresh nonce, the time, the
+/// sender's device id and one trusted contact's device id, so only a device that already knows
+/// both ids (the contact itself) can recognise it. A contact that recognises a tag answers
+/// with its own signed `Presence`, sent to the sender alone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContactRendezvousBeacon {
+    pub contact_rendezvous_version: u8,
+    pub timestamp_unix_ms: u64,
+    pub nonce_hex: String,
+    pub tags_hex: Vec<String>,
+}
+
+impl ContactRendezvousBeacon {
+    pub const VERSION: u8 = 1;
+
+    /// Builds a beacon looking for `trusted_device_ids`; `None` when there is nobody to look for.
+    pub fn new(
+        local_device_id: &str,
+        trusted_device_ids: &[String],
+        timestamp_unix_ms: u64,
+    ) -> Option<Self> {
+        if trusted_device_ids.is_empty() {
+            return None;
+        }
+        let mut nonce = [0u8; 16];
+        rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut nonce);
+        let nonce_hex = hex::encode(nonce);
+        let tags_hex = trusted_device_ids
+            .iter()
+            .take(MAX_CONTACT_RENDEZVOUS_TAGS)
+            .map(|contact_id| {
+                contact_rendezvous_tag(&nonce_hex, timestamp_unix_ms, local_device_id, contact_id)
+            })
+            .collect();
+        Some(Self {
+            contact_rendezvous_version: Self::VERSION,
+            timestamp_unix_ms,
+            nonce_hex,
+            tags_hex,
+        })
+    }
+
+    fn is_well_formed(&self) -> bool {
+        self.contact_rendezvous_version == Self::VERSION
+            && self.nonce_hex.len() == 32
+            && self.nonce_hex.bytes().all(|b| b.is_ascii_hexdigit())
+            && !self.tags_hex.is_empty()
+            && self.tags_hex.len() <= MAX_CONTACT_RENDEZVOUS_TAGS
+    }
+
+    /// True when this beacon was sent, within the accepted clock skew, by one of
+    /// `trusted_device_ids` and names `local_device_id` as a contact it is looking for.
+    pub fn is_from_trusted_contact_looking_for(
+        &self,
+        local_device_id: &str,
+        trusted_device_ids: &[String],
+        now_unix_ms: u64,
+    ) -> bool {
+        if !self.is_well_formed()
+            || self.timestamp_unix_ms.abs_diff(now_unix_ms) > MAX_BEACON_SKEW_MS
+        {
+            return false;
+        }
+        trusted_device_ids.iter().any(|sender_id| {
+            let expected = contact_rendezvous_tag(
+                &self.nonce_hex,
+                self.timestamp_unix_ms,
+                sender_id,
+                local_device_id,
+            );
+            self.tags_hex.iter().any(|tag| tag == &expected)
+        })
+    }
+}
+
+/// Device ids of the contacts a `ContactsOnly` device makes itself visible to.
+pub fn trusted_contact_device_ids(records: &[crate::crypto::TrustRecord]) -> Vec<String> {
+    records
+        .iter()
+        .filter(|record| {
+            matches!(
+                record.trust_level,
+                crate::crypto::TrustLevel::Trusted | crate::crypto::TrustLevel::MyDevice
+            )
+        })
+        .map(|record| record.profile.device_id.clone())
+        .collect()
+}
+
+/// Tag a `ContactsOnly` sender publishes for one trusted contact.
+pub fn contact_rendezvous_tag(
+    nonce_hex: &str,
+    timestamp_unix_ms: u64,
+    sender_device_id: &str,
+    contact_device_id: &str,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"NEXSEND-CONTACT-RENDEZVOUS-V1:");
+    hasher.update(nonce_hex.to_ascii_lowercase().as_bytes());
+    hasher.update(b":");
+    hasher.update(timestamp_unix_ms.to_be_bytes());
+    hasher.update(b":");
+    hasher.update(sender_device_id.as_bytes());
+    hasher.update(b":");
+    hasher.update(contact_device_id.as_bytes());
+    hex::encode(&hasher.finalize()[..16])
+}
+
+/// Where a `ContactsOnly` device sends its signed `Presence` directly: the discovery port of
+/// every trusted native device it can currently see on the LAN.
+pub fn contacts_only_presence_targets(
+    nearby_devices: &[crate::discovery::DiscoveredDevice],
+    discovery_port: u16,
+) -> Vec<SocketAddr> {
+    let mut seen = BTreeSet::<IpAddr>::new();
+    let mut targets = Vec::new();
+    for device in nearby_devices {
+        if !matches!(
+            device.trust_level,
+            crate::crypto::TrustLevel::Trusted | crate::crypto::TrustLevel::MyDevice
+        ) || device.protocol_kind != crate::discovery::PeerProtocolKind::NexSend
+        {
+            continue;
+        }
+        for endpoint in &device.endpoints {
+            if endpoint.kind != TransportKind::Lan {
+                continue;
+            }
+            if let Ok(addr) = endpoint.address.parse::<SocketAddr>() {
+                if seen.insert(addr.ip()) {
+                    targets.push(SocketAddr::new(addr.ip(), discovery_port));
+                }
+            }
+        }
+    }
+    targets
+}
+
 /// Computes the domain-separated SHA-256 probe commitment for a 6-character pairing code
 /// (`sha256_hex("NEXSEND-PAIRCODE-PROBE-V1:" + normalized_alnum_upper)`).
 pub fn compute_pairing_code_probe_hash(raw_code: &str) -> String {
@@ -451,7 +595,16 @@ impl UdpDiscoveryNode {
         let payload = serde_json::to_vec(&beacon).map_err(|e| CoreError::IoError {
             message: e.to_string(),
         })?;
+        self.send_datagram_on_all_interfaces(&payload, target).await
+    }
 
+    /// Sends one datagram to `target`. When bound on `0.0.0.0` and targeting IPv4 multicast or
+    /// `255.255.255.255`, it also goes out of every eligible non-loopback OS IPv4 interface.
+    async fn send_datagram_on_all_interfaces(
+        &self,
+        payload: &[u8],
+        target: SocketAddr,
+    ) -> CoreResult<()> {
         let is_unspecified_v4_bind = self
             .socket
             .local_addr()
@@ -465,7 +618,7 @@ impl UdpDiscoveryNode {
                     let targets = enumerate_os_ipv4_broadcast_targets(true);
                     for (iface_ip, _) in &targets {
                         let _ = socket2::SockRef::from(&self.socket).set_multicast_if_v4(iface_ip);
-                        if self.socket.send_to(&payload, target).await.is_ok() {
+                        if self.socket.send_to(payload, target).await.is_ok() {
                             sent_any = true;
                         }
                     }
@@ -477,7 +630,7 @@ impl UdpDiscoveryNode {
                     for (_, directed_bcast) in enumerate_os_ipv4_broadcast_targets(true) {
                         let bcast_sock =
                             SocketAddr::V4(SocketAddrV4::new(directed_bcast, target.port()));
-                        if self.socket.send_to(&payload, bcast_sock).await.is_ok() {
+                        if self.socket.send_to(payload, bcast_sock).await.is_ok() {
                             sent_any = true;
                         }
                     }
@@ -485,13 +638,34 @@ impl UdpDiscoveryNode {
             }
         }
 
-        match self.socket.send_to(&payload, target).await {
+        match self.socket.send_to(payload, target).await {
             Ok(_) => Ok(()),
             Err(_) if sent_any => Ok(()),
             Err(e) => Err(CoreError::IoError {
                 message: format!("UDP beacon send failed to {target}: {e}"),
             }),
         }
+    }
+
+    /// Broadcasts the anonymous rendezvous datagram a `ContactsOnly` device sends in place of
+    /// its signed identity. Does nothing when there is no trusted contact to look for.
+    pub async fn send_contact_rendezvous(
+        &self,
+        target: SocketAddr,
+        local_device_id: &str,
+        trusted_device_ids: &[String],
+    ) -> CoreResult<()> {
+        let Some(beacon) = ContactRendezvousBeacon::new(
+            local_device_id,
+            trusted_device_ids,
+            now_unix_ms(),
+        ) else {
+            return Ok(());
+        };
+        let payload = serde_json::to_vec(&beacon).map_err(|e| CoreError::IoError {
+            message: e.to_string(),
+        })?;
+        self.send_datagram_on_all_interfaces(&payload, target).await
     }
 
     /// Broadcasts a subnet scan fallback (`Probe` datagrams across `base_subnet.1..=254`)
@@ -800,6 +974,44 @@ impl UdpDiscoveryNode {
         }
     }
 
+    /// Answers a trusted contact's anonymous rendezvous datagram with a signed `Presence` sent
+    /// to that contact alone. Anything else (a stranger, a stale or malformed datagram, a
+    /// hidden or stopped local device) gets no answer.
+    async fn answer_contact_rendezvous(
+        &self,
+        core: &NexSendCore,
+        rendezvous: &ContactRendezvousBeacon,
+        peer_addr: SocketAddr,
+    ) {
+        if !core.is_lan_discovery_enabled() || !core.is_server_running() {
+            return;
+        }
+        let now = now_unix_ms();
+        let snap = core.state_snapshot(now);
+        if snap.effective_visibility == VisibilityMode::Hidden {
+            return;
+        }
+        let local_id = core.local_identity();
+        let trusted_ids = trusted_contact_device_ids(&snap.trusted_devices);
+        if !rendezvous.is_from_trusted_contact_looking_for(
+            &local_id.profile.device_id,
+            &trusted_ids,
+            now,
+        ) {
+            return;
+        }
+        let _ = self
+            .send_beacon_with_identity_and_code(
+                BeaconKind::Presence,
+                peer_addr,
+                &local_id,
+                self.transfer_port.load(Ordering::Relaxed),
+                core.active_room_code(),
+                Some(core.local_short_access_code()),
+            )
+            .await;
+    }
+
     /// Receives and processes a single UDP discovery packet, updating `core` and replying to `Probe`s.
     pub async fn recv_and_process_once(
         &self,
@@ -815,6 +1027,11 @@ impl UdpDiscoveryNode {
                 })?;
 
         let Ok(beacon) = serde_json::from_slice::<DiscoveryBeacon>(&buf[..len]) else {
+            if let Ok(rendezvous) =
+                serde_json::from_slice::<ContactRendezvousBeacon>(&buf[..len])
+            {
+                self.answer_contact_rendezvous(core, &rendezvous, peer_addr).await;
+            }
             return Ok(None);
         };
         if !core.is_lan_discovery_enabled() {
