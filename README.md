@@ -10,18 +10,18 @@ NexSend transfers files, nested folders, and text snippets directly over your lo
 
 ## Shipped Capabilities
 
-- **Shared Rust Engine (`nexsend-core`)**: Unified state machine, locale-independent multi-NIC discovery, `binary-chunk-v2` zero-Base64 encrypted transport, single-pass streaming `BLAKE3`, `deflate-v1` adaptive compression, bandwidth QoS token buckets, resumable `.part` chunk journals, incremental folder delta sync (`folder_sync`), LocalSend v2.1 interoperability (`:53317`, on by default) and opt-in PairDrop interoperability, and self-hostable zero-knowledge E2EE Relay & Wormhole P2P (`relay_net`).
+- **Shared Rust Engine (`nexsend-core`)**: Unified state machine, locale-independent multi-NIC discovery, `binary-chunk-v2` zero-Base64 encrypted transport, single-pass streaming `BLAKE3`, `deflate-v1` adaptive compression, bandwidth QoS token buckets, resumable `.part` chunk journals, incremental folder delta sync (`folder_sync`), LocalSend v2.1 interoperability (`:53317`, on by default) and opt-in PairDrop interoperability, and a self-hostable zero-knowledge E2EE Relay for paired devices (`relay_net`).
 - **End-to-End Encrypted Peer Transfers**: Ephemeral contributory X25519 key exchange + Ed25519 V2 full-profile signatures + ChaCha20-Poly1305 AEAD framing with length-header AAD, session-bound 6-digit + 4-emoji SAS verification, and per-chunk + full-file `BLAKE3` integrity checks.
 - **Hybrid Local, Offline & Cross-Network Connectivity**:
   - **Same Network**: Signed UDP beacons (`:53318` multicast `224.0.0.167` + per-NIC directed subnet broadcasts), RFC 6762 `_nexsend._tcp.local` mDNS (`:5353`), smart dual-purpose QR pairing, and targeted 6-digit pairing codes (including in `Hidden` mode).
   - **Offline Routerless**: Android `LocalOnlyHotspot` (with `WIFI:` auto-join QR), 5 GHz Wi-Fi Direct (`WifiP2pManager`), and 20-byte BLE Fast Beacon proximity wake (`BluetoothLeAdvertiser` / `BluetoothLeScanner`).
-  - **Cross-Network (Opt-In)**: Self-hostable zero-knowledge E2EE TCP Relay (`nexsend-cli serve-relay`), one-time Wormhole codes (racing direct LAN/NAT candidates before blind relay splice), persistent **"My & Paired Devices"** presence, and **Queue-Until-Online** automatic delivery.
+  - **Cross-Network (Opt-In)**: Self-hostable zero-knowledge E2EE TCP Relay (`nexsend-cli serve-relay`) that connects your paired devices when they are on different networks, persistent **"My & Paired Devices"** presence, and **Queue-Until-Online** automatic delivery.
 - **Folder Structure, Delta Sync & Metadata Preservation**: Preserves nested relative hierarchies, empty directories, and original file modification timestamps (`mtime`), supports fast metadata-first **Incremental Folder Delta Sync**, per-file subset acceptance & custom destination overrides, and `Rename` / `Overwrite` / `SkipIdentical` conflict policies.
 - **Zero-Install Browser Share Portal v2 (`:53320`)**: Embedded single-file web UI (`apps/web-share/index.html`) with `/api/v1/prepare-upload` batch upload approval, upload cancel + live speed/ETA, zero-temp streaming `STORE` ZIP64 downloads over chunked HTTP, 5-minute `"one-time"` `Range` leases, expiring `/s/<slug>` capability URLs, optional `#key=` client-side WebCrypto `AES-GCM` mode, DNS-rebinding `Host` & CSRF guards, and 9-locale + RTL rendering.
 - **Multi-Surface Clients & 9 Built-In Locales** (`en`, `es`, `fr`, `de`, `bn`, `ar` RTL, `hi`, `ja`, `zh`):
   - **Android** (`apps/android`): Kotlin + Jetpack Compose with the NexSend Soft UI (light, dark and `#000000` AMOLED themes), 3-ABI JNI v3 (`arm64-v8a`, `armeabi-v7a`, `x86_64`), Direct Share targets, split-APK `.apks` `PackageInstaller`, Gallery `MediaStore` routing, Quick Settings Tile, and streaming Contacts `.vcf`/Media/Apps migration.
   - **Desktop** (`apps/desktop`): Windows & Linux native app (Tauri v2 + React 18 + TypeScript) with Windows DPAPI identity sealing, AEAD-encrypted `index.nxvault` (`NXVLT3` 16 MiB memory-hard KDF), native OS Recycle Bin/Trash, `Ctrl+V` screenshot/file/text paste, polite OS notifications, autostart, and opt-in `MyDevice` E2EE Clipboard Sync.
-  - **Headless CLI** (`crates/nexsend-cli`): `discover`, `send`, `send-text`, `sync`, `receive`, `serve-web`, `serve-relay`, `wormhole-send`, `wormhole-receive`, `daemon`, `locales`, `snapshot`, and `diagnostics`.
+  - **Headless CLI** (`crates/nexsend-cli`): `discover`, `send`, `send-text`, `sync`, `receive`, `serve-web`, `serve-relay`, `daemon`, `locales`, `snapshot`, and `diagnostics`.
 
 ---
 
@@ -69,10 +69,9 @@ cargo run -p nexsend-cli -- serve-web ./SharedFolder ./Archive.zip --pin 482910
 # under the receiver's normal conflict policy.
 cargo run -p nexsend-cli -- sync 192.168.1.25:53319 ./ProjectDir
 
-# Self-host a zero-knowledge E2EE Relay & send across networks via Wormhole code
+# Self-host a zero-knowledge E2EE Relay. Paired devices that turn the relay on in Settings and
+# point it at this address can then reach each other from different networks.
 cargo run -p nexsend-cli -- serve-relay --port 53325
-cargo run -p nexsend-cli -- wormhole-send --relay 203.0.113.10:53325 --code NX-482-910 ./Presentation.pdf
-cargo run -p nexsend-cli -- wormhole-receive --relay 203.0.113.10:53325 --code NX-482-910 ./Downloads
 ```
 
 ### 2. Desktop App (Windows & Linux)
