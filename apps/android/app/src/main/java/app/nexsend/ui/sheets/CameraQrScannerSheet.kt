@@ -1,5 +1,6 @@
 package app.nexsend.ui.sheets
 
+import app.nexsend.ui.soft.SoftButtonRow
 import android.Manifest
 import android.content.Context
 import android.content.ContextWrapper
@@ -247,10 +248,9 @@ fun CameraQrScannerSheet(
                     },
                 )
 
-                Row(
+                SoftButtonRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    spacing = 8.dp,
                 ) {
                     SoftButton(
                         label = if (isScanningGallery) "Scanning…" else "Scan Photo",
@@ -264,7 +264,6 @@ fun CameraQrScannerSheet(
                         variant = SoftButtonVariant.Soft,
                         leadingIcon = LucideIcons.Image,
                         modifier = Modifier
-                            .weight(1f)
                             .testTag("qr_scan_gallery_btn"),
                     )
                     SoftButton(
@@ -272,7 +271,6 @@ fun CameraQrScannerSheet(
                         onClick = { activeTab = 1 },
                         variant = SoftButtonVariant.Soft,
                         leadingIcon = LucideIcons.QrCode,
-                        modifier = Modifier.weight(1f),
                     )
                 }
 
@@ -291,7 +289,7 @@ fun CameraQrScannerSheet(
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(16.dp),
                                     strokeWidth = 2.dp,
-                                    color = s.orange,
+                                    color = s.accentText,
                                 )
                             }
                             Text(
@@ -359,7 +357,7 @@ fun CameraQrScannerSheet(
             }
         } else {
             SoftCard(
-                backgroundColor = SoftPalette.Lavender,
+                backgroundColor = soft.lavender,
                 shape = RoundedCornerShape(24.dp),
                 contentPadding = PaddingValues(18.dp),
             ) {
@@ -375,29 +373,27 @@ fun CameraQrScannerSheet(
                     Text(
                         text = localAlias,
                         style = SoftType.sectionTitle,
-                        color = SoftPalette.OnPastelInk,
+                        color = soft.ink,
                     )
                     SoftCodeBoxes(
                         code = localShortCode,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Row(
+                    SoftButtonRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        spacing = 8.dp,
                     ) {
                         SoftButton(
                             label = "Copy Code",
                             onClick = onCopyCode,
                             variant = SoftButtonVariant.OnPastelInk,
                             leadingIcon = LucideIcons.Copy,
-                            modifier = Modifier.weight(1f),
                         )
                         SoftButton(
                             label = "Scan Peer",
                             onClick = { activeTab = 0 },
                             variant = SoftButtonVariant.OnPastelWhite,
                             leadingIcon = LucideIcons.Scan,
-                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -536,7 +532,7 @@ private fun LiveCameraQrViewfinder(
             .fillMaxWidth()
             .height(276.dp)
             .clip(RoundedCornerShape(24.dp))
-            .background(s.darkCard)
+            .background(Color(0xFF0E0D13))
             .pointerInput(boundCamera, previewViewRef) {
                 detectTapGestures { offset ->
                     val pv = previewViewRef ?: return@detectTapGestures
@@ -576,7 +572,7 @@ private fun LiveCameraQrViewfinder(
         focusTapPoint?.let { pt ->
             Canvas(modifier = Modifier.fillMaxSize()) {
                 drawCircle(
-                    color = SoftPalette.Orange,
+                    color = Color.White,
                     radius = 28.dp.toPx(),
                     center = pt,
                     style = Stroke(width = 2.dp.toPx()),
@@ -608,7 +604,7 @@ private fun LiveCameraQrViewfinder(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(CircleShape)
-                            .background(if (torchEnabled) SoftPalette.Orange else Color.Black.copy(alpha = 0.55f))
+                            .background(if (torchEnabled) soft.accentText else Color.Black.copy(alpha = 0.55f))
                             .softPressable(onClick = onToggleTorch)
                             .semantics {
                                 contentDescription = if (torchEnabled) "Turn off flashlight" else "Turn on flashlight"
@@ -696,7 +692,7 @@ private fun SoftScannerReticleOverlay(
             label = "qr_line_y",
         ).value
     }
-    val frameColor = if (detected) SoftPalette.OnlineDot else SoftPalette.Orange
+    val frameColor = if (detected) SoftPalette.OnlineDot else soft.accentText
 
     Canvas(modifier = modifier) {
         val boxSide = (minOf(size.width, size.height) * 0.62f).coerceIn(120f, 520f)
@@ -755,7 +751,7 @@ private fun CameraPermissionRationaleCard(
     onPickFromGallery: () -> Unit,
 ) {
     SoftCard(
-        backgroundColor = SoftPalette.Butter,
+        backgroundColor = soft.butter,
         shape = RoundedCornerShape(22.dp),
         contentPadding = PaddingValues(18.dp),
     ) {
@@ -774,14 +770,14 @@ private fun CameraPermissionRationaleCard(
                 Icon(
                     imageVector = LucideIcons.Camera,
                     contentDescription = null,
-                    tint = SoftPalette.OnPastelInk,
+                    tint = soft.ink,
                     modifier = Modifier.size(24.dp),
                 )
             }
             Text(
                 text = "Camera Permission Needed",
                 style = SoftType.sectionTitle,
-                color = SoftPalette.OnPastelInk,
+                color = soft.ink,
                 textAlign = TextAlign.Center,
             )
             Text(
@@ -791,25 +787,23 @@ private fun CameraPermissionRationaleCard(
                     "Allow camera access to scan another NexSend device's QR code for instant local pairing."
                 },
                 style = SoftType.meta,
-                color = SoftPalette.OnPastelSub,
+                color = soft.ink2,
                 textAlign = TextAlign.Center,
             )
-            Row(
+            SoftButtonRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                spacing = 8.dp,
             ) {
                 SoftButton(
                     label = if (permanentlyDenied) "Open Settings" else "Allow Camera",
                     onClick = if (permanentlyDenied) onOpenSettings else onRequestPermission,
                     variant = SoftButtonVariant.OnPastelInk,
-                    modifier = Modifier.weight(1f),
                 )
                 SoftButton(
                     label = "Scan Photo",
                     onClick = onPickFromGallery,
                     variant = SoftButtonVariant.OnPastelWhite,
                     leadingIcon = LucideIcons.Image,
-                    modifier = Modifier.weight(1f),
                 )
             }
         }

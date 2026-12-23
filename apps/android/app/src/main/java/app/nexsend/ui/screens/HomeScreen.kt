@@ -1,5 +1,6 @@
 package app.nexsend.ui.screens
 
+import app.nexsend.ui.soft.SoftAnimatedItem
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -29,9 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.nexsend.bridge.AndroidUiState
@@ -40,14 +40,13 @@ import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.PeerUiModel
 import app.nexsend.service.ApkBundleInstaller
 import app.nexsend.ui.components.LucideIcons
-import app.nexsend.ui.soft.FaceMood
-import app.nexsend.ui.soft.SoftButton
-import app.nexsend.ui.soft.SoftButtonVariant
 import app.nexsend.ui.soft.SoftCard
 import app.nexsend.ui.soft.SoftChip
 import app.nexsend.ui.soft.SoftCircleButton
 import app.nexsend.ui.soft.SoftCodeBoxes
-import app.nexsend.ui.soft.SoftFaceAvatar
+import app.nexsend.ui.soft.SoftAvatar
+import app.nexsend.ui.soft.softPlatformIcon
+import app.nexsend.ui.soft.softSeedTone
 import app.nexsend.ui.soft.SoftFileIconBox
 import app.nexsend.ui.soft.SoftFileRow
 import app.nexsend.ui.soft.SoftNearbyArea
@@ -59,7 +58,6 @@ import app.nexsend.ui.soft.SoftReceiveIllustration
 import app.nexsend.ui.soft.SoftRiseIn
 import app.nexsend.ui.soft.SoftSectionHeader
 import app.nexsend.ui.soft.SoftSendIllustration
-import app.nexsend.ui.theme.SoftPalette
 import app.nexsend.ui.theme.SoftType
 import app.nexsend.ui.theme.soft
 
@@ -135,7 +133,7 @@ fun HomeScreen(
                         } else {
                             "Pick files to drop"
                         },
-                        backgroundColor = SoftPalette.Lavender,
+                        backgroundColor = soft.accentSoft,
                         onClick = onClickSend,
                         modifier = Modifier
                             .weight(1f)
@@ -143,24 +141,22 @@ fun HomeScreen(
                         illustration = {
                             SoftSendIllustration(
                                 modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .padding(bottom = 2.dp),
+                                    .align(Alignment.BottomEnd)
+                                    .padding(end = 6.dp, bottom = 6.dp),
                             )
                         },
                     )
                     SoftPastelTile(
                         title = "Receive",
                         subtitle = if (timerText != null) "$visibilityShort · $timerText" else visibilityShort,
-                        backgroundColor = SoftPalette.Butter,
+                        backgroundColor = soft.mint,
                         onClick = onClickReceive,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("home_receive_tile"),
                         illustration = {
                             SoftReceiveIllustration(
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .padding(bottom = 2.dp),
+                                modifier = Modifier.align(Alignment.BottomEnd),
                             )
                         },
                     )
@@ -205,45 +201,43 @@ fun HomeScreen(
 
         // Extra peers or quick "Mark as My Device" list when nearby peers exist
         if (sortedNearbyPeers.isNotEmpty()) {
-            val bubbleColors = listOf(SoftPalette.Lavender, SoftPalette.Mint, SoftPalette.Peach, SoftPalette.Butter)
-            val moods = listOf(FaceMood.Smile, FaceMood.Wink, FaceMood.Grin, FaceMood.Calm)
             itemsIndexed(sortedNearbyPeers, key = { _, p -> "peer-row-${p.deviceId}" }) { idx, peer ->
-                val isMyDevice = peer.trustLevel.equals("MyDevice", ignoreCase = true)
-                val isBlocked = peer.trustLevel.equals("Blocked", ignoreCase = true)
-                val protoSuffix = if (peer.protocolKind != "NexSend") " · ${peer.protocolKind}" else ""
-                SoftFileRow(
-                    title = peer.displayName + if (peer.isFavorite) " ★" else "",
-                    meta = "${peer.platform} · ${peer.ipPort}$protoSuffix · ${peer.transportLabel}",
-                    onClick = { onSelectRadarPeer(peer) },
-                    leading = {
-                        SoftFaceAvatar(
-                            backgroundColor = bubbleColors[idx % bubbleColors.size],
-                            mood = moods[idx % moods.size],
-                            size = 42.dp,
-                        )
-                    },
-                    trailing = {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (!isMyDevice && !isBlocked) {
-                                SoftPill(
-                                    text = "My Device",
-                                    tone = SoftPillTone.Canvas,
-                                    onClick = { onMarkAsMyDevice(peer.deviceId) },
-                                )
-                            } else if (isMyDevice) {
-                                SoftPill(text = "Mine", tone = SoftPillTone.Ok)
-                            }
+                SoftAnimatedItem {
+                    val isMyDevice = peer.trustLevel.equals("MyDevice", ignoreCase = true)
+                    val isBlocked = peer.trustLevel.equals("Blocked", ignoreCase = true)
+                    val protoSuffix = if (peer.protocolKind != "NexSend") " · ${peer.protocolKind}" else ""
+                    SoftFileRow(
+                        title = peer.displayName + if (peer.isFavorite) " ★" else "",
+                        meta = "${peer.platform} · ${peer.ipPort}$protoSuffix · ${peer.transportLabel}",
+                        onClick = { onSelectRadarPeer(peer) },
+                        leading = {
+                            val (toneBg, toneInk) = softSeedTone(peer.displayName)
+                            SoftAvatar(
+                                backgroundColor = toneBg,
+                                icon = softPlatformIcon(peer.platform),
+                                iconTint = toneInk,
+                                size = 44.dp,
+                            )
+                        },
+                        actions = {
                             SoftPill(
-                                text = "Send",
-                                tone = SoftPillTone.SoftOrange,
+                                text = if (state.stagedItems.isNotEmpty()) "Send (${state.stagedItems.size})" else "Send",
+                                tone = SoftPillTone.Ink,
                                 onClick = { onSelectRadarPeer(peer) },
                             )
-                        }
-                    },
-                )
+                            if (!isMyDevice && !isBlocked) {
+                                SoftPill(
+                                    text = "Mark as My Device",
+                                    tone = SoftPillTone.Ghost,
+                                    onClick = { onMarkAsMyDevice(peer.deviceId) },
+                                )
+                            }
+                        },
+                        trailing = if (isMyDevice) {
+                            { SoftPill(text = "My device", tone = SoftPillTone.Ok) }
+                        } else null,
+                    )
+                }
             }
         }
 
@@ -272,14 +266,14 @@ fun HomeScreen(
                                 Box(
                                     modifier = Modifier
                                         .size(40.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(SoftPalette.Sky, RoundedCornerShape(14.dp)),
+                                        .clip(CircleShape)
+                                        .background(soft.sky, CircleShape),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
                                         LucideIcons.ClipboardPaste,
                                         contentDescription = null,
-                                        tint = SoftPalette.Cobalt,
+                                        tint = soft.skyInk,
                                         modifier = Modifier.size(19.dp),
                                     )
                                 }
@@ -298,13 +292,14 @@ fun HomeScreen(
                                 meta = "${dev.platform} · Online · ${dev.transportLabel}",
                                 onClick = { onSelectRadarPeer(dev) },
                                 leading = {
-                                    SoftFaceAvatar(
-                                        backgroundColor = SoftPalette.Mint,
-                                        mood = FaceMood.Grin,
-                                        size = 42.dp,
+                                    SoftAvatar(
+                                        backgroundColor = soft.mint,
+                                        icon = softPlatformIcon(dev.platform),
+                                        iconTint = soft.mintInk,
+                                        size = 44.dp,
                                     )
                                 },
-                                trailing = {
+                                actions = {
                                     SoftPill(
                                         text = if (state.stagedItems.isNotEmpty()) "Send (${state.stagedItems.size})" else "Send",
                                         tone = SoftPillTone.Ink,
@@ -318,16 +313,17 @@ fun HomeScreen(
                                 title = dev.displayName,
                                 meta = "${dev.platform} · Offline",
                                 leading = {
-                                    SoftFaceAvatar(
-                                        backgroundColor = SoftPalette.Blush,
-                                        mood = FaceMood.Calm,
-                                        size = 42.dp,
+                                    SoftAvatar(
+                                        backgroundColor = soft.muted,
+                                        icon = softPlatformIcon(dev.platform),
+                                        iconTint = soft.ink2,
+                                        size = 44.dp,
                                     )
                                 },
-                                trailing = {
+                                actions = {
                                     SoftPill(
-                                        text = "Queue",
-                                        tone = SoftPillTone.Canvas,
+                                        text = "Queue for later",
+                                        tone = SoftPillTone.Ghost,
                                         onClick = { onQueueForOfflinePeer(dev.deviceId, dev.displayName) },
                                     )
                                 },
@@ -350,7 +346,7 @@ fun HomeScreen(
                         SoftQuickTile(
                             label = "Scan QR",
                             icon = LucideIcons.QrCode,
-                            iconBg = SoftPalette.Mint,
+                            iconBg = soft.mint,
                             onClick = onScanQr,
                             modifier = Modifier
                                 .weight(1f)
@@ -359,7 +355,7 @@ fun HomeScreen(
                         SoftQuickTile(
                             label = "Web Share",
                             icon = LucideIcons.Globe,
-                            iconBg = SoftPalette.Lavender,
+                            iconBg = soft.lavender,
                             onClick = onWebLink,
                             modifier = Modifier
                                 .weight(1f)
@@ -368,7 +364,7 @@ fun HomeScreen(
                         SoftQuickTile(
                             label = "Hotspot",
                             icon = LucideIcons.Wifi,
-                            iconBg = SoftPalette.Butter,
+                            iconBg = soft.butter,
                             onClick = onWifiDirect,
                             modifier = Modifier
                                 .weight(1f)
@@ -377,7 +373,7 @@ fun HomeScreen(
                         SoftQuickTile(
                             label = "Code / IP",
                             icon = LucideIcons.Key,
-                            iconBg = SoftPalette.Peach,
+                            iconBg = soft.peach,
                             onClick = onAddManualPeer,
                             modifier = Modifier
                                 .weight(1f)
@@ -392,8 +388,7 @@ fun HomeScreen(
         item(key = "pairingCode") {
             SoftCard(
                 backgroundColor = s.card,
-                shape = RoundedCornerShape(26.dp),
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = PaddingValues(18.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -439,8 +434,8 @@ fun HomeScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(s.canvas, RoundedCornerShape(20.dp))
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(s.canvas, RoundedCornerShape(16.dp))
                                 .padding(vertical = 12.dp, horizontal = 8.dp),
                         ) {
                             SoftCodeBoxes(code = state.browserShareCode)
@@ -466,31 +461,37 @@ fun HomeScreen(
             }
             val topHistory = state.historyItems.take(4)
             itemsIndexed(topHistory, key = { _, h -> "home-hist-${h.transferId}" }) { _, h ->
-                val isCompleted = h.status.equals("Completed", ignoreCase = true)
-                val isApk = h.direction.equals("Receiving", ignoreCase = true) &&
-                    ApkBundleInstaller.isApkOrBundleName(h.fileName)
-                val canOpen = h.savedPaths.any { it.isNotBlank() }
+                SoftAnimatedItem {
+                    val isCompleted = h.status.equals("Completed", ignoreCase = true)
+                    val isApk = h.direction.equals("Receiving", ignoreCase = true) &&
+                        ApkBundleInstaller.isApkOrBundleName(h.fileName)
+                    val canOpen = h.savedPaths.any { it.isNotBlank() }
 
-                SoftFileRow(
-                    title = h.fileName,
-                    meta = "${h.peerName} · ${NexSendAndroidBridge.formatShortSize(h.totalBytes)} · ${h.formattedTime}",
-                    onClick = if (canOpen) ({ onOpenHistoryItem(h) }) else null,
-                    leading = { SoftFileIconBox(categoryOrName = h.fileName) },
-                    trailing = {
-                        if (canOpen) {
-                            SoftPill(
-                                text = if (isApk) "Install" else "Open",
-                                tone = SoftPillTone.Canvas,
-                                onClick = { onOpenHistoryItem(h) },
-                            )
-                        } else {
-                            SoftPill(
-                                text = if (isCompleted) "Done" else h.status,
-                                tone = if (isCompleted) SoftPillTone.Ok else SoftPillTone.Bad,
-                            )
-                        }
-                    },
-                )
+                    SoftFileRow(
+                        title = h.fileName,
+                        meta = "${h.peerName} · ${NexSendAndroidBridge.formatShortSize(h.totalBytes)} · ${h.formattedTime}",
+                        onClick = if (canOpen) ({ onOpenHistoryItem(h) }) else null,
+                        leading = { SoftFileIconBox(categoryOrName = h.fileName) },
+                        trailing = {
+                            if (canOpen) {
+                                SoftCircleButton(
+                                    icon = if (isApk) LucideIcons.Download else LucideIcons.ExternalLink,
+                                    contentDescription = if (isApk) "Install ${h.fileName}" else "Open ${h.fileName}",
+                                    onClick = { onOpenHistoryItem(h) },
+                                    size = 40.dp,
+                                    backgroundColor = s.canvas,
+                                    iconTint = s.accentText,
+                                    iconSize = 17.dp,
+                                )
+                            } else {
+                                SoftPill(
+                                    text = if (isCompleted) "Done" else h.status,
+                                    tone = if (isCompleted) SoftPillTone.Ok else SoftPillTone.Bad,
+                                )
+                            }
+                        },
+                    )
+                }
             }
         }
     }

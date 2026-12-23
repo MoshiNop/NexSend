@@ -1,5 +1,10 @@
 package app.nexsend.ui
 
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.CubicBezierEasing
+import app.nexsend.ui.soft.SoftButtonRow
 import android.content.IntentSender
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -18,7 +23,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
@@ -56,7 +60,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -117,6 +120,9 @@ import app.nexsend.ui.theme.resolveSoftWindowLayout
 import app.nexsend.ui.theme.soft
 import app.nexsend.ui.viewmodel.FiveScreenTab
 import kotlinx.coroutines.delay
+
+/** Material 3 emphasized easing: quick to start, long to settle. */
+private val EmphasizedEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
 @Composable
 fun NexSendComposeRoot(
@@ -275,7 +281,7 @@ fun NexSendComposeRoot(
                         .background(
                             Brush.verticalGradient(
                                 listOf(
-                                    SoftPalette.Peach.copy(alpha = s.glowAlpha),
+                                    soft.peach.copy(alpha = s.glowAlpha),
                                     Color.Transparent,
                                 )
                             )
@@ -371,17 +377,24 @@ fun NexSendComposeRoot(
                                     } else {
                                         val pushingSub = targetState == FiveScreenTab.SETTINGS || targetState == FiveScreenTab.NETWORK
                                         val poppingSub = initialState == FiveScreenTab.SETTINGS || initialState == FiveScreenTab.NETWORK
+                                        // Material motion. A pushed screen and the one beneath it
+                                        // travel together along one axis; tabs fade through.
+                                        // Everything is transform and alpha, so no frame lays out.
+                                        val glide = tween<IntOffset>(durationMillis = 320, easing = EmphasizedEasing)
                                         when {
                                             pushingSub && !poppingSub -> {
-                                                (slideInHorizontally(tween(240)) { it / 5 } + fadeIn(tween(220))) togetherWith
-                                                    (fadeOut(tween(180)))
+                                                (slideInHorizontally(glide) { it / 6 } + fadeIn(tween(200, delayMillis = 50))) togetherWith
+                                                    (slideOutHorizontally(glide) { -it / 6 } + fadeOut(tween(100)))
                                             }
                                             poppingSub && !pushingSub -> {
-                                                fadeIn(tween(220)) togetherWith
-                                                    (slideOutHorizontally(tween(220)) { it / 5 } + fadeOut(tween(180)))
+                                                (slideInHorizontally(glide) { -it / 6 } + fadeIn(tween(200, delayMillis = 50))) togetherWith
+                                                    (slideOutHorizontally(glide) { it / 6 } + fadeOut(tween(100)))
                                             }
                                             else -> {
-                                                fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                                                (
+                                                    fadeIn(tween(210, delayMillis = 70, easing = LinearOutSlowInEasing)) +
+                                                        scaleIn(tween(280, delayMillis = 70, easing = EmphasizedEasing), initialScale = 0.97f)
+                                                    ) togetherWith fadeOut(tween(90))
                                             }
                                         }
                                     }
@@ -959,21 +972,19 @@ private fun SoftTabletCompanionPane(
                 color = s.ink2,
             )
             SoftCodeBoxes(code = state.browserShareCode)
-            Row(
+            SoftButtonRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                spacing = 8.dp,
             ) {
                 SoftButton(
                     label = "Scan QR",
                     onClick = onScanQr,
                     variant = SoftButtonVariant.Primary,
-                    modifier = Modifier.weight(1f),
                 )
                 SoftButton(
                     label = "Code",
                     onClick = onAddManualPeer,
                     variant = SoftButtonVariant.Soft,
-                    modifier = Modifier.weight(1f),
                 )
             }
 
@@ -1013,14 +1024,14 @@ private fun SoftTabletCompanionPane(
                                 text = peer.displayName,
                                 style = SoftType.itemTitle,
                                 color = s.ink,
-                                maxLines = 1,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 text = "${peer.platform} • ${peer.ipPort}",
                                 style = SoftType.meta,
                                 color = s.ink2,
-                                maxLines = 1,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }

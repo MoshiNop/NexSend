@@ -1,8 +1,12 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package app.nexsend.ui.screens
 
+import app.nexsend.ui.soft.SoftFitText
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +19,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -60,7 +63,6 @@ import app.nexsend.ui.soft.SoftSettingRow
 import app.nexsend.ui.soft.SoftSubScreenTopBar
 import app.nexsend.ui.soft.SoftSwitch
 import app.nexsend.ui.soft.SoftTextField
-import app.nexsend.ui.theme.SoftPalette
 import app.nexsend.ui.theme.SoftType
 import app.nexsend.ui.theme.soft
 import org.json.JSONObject
@@ -130,7 +132,7 @@ fun NetworkScreen(
         // 2. Listening Ports Card with 3 Pastel Pills (matches NexSend Soft reference)
         item(key = "portsCard") {
             SoftRiseIn(index = 0) {
-                SoftCard(shape = RoundedCornerShape(26.dp), contentPadding = PaddingValues(18.dp)) {
+                SoftCard(contentPadding = PaddingValues(18.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -160,21 +162,21 @@ fun NetworkScreen(
                             label = "Discovery",
                             port = state.discoveryPort.toString(),
                             proto = "UDP",
-                            bg = SoftPalette.Lavender,
+                            bg = soft.lavender,
                             modifier = Modifier.weight(1f),
                         )
                         PortPastelTile(
                             label = "Transfer",
                             port = state.transferPort.toString(),
                             proto = "TCP",
-                            bg = SoftPalette.Mint,
+                            bg = soft.mint,
                             modifier = Modifier.weight(1f),
                         )
                         PortPastelTile(
                             label = "Web",
                             port = state.browserSharePort.toString(),
                             proto = "HTTP",
-                            bg = SoftPalette.Butter,
+                            bg = soft.butter,
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -195,17 +197,16 @@ fun NetworkScreen(
 
         // 3. Speed Limits Card
         item(key = "speedLimits") {
-            SoftCard(shape = RoundedCornerShape(26.dp), contentPadding = PaddingValues(18.dp)) {
+            SoftCard(contentPadding = PaddingValues(18.dp)) {
                 Text("Speed limits", style = SoftType.sectionTitle, color = s.ink)
                 Spacer(Modifier.height(12.dp))
 
-                Text("Upload cap", style = SoftType.meta.copy(fontWeight = FontWeight.Bold), color = s.ink2)
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Text("Upload cap", style = SoftType.meta.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold), color = s.ink2)
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     NETWORK_BANDWIDTH_PRESETS.forEach { (label, bps) ->
                         SoftChip(
@@ -216,15 +217,14 @@ fun NetworkScreen(
                     }
                 }
 
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(16.dp))
 
-                Text("Download cap", style = SoftType.meta.copy(fontWeight = FontWeight.Bold), color = s.ink2)
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Text("Download cap", style = SoftType.meta.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold), color = s.ink2)
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     NETWORK_BANDWIDTH_PRESETS.forEach { (label, bps) ->
                         SoftChip(
@@ -243,8 +243,8 @@ fun NetworkScreen(
             SoftSettingGroup {
                 SoftSettingRow(
                     icon = LucideIcons.Zap,
-                    iconBg = SoftPalette.Peach,
-                    iconTint = SoftPalette.Orange,
+                    iconBg = soft.peach,
+                    iconTint = soft.peachInk,
                     title = "Speed boost",
                     subtitle = "Adaptive socket buffers for high-throughput Wi-Fi",
                     trailing = {
@@ -268,8 +268,8 @@ fun NetworkScreen(
                 SoftSettingDivider()
                 SoftSettingRow(
                     icon = LucideIcons.ShieldCheck,
-                    iconBg = SoftPalette.Mint,
-                    iconTint = SoftPalette.Ok,
+                    iconBg = soft.mint,
+                    iconTint = soft.ok,
                     title = "Encryption",
                     subtitle = "ChaCha20-Poly1305 · BLAKE3 verified",
                     trailing = { SoftPill(text = "Always on", tone = SoftPillTone.Ok) },
@@ -277,8 +277,8 @@ fun NetworkScreen(
                 SoftSettingDivider()
                 SoftSettingRow(
                     icon = LucideIcons.Wifi,
-                    iconBg = SoftPalette.Sky,
-                    iconTint = SoftPalette.Cobalt,
+                    iconBg = soft.sky,
+                    iconTint = soft.skyInk,
                     title = "Ignore VPN adapters",
                     subtitle = "Prefer physical Wi-Fi / LAN interfaces",
                     trailing = {
@@ -303,8 +303,8 @@ fun NetworkScreen(
                 SoftSettingDivider()
                 SoftSettingRow(
                     icon = LucideIcons.Gauge,
-                    iconBg = SoftPalette.Butter,
-                    iconTint = SoftPalette.Ochre,
+                    iconBg = soft.butter,
+                    iconTint = soft.butterInk,
                     title = "Background reliability",
                     subtitle = buildString {
                         append(if (ignoringBattery) "Unrestricted background active" else "Battery saver may pause screen-off transfers")
@@ -335,8 +335,8 @@ fun NetworkScreen(
             SoftSettingGroup {
                 SoftSettingRow(
                     icon = LucideIcons.Globe,
-                    iconBg = SoftPalette.Lavender,
-                    iconTint = SoftPalette.Indigo,
+                    iconBg = soft.lavender,
+                    iconTint = soft.lavenderInk,
                     title = "LocalSend v2",
                     subtitle = "Discover & exchange with LocalSend peers (port 53317)",
                     trailing = {
@@ -431,8 +431,8 @@ fun NetworkScreen(
                 SoftSettingDivider()
                 SoftSettingRow(
                     icon = LucideIcons.Share2,
-                    iconBg = SoftPalette.Sky,
-                    iconTint = SoftPalette.Cobalt,
+                    iconBg = soft.sky,
+                    iconTint = soft.skyInk,
                     title = "PairDrop (WebRTC)",
                     subtitle = if (!state.enablePairDropCompat) {
                         "Exchange files & text with PairDrop web and mobile peers"
@@ -485,8 +485,8 @@ fun NetworkScreen(
                 SoftSettingDivider()
                 SoftSettingRow(
                     icon = LucideIcons.Link2,
-                    iconBg = SoftPalette.Peach,
-                    iconTint = SoftPalette.Orange,
+                    iconBg = soft.peach,
+                    iconTint = soft.peachInk,
                     title = "Relay server",
                     subtitle = "Opt-in E2EE relay to reach your paired devices off the local network",
                     trailing = {
@@ -522,7 +522,7 @@ fun NetworkScreen(
         // 6. Network & Discovery Diagnostics
         item(key = "diagHeader") { SoftGroupHeader("Diagnostics") }
         item(key = "diagCard") {
-            SoftCard(shape = RoundedCornerShape(26.dp), contentPadding = PaddingValues(18.dp)) {
+            SoftCard(contentPadding = PaddingValues(18.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -537,7 +537,7 @@ fun NetworkScreen(
                         )
                     }
                     if (state.isRunningDiagnostics) {
-                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = s.orange)
+                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = s.accentText)
                     } else {
                         SoftButton(
                             label = "Run Check",
@@ -596,7 +596,7 @@ fun NetworkScreen(
                                 }
                                 Text(finding.plainExplanation, style = SoftType.meta, color = s.ink2)
                                 finding.suggestedFix?.takeIf { it.isNotBlank() }?.let { fix ->
-                                    Text("Tip: $fix", style = SoftType.meta.copy(fontWeight = FontWeight.SemiBold), color = s.orange)
+                                    Text("Tip: $fix", style = SoftType.meta.copy(fontWeight = FontWeight.SemiBold), color = s.accentText)
                                 }
                             }
                         }
@@ -634,12 +634,12 @@ private fun PortPastelTile(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Text(label, style = SoftType.micro, color = SoftPalette.OnPastelSub)
-        Text(
+        SoftFitText(label, style = SoftType.micro, color = soft.ink2)
+        SoftFitText(
             text = port,
-            style = SoftType.sectionTitle.copy(fontSize = 18.sp),
-            color = SoftPalette.OnPastelInk,
+            style = SoftType.sectionTitle.copy(fontSize = 18.sp, fontFeatureSettings = "tnum"),
+            color = soft.ink,
         )
-        Text(proto, style = SoftType.micro, color = SoftPalette.OnPastelSub)
+        SoftFitText(proto, style = SoftType.micro, color = soft.ink2)
     }
 }

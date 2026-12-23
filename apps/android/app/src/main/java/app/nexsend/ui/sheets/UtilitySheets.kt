@@ -1,5 +1,10 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package app.nexsend.ui.sheets
 
+import app.nexsend.ui.soft.SoftButtonRow
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,20 +47,18 @@ import app.nexsend.bridge.AndroidUiState
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.PeerUiModel
 import app.nexsend.ui.components.LucideIcons
-import app.nexsend.ui.soft.FaceMood
 import app.nexsend.ui.soft.SoftButton
 import app.nexsend.ui.soft.SoftButtonVariant
 import app.nexsend.ui.soft.SoftCard
 import app.nexsend.ui.soft.SoftChip
 import app.nexsend.ui.soft.SoftEmptyState
-import app.nexsend.ui.soft.SoftFaceAvatar
+import app.nexsend.ui.soft.SoftAvatar
 import app.nexsend.ui.soft.SoftFloatingDialog
 import app.nexsend.ui.soft.SoftPill
 import app.nexsend.ui.soft.SoftPillTone
 import app.nexsend.ui.soft.SoftSheetContainer
 import app.nexsend.ui.soft.SoftTextField
 import app.nexsend.ui.soft.softPressable
-import app.nexsend.ui.theme.SoftPalette
 import app.nexsend.ui.theme.SoftType
 import app.nexsend.ui.theme.soft
 import org.json.JSONObject
@@ -266,7 +269,7 @@ fun GroupRoomSheet(
     ) {
         if (inRoom) {
             SoftCard(
-                backgroundColor = SoftPalette.Mint,
+                backgroundColor = soft.mint,
                 shape = RoundedCornerShape(22.dp),
                 contentPadding = PaddingValues(16.dp),
             ) {
@@ -277,25 +280,24 @@ fun GroupRoomSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column {
-                            Text("Active room code", style = SoftType.meta, color = SoftPalette.OnPastelSub)
+                            Text("Active room code", style = SoftType.meta, color = soft.ink2)
                             Text(
                                 text = activeRoom,
                                 style = SoftType.mono.copy(fontSize = 24.sp, fontWeight = FontWeight.ExtraBold),
-                                color = SoftPalette.OnPastelInk,
+                                color = soft.ink,
                             )
                         }
                         SoftPill(text = "${roomTargetPeers.size} Online", tone = SoftPillTone.Ink)
                     }
-                    Row(
+                    SoftButtonRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        spacing = 8.dp,
                     ) {
                         SoftButton(
                             label = "Copy Code",
                             onClick = { bridge.copyTextToClipboard("Room Code", activeRoom) },
                             variant = SoftButtonVariant.OnPastelWhite,
                             leadingIcon = LucideIcons.Copy,
-                            modifier = Modifier.weight(1f),
                         )
                         SoftButton(
                             label = "Leave Room",
@@ -306,7 +308,6 @@ fun GroupRoomSheet(
                                 )
                             },
                             variant = SoftButtonVariant.OnPastelInk,
-                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -331,7 +332,7 @@ fun GroupRoomSheet(
                 SoftTextField(
                     value = dropNote,
                     onValueChange = { dropNote = it },
-                    placeholder = "Share a link or note with everyone in this room…",
+                    placeholder = "Message everyone in this room…",
                     backgroundColor = s.canvas,
                 )
                 SoftButton(
@@ -357,7 +358,7 @@ fun GroupRoomSheet(
                     Text("Room activity", style = SoftType.groupLabel, color = s.ink2)
                     state.roomDroppedItems.forEach { dropped ->
                         SoftCard(
-                            backgroundColor = s.canvas,
+                            backgroundColor = s.card,
                             shape = RoundedCornerShape(16.dp),
                             contentPadding = PaddingValues(12.dp),
                         ) {
@@ -443,9 +444,8 @@ fun ProfileSheet(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            SoftFaceAvatar(
-                backgroundColor = SoftPalette.Peach,
-                mood = FaceMood.Smile,
+            SoftAvatar(
+                backgroundColor = soft.peach,
                 size = 64.dp,
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -462,9 +462,9 @@ fun ProfileSheet(
             modifier = Modifier.testTag("profile_alias_input"),
         )
 
-        Row(
+        SoftButtonRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            spacing = 8.dp,
         ) {
             SoftButton(
                 label = "Save Name",
@@ -483,7 +483,6 @@ fun ProfileSheet(
                 enabled = aliasDraft.trim().isNotEmpty() && aliasDraft.trim() != state.alias,
                 variant = SoftButtonVariant.Primary,
                 modifier = Modifier
-                    .weight(1f)
                     .testTag("profile_save_btn"),
             )
             SoftButton(
@@ -499,7 +498,7 @@ fun ProfileSheet(
         }
 
         SoftCard(
-            backgroundColor = s.canvas,
+            backgroundColor = s.card,
             shape = RoundedCornerShape(18.dp),
             contentPadding = PaddingValues(14.dp),
         ) {
@@ -515,29 +514,27 @@ fun ProfileSheet(
                     "Receive Folder: ${state.downloadDir}",
                     style = SoftType.meta,
                     color = s.ink2,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
 
-        Row(
+        SoftButtonRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            spacing = 8.dp,
         ) {
             SoftButton(
                 label = "Receive Folder",
                 onClick = onPickCustomDownloadFolder,
                 variant = SoftButtonVariant.Soft,
                 leadingIcon = LucideIcons.Folder,
-                modifier = Modifier.weight(1f),
             )
             SoftButton(
                 label = "Copy Fingerprint",
                 onClick = { bridge.copyTextToClipboard("Device Fingerprint", state.fingerprintHex) },
                 variant = SoftButtonVariant.Soft,
                 leadingIcon = LucideIcons.Copy,
-                modifier = Modifier.weight(1f),
             )
         }
     }
@@ -636,7 +633,7 @@ fun GlobalSearchSheet(
                         title = peer.displayName,
                         subtitle = "Online Peer • ${peer.platform} • ${peer.ipPort}",
                         actionLabel = if (state.stagedItems.isNotEmpty()) "Send" else "Select",
-                        badgeBg = SoftPalette.Mint,
+                        badgeBg = soft.mint,
                         onClick = {
                             onSelectPeer(peer)
                             onDismiss()
@@ -648,7 +645,7 @@ fun GlobalSearchSheet(
                         title = saved.displayName,
                         subtitle = "Saved Peer (Offline) • ${saved.platform}",
                         actionLabel = "Copy ID",
-                        badgeBg = SoftPalette.Blush,
+                        badgeBg = soft.blush,
                         onClick = {
                             bridge.copyTextToClipboard("Peer Device ID", saved.deviceId)
                             onDismiss()
@@ -660,7 +657,7 @@ fun GlobalSearchSheet(
                         title = rec.name,
                         subtitle = "Recent ${rec.category} • ${NexSendAndroidBridge.formatShortSize(rec.sizeBytes)}",
                         actionLabel = "Stage",
-                        badgeBg = SoftPalette.Lavender,
+                        badgeBg = soft.lavender,
                         onClick = {
                             bridge.stageRecentItem(rec)
                             onStagedFromSearch()
@@ -673,7 +670,7 @@ fun GlobalSearchSheet(
                         title = item.name,
                         subtitle = "Received • ${NexSendAndroidBridge.formatShortSize(item.sizeBytes)}",
                         actionLabel = "Open",
-                        badgeBg = SoftPalette.Butter,
+                        badgeBg = soft.butter,
                         onClick = {
                             bridge.openFilePath(
                                 item.contentUriString.ifBlank { item.localPath },
@@ -688,7 +685,7 @@ fun GlobalSearchSheet(
                         title = app.appName,
                         subtitle = "App • ${NexSendAndroidBridge.formatShortSize(app.sizeBytes)}",
                         actionLabel = "Stage APK",
-                        badgeBg = SoftPalette.Sky,
+                        badgeBg = soft.sky,
                         onClick = {
                             bridge.stageInstalledApp(app) {
                                 onStagedFromSearch()
@@ -702,7 +699,7 @@ fun GlobalSearchSheet(
                         title = v.name,
                         subtitle = "Safe Vault • ${NexSendAndroidBridge.formatShortSize(v.sizeBytes)}",
                         actionLabel = "Export",
-                        badgeBg = SoftPalette.Pink,
+                        badgeBg = soft.pink,
                         onClick = {
                             bridge.unlockFromSafeVault(v, null)
                             onDismiss()
@@ -714,7 +711,7 @@ fun GlobalSearchSheet(
                         title = h.fileName,
                         subtitle = "${h.direction} • ${h.peerName} • ${h.status}",
                         actionLabel = if (h.savedPaths.isNotEmpty()) "Open" else "Copy",
-                        badgeBg = SoftPalette.Peach,
+                        badgeBg = soft.peach,
                         onClick = {
                             if (h.savedPaths.isNotEmpty()) {
                                 bridge.openFilePath(
@@ -748,7 +745,7 @@ private fun SoftSearchResultRow(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 52.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(s.canvas, RoundedCornerShape(16.dp))
+            .background(s.card, RoundedCornerShape(16.dp))
             .softPressable(onClick = onClick)
             .semantics { contentDescription = "$title, $actionLabel" }
             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -766,21 +763,21 @@ private fun SoftSearchResultRow(
                 text = title,
                 style = SoftType.itemTitle,
                 color = s.ink,
-                maxLines = 1,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = subtitle,
                 style = SoftType.meta,
                 color = s.ink2,
-                maxLines = 1,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
         }
         Text(
             text = actionLabel,
             style = SoftType.button,
-            color = s.orange,
+            color = s.accentText,
         )
     }
 }
@@ -820,15 +817,14 @@ fun AddManualPeerSheet(
             placeholder = "Optional device nickname",
             backgroundColor = s.canvas,
         )
-        Row(
+        SoftButtonRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            spacing = 8.dp,
         ) {
             SoftButton(
                 label = "Cancel",
                 onClick = onDismiss,
                 variant = SoftButtonVariant.Soft,
-                modifier = Modifier.weight(1f),
             )
             SoftButton(
                 label = "Connect",
@@ -839,7 +835,6 @@ fun AddManualPeerSheet(
                 enabled = endpoint.isNotBlank(),
                 variant = SoftButtonVariant.Primary,
                 modifier = Modifier
-                    .weight(1f)
                     .testTag("manual_peer_connect_btn"),
             )
         }
@@ -861,22 +856,22 @@ fun AppInfoDialog(
         subtitle = "Version 0.1.0 • Encrypted LAN & Web Share",
     ) {
         SoftCard(
-            backgroundColor = SoftPalette.Lavender,
+            backgroundColor = soft.lavender,
             shape = RoundedCornerShape(20.dp),
             contentPadding = PaddingValues(14.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Security & Protocol", style = SoftType.itemTitle, color = SoftPalette.OnPastelInk)
+                Text("Security & Protocol", style = SoftType.itemTitle, color = soft.ink)
                 Text(
                     text = "End-to-end encrypted peer transfers using X25519 key agreement, ChaCha20-Poly1305 AEAD, Ed25519 identity verification, and SHA-256 integrity checks.",
                     style = SoftType.meta,
-                    color = SoftPalette.OnPastelSub,
+                    color = soft.ink2,
                 )
             }
         }
 
         SoftCard(
-            backgroundColor = s.canvas,
+            backgroundColor = s.card,
             shape = RoundedCornerShape(20.dp),
             contentPadding = PaddingValues(14.dp),
         ) {
@@ -902,7 +897,7 @@ fun AppInfoDialog(
                     "Receive Folder: ${state.downloadDir}",
                     style = SoftType.meta,
                     color = s.ink2,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
                 SoftChip(
@@ -914,9 +909,9 @@ fun AppInfoDialog(
             }
         }
 
-        Row(
+        SoftButtonRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            spacing = 8.dp,
         ) {
             SoftButton(
                 label = "Device Identity",
@@ -925,13 +920,11 @@ fun AppInfoDialog(
                     onEditDeviceProfile()
                 },
                 variant = SoftButtonVariant.Soft,
-                modifier = Modifier.weight(1f),
             )
             SoftButton(
                 label = "Close",
                 onClick = onDismiss,
                 variant = SoftButtonVariant.Primary,
-                modifier = Modifier.weight(1f),
             )
         }
     }
@@ -957,8 +950,8 @@ fun PairDropSettingsDialog(
         title = "PairDrop Settings",
         subtitle = "Signaling server, 6-digit pair keys & temporary public rooms",
         icon = LucideIcons.Globe,
-        iconTint = SoftPalette.Cobalt,
-        iconBackground = SoftPalette.Sky,
+        iconTint = soft.skyInk,
+        iconBackground = soft.sky,
         dismissible = true,
         onDismiss = onDismiss,
         maxWidth = 420.dp,
@@ -969,22 +962,20 @@ fun PairDropSettingsDialog(
             )
         },
         footer = {
-            Row(
+            SoftButtonRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                spacing = 8.dp,
             ) {
                 SoftButton(
                     label = "Refresh Rooms",
                     onClick = { bridge.scanCompatPeers() },
                     enabled = state.pairDropConnected,
                     variant = SoftButtonVariant.Soft,
-                    modifier = Modifier.weight(1f),
                 )
                 SoftButton(
                     label = "Done",
                     onClick = onDismiss,
                     variant = SoftButtonVariant.Primary,
-                    modifier = Modifier.weight(1f),
                 )
             }
         },
@@ -1042,9 +1033,9 @@ fun PairDropSettingsDialog(
                     backgroundColor = s.canvas,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(
+                SoftButtonRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    spacing = 8.dp,
                 ) {
                     SoftButton(
                         label = "Connect",
@@ -1056,7 +1047,6 @@ fun PairDropSettingsDialog(
                         },
                         enabled = serverUrlDraft.trim().isNotEmpty(),
                         variant = SoftButtonVariant.Ink,
-                        modifier = Modifier.weight(1f),
                     )
                     SoftButton(
                         label = "Default",
@@ -1079,17 +1069,23 @@ fun PairDropSettingsDialog(
                 Text("6-Digit Pair Key", style = SoftType.groupLabel, color = s.ink2)
                 val activePairKey = state.pairDropActivePairKey
                 if (!activePairKey.isNullOrBlank()) {
-                    Row(
+                    // The code keeps its full width; its actions drop to the next line when the
+                    // two do not fit side by side.
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
                             text = activePairKey,
                             style = SoftType.codeDigit,
                             color = s.ok,
+                            modifier = Modifier.align(Alignment.CenterVertically),
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             SoftPill(
                                 text = "Copy",
                                 tone = SoftPillTone.Ghost,
@@ -1145,17 +1141,23 @@ fun PairDropSettingsDialog(
                 Text("Temporary Public Room", style = SoftType.groupLabel, color = s.ink2)
                 val activeRoomId = state.pairDropPublicRoomId
                 if (!activeRoomId.isNullOrBlank()) {
-                    Row(
+                    // The code keeps its full width; its actions drop to the next line when the
+                    // two do not fit side by side.
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
                             text = activeRoomId,
                             style = SoftType.codeDigit,
-                            color = s.orange,
+                            color = s.accentText,
+                            modifier = Modifier.align(Alignment.CenterVertically),
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             SoftPill(
                                 text = "Copy",
                                 tone = SoftPillTone.Ghost,

@@ -1,5 +1,7 @@
 package app.nexsend.ui.screens
 
+import app.nexsend.ui.soft.SoftAnimatedItem
+import androidx.compose.foundation.layout.heightIn
 import android.Manifest
 import android.content.IntentSender
 import android.content.pm.PackageManager
@@ -20,7 +22,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,10 +37,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
@@ -56,7 +55,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -64,7 +62,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -92,7 +89,6 @@ import app.nexsend.ui.soft.SoftSectionHeader
 import app.nexsend.ui.soft.SoftStorageBarItem
 import app.nexsend.ui.soft.SoftStorageBars
 import app.nexsend.ui.soft.SoftTextField
-import app.nexsend.ui.theme.SoftPalette
 import app.nexsend.ui.theme.SoftType
 import app.nexsend.ui.theme.soft
 import kotlinx.coroutines.Dispatchers
@@ -189,7 +185,7 @@ fun FilesScreen(
     }
 
     // Compute real category storage breakdown for the 4 hatched NexSend Soft bars
-    val storageBars = remember(state.receivedFiles, state.recentFiles, state.storagePrimaryFraction, state.storageSecondaryFraction) {
+    val storageBars = remember(state.receivedFiles, state.recentFiles, state.storagePrimaryFraction, state.storageSecondaryFraction, s) {
         val allEntries = (state.receivedFiles + state.recentFiles).distinctBy { it.id }
         var photoBytes = 0L
         var videoBytes = 0L
@@ -216,10 +212,10 @@ fun FilesScreen(
             listOf(usedPct, 0, 0, freePct)
         }
         listOf(
-            SoftStorageBarItem("Photos", pPct, SoftPalette.DeepPink, SoftPalette.OnPastelInk),
-            SoftStorageBarItem("Videos", vPct, SoftPalette.Brown, Color.White),
-            SoftStorageBarItem("Docs", dPct, SoftPalette.Sage, Color.White),
-            SoftStorageBarItem("Other", oPct, SoftPalette.Lavender, SoftPalette.OnPastelInk),
+            SoftStorageBarItem("Photos", pPct, s.pinkInk, s.ink),
+            SoftStorageBarItem("Videos", vPct, s.skyInk, s.ink),
+            SoftStorageBarItem("Docs", dPct, s.mintInk, s.ink),
+            SoftStorageBarItem("Other", oPct, s.lavenderInk, s.ink),
         )
     }
 
@@ -281,7 +277,7 @@ fun FilesScreen(
                         }
                         Text(
                             text = "${state.storageUsedGb} GB",
-                            style = SoftType.sectionTitle.copy(color = s.orange),
+                            style = SoftType.sectionTitle.copy(color = s.accentText),
                         )
                     }
                     Spacer(Modifier.height(14.dp))
@@ -325,11 +321,13 @@ fun FilesScreen(
 
         // 4. Category Filter Chips
         item(key = "categoryChips") {
-            LazyRow(
+            // Chips wrap, so no category is ever cut off at the edge of the screen.
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(FILE_FILTER_CATEGORIES, key = { it }) { cat ->
+                FILE_FILTER_CATEGORIES.forEach { cat ->
                     SoftChip(
                         label = cat,
                         selected = selectedCategoryFilter == cat,
@@ -347,10 +345,10 @@ fun FilesScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    SoftQuickTile("Photos", LucideIcons.Image, SoftPalette.Pink, onPickPhotos, Modifier.weight(1f))
-                    SoftQuickTile("Videos", LucideIcons.Film, SoftPalette.Sky, onPickVideos, Modifier.weight(1f))
-                    SoftQuickTile("Audio", LucideIcons.Headphones, SoftPalette.Butter, onPickAudio, Modifier.weight(1f))
-                    SoftQuickTile("Docs", LucideIcons.FileText, SoftPalette.Lavender, onPickDocuments, Modifier.weight(1f))
+                    SoftQuickTile("Photos", LucideIcons.Image, soft.pink, onPickPhotos, Modifier.weight(1f))
+                    SoftQuickTile("Videos", LucideIcons.Film, soft.sky, onPickVideos, Modifier.weight(1f))
+                    SoftQuickTile("Audio", LucideIcons.Headphones, soft.butter, onPickAudio, Modifier.weight(1f))
+                    SoftQuickTile("Docs", LucideIcons.FileText, soft.lavender, onPickDocuments, Modifier.weight(1f))
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -359,14 +357,14 @@ fun FilesScreen(
                     SoftQuickTile(
                         label = "Apps (${state.installedApps.size})",
                         icon = LucideIcons.LayoutGrid,
-                        iconBg = SoftPalette.Mint,
+                        iconBg = soft.mint,
                         onClick = onOpenApps,
                         modifier = Modifier.weight(1f),
                     )
                     SoftQuickTile(
                         label = "Archives",
                         icon = LucideIcons.FileArchive,
-                        iconBg = SoftPalette.Peach,
+                        iconBg = soft.peach,
                         onClick = onPickArchives,
                         modifier = Modifier.weight(1f),
                     )
@@ -383,7 +381,7 @@ fun FilesScreen(
                 SoftPastelTile(
                     title = "Safe Vault",
                     subtitle = if (state.vaultUnlocked) "Unlocked · ${state.vaultItems.size} file(s)" else "PIN locked · ${state.vaultItems.size}",
-                    backgroundColor = SoftPalette.Lavender,
+                    backgroundColor = soft.lavender,
                     height = 122.dp,
                     onClick = onOpenSafeVault,
                     modifier = Modifier
@@ -393,7 +391,7 @@ fun FilesScreen(
                 SoftPastelTile(
                     title = "Trash",
                     subtitle = "${state.trashItems.size} recoverable",
-                    backgroundColor = SoftPalette.Blush,
+                    backgroundColor = soft.blush,
                     height = 122.dp,
                     onClick = onOpenTrash,
                     modifier = Modifier
@@ -405,27 +403,22 @@ fun FilesScreen(
 
         // 7. Sort Chips + Select Mode Toggle
         item(key = "sortAndSelect") {
-            Row(
+            // Sort choices and the select toggle share one wrapping line.
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    FileSortOption.entries.forEach { opt ->
-                        SoftChip(
-                            label = opt.label,
-                            selected = selectedSort == opt,
-                            onClick = { selectedSortName = opt.name },
-                        )
-                    }
+                FileSortOption.entries.forEach { opt ->
+                    SoftChip(
+                        label = opt.label,
+                        selected = selectedSort == opt,
+                        onClick = { selectedSortName = opt.name },
+                    )
                 }
                 if (allVisibleById.isNotEmpty()) {
                     SoftPill(
+                        modifier = Modifier.heightIn(min = 40.dp),
                         text = if (isSelectionMode) "Done" else "Select",
                         tone = if (isSelectionMode) SoftPillTone.SoftOrange else SoftPillTone.Ink,
                         onClick = {
@@ -450,7 +443,7 @@ fun FilesScreen(
                 val selectedReceived = remember(selectedEntries, receivedIds) {
                     selectedEntries.filter { it.id in receivedIds }
                 }
-                SoftCard(shape = RoundedCornerShape(24.dp), contentPadding = PaddingValues(16.dp)) {
+                SoftCard(contentPadding = PaddingValues(16.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -557,7 +550,7 @@ fun FilesScreen(
         // 9. Optional MediaStore Gallery Permission Banner
         if (state.recentFiles.isEmpty() && !hasMediaReadPerm && searchQuery.isBlank()) {
             item(key = "recentMediaPermPrompt") {
-                SoftCard(shape = RoundedCornerShape(24.dp), contentPadding = PaddingValues(16.dp)) {
+                SoftCard(contentPadding = PaddingValues(16.dp)) {
                     Text("Browse recent gallery inline", style = SoftType.itemTitle, color = s.ink)
                     Spacer(Modifier.height(4.dp))
                     Text(
@@ -594,41 +587,43 @@ fun FilesScreen(
                 )
             }
             itemsIndexed(filteredReceived, key = { _, r -> "recv-${r.id}" }) { _, rec ->
-                val isAppPkg = ApkBundleInstaller.isApkOrBundleName(rec.name)
-                val isSelected = rec.id in multiSelect.selectedIds
-                SoftFileEntryRow(
-                    entry = rec,
-                    isSelectionMode = isSelectionMode,
-                    isSelected = isSelected,
-                    openLabel = if (isAppPkg) "Install APK" else "Open",
-                    onTapRow = {
-                        if (isSelectionMode) multiSelect = multiSelect.toggle(rec.id)
-                        else onOpenReceivedFile(rec)
-                    },
-                    onLongPressRow = {
-                        if (state.enableSoundAndHaptics) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        }
-                        selectionModeExplicit = true
-                        multiSelect = multiSelect.toggle(rec.id)
-                    },
-                    onSelectFromMenu = {
-                        selectionModeExplicit = true
-                        multiSelect = multiSelect.toggle(rec.id)
-                    },
-                    onSendAction = { onStageRecentFile(rec) },
-                    onShareAction = { bridge.shareFilesExternally(listOf(rec)) },
-                    onVaultAction = { onMoveReceivedToVault(rec) },
-                    onDeleteAction = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-                            rec.contentUriString.startsWith("content://media/")
-                        ) {
-                            triggerDeleteEntries(listOf(rec))
-                        } else {
-                            onMoveReceivedToTrash(rec)
-                        }
-                    },
-                )
+                SoftAnimatedItem {
+                    val isAppPkg = ApkBundleInstaller.isApkOrBundleName(rec.name)
+                    val isSelected = rec.id in multiSelect.selectedIds
+                    SoftFileEntryRow(
+                        entry = rec,
+                        isSelectionMode = isSelectionMode,
+                        isSelected = isSelected,
+                        openLabel = if (isAppPkg) "Install APK" else "Open",
+                        onTapRow = {
+                            if (isSelectionMode) multiSelect = multiSelect.toggle(rec.id)
+                            else onOpenReceivedFile(rec)
+                        },
+                        onLongPressRow = {
+                            if (state.enableSoundAndHaptics) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            }
+                            selectionModeExplicit = true
+                            multiSelect = multiSelect.toggle(rec.id)
+                        },
+                        onSelectFromMenu = {
+                            selectionModeExplicit = true
+                            multiSelect = multiSelect.toggle(rec.id)
+                        },
+                        onSendAction = { onStageRecentFile(rec) },
+                        onShareAction = { bridge.shareFilesExternally(listOf(rec)) },
+                        onVaultAction = { onMoveReceivedToVault(rec) },
+                        onDeleteAction = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                                rec.contentUriString.startsWith("content://media/")
+                            ) {
+                                triggerDeleteEntries(listOf(rec))
+                            } else {
+                                onMoveReceivedToTrash(rec)
+                            }
+                        },
+                    )
+                }
             }
         }
 
@@ -641,51 +636,53 @@ fun FilesScreen(
                 )
             }
             itemsIndexed(filteredRecent, key = { _, r -> "rec-${r.id}" }) { _, rec ->
-                val isSelected = rec.id in multiSelect.selectedIds
-                SoftFileEntryRow(
-                    entry = rec,
-                    isSelectionMode = isSelectionMode,
-                    isSelected = isSelected,
-                    openLabel = "Open",
-                    onTapRow = {
-                        if (isSelectionMode) {
-                            multiSelect = multiSelect.toggle(rec.id)
-                        } else {
-                            bridge.openFilePath(
-                                rec.contentUriString.ifBlank { rec.localPath },
-                                displayNameHint = rec.name,
-                            )
-                        }
-                    },
-                    onLongPressRow = {
-                        if (state.enableSoundAndHaptics) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        }
-                        selectionModeExplicit = true
-                        multiSelect = multiSelect.toggle(rec.id)
-                    },
-                    onSelectFromMenu = {
-                        selectionModeExplicit = true
-                        multiSelect = multiSelect.toggle(rec.id)
-                    },
-                    onSendAction = { onStageRecentFile(rec) },
-                    onShareAction = { bridge.shareFilesExternally(listOf(rec)) },
-                    onVaultAction = if (rec.contentUriString.isNotBlank()) {
-                        {
-                            if (!state.vaultUnlocked) {
-                                onOpenSafeVault()
-                                bridge.showToast("Unlock Safe Vault first to encrypt ${rec.name}")
+                SoftAnimatedItem {
+                    val isSelected = rec.id in multiSelect.selectedIds
+                    SoftFileEntryRow(
+                        entry = rec,
+                        isSelectionMode = isSelectionMode,
+                        isSelected = isSelected,
+                        openLabel = "Open",
+                        onTapRow = {
+                            if (isSelectionMode) {
+                                multiSelect = multiSelect.toggle(rec.id)
                             } else {
-                                bridge.lockContentUrisIntoSafeVault(listOf(Uri.parse(rec.contentUriString)))
+                                bridge.openFilePath(
+                                    rec.contentUriString.ifBlank { rec.localPath },
+                                    displayNameHint = rec.name,
+                                )
                             }
-                        }
-                    } else null,
-                    onDeleteAction = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-                        rec.contentUriString.startsWith("content://media/")
-                    ) {
-                        { triggerDeleteEntries(listOf(rec)) }
-                    } else null,
-                )
+                        },
+                        onLongPressRow = {
+                            if (state.enableSoundAndHaptics) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            }
+                            selectionModeExplicit = true
+                            multiSelect = multiSelect.toggle(rec.id)
+                        },
+                        onSelectFromMenu = {
+                            selectionModeExplicit = true
+                            multiSelect = multiSelect.toggle(rec.id)
+                        },
+                        onSendAction = { onStageRecentFile(rec) },
+                        onShareAction = { bridge.shareFilesExternally(listOf(rec)) },
+                        onVaultAction = if (rec.contentUriString.isNotBlank()) {
+                            {
+                                if (!state.vaultUnlocked) {
+                                    onOpenSafeVault()
+                                    bridge.showToast("Unlock Safe Vault first to encrypt ${rec.name}")
+                                } else {
+                                    bridge.lockContentUrisIntoSafeVault(listOf(Uri.parse(rec.contentUriString)))
+                                }
+                            }
+                        } else null,
+                        onDeleteAction = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                            rec.contentUriString.startsWith("content://media/")
+                        ) {
+                            { triggerDeleteEntries(listOf(rec)) }
+                        } else null,
+                    )
+                }
             }
         }
 
@@ -699,8 +696,8 @@ fun FilesScreen(
                         "No matching $selectedCategoryFilter files"
                     },
                     subtitle = "Tap any category tile above to stage Photos, Videos, Audio, Documents, Apps, or Archives.",
-                    iconBg = SoftPalette.Lavender,
-                    iconTint = SoftPalette.Indigo,
+                    iconBg = soft.lavender,
+                    iconTint = soft.lavenderInk,
                 )
             }
         }
@@ -731,8 +728,8 @@ private fun SoftFileEntryRow(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 64.dp)
             .clip(shape)
-            .background(if (isSelected) s.orangeSoft else s.card, shape)
-            .then(if (isSelected) Modifier.border(1.5.dp, s.orange, shape) else Modifier)
+            .background(if (isSelected) s.accentSoft else s.card, shape)
+            .then(if (isSelected) Modifier.border(1.5.dp, s.accent, shape) else Modifier)
             .combinedClickable(onClick = onTapRow, onLongClick = onLongPressRow)
             .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -750,14 +747,14 @@ private fun SoftFileEntryRow(
                 text = entry.name,
                 style = SoftType.itemTitle,
                 color = s.ink,
-                maxLines = 2,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = "${classifyFileCategory(entry)} · ${NexSendAndroidBridge.formatShortSize(entry.sizeBytes)}",
                 style = SoftType.meta,
                 color = s.ink2,
-                maxLines = 1,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
         }

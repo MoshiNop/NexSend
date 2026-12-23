@@ -1,11 +1,24 @@
 package app.nexsend.ui.soft
 
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.layout.Layout
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -15,9 +28,11 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,16 +62,20 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -74,6 +93,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -84,18 +104,18 @@ import androidx.compose.ui.unit.sp
 import app.nexsend.ui.components.LucideIcons
 import app.nexsend.ui.theme.LocalSoftMotion
 import app.nexsend.ui.theme.LocalSoftWindowLayout
-import app.nexsend.ui.theme.SoftPalette
 import app.nexsend.ui.theme.SoftType
 import app.nexsend.ui.theme.soft
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Tactile press-in modifier matching NexSend Soft's 0.96 scale + crisp spring release.
+ * Press feedback for every tappable surface: a Material state layer plus a slight press-in that
+ * springs back. Apply it after `clip`, so the state layer takes the shape of the surface.
  */
 fun Modifier.softPressable(
     enabled: Boolean = true,
-    pressedScale: Float = 0.96f,
+    pressedScale: Float = 0.97f,
     haptic: Boolean = true,
     role: Role = Role.Button,
     onClick: () -> Unit,
@@ -113,12 +133,12 @@ fun Modifier.softPressable(
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
-            alpha = if (enabled) 1f else 0.48f
+            alpha = if (enabled) 1f else 0.42f
         }
         .clickable(
             enabled = enabled,
             interactionSource = interactionSource,
-            indication = null,
+            indication = ripple(),
             role = role,
             onClick = {
                 if (haptic) {
@@ -162,6 +182,32 @@ fun SoftRiseIn(
     }
 }
 
+/**
+ * A lazy-list row that fades in when it is added, slides when the list reorders and fades out
+ * when it goes. With Reduce Motion on, rows simply appear in place.
+ */
+@Composable
+fun LazyItemScope.SoftAnimatedItem(content: @Composable () -> Unit) {
+    val reduced = LocalSoftMotion.current.reduced
+    Box(
+        modifier = if (reduced) {
+            Modifier
+        } else {
+            Modifier.animateItem(
+                fadeInSpec = tween(durationMillis = 220, easing = LinearOutSlowInEasing),
+                placementSpec = spring(
+                    stiffness = Spring.StiffnessMediumLow,
+                    dampingRatio = 0.9f,
+                    visibilityThreshold = IntOffset.VisibilityThreshold,
+                ),
+                fadeOutSpec = tween(durationMillis = 140),
+            )
+        },
+    ) {
+        content()
+    }
+}
+
 enum class SoftButtonVariant {
     Primary,
     Ink,
@@ -185,39 +231,30 @@ fun SoftButton(
     trailingIcon: ImageVector? = null,
 ) {
     val s = soft
+    // Primary and Ink are both the filled main action; Soft is the tonal secondary one.
     val bg = when (variant) {
-        SoftButtonVariant.Primary -> s.orange
-        SoftButtonVariant.Ink -> s.fill
-        SoftButtonVariant.Soft -> s.card
-        SoftButtonVariant.Yellow -> s.yellow
+        SoftButtonVariant.Primary -> s.accent
+        SoftButtonVariant.Ink -> s.accent
+        SoftButtonVariant.Soft -> s.accentSoft
+        SoftButtonVariant.Yellow -> s.warnSoft
         SoftButtonVariant.Glass -> Color.White.copy(alpha = 0.16f)
         SoftButtonVariant.Danger -> s.badSoft
-        SoftButtonVariant.OnPastelInk -> SoftPalette.OnPastelInk
-        SoftButtonVariant.OnPastelWhite -> Color.White
+        SoftButtonVariant.OnPastelInk -> s.accent
+        SoftButtonVariant.OnPastelWhite -> s.card
     }
     val fg = when (variant) {
-        SoftButtonVariant.Primary -> Color.White
-        SoftButtonVariant.Ink -> s.onFill
-        SoftButtonVariant.Soft -> s.ink
-        SoftButtonVariant.Yellow -> SoftPalette.OnPastelInk
+        SoftButtonVariant.Primary -> s.onAccent
+        SoftButtonVariant.Ink -> s.onAccent
+        SoftButtonVariant.Soft -> s.onAccentSoft
+        SoftButtonVariant.Yellow -> s.warn
         SoftButtonVariant.Glass -> Color.White
         SoftButtonVariant.Danger -> s.bad
-        SoftButtonVariant.OnPastelInk -> Color.White
-        SoftButtonVariant.OnPastelWhite -> SoftPalette.OnPastelInk
+        SoftButtonVariant.OnPastelInk -> s.onAccent
+        SoftButtonVariant.OnPastelWhite -> s.ink
     }
     val height = if (large) 56.dp else 44.dp
-    val radius = if (large) 28.dp else 22.dp
-    val shape = RoundedCornerShape(radius)
-    val shadowMod = if (variant == SoftButtonVariant.Primary && enabled) {
-        Modifier.shadow(
-            elevation = 10.dp,
-            shape = shape,
-            ambientColor = s.orange.copy(alpha = 0.45f),
-            spotColor = s.orange.copy(alpha = 0.45f),
-        )
-    } else {
-        Modifier
-    }
+    val shape = CircleShape
+    val shadowMod = Modifier
 
     Row(
         modifier = modifier
@@ -226,8 +263,8 @@ fun SoftButton(
             .clip(shape)
             .background(bg, shape)
             .softPressable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = if (large) 22.dp else 16.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
+            .padding(horizontal = if (large) 24.dp else 18.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leadingIcon != null) {
@@ -238,12 +275,14 @@ fun SoftButton(
                 modifier = Modifier.size(if (large) 19.dp else 17.dp),
             )
         }
-        Text(
+        // A label that does not fit its button shrinks a little, then wraps: it is never cut.
+        SoftFitText(
             text = label,
             style = if (large) SoftType.buttonLarge else SoftType.button,
             color = fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            minScale = 0.86f,
+            fallbackLines = 2,
+            modifier = Modifier.weight(1f, fill = false),
         )
         if (trailingIcon != null) {
             Icon(
@@ -267,34 +306,35 @@ fun SoftPill(
 ) {
     val s = soft
     val bg = when (tone) {
-        SoftPillTone.Ink -> s.fill
-        SoftPillTone.Ghost -> s.card
+        SoftPillTone.Ink -> s.accent
+        SoftPillTone.Ghost -> s.muted
         SoftPillTone.Canvas -> s.canvas
         SoftPillTone.Ok -> s.okSoft
-        SoftPillTone.SoftOrange -> s.orangeSoft
+        SoftPillTone.SoftOrange -> s.accentSoft
         SoftPillTone.Bad -> s.badSoft
     }
     val fg = when (tone) {
-        SoftPillTone.Ink -> s.onFill
+        SoftPillTone.Ink -> s.onAccent
         SoftPillTone.Ghost -> s.ink2
         SoftPillTone.Canvas -> s.ink2
         SoftPillTone.Ok -> s.ok
-        SoftPillTone.SoftOrange -> s.orange
+        SoftPillTone.SoftOrange -> s.onAccentSoft
         SoftPillTone.Bad -> s.bad
     }
     val baseMod = modifier
-        .heightIn(min = 26.dp)
-        .clip(RoundedCornerShape(13.dp))
-        .background(bg, RoundedCornerShape(13.dp))
+        .heightIn(min = if (onClick != null) 36.dp else 26.dp)
+        .clip(CircleShape)
+        .background(bg, CircleShape)
         .let { if (onClick != null) it.softPressable(onClick = onClick) else it }
-        .padding(horizontal = 11.dp, vertical = 4.dp)
+        .padding(horizontal = if (onClick != null) 14.dp else 10.dp, vertical = 4.dp)
 
     Box(modifier = baseMod, contentAlignment = Alignment.Center) {
         Text(
             text = text,
-            style = SoftType.pill,
+            style = SoftType.pill.copy(fontSize = if (onClick != null) 13.sp else 12.sp, lineHeight = 16.sp),
             color = fg,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -309,38 +349,44 @@ fun SoftChip(
     leadingIcon: ImageVector? = null,
 ) {
     val s = soft
+    // An outlined chip reads on the canvas and on a card alike; the chosen one is filled.
     val bg by animateColorAsState(
-        targetValue = if (selected) s.fill else s.card,
-        animationSpec = tween(180),
+        targetValue = if (selected) s.accentSoft else s.accentSoft.copy(alpha = 0f),
+        animationSpec = tween(200),
         label = "chip_bg",
     )
+    val border by animateColorAsState(
+        targetValue = if (selected) s.accentSoft else s.outline,
+        animationSpec = tween(200),
+        label = "chip_border",
+    )
     val fg by animateColorAsState(
-        targetValue = if (selected) s.onFill else s.ink,
-        animationSpec = tween(180),
+        targetValue = if (selected) s.onAccentSoft else s.ink2,
+        animationSpec = tween(200),
         label = "chip_fg",
     )
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(12.dp)
     Row(
         modifier = modifier
-            .height(40.dp)
+            .heightIn(min = 40.dp)
             .clip(shape)
             .background(bg, shape)
-            .then(if (!selected) Modifier.border(1.dp, s.line, shape) else Modifier)
+            .border(1.dp, border, shape)
             .softPressable(onClick = onClick, role = Role.Tab)
             .semantics { this.selected = selected }
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 14.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leadingIcon != null) {
             Icon(leadingIcon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
         }
-        Text(
+        SoftFitText(
             text = label,
-            style = SoftType.chip,
+            style = SoftType.chip.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold),
             color = fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            minScale = 0.86f,
+            fallbackLines = 2,
         )
     }
 }
@@ -355,56 +401,123 @@ fun SoftSegmentedControl(
     onCanvas: Boolean = false,
 ) {
     val s = soft
+    val reduced = LocalSoftMotion.current.reduced
     val trackBg = when {
-        onPastel -> Color.White.copy(alpha = 0.60f)
+        onPastel -> s.card.copy(alpha = if (s.isDark) 0.42f else 0.62f)
         onCanvas -> s.canvas
-        else -> s.card
+        else -> s.muted
     }
-    Row(
+    val count = options.size.coerceAtLeast(1)
+    val gap = 4.dp
+    val trackShape = RoundedCornerShape(18.dp)
+    val segmentShape = RoundedCornerShape(14.dp)
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(trackBg, RoundedCornerShape(18.dp))
+            .clip(trackShape)
+            .background(trackBg, trackShape)
             .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        options.forEachIndexed { idx, label ->
-            val active = idx == selectedIndex
-            val pillBg = when {
-                active && onPastel -> SoftPalette.OnPastelInk
-                active -> s.fill
-                else -> Color.Transparent
-            }
-            val pillFg = when {
-                active && onPastel -> Color.White
-                active -> s.onFill
-                onPastel -> Color(0xFF5B544E)
-                else -> s.ink2
-            }
+        val segmentWidth = (maxWidth - gap * (count - 1)) / count
+        val target = (segmentWidth + gap) * selectedIndex.coerceIn(0, count - 1)
+        // The chosen segment is one surface that slides to its new place.
+        val indicatorX by animateDpAsState(
+            targetValue = target,
+            animationSpec = if (reduced) snap() else spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.82f),
+            label = "segment_indicator",
+        )
+        if (selectedIndex in 0 until count) {
             Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .height(38.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(pillBg, RoundedCornerShape(14.dp))
-                    .softPressable(onClick = { onSelect(idx) }, pressedScale = 0.97f, role = Role.Tab)
-                    .semantics { this.selected = active }
-                    .padding(horizontal = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    style = SoftType.body.copy(
-                        fontSize = 13.sp,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
-                    ),
-                    color = pillFg,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    .offset(x = indicatorX)
+                    .size(width = segmentWidth, height = 40.dp)
+                    .clip(segmentShape)
+                    .background(if (onPastel) s.accent else s.card, segmentShape),
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+            options.forEachIndexed { idx, label ->
+                val active = idx == selectedIndex
+                val pillFg by animateColorAsState(
+                    targetValue = when {
+                        active && onPastel -> s.onAccent
+                        active -> s.accentText
+                        else -> s.ink2
+                    },
+                    animationSpec = tween(200),
+                    label = "segment_fg",
                 )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .clip(segmentShape)
+                        .softPressable(onClick = { onSelect(idx) }, pressedScale = 0.98f, role = Role.Tab)
+                        .semantics { this.selected = active }
+                        .padding(horizontal = 3.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    SoftFitText(
+                        text = label,
+                        style = SoftType.body.copy(
+                            fontSize = 13.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                        ),
+                        color = pillFg,
+                        minScale = 0.7f,
+                    )
+                }
             }
         }
     }
+}
+
+/**
+ * One line of text that never loses its end: when the label is wider than its slot the type is
+ * stepped down (to `minScale` of its size at most). If it is still too wide it wraps onto up to
+ * `fallbackLines` lines, and only then is an ellipsis allowed.
+ */
+@Composable
+fun SoftFitText(
+    text: String,
+    style: TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+    minScale: Float = 0.78f,
+    textAlign: TextAlign = TextAlign.Center,
+    fallbackLines: Int = 1,
+) {
+    var scale by remember(text, style) { mutableStateOf(1f) }
+    var wrap by remember(text, style) { mutableStateOf(false) }
+    var settled by remember(text, style) { mutableStateOf(false) }
+    Text(
+        text = text,
+        style = style.copy(fontSize = style.fontSize * scale, lineHeight = style.lineHeight * scale),
+        color = color,
+        maxLines = if (wrap) fallbackLines else 1,
+        softWrap = wrap,
+        textAlign = textAlign,
+        overflow = if (settled) TextOverflow.Ellipsis else TextOverflow.Clip,
+        onTextLayout = { result ->
+            if (!settled) {
+                if (result.didOverflowWidth && scale > minScale) {
+                    scale = (scale - 0.06f).coerceAtLeast(minScale)
+                } else {
+                    if (result.didOverflowWidth && fallbackLines > 1) wrap = true
+                    settled = true
+                }
+            } else if (
+                result.lineCount > 0 &&
+                result.isLineEllipsized(result.lineCount - 1) &&
+                (scale > minScale || (!wrap && fallbackLines > 1))
+            ) {
+                // The slot got narrower after the label had settled: fit it again.
+                settled = false
+            }
+        },
+        modifier = modifier.drawWithContent { if (settled) drawContent() },
+    )
 }
 
 @Composable
@@ -417,25 +530,41 @@ fun SoftSwitch(
     contentDesc: String? = null,
 ) {
     val s = soft
-    val width = if (compact) 44.dp else 52.dp
-    val height = if (compact) 26.dp else 30.dp
-    val thumbSize = if (compact) 20.dp else 24.dp
-    val travel = width - thumbSize - 6.dp
-    val thumbOffset by animateDpAsState(
-        targetValue = if (checked) travel else 0.dp,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium, dampingRatio = 0.8f),
+    val reduced = LocalSoftMotion.current.reduced
+    // Material 3 switch: the thumb grows as it travels to the "on" side.
+    val width = if (compact) 46.dp else 52.dp
+    val height = if (compact) 28.dp else 32.dp
+    val inset = 4.dp
+    val thumbOn = height - inset * 2
+    val thumbOff = thumbOn * 0.68f
+    val motion = if (reduced) snap<Dp>() else spring(stiffness = Spring.StiffnessMedium, dampingRatio = 0.72f)
+    val thumbSize by animateDpAsState(if (checked) thumbOn else thumbOff, motion, label = "switch_thumb_size")
+    val thumbCenter by animateDpAsState(
+        targetValue = if (checked) width - inset - thumbOn / 2 else inset + thumbOn / 2,
+        animationSpec = motion,
         label = "switch_thumb",
     )
     val trackColor by animateColorAsState(
-        targetValue = if (checked) s.orange else s.muted,
-        animationSpec = tween(180),
+        targetValue = if (checked) s.accent else s.muted,
+        animationSpec = tween(200),
         label = "switch_track",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (checked) s.accent else s.outline,
+        animationSpec = tween(200),
+        label = "switch_border",
+    )
+    val thumbColor by animateColorAsState(
+        targetValue = if (checked) s.onAccent else s.ink3,
+        animationSpec = tween(200),
+        label = "switch_thumb_color",
     )
     val haptics = LocalHapticFeedback.current
 
     Box(
         modifier = modifier
             .defaultMinSize(minWidth = width, minHeight = 40.dp)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.42f }
             .toggleable(
                 value = checked,
                 enabled = enabled,
@@ -457,17 +586,15 @@ fun SoftSwitch(
                 .size(width = width, height = height)
                 .clip(CircleShape)
                 .background(trackColor, CircleShape)
-                .then(if (!checked) Modifier.border(1.dp, s.line, CircleShape) else Modifier)
-                .padding(3.dp),
+                .border(2.dp, borderColor, CircleShape),
             contentAlignment = Alignment.CenterStart,
         ) {
             Box(
                 modifier = Modifier
-                    .offset(x = thumbOffset)
+                    .offset(x = thumbCenter - thumbSize / 2)
                     .size(thumbSize)
-                    .shadow(2.dp, CircleShape)
                     .clip(CircleShape)
-                    .background(Color.White, CircleShape),
+                    .background(thumbColor, CircleShape),
             )
         }
     }
@@ -477,7 +604,7 @@ fun SoftSwitch(
 fun SoftCard(
     modifier: Modifier = Modifier,
     backgroundColor: Color = soft.card,
-    shape: Shape = RoundedCornerShape(28.dp),
+    shape: Shape = RoundedCornerShape(24.dp),
     contentPadding: PaddingValues = PaddingValues(18.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -491,6 +618,7 @@ fun SoftCard(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SoftSectionHeader(
     title: String,
@@ -498,21 +626,24 @@ fun SoftSectionHeader(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val s = soft
-    Row(
+    FlowRow(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = 6.dp),
+            .padding(top = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
             text = title,
-            style = SoftType.sectionTitle,
+            style = SoftType.sectionTitle.copy(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.ExtraBold),
             color = s.ink,
-            modifier = Modifier.semantics { heading() },
+            modifier = Modifier
+                .align(Alignment.CenterVertically)
+                .padding(end = 8.dp)
+                .semantics { heading() },
         )
         if (trailing != null) {
-            trailing()
+            Box(modifier = Modifier.align(Alignment.CenterVertically)) { trailing() }
         }
     }
 }
@@ -525,9 +656,9 @@ fun SoftGroupHeader(
     Text(
         text = title,
         style = SoftType.groupLabel,
-        color = soft.ink2,
+        color = soft.accentText,
         modifier = modifier
-            .padding(start = 4.dp, top = 8.dp, bottom = 2.dp)
+            .padding(start = 16.dp, top = 8.dp, bottom = 2.dp)
             .semantics { heading() },
     )
 }
@@ -540,15 +671,16 @@ fun SoftSettingGroup(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(26.dp))
-            .background(soft.card, RoundedCornerShape(26.dp)),
+            .clip(RoundedCornerShape(20.dp))
+            .background(soft.card, RoundedCornerShape(20.dp)),
         content = content,
     )
 }
 
+/** The gap between two rows of a grouped list: the canvas showing through. */
 @Composable
 fun SoftSettingDivider() {
-    HorizontalDivider(color = soft.line, thickness = 1.dp)
+    HorizontalDivider(color = soft.canvas, thickness = 2.dp)
 }
 
 @Composable
@@ -573,17 +705,17 @@ fun SoftSettingRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 62.dp)
-            .let { if (onClick != null) it.softPressable(pressedScale = 0.985f, onClick = onClick) else it }
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+            .defaultMinSize(minHeight = 64.dp)
+            .let { if (onClick != null) it.softPressable(pressedScale = 0.99f, onClick = onClick) else it }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Box(
             modifier = Modifier
                 .size(40.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(iconBg, RoundedCornerShape(14.dp)),
+                .clip(CircleShape)
+                .background(iconBg, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))
@@ -593,16 +725,17 @@ fun SoftSettingRow(
                 text = title,
                 style = SoftType.itemTitle,
                 color = s.ink,
-                maxLines = 1,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
-                    style = SoftType.meta,
+                    style = SoftType.meta.copy(fontSize = 13.sp, lineHeight = 18.sp),
                     color = s.ink2,
-                    maxLines = 2,
+                    maxLines = 6,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 1.dp),
                 )
             }
         }
@@ -648,16 +781,16 @@ fun SoftTextField(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     backgroundColor: Color = soft.card,
-    shape: Shape = RoundedCornerShape(22.dp),
+    shape: Shape = RoundedCornerShape(16.dp),
 ) {
     val s = soft
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 52.dp)
+            .defaultMinSize(minHeight = 56.dp)
             .clip(shape)
             .background(backgroundColor, shape)
-            .border(1.dp, s.line, shape)
+            .border(1.dp, s.outline, shape)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -672,12 +805,14 @@ fun SoftTextField(
         }
         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             if (value.isEmpty()) {
-                Text(
+                // The hint shrinks before it is cut, so it reads whole on a narrow field.
+                SoftFitText(
                     text = placeholder,
                     style = SoftType.body,
                     color = s.ink3,
-                    maxLines = if (singleLine) 1 else 3,
-                    overflow = TextOverflow.Ellipsis,
+                    minScale = 0.74f,
+                    textAlign = TextAlign.Start,
+                    fallbackLines = if (singleLine) 1 else 3,
                 )
             }
             BasicTextField(
@@ -686,7 +821,7 @@ fun SoftTextField(
                 singleLine = singleLine,
                 minLines = minLines,
                 textStyle = SoftType.body.copy(color = s.ink),
-                cursorBrush = SolidColor(s.orange),
+                cursorBrush = SolidColor(s.accent),
                 visualTransformation = visualTransformation,
                 keyboardOptions = keyboardOptions,
                 keyboardActions = keyboardActions,
@@ -741,9 +876,9 @@ fun SoftToastBanner(
     val s = soft
     Row(
         modifier = modifier
-            .shadow(14.dp, RoundedCornerShape(22.dp), ambientColor = Color.Black.copy(alpha = 0.25f))
-            .clip(RoundedCornerShape(22.dp))
-            .background(s.fill, RoundedCornerShape(22.dp))
+            .shadow(8.dp, RoundedCornerShape(16.dp), ambientColor = Color.Black.copy(alpha = 0.20f))
+            .clip(RoundedCornerShape(16.dp))
+            .background(s.inverse, RoundedCornerShape(16.dp))
             .softPressable(onClick = onDismiss)
             .padding(start = 10.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -753,21 +888,21 @@ fun SoftToastBanner(
             modifier = Modifier
                 .size(26.dp)
                 .clip(CircleShape)
-                .background(s.orange, CircleShape),
+                .background(s.accent, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = LucideIcons.Check,
                 contentDescription = null,
-                tint = Color.White,
+                tint = s.onAccent,
                 modifier = Modifier.size(14.dp),
             )
         }
         Text(
             text = message,
             style = SoftType.body.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
-            color = s.onFill,
-            maxLines = 2,
+            color = s.onInverse,
+            maxLines = 3,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -807,11 +942,11 @@ fun SoftSheetContainer(
         onDismissRequest = { if (dismissOnScrim) onDismiss() },
         sheetState = sheetState,
         sheetMaxWidth = windowLayout.sheetMaxWidth,
-        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         containerColor = s.canvas,
         contentColor = s.ink,
         tonalElevation = 0.dp,
-        scrimColor = Color(0x731E1B1A),
+        scrimColor = Color(0x7312111A),
         contentWindowInsets = { BottomSheetDefaults.windowInsets },
         properties = ModalBottomSheetProperties(
             shouldDismissOnBackPress = dismissOnScrim,
@@ -825,9 +960,9 @@ fun SoftSheetContainer(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(width = 44.dp, height = 5.dp)
+                        .size(width = 32.dp, height = 4.dp)
                         .clip(CircleShape)
-                        .background(s.ink3.copy(alpha = 0.50f), CircleShape),
+                        .background(s.outline, CircleShape),
                 )
             }
         },
@@ -847,11 +982,15 @@ fun SoftSheetContainer(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .padding(bottom = 14.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(top = 6.dp),
+                    ) {
                         Text(
                             text = title,
                             style = SoftType.sheetTitle,
@@ -861,9 +1000,9 @@ fun SoftSheetContainer(
                         if (!subtitle.isNullOrBlank()) {
                             Text(
                                 text = subtitle,
-                                style = SoftType.meta,
+                                style = SoftType.meta.copy(fontSize = 13.sp, lineHeight = 18.sp),
                                 color = s.ink2,
-                                modifier = Modifier.padding(top = 3.dp),
+                                modifier = Modifier.padding(top = 4.dp),
                             )
                         }
                     }
@@ -938,14 +1077,148 @@ fun SoftCircleButton(
     }
 }
 
+/**
+ * A round check mark for rows that can be chosen. It fills in and its tick scales up when the
+ * row is checked. The row carries the checkbox semantics; this is only the drawing.
+ */
+@Composable
+fun SoftCheckMark(checked: Boolean, modifier: Modifier = Modifier) {
+    val s = soft
+    val reduced = LocalSoftMotion.current.reduced
+    val fill by animateColorAsState(
+        targetValue = if (checked) s.accent else s.accent.copy(alpha = 0f),
+        animationSpec = tween(160),
+        label = "check_fill",
+    )
+    val ring by animateColorAsState(
+        targetValue = if (checked) s.accent else s.outline,
+        animationSpec = tween(160),
+        label = "check_ring",
+    )
+    val tick by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        animationSpec = if (reduced) snap() else spring(stiffness = Spring.StiffnessMedium, dampingRatio = 0.6f),
+        label = "check_tick",
+    )
+    Box(
+        modifier = modifier
+            .size(24.dp)
+            .clip(CircleShape)
+            .background(fill, CircleShape)
+            .border(2.dp, ring, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = LucideIcons.Check,
+            contentDescription = null,
+            tint = s.onAccent,
+            modifier = Modifier
+                .size(14.dp)
+                .graphicsLayer {
+                    scaleX = tick
+                    scaleY = tick
+                    alpha = tick
+                },
+        )
+    }
+}
+
+/**
+ * Buttons that share a row: side by side at equal widths when every label fits, otherwise
+ * stacked at full width. Either way no label is squeezed or cut.
+ */
+@Composable
+fun SoftButtonRow(
+    modifier: Modifier = Modifier,
+    spacing: Dp = 10.dp,
+    content: @Composable () -> Unit,
+) {
+    Layout(content = content, modifier = modifier) { measurables, constraints ->
+        val count = measurables.size
+        if (count == 0) return@Layout layout(constraints.minWidth, constraints.minHeight) {}
+        val gap = spacing.roundToPx()
+        val width = constraints.maxWidth
+        val share = (width - gap * (count - 1)) / count
+        val sideBySide = count == 1 ||
+            measurables.all { it.maxIntrinsicWidth(constraints.maxHeight) <= share }
+        if (sideBySide) {
+            val tallest = measurables.maxOf { it.minIntrinsicHeight(share) }
+            val placeables = measurables.map {
+                it.measure(Constraints.fixed(share.coerceAtLeast(0), tallest))
+            }
+            layout(width, tallest) {
+                var x = 0
+                placeables.forEach { p ->
+                    p.placeRelative(x, 0)
+                    x += share + gap
+                }
+            }
+        } else {
+            val placeables = measurables.map {
+                it.measure(Constraints(minWidth = width, maxWidth = width))
+            }
+            val height = placeables.sumOf { it.height } + gap * (count - 1)
+            layout(width, height) {
+                var y = 0
+                placeables.forEach { p ->
+                    p.placeRelative(0, y)
+                    y += p.height + gap
+                }
+            }
+        }
+    }
+}
+
+/**
+ * A progress bar that grows by scaling a full-width fill, so a change in progress redraws the
+ * bar without a new layout pass. `progress` is 0 to 1.
+ */
+@Composable
+fun SoftProgressBar(
+    progress: Float,
+    modifier: Modifier = Modifier,
+    color: Color = soft.accent,
+    trackColor: Color = soft.muted,
+    height: Dp = 8.dp,
+) {
+    val reduced = LocalSoftMotion.current.reduced
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val clamped = progress.coerceIn(0f, 1f)
+    val shown by animateFloatAsState(
+        targetValue = clamped,
+        animationSpec = if (reduced) snap() else tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        label = "progress_bar",
+    )
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(CircleShape)
+            .background(trackColor, CircleShape)
+            .semantics(mergeDescendants = true) {
+                progressBarRangeInfo = ProgressBarRangeInfo(clamped, 0f..1f)
+            },
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = shown
+                    transformOrigin = TransformOrigin(if (rtl) 1f else 0f, 0.5f)
+                }
+                .background(color, CircleShape),
+        )
+    }
+}
+
 @Composable
 fun SoftEmptyState(
     icon: ImageVector,
     title: String,
     subtitle: String,
     modifier: Modifier = Modifier,
-    iconBg: Color = SoftPalette.Lavender,
-    iconTint: Color = SoftPalette.Indigo,
+    iconBg: Color = soft.lavender,
+    iconTint: Color = soft.lavenderInk,
     action: (@Composable () -> Unit)? = null,
 ) {
     val s = soft
@@ -957,9 +1230,9 @@ fun SoftEmptyState(
         ) {
             Box(
                 modifier = Modifier
-                    .size(54.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(iconBg, RoundedCornerShape(18.dp)),
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(iconBg, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(26.dp))
@@ -989,7 +1262,7 @@ fun SoftFloatingDialog(
     title: String,
     subtitle: String? = null,
     icon: ImageVector? = null,
-    iconTint: Color = SoftPalette.Orange,
+    iconTint: Color = soft.accentText,
     iconBackground: Color = Color.Unspecified,
     dismissible: Boolean = true,
     onDismiss: () -> Unit,
@@ -999,10 +1272,10 @@ fun SoftFloatingDialog(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val s = soft
-    val resolvedIconBg = if (iconBackground == Color.Unspecified) s.orangeSoft else iconBackground
+    val resolvedIconBg = if (iconBackground == Color.Unspecified) s.accentSoft else iconBackground
     val configuration = LocalConfiguration.current
     val maxDialogHeight = (configuration.screenHeightDp * 0.86f).dp
-    val shape = RoundedCornerShape(30.dp)
+    val shape = RoundedCornerShape(28.dp)
 
     Dialog(
         onDismissRequest = {
@@ -1021,24 +1294,23 @@ fun SoftFloatingDialog(
                 .widthIn(max = maxWidth)
                 .heightIn(max = maxDialogHeight)
                 .imePadding()
-                .shadow(20.dp, shape, clip = false)
+                .shadow(12.dp, shape, clip = false)
                 .clip(shape)
-                .background(s.canvas, shape)
-                .border(1.dp, s.line, shape),
+                .background(s.canvas, shape),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 20.dp, end = 16.dp, top = 18.dp, bottom = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .padding(start = 20.dp, end = 14.dp, top = 18.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     if (icon != null) {
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .size(40.dp)
+                                .clip(CircleShape)
                                 .background(resolvedIconBg),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -1056,41 +1328,40 @@ fun SoftFloatingDialog(
                     ) {
                         Text(
                             text = title,
-                            style = SoftType.sectionTitle,
+                            style = SoftType.sectionTitle.copy(fontWeight = FontWeight.ExtraBold),
                             color = s.ink,
+                            modifier = Modifier
+                                .padding(top = if (icon != null) 6.dp else 4.dp)
+                                .semantics { heading() },
                         )
                         if (!subtitle.isNullOrBlank()) {
                             Text(
                                 text = subtitle,
-                                style = SoftType.meta,
+                                style = SoftType.meta.copy(fontSize = 13.sp, lineHeight = 18.sp),
                                 color = s.ink2,
                             )
                         }
-                    }
-                    if (headerExtra != null) {
-                        headerExtra()
+                        // Status for the dialog sits under its title, where it never squeezes it.
+                        if (headerExtra != null) {
+                            Box(modifier = Modifier.padding(top = 6.dp)) { headerExtra() }
+                        }
                     }
                     if (dismissible) {
                         SoftCircleButton(
                             icon = LucideIcons.Close,
                             contentDescription = "Close dialog",
                             onClick = onDismiss,
-                            size = 34.dp,
+                            size = 40.dp,
+                            iconSize = 18.dp,
                         )
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(s.line),
-                )
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                        .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     content()

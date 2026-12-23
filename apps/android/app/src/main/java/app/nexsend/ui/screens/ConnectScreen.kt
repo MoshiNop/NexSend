@@ -1,15 +1,23 @@
 package app.nexsend.ui.screens
 
+import app.nexsend.ui.soft.SoftAnimatedItem
+import androidx.compose.foundation.layout.heightIn
+import app.nexsend.ui.soft.SoftButtonRow
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.LineBreak
 import android.Manifest
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,7 +33,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -59,14 +66,16 @@ import app.nexsend.service.RealAndroidHardwareAdapter
 import app.nexsend.ui.components.LucideIcons
 import app.nexsend.ui.components.RealQrCodeView
 import app.nexsend.ui.sheets.PeerTrustDialog
-import app.nexsend.ui.soft.FaceMood
 import app.nexsend.ui.soft.SoftButton
 import app.nexsend.ui.soft.SoftButtonVariant
 import app.nexsend.ui.soft.SoftCard
 import app.nexsend.ui.soft.SoftChip
+import app.nexsend.ui.soft.SoftFitText
 import app.nexsend.ui.soft.SoftCircleButton
 import app.nexsend.ui.soft.SoftEmptyState
-import app.nexsend.ui.soft.SoftFaceAvatar
+import app.nexsend.ui.soft.SoftAvatar
+import app.nexsend.ui.soft.softPlatformIcon
+import app.nexsend.ui.soft.softSeedTone
 import app.nexsend.ui.soft.SoftFileRow
 import app.nexsend.ui.soft.SoftPastelTile
 import app.nexsend.ui.soft.SoftPill
@@ -201,84 +210,98 @@ fun ConnectScreen(
             }
 
             SoftRiseIn(index = 0) {
+                val portalLive = state.browserShareRunning && canRenderWebQr
+                // Panels inside the tinted card: the card color, let through a little.
+                val inset = s.card.copy(alpha = if (s.isDark) 0.38f else 0.66f)
                 SoftCard(
-                    backgroundColor = SoftPalette.Lavender,
-                    shape = RoundedCornerShape(32.dp),
+                    backgroundColor = s.accentSoft,
+                    shape = RoundedCornerShape(28.dp),
                     contentPadding = PaddingValues(20.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Web Share", style = SoftType.tileTitle, color = SoftPalette.OnPastelInk)
+                            Text("Web Share", style = SoftType.tileTitle, color = s.onAccentSoft)
                             Text(
                                 text = "Anyone on your Wi-Fi · ${state.stagedItems.size} file(s)",
-                                style = SoftType.meta.copy(fontSize = 13.sp),
-                                color = SoftPalette.OnPastelSub,
+                                style = SoftType.meta.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                                color = s.onAccentSoft.copy(alpha = 0.76f),
                             )
                         }
-                        Box(
+                        Row(
                             modifier = Modifier
+                                .padding(top = 2.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    if (state.browserShareRunning && canRenderWebQr) SoftPalette.OnPastelInk
-                                    else Color.White.copy(alpha = 0.65f),
-                                    CircleShape,
-                                )
+                                .background(if (portalLive) s.accent else inset, CircleShape)
                                 .padding(horizontal = 11.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            if (portalLive) {
+                                Box(
+                                    Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(SoftPalette.OnlineDot, CircleShape),
+                                )
+                            }
                             Text(
                                 text = portalStatus,
                                 style = SoftType.pill,
-                                color = if (state.browserShareRunning && canRenderWebQr) Color.White else SoftPalette.OnPastelInk,
+                                color = if (portalLive) s.onAccent else s.onAccentSoft,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
 
                     Spacer(Modifier.height(14.dp))
 
-                    // Live URL White Pill
+                    // The address is shown whole: it wraps instead of being cut.
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color.White, RoundedCornerShape(18.dp))
-                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(s.card, RoundedCornerShape(16.dp))
+                            .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Icon(
                             LucideIcons.Globe,
                             contentDescription = null,
-                            tint = SoftPalette.Indigo,
+                            tint = s.accentText,
                             modifier = Modifier.size(18.dp),
                         )
-                        Text(
+                        SoftFitText(
                             text = if (canRenderWebQr) state.browserShareUrl else "Start server on Wi-Fi to get link",
-                            style = SoftType.body.copy(fontWeight = FontWeight.Bold),
-                            color = SoftPalette.OnPastelInk,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
+                            style = SoftType.body.copy(
+                                fontSize = 14.sp,
+                                lineHeight = 19.sp,
+                                fontWeight = FontWeight.Bold,
+                                lineBreak = LineBreak.Simple,
+                            ),
+                            color = s.ink,
+                            minScale = 0.8f,
+                            fallbackLines = 3,
+                            textAlign = TextAlign.Start,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(vertical = 6.dp),
                         )
                         if (canRenderWebQr) {
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(SoftPalette.Lavender.copy(alpha = 0.45f), CircleShape)
-                                    .softPressable { bridge.copyTextToClipboard("NexSend Web Portal", state.browserShareUrl) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    LucideIcons.Copy,
-                                    contentDescription = "Copy Web Share URL",
-                                    tint = SoftPalette.OnPastelInk,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                            }
+                            SoftCircleButton(
+                                icon = LucideIcons.Copy,
+                                contentDescription = "Copy Web Share URL",
+                                onClick = { bridge.copyTextToClipboard("NexSend Web Portal", state.browserShareUrl) },
+                                size = 40.dp,
+                                backgroundColor = s.accentSoft,
+                                iconTint = s.onAccentSoft,
+                                iconSize = 17.dp,
+                            )
                         }
                     }
 
@@ -295,18 +318,20 @@ fun ConnectScreen(
                         ) {
                             RealQrCodeView(payload = webShareQrPayload, modifier = Modifier.size(180.dp))
                         }
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(10.dp))
                         Text(
                             text = "Scan with any phone camera or browser to open the Web Share portal. Use Pair QR / Show My QR for native device pairing.",
-                            style = SoftType.meta,
-                            color = SoftPalette.OnPastelSub,
+                            style = SoftType.meta.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
+                            color = s.onAccentSoft.copy(alpha = 0.76f),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     } else {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(Color.White.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(inset, RoundedCornerShape(16.dp))
                                 .padding(14.dp),
                         ) {
                             Text(
@@ -315,8 +340,8 @@ fun ConnectScreen(
                                 } else {
                                     "No active Wi-Fi or Hotspot IPv4 detected (127.0.0.1). Connect to Wi-Fi or start Hotspot below."
                                 },
-                                style = SoftType.meta.copy(fontSize = 13.sp),
-                                color = SoftPalette.OnPastelInk,
+                                style = SoftType.meta.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                                color = s.onAccentSoft,
                             )
                         }
                     }
@@ -326,27 +351,33 @@ fun ConnectScreen(
                         Text(
                             text = "Link expired or one-time download consumed. Update expiry in security options to refresh.",
                             style = SoftType.meta.copy(fontWeight = FontWeight.Bold),
-                            color = SoftPalette.Bad,
+                            color = soft.bad,
                         )
                     }
 
                     Spacer(Modifier.height(14.dp))
 
-                    // Quick Toggles Row (Require PIN + Approve Uploads) matching reference
-                    Row(
+                    // Access switches: one labelled row each, then the row that opens the rest.
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color.White.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(inset, RoundedCornerShape(16.dp)),
                     ) {
                         Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 52.dp)
+                                .padding(start = 14.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text("PIN", style = SoftType.pill, color = SoftPalette.OnPastelInk)
+                            Text(
+                                "Protect with a PIN",
+                                style = SoftType.body.copy(fontWeight = FontWeight.SemiBold),
+                                color = s.onAccentSoft,
+                                modifier = Modifier.weight(1f),
+                            )
                             SoftSwitch(
                                 checked = state.largeFileLinkPasswordEnabled,
                                 compact = true,
@@ -372,10 +403,19 @@ fun ConnectScreen(
                             )
                         }
                         Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 52.dp)
+                                .padding(start = 14.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text("Approve", style = SoftType.pill, color = SoftPalette.OnPastelInk)
+                            Text(
+                                "Approve uploads",
+                                style = SoftType.body.copy(fontWeight = FontWeight.SemiBold),
+                                color = s.onAccentSoft,
+                                modifier = Modifier.weight(1f),
+                            )
                             SoftSwitch(
                                 checked = state.browserShareRequireApproval,
                                 compact = true,
@@ -392,17 +432,27 @@ fun ConnectScreen(
                                 },
                             )
                         }
-                        Box(
+                        Row(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(Color.White, CircleShape)
-                                .softPressable { showWebSecurity = !showWebSecurity }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .softPressable(pressedScale = 0.99f) { showWebSecurity = !showWebSecurity }
+                                .semantics { role = Role.Button }
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Text(
                                 text = if (showWebSecurity) "Less" else "Options",
-                                style = SoftType.pill,
-                                color = SoftPalette.OnPastelInk,
+                                style = SoftType.body.copy(fontWeight = FontWeight.Bold),
+                                color = s.accentText,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Icon(
+                                imageVector = if (showWebSecurity) LucideIcons.ChevronUp else LucideIcons.ChevronDown,
+                                contentDescription = null,
+                                tint = s.accentText,
+                                modifier = Modifier.size(18.dp),
                             )
                         }
                     }
@@ -413,41 +463,31 @@ fun ConnectScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(top = 12.dp)
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(Color.White.copy(alpha = 0.72f), RoundedCornerShape(20.dp))
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(s.card, RoundedCornerShape(16.dp))
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text("Link expiry", style = SoftType.pill, color = SoftPalette.OnPastelInk)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            Text("Link expiry", style = SoftType.pill.copy(fontSize = 13.sp), color = s.ink2)
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 expiryChoices.forEach { (value, label) ->
-                                    val sel = currentExpiry.equals(value, ignoreCase = true)
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(if (sel) SoftPalette.OnPastelInk else Color.White, CircleShape)
-                                            .softPressable {
-                                                val cmd = JSONObject().apply {
-                                                    put("command", "set_large_file_link_options")
-                                                    put("expiry", value)
-                                                    put("password_enabled", state.largeFileLinkPasswordEnabled)
-                                                    put("password", pinInput.trim())
-                                                }
-                                                bridge.dispatchCommand(cmd.toString(), "Web link expiry set to $label")
+                                    SoftChip(
+                                        label = label,
+                                        selected = currentExpiry.equals(value, ignoreCase = true),
+                                        onClick = {
+                                            val cmd = JSONObject().apply {
+                                                put("command", "set_large_file_link_options")
+                                                put("expiry", value)
+                                                put("password_enabled", state.largeFileLinkPasswordEnabled)
+                                                put("password", pinInput.trim())
                                             }
-                                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            style = SoftType.pill,
-                                            color = if (sel) Color.White else SoftPalette.OnPastelInk,
-                                        )
-                                    }
+                                            bridge.dispatchCommand(cmd.toString(), "Web link expiry set to $label")
+                                        },
+                                    )
                                 }
                             }
 
@@ -460,12 +500,12 @@ fun ConnectScreen(
                                     Text(
                                         "Approve first browser open",
                                         style = SoftType.body.copy(fontWeight = FontWeight.Bold),
-                                        color = SoftPalette.OnPastelInk,
+                                        color = soft.ink,
                                     )
                                     Text(
                                         "Keeps device awake once approved until stopped",
                                         style = SoftType.meta,
-                                        color = SoftPalette.OnPastelSub,
+                                        color = soft.ink2,
                                     )
                                 }
                                 SoftSwitch(
@@ -481,7 +521,7 @@ fun ConnectScreen(
                                     value = pinInput,
                                     onValueChange = { pinInput = it.take(32) },
                                     placeholder = "Web Share PIN (4+ chars)",
-                                    backgroundColor = Color.White,
+                                    backgroundColor = s.canvas,
                                     visualTransformation = if (pinVisible) VisualTransformation.None else PasswordVisualTransformation(),
                                     trailing = {
                                         SoftPill(
@@ -492,11 +532,11 @@ fun ConnectScreen(
                                     },
                                 )
                                 if (hasUnsavedPin) {
-                                    Text("Unsaved PIN — tap Apply PIN", style = SoftType.meta, color = SoftPalette.Orange)
+                                    Text("Unsaved PIN — tap Apply PIN", style = SoftType.meta, color = soft.accentText)
                                 }
-                                Row(
+                                SoftButtonRow(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    spacing = 8.dp,
                                 ) {
                                     SoftButton(
                                         label = if (hasUnsavedPin) "Apply PIN *" else "Apply PIN",
@@ -514,7 +554,6 @@ fun ConnectScreen(
                                                 bridge.dispatchCommand(cmd.toString(), "Updated Web Share PIN")
                                             }
                                         },
-                                        modifier = Modifier.weight(1f),
                                     )
                                     if (savedPin.isNotBlank()) {
                                         SoftButton(
@@ -532,38 +571,35 @@ fun ConnectScreen(
                     Spacer(Modifier.height(14.dp))
 
                     // Primary Web Share Action Buttons
-                    Row(
+                    SoftButtonRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        spacing = 10.dp,
                     ) {
                         SoftButton(
                             label = if (state.browserShareRunning) "Stop Sharing" else "Start Sharing",
                             variant = SoftButtonVariant.OnPastelInk,
                             onClick = { bridge.setBrowserShareStatus(!state.browserShareRunning) },
                             modifier = Modifier
-                                .weight(1f)
                                 .testTag("connect_web_toggle_btn"),
                         )
                         SoftButton(
                             label = "Manage Files",
                             variant = SoftButtonVariant.OnPastelWhite,
                             onClick = onManageSharedFiles,
-                            modifier = Modifier.weight(1f),
                         )
                     }
 
                     if (canRenderWebQr) {
                         Spacer(Modifier.height(8.dp))
-                        Row(
+                        SoftButtonRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            spacing = 8.dp,
                         ) {
                             SoftButton(
                                 label = "Open Link",
                                 leadingIcon = LucideIcons.ExternalLink,
                                 variant = SoftButtonVariant.OnPastelWhite,
                                 onClick = { bridge.openUrlInBrowser(state.browserShareUrl) },
-                                modifier = Modifier.weight(1f),
                             )
                             if (state.browserShareSlugUrl.isNotBlank()) {
                                 SoftButton(
@@ -577,7 +613,6 @@ fun ConnectScreen(
                                             isSensitive = true,
                                         )
                                     },
-                                    modifier = Modifier.weight(1f),
                                 )
                             }
                         }
@@ -602,7 +637,7 @@ fun ConnectScreen(
                         state.hotspotActive -> state.hotspotSsid.ifBlank { "Active" }
                         else -> "Direct Wi-Fi"
                     },
-                    backgroundColor = SoftPalette.Butter,
+                    backgroundColor = soft.butter,
                     height = 136.dp,
                     onClick = {
                         if (state.hotspotActive) {
@@ -616,7 +651,7 @@ fun ConnectScreen(
                 SoftPastelTile(
                     title = "Room",
                     subtitle = state.activeRoomCode?.let { "#$it · $otherRoomPeersCount peer(s)" } ?: "Group broadcast",
-                    backgroundColor = SoftPalette.Mint,
+                    backgroundColor = soft.mint,
                     height = 136.dp,
                     onClick = onOpenGroupSheet,
                     modifier = Modifier.weight(1f),
@@ -633,7 +668,7 @@ fun ConnectScreen(
                     }
                 } else ""
 
-                SoftCard(shape = RoundedCornerShape(26.dp), contentPadding = PaddingValues(18.dp)) {
+                SoftCard(contentPadding = PaddingValues(18.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -652,7 +687,7 @@ fun ConnectScreen(
                             )
                         }
                         if (state.isStartingHotspot) {
-                            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = s.orange)
+                            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = s.accentText)
                         } else {
                             SoftButton(
                                 label = if (state.hotspotActive) "Stop" else "Start",
@@ -670,7 +705,7 @@ fun ConnectScreen(
                                     .align(Alignment.CenterHorizontally)
                                     .clip(RoundedCornerShape(18.dp))
                                     .background(Color.White, RoundedCornerShape(18.dp))
-                                    .border(1.dp, s.line, RoundedCornerShape(18.dp))
+                                    .border(1.dp, s.outline, RoundedCornerShape(18.dp))
                                     .padding(12.dp),
                             ) {
                                 RealQrCodeView(payload = liveWifiQr, modifier = Modifier.size(144.dp))
@@ -678,25 +713,36 @@ fun ConnectScreen(
                             Spacer(Modifier.height(10.dp))
                         }
                         if (state.hotspotPass.isNotBlank()) {
-                            Text("Passphrase: ${state.hotspotPass}", style = SoftType.body, color = s.ink)
-                            Spacer(Modifier.height(8.dp))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(s.canvas, RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                            ) {
+                                Text("Passphrase", style = SoftType.meta.copy(fontSize = 12.sp), color = s.ink2)
+                                Text(
+                                    text = state.hotspotPass,
+                                    style = SoftType.body.copy(fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace),
+                                    color = s.ink,
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
                         }
-                        Row(
+                        SoftButtonRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            spacing = 8.dp,
                         ) {
                             SoftButton(
                                 label = "Copy SSID",
                                 variant = SoftButtonVariant.Soft,
                                 onClick = { bridge.copyTextToClipboard("Hotspot SSID", state.hotspotSsid) },
-                                modifier = Modifier.weight(1f),
                             )
                             if (state.hotspotPass.isNotBlank()) {
                                 SoftButton(
                                     label = "Copy Key",
                                     variant = SoftButtonVariant.Ink,
                                     onClick = { bridge.copyTextToClipboard("Hotspot Key", state.hotspotPass, isSensitive = true) },
-                                    modifier = Modifier.weight(1f),
                                 )
                             }
                         }
@@ -708,7 +754,7 @@ fun ConnectScreen(
         // Active Room Copy Shortcut
         state.activeRoomCode?.let { roomCode ->
             item(key = "activeRoomStrip") {
-                SoftCard(shape = RoundedCornerShape(22.dp), contentPadding = PaddingValues(14.dp)) {
+                SoftCard(contentPadding = PaddingValues(14.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -742,8 +788,8 @@ fun ConnectScreen(
                         SoftCircleButton(
                             icon = LucideIcons.ArrowUpRight,
                             contentDescription = "Connect manually",
-                            backgroundColor = s.orange,
-                            iconTint = Color.White,
+                            backgroundColor = s.accent,
+                            iconTint = s.onAccent,
                             size = 40.dp,
                             onClick = {
                                 val trimmed = manualEndpointInput.trim()
@@ -788,124 +834,134 @@ fun ConnectScreen(
                     icon = LucideIcons.Smartphone,
                     title = "No online peers discovered",
                     subtitle = "Scan a peer's QR code, enter an IP or pairing code above, or tap Rescan.",
-                    iconBg = SoftPalette.Peach,
-                    iconTint = SoftPalette.Orange,
+                    iconBg = soft.peach,
+                    iconTint = soft.peachInk,
                 )
             }
         } else {
-            val colors = listOf(SoftPalette.Lavender, SoftPalette.Mint, SoftPalette.Peach, SoftPalette.Butter)
-            val moods = listOf(FaceMood.Smile, FaceMood.Wink, FaceMood.Grin, FaceMood.Calm)
-            itemsIndexed(sortedNearbyPeers, key = { _, peer -> "online-${peer.deviceId}" }) { idx, peer ->
-                val isTrusted = peer.trustLevel.equals("Trusted", ignoreCase = true) ||
-                    peer.trustLevel.equals("Paired", ignoreCase = true)
-                val isMyDevice = peer.trustLevel.equals("MyDevice", ignoreCase = true)
-                val isBlocked = peer.trustLevel.equals("Blocked", ignoreCase = true)
-                val statusLabel = when {
-                    isMyDevice -> "My Device"
-                    isTrusted -> "Paired"
-                    isBlocked -> "Blocked"
-                    else -> "Nearby"
-                }
-                val statusTone = when {
-                    isMyDevice -> SoftPillTone.Ok
-                    isTrusted -> SoftPillTone.SoftOrange
-                    isBlocked -> SoftPillTone.Bad
-                    else -> SoftPillTone.Canvas
-                }
+            itemsIndexed(sortedNearbyPeers, key = { _, peer -> "online-${peer.deviceId}" }) { _, peer ->
+                SoftAnimatedItem {
+                    val isTrusted = peer.trustLevel.equals("Trusted", ignoreCase = true) ||
+                        peer.trustLevel.equals("Paired", ignoreCase = true)
+                    val isMyDevice = peer.trustLevel.equals("MyDevice", ignoreCase = true)
+                    val isBlocked = peer.trustLevel.equals("Blocked", ignoreCase = true)
+                    val statusLabel = when {
+                        isMyDevice -> "My Device"
+                        isTrusted -> "Paired"
+                        isBlocked -> "Blocked"
+                        else -> "Nearby"
+                    }
+                    val statusTone = when {
+                        isMyDevice -> SoftPillTone.Ok
+                        isTrusted -> SoftPillTone.SoftOrange
+                        isBlocked -> SoftPillTone.Bad
+                        else -> SoftPillTone.Canvas
+                    }
 
-                SoftCard(shape = RoundedCornerShape(24.dp), contentPadding = PaddingValues(15.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        SoftFaceAvatar(
-                            backgroundColor = colors[idx % colors.size],
-                            mood = moods[idx % moods.size],
-                            size = 42.dp,
-                        )
-                        Column(Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
+                    SoftCard(contentPadding = PaddingValues(16.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            val (toneBg, toneInk) = softSeedTone(peer.displayName)
+                            SoftAvatar(
+                                backgroundColor = toneBg,
+                                icon = softPlatformIcon(peer.platform),
+                                iconTint = toneInk,
+                                size = 44.dp,
+                            )
+                            // The name keeps the full width; its status labels sit on their own line.
+                            Column(Modifier.weight(1f)) {
                                 Text(
                                     text = peer.displayName,
                                     style = SoftType.itemTitle,
                                     color = s.ink,
-                                    maxLines = 1,
+                                    maxLines = 3,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
                                 )
-                                SoftPill(text = statusLabel, tone = statusTone)
-                                if (peer.protocolKind != "NexSend") {
-                                    SoftPill(text = peer.protocolKind, tone = SoftPillTone.Canvas)
+                                Text(
+                                    text = "${peer.platform} · ${peer.ipPort} · ${peer.transportLabel}",
+                                    style = SoftType.meta.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
+                                    color = s.ink2,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                                FlowRow(
+                                    modifier = Modifier.padding(top = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    SoftPill(text = statusLabel, tone = statusTone)
+                                    if (peer.protocolKind != "NexSend") {
+                                        SoftPill(text = peer.protocolKind, tone = SoftPillTone.Canvas)
+                                    }
                                 }
                             }
-                            Text(
-                                text = "${peer.platform} · ${peer.ipPort} · ${peer.transportLabel}",
-                                style = SoftType.meta,
-                                color = s.ink2,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
                         }
-                        SoftCircleButton(
-                            icon = LucideIcons.Star,
-                            contentDescription = "Favorite ${peer.displayName}",
-                            onClick = { bridge.setPeerFavorite(peer.deviceId, !peer.isFavorite) },
-                            size = 36.dp,
-                            backgroundColor = if (peer.isFavorite) SoftPalette.Butter else s.canvas,
-                            iconTint = if (peer.isFavorite) SoftPalette.OnPastelInk else s.ink2,
-                            iconSize = 16.dp,
-                        )
-                        SoftCircleButton(
-                            icon = LucideIcons.Pencil,
-                            contentDescription = "Send note to ${peer.displayName}",
-                            onClick = {
-                                noteTargetPeer = peer
-                                noteDraft = ""
-                            },
-                            size = 36.dp,
-                            backgroundColor = s.canvas,
-                            iconSize = 16.dp,
-                        )
-                    }
 
-                    Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(10.dp))
 
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        SoftButton(
-                            label = if (state.stagedItems.isNotEmpty()) "Send (${state.stagedItems.size})" else "Send",
-                            leadingIcon = LucideIcons.Send,
-                            variant = SoftButtonVariant.Primary,
-                            onClick = { onSendToPeer(peer) },
-                        )
-                        if (!isMyDevice && !isBlocked) {
-                            SoftChip(
-                                label = "Mark as My Device",
-                                selected = false,
-                                onClick = { bridge.setPeerTrust(peer.deviceId, "MyDevice") },
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            SoftPill(
+                                text = if (state.stagedItems.isNotEmpty()) "Send (${state.stagedItems.size})" else "Send",
+                                tone = SoftPillTone.Ink,
+                                onClick = { onSendToPeer(peer) },
+                                modifier = Modifier.heightIn(min = 40.dp),
                             )
-                        }
-                        SoftChip(
-                            label = "Trust",
-                            selected = false,
-                            onClick = {
-                                trustTargetDevice = TrustedDeviceUiModel(
-                                    deviceId = peer.deviceId,
-                                    displayName = peer.displayName,
-                                    deviceModel = peer.platform,
-                                    platform = peer.platform,
-                                    trustLevel = peer.trustLevel,
-                                    isFavorite = peer.isFavorite,
-                                    lastSeenUnixMs = 0L,
+                            if (!isMyDevice && !isBlocked) {
+                                SoftChip(
+                                    label = "Mark as My Device",
+                                    selected = false,
+                                    onClick = { bridge.setPeerTrust(peer.deviceId, "MyDevice") },
                                 )
-                            },
-                        )
+                            }
+                            SoftChip(
+                                label = "Trust",
+                                selected = false,
+                                onClick = {
+                                    trustTargetDevice = TrustedDeviceUiModel(
+                                        deviceId = peer.deviceId,
+                                        displayName = peer.displayName,
+                                        deviceModel = peer.platform,
+                                        platform = peer.platform,
+                                        trustLevel = peer.trustLevel,
+                                        isFavorite = peer.isFavorite,
+                                        lastSeenUnixMs = 0L,
+                                    )
+                                },
+                            )
+                            // Icon actions sit with the others, so the name above keeps the card's width.
+                            SoftCircleButton(
+                                icon = LucideIcons.Star,
+                                contentDescription = if (peer.isFavorite) {
+                                    "Remove ${peer.displayName} from favorites"
+                                } else {
+                                    "Favorite ${peer.displayName}"
+                                },
+                                onClick = { bridge.setPeerFavorite(peer.deviceId, !peer.isFavorite) },
+                                size = 40.dp,
+                                backgroundColor = if (peer.isFavorite) s.warnSoft else s.canvas,
+                                iconTint = if (peer.isFavorite) s.warn else s.ink2,
+                                iconSize = 17.dp,
+                            )
+                            SoftCircleButton(
+                                icon = LucideIcons.Pencil,
+                                contentDescription = "Send note to ${peer.displayName}",
+                                onClick = {
+                                    noteTargetPeer = peer
+                                    noteDraft = ""
+                                },
+                                size = 40.dp,
+                                backgroundColor = s.canvas,
+                                iconTint = s.ink2,
+                                iconSize = 17.dp,
+                            )
+                        }
                     }
                 }
             }
@@ -914,7 +970,7 @@ fun ConnectScreen(
         // 7. Saved Offline Peers
         if (offlineSavedPeers.isNotEmpty()) {
             item(key = "offlineSaved") {
-                SoftCard(shape = RoundedCornerShape(24.dp), contentPadding = PaddingValues(16.dp)) {
+                SoftCard(contentPadding = PaddingValues(16.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -937,29 +993,43 @@ fun ConnectScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             offlineSavedPeers.forEach { rec ->
-                                Row(
+                                // Name first at full width; the two actions wrap beneath it.
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(16.dp))
                                         .background(s.canvas, RoundedCornerShape(16.dp))
-                                        .padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        .padding(14.dp),
                                 ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(rec.displayName, style = SoftType.itemTitle, color = s.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("${rec.platform} · ${rec.trustLevel}", style = SoftType.meta, color = s.ink2)
+                                    Text(
+                                        text = rec.displayName,
+                                        style = SoftType.itemTitle,
+                                        color = s.ink,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${rec.platform} · ${rec.trustLevel}",
+                                        style = SoftType.meta.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
+                                        color = s.ink2,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
+                                    FlowRow(
+                                        modifier = Modifier.padding(top = 10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        SoftPill(
+                                            text = "Queue for later",
+                                            tone = SoftPillTone.Ink,
+                                            onClick = { bridge.queueForOfflinePeer(rec.deviceId, rec.displayName) },
+                                        )
+                                        SoftPill(
+                                            text = "Manage",
+                                            tone = SoftPillTone.Ghost,
+                                            onClick = { trustTargetDevice = rec },
+                                        )
                                     }
-                                    SoftPill(
-                                        text = "Queue",
-                                        tone = SoftPillTone.Ink,
-                                        onClick = { bridge.queueForOfflinePeer(rec.deviceId, rec.displayName) },
-                                    )
-                                    SoftPill(
-                                        text = "Manage",
-                                        tone = SoftPillTone.Ghost,
-                                        onClick = { trustTargetDevice = rec },
-                                    )
                                 }
                             }
                         }
@@ -979,10 +1049,10 @@ fun ConnectScreen(
                         modifier = Modifier
                             .size(44.dp)
                             .clip(RoundedCornerShape(16.dp))
-                            .background(SoftPalette.Sky, RoundedCornerShape(16.dp)),
+                            .background(soft.sky, RoundedCornerShape(16.dp)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(LucideIcons.Share2, contentDescription = null, tint = SoftPalette.Cobalt, modifier = Modifier.size(20.dp))
+                        Icon(LucideIcons.Share2, contentDescription = null, tint = soft.skyInk, modifier = Modifier.size(20.dp))
                     }
                 },
                 trailing = {
@@ -1004,17 +1074,16 @@ fun ConnectScreen(
                 singleLine = false,
                 minLines = 3,
             )
-            Row(
+            SoftButtonRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                spacing = 10.dp,
             ) {
                 SoftButton(
                     label = "Cancel",
                     variant = SoftButtonVariant.Soft,
                     onClick = { noteTargetPeer = null },
-                    modifier = Modifier.weight(1f),
                 )
                 SoftButton(
                     label = "Send",
@@ -1025,7 +1094,6 @@ fun ConnectScreen(
                         noteTargetPeer = null
                         noteDraft = ""
                     },
-                    modifier = Modifier.weight(1f),
                 )
             }
         }

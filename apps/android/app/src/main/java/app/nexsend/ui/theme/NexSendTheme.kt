@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.ExperimentalTextApi
@@ -38,46 +39,20 @@ import androidx.compose.ui.unit.sp
 import app.nexsend.R
 
 /**
- * NexSend Soft Design System Palette:
- * - Warm paper canvas (#F6F1EC) and warm charcoal dark canvas (#14110F) plus pure OLED AMOLED.
- * - Crisp elevated white/warm-dark cards (#FFFFFF / #221E1C) with clean hairline separation.
- * - Solid pastel semantic blocks (Lavender = Send/Web, Butter = Receive/Hotspot, Mint = Wi-Fi/Room,
- *   Peach = Active Transfer/Identity, Blush = Secondary, Sky = Files/Clipboard, Pink = Media)
- *   that preserve their vivid pastel fill and deep ink (#1E1B1A) in both light and dark modes.
- * - Single vibrant action orange (#E8590C) for primary send/accept/toggle emphasis.
+ * NexSend color language, shared with the desktop app:
+ * - One primary color, iris (#5448E0), taken from the violet of the NexSend mark. It fills the
+ *   main action, marks the selected item and tints the canvas very slightly.
+ * - Flat surfaces on a faintly tinted canvas (#F3F1FA light, #121117 dark, #000000 AMOLED).
+ *   Depth comes from tone, not from shadows or outlines.
+ * - Seven quiet tones (lavender, butter, mint, peach, blush, pink, sky). Each is the card color
+ *   with a little of its hue mixed in, so tiles follow the theme instead of staying pastel in
+ *   the dark, and each has an ink of the same hue for the icon drawn on it.
  */
 object SoftPalette {
-    // Fixed ink used on top of vivid pastel cards in both light & dark modes
-    val OnPastelInk = Color(0xFF1E1B1A)
-    val OnPastelSub = Color(0xB81E1B1A) // 72% opacity
-
-    // Primary action & highlight accents
-    val Orange = Color(0xFFE8590C)
-    val Yellow = Color(0xFFFDBA2D)
+    val Iris = Color(0xFF5448E0)
+    val IrisDeep = Color(0xFF463BC9)
+    val IrisBright = Color(0xFF6459EA)
     val OnlineDot = Color(0xFF2FB27A)
-
-    // Solid pastel blocks (stay consistent across light and dark modes)
-    val Lavender = Color(0xFFC9CEFB)
-    val Butter = Color(0xFFF6DA72)
-    val Mint = Color(0xFFC4E3D6)
-    val Peach = Color(0xFFFFD8BE)
-    val Blush = Color(0xFFEEDCD1)
-    val Pink = Color(0xFFF7D2E7)
-    val Sky = Color(0xFFCBE0F7)
-
-    // Deep tonal foreground accents paired with pastels & storage bars
-    val DeepPink = Color(0xFFE58AC8)
-    val Brown = Color(0xFF5A3B33)
-    val Sage = Color(0xFF6B7B22)
-    val Indigo = Color(0xFF4A45B5)
-    val Plum = Color(0xFF9B3C78)
-    val Cobalt = Color(0xFF2B5B9A)
-    val Ochre = Color(0xFF7A5B00)
-    val Cocoa = Color(0xFF7A4A3A)
-
-    // Semantic statuses
-    val Ok = Color(0xFF2B7A57)
-    val Bad = Color(0xFFC0392B)
 }
 
 @Immutable
@@ -86,77 +61,170 @@ data class SoftColors(
     val isAmoled: Boolean,
     val canvas: Color,
     val card: Color,
+    /** A quiet fill one step from the card: tracks, wells, unselected chips. */
     val muted: Color,
+    /** Separates; never outlines a control. */
     val line: Color,
+    /** Border of an outlined control. */
+    val outline: Color,
     val ink: Color,
     val ink2: Color,
     val ink3: Color,
-    val fill: Color,
-    val onFill: Color,
-    val darkCard: Color,
-    val orange: Color,
-    val orangeSoft: Color,
-    val yellow: Color,
+    /** The primary color as a fill. */
+    val accent: Color,
+    val onAccent: Color,
+    /** The primary container: hero panels and the selected state. */
+    val accentSoft: Color,
+    val onAccentSoft: Color,
+    /** The primary color as text or an icon on a surface. */
+    val accentText: Color,
     val ok: Color,
     val okSoft: Color,
     val bad: Color,
     val badSoft: Color,
+    val warn: Color,
+    val warnSoft: Color,
+    /** A surface that contrasts with the canvas: toasts and other brief overlays. */
+    val inverse: Color,
+    val onInverse: Color,
+    val lavender: Color,
+    val lavenderInk: Color,
+    val butter: Color,
+    val butterInk: Color,
+    val mint: Color,
+    val mintInk: Color,
+    val peach: Color,
+    val peachInk: Color,
+    val blush: Color,
+    val blushInk: Color,
+    val pink: Color,
+    val pinkInk: Color,
+    val sky: Color,
+    val skyInk: Color,
     val glowAlpha: Float,
 )
 
-val LightSoftColors = SoftColors(
-    isDark = false,
-    isAmoled = false,
-    canvas = Color(0xFFF6F1EC),
-    card = Color(0xFFFFFFFF),
-    muted = Color(0xFFEDE7E1),
-    line = Color(0xFFE9E2DB),
-    ink = Color(0xFF1E1B1A),
-    ink2 = Color(0xFF6F6963),
-    ink3 = Color(0xFFA39C95),
-    fill = Color(0xFF1E1B1A),
-    onFill = Color(0xFFFFFFFF),
-    darkCard = Color(0xFF1E1B1A),
-    orange = SoftPalette.Orange,
-    orangeSoft = Color(0xFFFFE3D1),
-    yellow = SoftPalette.Yellow,
-    ok = SoftPalette.Ok,
-    okSoft = Color(0xFFDAF0E5),
-    bad = SoftPalette.Bad,
-    badSoft = Color(0xFFFBE1DC),
-    glowAlpha = 0.38f,
+/** The hue of each tone, as the ink drawn on it: deep on light surfaces, bright on dark ones. */
+private class ToneInks(
+    val lavender: Color,
+    val butter: Color,
+    val mint: Color,
+    val peach: Color,
+    val blush: Color,
+    val pink: Color,
+    val sky: Color,
 )
 
-val DarkSoftColors = SoftColors(
+private val LightToneInks = ToneInks(
+    lavender = Color(0xFF5A52C4),
+    butter = Color(0xFF8F6400),
+    mint = Color(0xFF1D7450),
+    peach = Color(0xFFC2410C),
+    blush = Color(0xFF4A5FC1),
+    pink = Color(0xFFB0306F),
+    sky = Color(0xFF2563A8),
+)
+
+private val DarkToneInks = ToneInks(
+    lavender = Color(0xFFA9A3F5),
+    butter = Color(0xFFE2B953),
+    mint = Color(0xFF6FCFA2),
+    peach = Color(0xFFFF9A63),
+    blush = Color(0xFF9DB0FF),
+    pink = Color(0xFFEC8FBF),
+    sky = Color(0xFF7FB4EE),
+)
+
+private fun softColors(
+    isDark: Boolean,
+    isAmoled: Boolean,
+    canvas: Color,
+    card: Color,
+    muted: Color,
+    line: Color,
+    outline: Color,
+    accentSoft: Color,
+    glowAlpha: Float,
+): SoftColors {
+    val inks = if (isDark) DarkToneInks else LightToneInks
+    // How much of the hue goes into a tile. Dark surfaces need more to read as colored.
+    val tint = if (isDark) 0.20f else 0.13f
+    fun tone(ink: Color) = lerp(card, ink, tint)
+    return SoftColors(
+        isDark = isDark,
+        isAmoled = isAmoled,
+        canvas = canvas,
+        card = card,
+        muted = muted,
+        line = line,
+        outline = outline,
+        ink = if (isDark) Color(0xFFECEAF3) else Color(0xFF1B1A22),
+        ink2 = if (isDark) Color(0xFFA9A6BA) else Color(0xFF5F5C74),
+        ink3 = if (isDark) Color(0xFF8A879C) else Color(0xFF75728A),
+        accent = if (isDark) SoftPalette.IrisBright else SoftPalette.Iris,
+        onAccent = Color.White,
+        accentSoft = accentSoft,
+        onAccentSoft = if (isDark) Color(0xFFE5E1FF) else Color(0xFF1D1470),
+        accentText = if (isDark) Color(0xFFB5AFFF) else SoftPalette.IrisDeep,
+        ok = if (isDark) Color(0xFF6CE9B2) else Color(0xFF17603F),
+        okSoft = lerp(card, if (isDark) Color(0xFF2FB27A) else Color(0xFF1D7450), if (isDark) 0.20f else 0.12f),
+        bad = if (isDark) Color(0xFFFDA29B) else Color(0xFFB42318),
+        badSoft = lerp(card, if (isDark) Color(0xFFF04438) else Color(0xFFC8281C), if (isDark) 0.20f else 0.10f),
+        warn = if (isDark) Color(0xFFE2B953) else Color(0xFF8F6400),
+        warnSoft = lerp(card, if (isDark) Color(0xFFE2B953) else Color(0xFFB57F00), if (isDark) 0.20f else 0.14f),
+        inverse = if (isDark) Color(0xFFECEAF3) else Color(0xFF2F2E3A),
+        onInverse = if (isDark) Color(0xFF1B1A22) else Color(0xFFF3F1FA),
+        lavender = tone(inks.lavender),
+        lavenderInk = inks.lavender,
+        butter = tone(inks.butter),
+        butterInk = inks.butter,
+        mint = tone(inks.mint),
+        mintInk = inks.mint,
+        peach = tone(inks.peach),
+        peachInk = inks.peach,
+        blush = tone(inks.blush),
+        blushInk = inks.blush,
+        pink = tone(inks.pink),
+        pinkInk = inks.pink,
+        sky = tone(inks.sky),
+        skyInk = inks.sky,
+        glowAlpha = glowAlpha,
+    )
+}
+
+val LightSoftColors = softColors(
+    isDark = false,
+    isAmoled = false,
+    canvas = Color(0xFFF3F1FA),
+    card = Color(0xFFFFFFFF),
+    muted = Color(0xFFEAE7F6),
+    line = Color(0xFFE3E0EE),
+    outline = Color(0xFFCBC7DB),
+    accentSoft = Color(0xFFE5E1FF),
+    glowAlpha = 0.30f,
+)
+
+val DarkSoftColors = softColors(
     isDark = true,
     isAmoled = false,
-    canvas = Color(0xFF14110F),
-    card = Color(0xFF221E1C),
-    muted = Color(0xFF2E2926),
-    line = Color(0xFF332E2B),
-    ink = Color(0xFFF6F1EC),
-    ink2 = Color(0xFFB3ACA5),
-    ink3 = Color(0xFF7D766F),
-    fill = Color(0xFFF6F1EC),
-    onFill = Color(0xFF1E1B1A),
-    darkCard = Color(0xFF2B2623),
-    orange = SoftPalette.Orange,
-    orangeSoft = Color(0xFF3A2418),
-    yellow = SoftPalette.Yellow,
-    ok = Color(0xFF56C596),
-    okSoft = Color(0xFF1F3A2D),
-    bad = Color(0xFFF07167),
-    badSoft = Color(0xFF3E211D),
+    canvas = Color(0xFF121117),
+    card = Color(0xFF1D1C25),
+    muted = Color(0xFF302F3B),
+    line = Color(0xFF31303D),
+    outline = Color(0xFF4B495A),
+    accentSoft = Color(0xFF322C7E),
     glowAlpha = 0.14f,
 )
 
-val AmoledSoftColors = DarkSoftColors.copy(
+val AmoledSoftColors = softColors(
+    isDark = true,
     isAmoled = true,
     canvas = Color(0xFF000000),
-    card = Color(0xFF161412),
-    muted = Color(0xFF221E1C),
-    line = Color(0xFF2C2724),
-    darkCard = Color(0xFF1E1B19),
+    card = Color(0xFF111017),
+    muted = Color(0xFF24232E),
+    line = Color(0xFF26252F),
+    outline = Color(0xFF3D3B4B),
+    accentSoft = Color(0xFF27226A),
     glowAlpha = 0.10f,
 )
 
@@ -197,17 +265,17 @@ object SoftType {
     )
     val heroNumber = TextStyle(
         fontFamily = Jakarta,
-        fontWeight = FontWeight.Medium,
-        fontSize = 72.sp,
-        lineHeight = 72.sp,
-        letterSpacing = (-3.6).sp,
+        fontWeight = FontWeight.ExtraBold,
+        fontSize = 56.sp,
+        lineHeight = 58.sp,
+        letterSpacing = (-2.2).sp,
         fontFeatureSettings = "tnum",
     )
     val heroNumberUnit = TextStyle(
         fontFamily = Jakarta,
-        fontWeight = FontWeight.Medium,
-        fontSize = 30.sp,
-        lineHeight = 34.sp,
+        fontWeight = FontWeight.Bold,
+        fontSize = 24.sp,
+        lineHeight = 28.sp,
         fontFeatureSettings = "tnum",
     )
     val sheetTitle = TextStyle(
@@ -296,8 +364,8 @@ object SoftType {
     val micro = TextStyle(
         fontFamily = Jakarta,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 10.5.sp,
-        lineHeight = 13.sp,
+        fontSize = 11.sp,
+        lineHeight = 14.sp,
     )
     val codeDigit = TextStyle(
         fontFamily = Jakarta,
@@ -351,10 +419,11 @@ val NexSendTypography = Typography(
 )
 
 private val SoftShapes = Shapes(
-    small = RoundedCornerShape(14.dp),
-    medium = RoundedCornerShape(22.dp),
-    large = RoundedCornerShape(28.dp),
-    extraLarge = RoundedCornerShape(36.dp),
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(28.dp),
 )
 
 val LocalSoftColors = staticCompositionLocalOf { LightSoftColors }
@@ -469,63 +538,36 @@ fun resolveSoftColors(themeMode: String, systemDark: Boolean): SoftColors {
     }
 }
 
-private fun softMaterialColorScheme(palette: SoftColors): ColorScheme = if (palette.isDark) {
-    darkColorScheme(
-        primary = palette.orange,
-        onPrimary = Color.White,
-        primaryContainer = palette.orangeSoft,
-        onPrimaryContainer = palette.ink,
-        secondary = SoftPalette.Lavender,
-        onSecondary = SoftPalette.OnPastelInk,
-        secondaryContainer = palette.muted,
-        onSecondaryContainer = palette.ink,
-        tertiary = SoftPalette.Mint,
-        onTertiary = SoftPalette.OnPastelInk,
+private fun softMaterialColorScheme(palette: SoftColors): ColorScheme {
+    val base = if (palette.isDark) darkColorScheme() else lightColorScheme()
+    return base.copy(
+        primary = palette.accent,
+        onPrimary = palette.onAccent,
+        primaryContainer = palette.accentSoft,
+        onPrimaryContainer = palette.onAccentSoft,
+        secondary = palette.accentText,
+        onSecondary = if (palette.isDark) palette.canvas else palette.onAccent,
+        secondaryContainer = palette.accentSoft,
+        onSecondaryContainer = palette.onAccentSoft,
+        tertiary = palette.mintInk,
+        onTertiary = if (palette.isDark) palette.canvas else Color.White,
+        tertiaryContainer = palette.mint,
+        onTertiaryContainer = palette.ink,
         background = palette.canvas,
         onBackground = palette.ink,
         surface = palette.card,
         onSurface = palette.ink,
         surfaceVariant = palette.muted,
         onSurfaceVariant = palette.ink2,
-        surfaceContainerLowest = palette.canvas,
-        surfaceContainerLow = palette.card,
+        surfaceContainerLowest = if (palette.isDark) palette.canvas else palette.card,
+        surfaceContainerLow = if (palette.isDark) palette.card else palette.canvas,
         surfaceContainer = palette.card,
         surfaceContainerHigh = palette.muted,
         surfaceContainerHighest = palette.muted,
-        outline = palette.line,
+        outline = palette.outline,
         outlineVariant = palette.line,
         error = palette.bad,
-        onError = Color.White,
-        errorContainer = palette.badSoft,
-        onErrorContainer = palette.bad,
-    )
-} else {
-    lightColorScheme(
-        primary = palette.orange,
-        onPrimary = Color.White,
-        primaryContainer = palette.orangeSoft,
-        onPrimaryContainer = SoftPalette.Orange,
-        secondary = SoftPalette.Lavender,
-        onSecondary = SoftPalette.OnPastelInk,
-        secondaryContainer = palette.muted,
-        onSecondaryContainer = palette.ink,
-        tertiary = SoftPalette.Mint,
-        onTertiary = SoftPalette.OnPastelInk,
-        background = palette.canvas,
-        onBackground = palette.ink,
-        surface = palette.card,
-        onSurface = palette.ink,
-        surfaceVariant = palette.muted,
-        onSurfaceVariant = palette.ink2,
-        surfaceContainerLowest = palette.card,
-        surfaceContainerLow = palette.canvas,
-        surfaceContainer = palette.card,
-        surfaceContainerHigh = palette.muted,
-        surfaceContainerHighest = palette.muted,
-        outline = palette.line,
-        outlineVariant = palette.line,
-        error = palette.bad,
-        onError = Color.White,
+        onError = if (palette.isDark) palette.canvas else Color.White,
         errorContainer = palette.badSoft,
         onErrorContainer = palette.bad,
     )

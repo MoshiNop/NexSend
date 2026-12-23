@@ -1,8 +1,9 @@
 package app.nexsend.ui.screens
 
+import app.nexsend.ui.soft.SoftAnimatedItem
+import app.nexsend.ui.soft.SoftButtonRow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -19,12 +20,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -37,11 +35,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -55,12 +53,12 @@ import app.nexsend.ui.components.LucideIcons
 import app.nexsend.ui.soft.SoftButton
 import app.nexsend.ui.soft.SoftButtonVariant
 import app.nexsend.ui.soft.SoftCard
-import app.nexsend.ui.soft.SoftChip
 import app.nexsend.ui.soft.SoftCircleButton
 import app.nexsend.ui.soft.SoftEmptyState
 import app.nexsend.ui.soft.SoftFileIconBox
 import app.nexsend.ui.soft.SoftFileRow
 import app.nexsend.ui.soft.SoftPill
+import app.nexsend.ui.soft.SoftProgressBar
 import app.nexsend.ui.soft.SoftPillTone
 import app.nexsend.ui.soft.SoftRiseIn
 import app.nexsend.ui.soft.SoftSectionHeader
@@ -68,7 +66,6 @@ import app.nexsend.ui.soft.SoftSegmentedControl
 import app.nexsend.ui.soft.SoftSheetContainer
 import app.nexsend.ui.soft.SoftTimelineStep
 import app.nexsend.ui.soft.SoftTransferHeroCard
-import app.nexsend.ui.theme.SoftPalette
 import app.nexsend.ui.theme.SoftType
 import app.nexsend.ui.theme.soft
 
@@ -125,7 +122,7 @@ fun TransferScreen(
         // Staging spinner banner (shown across all segments while staging files)
         if (state.isStagingFiles) {
             item(key = "stagingNotice") {
-                SoftCard(shape = RoundedCornerShape(22.dp), contentPadding = PaddingValues(16.dp)) {
+                SoftCard(contentPadding = PaddingValues(16.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -133,7 +130,7 @@ fun TransferScreen(
                         CircularProgressIndicator(
                             modifier = Modifier.size(22.dp),
                             strokeWidth = 2.5.dp,
-                            color = s.orange,
+                            color = s.accentText,
                         )
                         Text(
                             text = "Staging ${state.stagingFileCount.coerceAtLeast(1)} item(s)...",
@@ -186,7 +183,7 @@ fun TransferScreen(
                             )
 
                             if (primaryActive.items.isNotEmpty()) {
-                                SoftCard(shape = RoundedCornerShape(24.dp), contentPadding = PaddingValues(14.dp)) {
+                                SoftCard(contentPadding = PaddingValues(14.dp)) {
                                     Text(
                                         text = "Files in transfer (${primaryActive.items.size})",
                                         style = SoftType.groupLabel,
@@ -206,52 +203,49 @@ fun TransferScreen(
                                 }
                             }
 
-                            Row(
+                            SoftButtonRow(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                spacing = 10.dp,
                             ) {
                                 SoftButton(
                                     label = "+ Add Files",
                                     variant = SoftButtonVariant.Soft,
                                     onClick = onAddFiles,
-                                    modifier = Modifier.weight(1f),
                                 )
                                 SoftButton(
                                     label = "+ Folder",
                                     variant = SoftButtonVariant.Soft,
                                     onClick = onAddFolder,
-                                    modifier = Modifier.weight(1f),
                                 )
                             }
                         }
                     } else {
                         SoftCard(
-                            backgroundColor = SoftPalette.Peach,
-                            shape = RoundedCornerShape(30.dp),
+                            backgroundColor = s.accentSoft,
+                            shape = RoundedCornerShape(28.dp),
                             contentPadding = PaddingValues(22.dp),
                         ) {
                             Text(
                                 text = if (state.stagedItems.isNotEmpty()) "${state.stagedItems.size} item(s) staged" else "Ready to transfer",
                                 style = SoftType.tileTitle,
-                                color = SoftPalette.OnPastelInk,
+                                color = s.onAccentSoft,
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 text = "Add files or a folder below, then tap a nearby device or share over Web Link.",
                                 style = SoftType.body,
-                                color = SoftPalette.OnPastelSub,
+                                color = s.onAccentSoft.copy(alpha = 0.78f),
                             )
                             Spacer(Modifier.height(16.dp))
-                            Row(
+                            SoftButtonRow(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                spacing = 10.dp,
                             ) {
                                 SoftButton(
                                     label = "+ Add Files",
                                     variant = SoftButtonVariant.OnPastelInk,
                                     onClick = onAddFiles,
                                     modifier = Modifier
-                                        .weight(1f)
                                         .testTag("transfer_add_files_btn"),
                                 )
                                 SoftButton(
@@ -259,7 +253,6 @@ fun TransferScreen(
                                     variant = SoftButtonVariant.OnPastelWhite,
                                     onClick = onAddFolder,
                                     modifier = Modifier
-                                        .weight(1f)
                                         .testTag("transfer_add_folder_btn"),
                                 )
                             }
@@ -274,77 +267,82 @@ fun TransferScreen(
                     SoftSectionHeader(title = "Other transfers (${orderedTransfers.size - 1})")
                 }
                 items(orderedTransfers.drop(1), key = { it.transferId }) { t ->
-                    val secondarySpeed = NexSendAndroidBridge.formatTransferSpeed(t.speedBytesPerSec)
-                    val canRetry = t.isTerminal &&
-                        !t.statusLabel.equals("Completed", ignoreCase = true) &&
-                        t.transferId in state.retryableTransferIds
-                    val isQueuedWaiting = !t.isTerminal &&
-                        (t.statusLabel.contains("Waiting", ignoreCase = true) ||
-                            t.statusLabel.contains("Queued", ignoreCase = true))
+                    SoftAnimatedItem {
+                        val secondarySpeed = NexSendAndroidBridge.formatTransferSpeed(t.speedBytesPerSec)
+                        val canRetry = t.isTerminal &&
+                            !t.statusLabel.equals("Completed", ignoreCase = true) &&
+                            t.transferId in state.retryableTransferIds
+                        val isQueuedWaiting = !t.isTerminal &&
+                            (t.statusLabel.contains("Waiting", ignoreCase = true) ||
+                                t.statusLabel.contains("Queued", ignoreCase = true))
 
-                    SoftCard(shape = RoundedCornerShape(24.dp), contentPadding = PaddingValues(16.dp)) {
-                        Text(
-                            text = "${t.direction} · ${t.peerName} (${(t.percentComplete * 100f).toInt().coerceIn(0, 100)}%)",
-                            style = SoftType.itemTitle,
-                            color = s.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "${t.statusLabel} · $secondarySpeed · ${t.itemCount} item(s)",
-                            style = SoftType.meta,
-                            color = s.ink2,
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (t.isTerminal) {
-                                if (canRetry) {
-                                    SoftButton(
-                                        label = "Retry",
-                                        variant = SoftButtonVariant.Primary,
-                                        onClick = { bridge.retryOutgoingTransfer(t.transferId) },
-                                    )
-                                }
-                                SoftButton(
-                                    label = "Dismiss",
-                                    variant = SoftButtonVariant.Soft,
-                                    onClick = { bridge.dismissTransfer(t.transferId) },
-                                )
-                            } else {
-                                if (isQueuedWaiting) {
-                                    SoftButton(
-                                        label = "Send Next",
-                                        leadingIcon = LucideIcons.Send,
-                                        variant = SoftButtonVariant.Primary,
-                                        onClick = { bridge.prioritizeQueuedTransfer(t.transferId) },
-                                    )
-                                }
-                                SoftButton(
-                                    label = if (t.isPaused) "Resume" else "Pause",
-                                    leadingIcon = if (t.isPaused) LucideIcons.Play else LucideIcons.Pause,
-                                    variant = SoftButtonVariant.Ink,
-                                    onClick = { bridge.controlTransfer(t.transferId, pause = !t.isPaused) },
-                                )
-                                SoftButton(
-                                    label = "Cancel",
-                                    variant = SoftButtonVariant.Danger,
-                                    onClick = { bridge.cancelSingleTransfer(t.transferId) },
-                                )
-                            }
-                        }
-                        if (t.items.isNotEmpty()) {
+                        SoftCard(contentPadding = PaddingValues(16.dp)) {
+                            Text(
+                                text = "${t.direction} · ${t.peerName} (${(t.percentComplete * 100f).toInt().coerceIn(0, 100)}%)",
+                                style = SoftType.itemTitle,
+                                color = s.ink,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${t.statusLabel} · $secondarySpeed · ${t.itemCount} item(s)",
+                                style = SoftType.meta.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
+                                color = s.ink2,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
                             Spacer(Modifier.height(10.dp))
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                t.items.forEach { fileItem ->
-                                    SoftTransferItemProgressRow(
-                                        transferId = t.transferId,
-                                        item = fileItem,
-                                        isSessionTerminal = t.isTerminal,
-                                        bridge = bridge,
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (t.isTerminal) {
+                                    if (canRetry) {
+                                        SoftButton(
+                                            label = "Retry",
+                                            variant = SoftButtonVariant.Primary,
+                                            onClick = { bridge.retryOutgoingTransfer(t.transferId) },
+                                        )
+                                    }
+                                    SoftButton(
+                                        label = "Dismiss",
+                                        variant = SoftButtonVariant.Soft,
+                                        onClick = { bridge.dismissTransfer(t.transferId) },
                                     )
+                                } else {
+                                    if (isQueuedWaiting) {
+                                        SoftButton(
+                                            label = "Send Next",
+                                            leadingIcon = LucideIcons.Send,
+                                            variant = SoftButtonVariant.Primary,
+                                            onClick = { bridge.prioritizeQueuedTransfer(t.transferId) },
+                                        )
+                                    }
+                                    SoftButton(
+                                        label = if (t.isPaused) "Resume" else "Pause",
+                                        leadingIcon = if (t.isPaused) LucideIcons.Play else LucideIcons.Pause,
+                                        // One filled button per card: pausing is the quieter action
+                                        // while "Send Next" is on offer.
+                                        variant = if (isQueuedWaiting) SoftButtonVariant.Soft else SoftButtonVariant.Ink,
+                                        onClick = { bridge.controlTransfer(t.transferId, pause = !t.isPaused) },
+                                    )
+                                    SoftButton(
+                                        label = "Cancel",
+                                        variant = SoftButtonVariant.Danger,
+                                        onClick = { bridge.cancelSingleTransfer(t.transferId) },
+                                    )
+                                }
+                            }
+                            if (t.items.isNotEmpty()) {
+                                Spacer(Modifier.height(10.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    t.items.forEach { fileItem ->
+                                        SoftTransferItemProgressRow(
+                                            transferId = t.transferId,
+                                            item = fileItem,
+                                            isSessionTerminal = t.isTerminal,
+                                            bridge = bridge,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -392,7 +390,7 @@ fun TransferScreen(
         if ((selectedSegment == 0 || selectedSegment == 1) && state.stagedItems.isNotEmpty()) {
             item(key = "stagedSendHub") {
                 SoftCard(
-                    backgroundColor = SoftPalette.Lavender,
+                    backgroundColor = soft.lavender,
                     shape = RoundedCornerShape(28.dp),
                     contentPadding = PaddingValues(18.dp),
                 ) {
@@ -403,7 +401,7 @@ fun TransferScreen(
                             "Ready to send ($enabledStagedCount of ${state.stagedItems.size} enabled)"
                         },
                         style = SoftType.sectionTitle,
-                        color = SoftPalette.OnPastelInk,
+                        color = soft.ink,
                     )
                     Spacer(Modifier.height(10.dp))
 
@@ -441,7 +439,7 @@ fun TransferScreen(
                         Text(
                             text = "No nearby devices yet — scan QR, enter a code, or publish over Web Share:",
                             style = SoftType.meta.copy(fontSize = 13.sp),
-                            color = SoftPalette.OnPastelSub,
+                            color = soft.ink2,
                         )
                     }
 
@@ -505,8 +503,8 @@ fun TransferScreen(
                         icon = LucideIcons.FolderPlus,
                         title = "Transfer queue is empty",
                         subtitle = "Stage files or folders to send to nearby devices or over Web Share.",
-                        iconBg = SoftPalette.Mint,
-                        iconTint = SoftPalette.Ok,
+                        iconBg = soft.mint,
+                        iconTint = soft.ok,
                         action = {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 SoftButton(label = "+ Files", variant = SoftButtonVariant.Primary, onClick = onAddFiles)
@@ -517,64 +515,66 @@ fun TransferScreen(
                 }
             } else {
                 itemsIndexed(state.stagedItems, key = { _, item -> "staged-${item.fileId}" }) { idx, item ->
-                    SoftTimelineStep(
-                        done = false,
-                        showConnectorBelow = idx < state.stagedItems.lastIndex,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 60.dp)
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(s.card, RoundedCornerShape(22.dp))
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    SoftAnimatedItem {
+                        SoftTimelineStep(
+                            done = false,
+                            showConnectorBelow = idx < state.stagedItems.lastIndex,
                         ) {
-                            Checkbox(
-                                checked = !item.isPaused,
-                                onCheckedChange = { bridge.togglePauseSingleFile(item.fileId) },
+                            Row(
                                 modifier = Modifier
-                                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
-                                    .semantics {
-                                        contentDescription = if (item.isPaused) {
-                                            "Include ${item.name} in next send"
-                                        } else {
-                                            "Exclude ${item.name} from next send"
-                                        }
-                                    },
-                            )
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .alpha(if (item.isPaused) 0.55f else 1f),
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 60.dp)
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(s.card, RoundedCornerShape(22.dp))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(
-                                    text = item.name,
-                                    style = SoftType.itemTitle,
-                                    color = s.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                Checkbox(
+                                    checked = !item.isPaused,
+                                    onCheckedChange = { bridge.togglePauseSingleFile(item.fileId) },
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                        .semantics {
+                                            contentDescription = if (item.isPaused) {
+                                                "Include ${item.name} in next send"
+                                            } else {
+                                                "Exclude ${item.name} from next send"
+                                            }
+                                        },
                                 )
-                                Text(
-                                    text = buildString {
-                                        append("${item.kind} · ${NexSendAndroidBridge.formatShortSize(item.sizeBytes)}")
-                                        if (item.isPaused) append(" · Excluded")
-                                    },
-                                    style = SoftType.meta,
-                                    color = s.ink2,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .alpha(if (item.isPaused) 0.55f else 1f),
+                                ) {
+                                    Text(
+                                        text = item.name,
+                                        style = SoftType.itemTitle,
+                                        color = s.ink,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append("${item.kind} · ${NexSendAndroidBridge.formatShortSize(item.sizeBytes)}")
+                                            if (item.isPaused) append(" · Excluded")
+                                        },
+                                        style = SoftType.meta,
+                                        color = s.ink2,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                SoftCircleButton(
+                                    icon = LucideIcons.Close,
+                                    contentDescription = "Remove ${item.name} from queue",
+                                    onClick = { bridge.removeOrTrashQueueItem(item) },
+                                    size = 34.dp,
+                                    backgroundColor = s.canvas,
+                                    iconSize = 15.dp,
                                 )
                             }
-                            SoftCircleButton(
-                                icon = LucideIcons.Close,
-                                contentDescription = "Remove ${item.name} from queue",
-                                onClick = { bridge.removeOrTrashQueueItem(item) },
-                                size = 34.dp,
-                                backgroundColor = s.canvas,
-                                iconSize = 15.dp,
-                            )
                         }
                     }
                 }
@@ -617,46 +617,48 @@ fun TransferScreen(
                         } else {
                             "Completed and interrupted transfers will appear here automatically."
                         },
-                        iconBg = SoftPalette.Butter,
-                        iconTint = SoftPalette.Ochre,
+                        iconBg = soft.butter,
+                        iconTint = soft.butterInk,
                     )
                 }
             } else {
                 itemsIndexed(shownHistory, key = { _, h -> "hist-${h.transferId}" }) { idx, h ->
-                    val canOpenLocal = h.savedPaths.any { it.isNotBlank() }
-                    val isFailedOrCancelled = !h.status.equals("Completed", ignoreCase = true)
-                    val canRetryHistory = isFailedOrCancelled && h.transferId in state.retryableTransferIds
-                    val isIncomingApk = h.direction.equals("Receiving", ignoreCase = true) &&
-                        ApkBundleInstaller.isApkOrBundleName(h.fileName)
+                    SoftAnimatedItem {
+                        val canOpenLocal = h.savedPaths.any { it.isNotBlank() }
+                        val isFailedOrCancelled = !h.status.equals("Completed", ignoreCase = true)
+                        val canRetryHistory = isFailedOrCancelled && h.transferId in state.retryableTransferIds
+                        val isIncomingApk = h.direction.equals("Receiving", ignoreCase = true) &&
+                            ApkBundleInstaller.isApkOrBundleName(h.fileName)
 
-                    SoftTimelineStep(
-                        done = !isFailedOrCancelled,
-                        showConnectorBelow = idx < shownHistory.lastIndex,
-                    ) {
-                        SoftFileRow(
-                            title = h.fileName,
-                            meta = "${h.direction} · ${h.peerName} · ${NexSendAndroidBridge.formatShortSize(h.totalBytes)} · ${h.formattedTime}",
-                            onClick = if (canOpenLocal) ({ onOpenHistoryItem(h) }) else null,
-                            leading = { SoftFileIconBox(categoryOrName = h.fileName) },
-                            trailing = {
-                                when {
-                                    canRetryHistory -> SoftPill(
-                                        text = "Retry",
-                                        tone = SoftPillTone.SoftOrange,
-                                        onClick = { bridge.retryOutgoingTransfer(h.transferId) },
-                                    )
-                                    canOpenLocal -> SoftPill(
-                                        text = if (isIncomingApk) "Install" else "Open",
-                                        tone = SoftPillTone.Canvas,
-                                        onClick = { onOpenHistoryItem(h) },
-                                    )
-                                    else -> SoftPill(
-                                        text = if (isFailedOrCancelled) h.status else "Done",
-                                        tone = if (isFailedOrCancelled) SoftPillTone.Bad else SoftPillTone.Ok,
-                                    )
-                                }
-                            },
-                        )
+                        SoftTimelineStep(
+                            done = !isFailedOrCancelled,
+                            showConnectorBelow = idx < shownHistory.lastIndex,
+                        ) {
+                            SoftFileRow(
+                                title = h.fileName,
+                                meta = "${h.direction} · ${h.peerName} · ${NexSendAndroidBridge.formatShortSize(h.totalBytes)} · ${h.formattedTime}",
+                                onClick = if (canOpenLocal) ({ onOpenHistoryItem(h) }) else null,
+                                leading = { SoftFileIconBox(categoryOrName = h.fileName) },
+                                trailing = {
+                                    when {
+                                        canRetryHistory -> SoftPill(
+                                            text = "Retry",
+                                            tone = SoftPillTone.SoftOrange,
+                                            onClick = { bridge.retryOutgoingTransfer(h.transferId) },
+                                        )
+                                        canOpenLocal -> SoftPill(
+                                            text = if (isIncomingApk) "Install" else "Open",
+                                            tone = SoftPillTone.Canvas,
+                                            onClick = { onOpenHistoryItem(h) },
+                                        )
+                                        else -> SoftPill(
+                                            text = if (isFailedOrCancelled) h.status else "Done",
+                                            tone = if (isFailedOrCancelled) SoftPillTone.Bad else SoftPillTone.Ok,
+                                        )
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -674,17 +676,16 @@ fun TransferScreen(
                 style = SoftType.body,
                 color = s.ink2,
             )
-            Row(
+            SoftButtonRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                spacing = 10.dp,
             ) {
                 SoftButton(
                     label = "Cancel",
                     variant = SoftButtonVariant.Soft,
                     onClick = { confirmClearHistory = false },
-                    modifier = Modifier.weight(1f),
                 )
                 SoftButton(
                     label = "Clear Log",
@@ -693,7 +694,6 @@ fun TransferScreen(
                         confirmClearHistory = false
                         bridge.clearTransferHistory()
                     },
-                    modifier = Modifier.weight(1f),
                 )
             }
         }
@@ -709,26 +709,32 @@ private fun SoftTransferItemProgressRow(
 ) {
     val s = soft
     val pctInt = (item.percentComplete * 100f).toInt().coerceIn(0, 100)
-    val tone = when (item.statusLabel) {
-        "Completed" -> SoftPillTone.Ok
-        "Failed", "Cancelled" -> SoftPillTone.Bad
-        "Transferring", "Verifying" -> SoftPillTone.SoftOrange
-        else -> SoftPillTone.Canvas
-    }
     val barColor = when (item.statusLabel) {
         "Completed" -> s.ok
         "Failed", "Cancelled" -> s.bad
-        else -> s.orange
+        else -> s.accent
     }
+    val statusColor = when (item.statusLabel) {
+        "Completed" -> s.ok
+        "Failed", "Cancelled" -> s.bad
+        "Transferring", "Verifying" -> s.accentText
+        else -> s.ink2
+    }
+
+    val canPause = !isSessionTerminal &&
+        (item.statusLabel == "Transferring" || item.statusLabel == "Waiting" || item.statusLabel == "Paused")
+    val isItemPaused = item.statusLabel == "Paused"
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(s.canvas, RoundedCornerShape(16.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(start = 14.dp, end = if (canPause) 8.dp else 14.dp, top = 10.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        // The name has the row to itself, so a long path is read in full rather than cut short
+        // by the status and the pause control.
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -736,46 +742,48 @@ private fun SoftTransferItemProgressRow(
         ) {
             Text(
                 text = item.relativePath,
-                style = SoftType.body.copy(fontWeight = FontWeight.Bold),
+                style = SoftType.body.copy(fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.Bold),
                 color = s.ink,
-                maxLines = 1,
+                maxLines = 4,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            SoftPill(text = item.statusLabel, tone = tone)
-            if (!isSessionTerminal &&
-                (item.statusLabel == "Transferring" || item.statusLabel == "Waiting" || item.statusLabel == "Paused")
-            ) {
-                val isItemPaused = item.statusLabel == "Paused"
-                SoftPill(
-                    text = if (isItemPaused) "Resume" else "Pause",
-                    tone = SoftPillTone.Ink,
+            if (canPause) {
+                SoftCircleButton(
+                    icon = if (isItemPaused) LucideIcons.Play else LucideIcons.Pause,
+                    contentDescription = if (isItemPaused) "Resume ${item.relativePath}" else "Pause ${item.relativePath}",
                     onClick = { bridge.controlTransferFile(transferId, item.fileId, !isItemPaused) },
+                    size = 40.dp,
+                    backgroundColor = s.card,
+                    iconTint = s.accentText,
+                    iconSize = 17.dp,
                 )
             }
         }
-        LinearProgressIndicator(
-            progress = { item.percentComplete.coerceIn(0f, 1f) },
+        SoftProgressBar(
+            progress = item.percentComplete,
             color = barColor,
             trackColor = s.line,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(CircleShape),
+            height = 6.dp,
+            modifier = Modifier.padding(end = if (canPause) 6.dp else 0.dp),
         )
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(end = if (canPause) 6.dp else 0.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 text = "${NexSendAndroidBridge.formatShortSize(item.bytesTransferred)} / ${NexSendAndroidBridge.formatShortSize(item.totalBytes)}",
-                style = SoftType.meta,
+                style = SoftType.meta.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
                 color = s.ink2,
+                modifier = Modifier.weight(1f),
             )
             Text(
-                text = "$pctInt%",
-                style = SoftType.pill,
-                color = barColor,
+                text = "${item.statusLabel} · $pctInt%",
+                style = SoftType.pill.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
+                color = statusColor,
+                textAlign = TextAlign.End,
             )
         }
     }

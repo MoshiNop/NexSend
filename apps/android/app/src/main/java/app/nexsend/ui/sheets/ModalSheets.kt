@@ -1,5 +1,14 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package app.nexsend.ui.sheets
 
+import app.nexsend.ui.soft.SoftCheckMark
+import app.nexsend.ui.soft.SoftFileIconBox
+import app.nexsend.ui.soft.SoftButtonRow
+import app.nexsend.ui.soft.SoftFileRow
+import app.nexsend.ui.soft.SoftAvatar
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -10,7 +19,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,8 +34,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -54,7 +60,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import app.nexsend.bridge.AndroidUiState
 import app.nexsend.bridge.NexSendAndroidBridge
@@ -77,7 +82,6 @@ import app.nexsend.ui.soft.SoftSheetContainer
 import app.nexsend.ui.soft.SoftSwitch
 import app.nexsend.ui.soft.SoftTextField
 import app.nexsend.ui.soft.softPressable
-import app.nexsend.ui.theme.SoftPalette
 import app.nexsend.ui.theme.SoftType
 import app.nexsend.ui.theme.soft
 import kotlinx.coroutines.Dispatchers
@@ -114,7 +118,7 @@ fun SendPickerSheet(
                 icon = LucideIcons.FileText,
                 title = "Files",
                 subtitle = "Any document",
-                bg = SoftPalette.Lavender,
+                bg = soft.lavender,
                 onClick = {
                     onDismissForPicker()
                     onPickFiles()
@@ -127,7 +131,7 @@ fun SendPickerSheet(
                 icon = LucideIcons.Folder,
                 title = "Folder",
                 subtitle = "Delta sync tree",
-                bg = SoftPalette.Butter,
+                bg = soft.butter,
                 onClick = {
                     onDismissForPicker()
                     onPickFolder()
@@ -145,7 +149,7 @@ fun SendPickerSheet(
                 icon = LucideIcons.Image,
                 title = "Photos",
                 subtitle = "Photo Picker",
-                bg = SoftPalette.Peach,
+                bg = soft.peach,
                 onClick = {
                     onDismissForPicker()
                     onPickPhotos()
@@ -158,7 +162,7 @@ fun SendPickerSheet(
                 icon = LucideIcons.Film,
                 title = "Videos",
                 subtitle = "Original quality",
-                bg = SoftPalette.Mint,
+                bg = soft.mint,
                 onClick = {
                     onDismissForPicker()
                     onPickVideos()
@@ -243,13 +247,13 @@ private fun SoftSendOptionTile(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = SoftPalette.OnPastelInk,
+                tint = soft.ink,
                 modifier = Modifier.size(19.dp),
             )
         }
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = SoftType.itemTitle, color = SoftPalette.OnPastelInk)
-            Text(subtitle, style = SoftType.meta, color = SoftPalette.OnPastelSub)
+            Text(title, style = SoftType.itemTitle, color = soft.ink)
+            Text(subtitle, style = SoftType.meta, color = soft.ink2)
         }
     }
 }
@@ -270,7 +274,7 @@ fun ReceiveRadarSheet(
         subtitle = "${state.alias} • ${state.localIps.firstOrNull() ?: "Local Wi-Fi"}:${state.transferPort}",
     ) {
         SoftCard(
-            backgroundColor = SoftPalette.Butter,
+            backgroundColor = soft.butter,
             shape = RoundedCornerShape(24.dp),
             contentPadding = PaddingValues(18.dp),
         ) {
@@ -400,12 +404,12 @@ fun HotspotAndBluetoothSheet(
         subtitle = "Transfer without a Wi-Fi router using Local-Only Hotspot, 5 GHz Wi-Fi Direct, or BLE Fast Beacon.",
     ) {
         SoftCard(
-            backgroundColor = if (state.hotspotActive) SoftPalette.Butter else s.canvas,
+            backgroundColor = if (state.hotspotActive) soft.butter else s.card,
             shape = RoundedCornerShape(22.dp),
             contentPadding = PaddingValues(16.dp),
         ) {
-            val ink = if (state.hotspotActive) SoftPalette.OnPastelInk else s.ink
-            val subInk = if (state.hotspotActive) SoftPalette.OnPastelSub else s.ink2
+            val ink = if (state.hotspotActive) soft.ink else s.ink
+            val subInk = if (state.hotspotActive) soft.ink2 else s.ink2
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -436,15 +440,14 @@ fun HotspotAndBluetoothSheet(
                         style = SoftType.mono,
                         color = ink,
                     )
-                    Row(
+                    SoftButtonRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        spacing = 8.dp,
                     ) {
                         SoftButton(
                             label = "Copy SSID",
                             onClick = { bridge.copyTextToClipboard("Hotspot SSID", state.hotspotSsid) },
                             variant = SoftButtonVariant.OnPastelWhite,
-                            modifier = Modifier.weight(1f),
                         )
                         SoftButton(
                             label = "Copy Pass",
@@ -452,7 +455,6 @@ fun HotspotAndBluetoothSheet(
                                 bridge.copyTextToClipboard("Hotspot Password", state.hotspotPass, isSensitive = true)
                             },
                             variant = SoftButtonVariant.OnPastelWhite,
-                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -475,12 +477,12 @@ fun HotspotAndBluetoothSheet(
         }
 
         SoftCard(
-            backgroundColor = if (state.wifiDirectActive) SoftPalette.Mint else s.canvas,
+            backgroundColor = if (state.wifiDirectActive) soft.mint else s.card,
             shape = RoundedCornerShape(22.dp),
             contentPadding = PaddingValues(16.dp),
         ) {
-            val ink = if (state.wifiDirectActive) SoftPalette.OnPastelInk else s.ink
-            val subInk = if (state.wifiDirectActive) SoftPalette.OnPastelSub else s.ink2
+            val ink = if (state.wifiDirectActive) soft.ink else s.ink
+            val subInk = if (state.wifiDirectActive) soft.ink2 else s.ink2
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -542,15 +544,14 @@ fun HotspotAndBluetoothSheet(
                             )
                         }
                     }
-                    Row(
+                    SoftButtonRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        spacing = 8.dp,
                     ) {
                         SoftButton(
                             label = "Copy Group",
                             onClick = { bridge.copyTextToClipboard("Wi-Fi Direct SSID", state.wifiDirectSsid) },
                             variant = SoftButtonVariant.OnPastelWhite,
-                            modifier = Modifier.weight(1f),
                         )
                         SoftButton(
                             label = "Copy Key",
@@ -558,7 +559,6 @@ fun HotspotAndBluetoothSheet(
                                 bridge.copyTextToClipboard("Wi-Fi Direct Key", state.wifiDirectPass, isSensitive = true)
                             },
                             variant = SoftButtonVariant.OnPastelWhite,
-                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -607,8 +607,8 @@ fun HotspotAndBluetoothSheet(
         SoftSettingGroup {
             SoftSettingRow(
                 icon = LucideIcons.Bluetooth,
-                iconBg = SoftPalette.Sky,
-                iconTint = SoftPalette.Cobalt,
+                iconBg = soft.sky,
+                iconTint = soft.skyInk,
                 title = "BLE Fast Beacon",
                 subtitle = when {
                     state.enableBluetoothDiscovery && state.bleDiscoveryActive ->
@@ -635,8 +635,8 @@ fun HotspotAndBluetoothSheet(
             SoftSettingDivider()
             SoftSettingRow(
                 icon = LucideIcons.Wifi,
-                iconBg = SoftPalette.Lavender,
-                iconTint = SoftPalette.Indigo,
+                iconBg = soft.lavender,
+                iconTint = soft.lavenderInk,
                 title = "Android Wi-Fi Settings",
                 subtitle = "Switch networks or connect to a peer hotspot",
                 onClick = { bridge.openAndroidWifiSettings() },
@@ -644,8 +644,8 @@ fun HotspotAndBluetoothSheet(
             SoftSettingDivider()
             SoftSettingRow(
                 icon = LucideIcons.Bluetooth,
-                iconBg = SoftPalette.Blush,
-                iconTint = SoftPalette.Cocoa,
+                iconBg = soft.blush,
+                iconTint = soft.blushInk,
                 title = "Android Bluetooth Settings",
                 subtitle = "Manage system Bluetooth radios",
                 onClick = { bridge.openAndroidBluetoothSettings() },
@@ -680,7 +680,7 @@ fun SafeVaultSheet(
     ) {
         if (!state.vaultUnlocked) {
             SoftCard(
-                backgroundColor = SoftPalette.Lavender,
+                backgroundColor = soft.lavender,
                 shape = RoundedCornerShape(22.dp),
                 contentPadding = PaddingValues(16.dp),
             ) {
@@ -688,7 +688,7 @@ fun SafeVaultSheet(
                     Text(
                         text = if (state.vaultPinInitialized) "Unlock Vault" else "Set Up Vault PIN",
                         style = SoftType.sectionTitle,
-                        color = SoftPalette.OnPastelInk,
+                        color = soft.ink,
                     )
                     SoftTextField(
                         value = pinInput,
@@ -737,23 +737,21 @@ fun SafeVaultSheet(
                 }
             }
         } else {
-            Row(
+            SoftButtonRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                spacing = 8.dp,
             ) {
                 SoftButton(
                     label = "Lock Files",
                     onClick = onPickFilesForVault,
                     variant = SoftButtonVariant.Primary,
                     leadingIcon = LucideIcons.Plus,
-                    modifier = Modifier.weight(1f),
                 )
                 SoftButton(
                     label = "Lock Vault",
                     onClick = { bridge.lockSafeVaultSession() },
                     variant = SoftButtonVariant.Soft,
                     leadingIcon = LucideIcons.Lock,
-                    modifier = Modifier.weight(1f),
                 )
             }
 
@@ -766,56 +764,30 @@ fun SafeVaultSheet(
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     state.vaultItems.forEach { item ->
-                        SoftCard(
-                            backgroundColor = s.canvas,
-                            shape = RoundedCornerShape(18.dp),
-                            contentPadding = PaddingValues(12.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(SoftPalette.Lavender),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = LucideIcons.Lock,
-                                        contentDescription = null,
-                                        tint = SoftPalette.OnPastelInk,
-                                        modifier = Modifier.size(17.dp),
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.name,
-                                        style = SoftType.itemTitle,
-                                        color = s.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = "${NexSendAndroidBridge.formatShortSize(item.sizeBytes)} • ${item.lockedAtFormatted}",
-                                        style = SoftType.meta,
-                                        color = s.ink2,
-                                    )
-                                }
-                                SoftChip(
-                                    label = "Export",
-                                    selected = false,
+                        SoftFileRow(
+                            title = item.name,
+                            meta = "${NexSendAndroidBridge.formatShortSize(item.sizeBytes)} • ${item.lockedAtFormatted}",
+                            leading = {
+                                SoftAvatar(
+                                    backgroundColor = soft.lavender,
+                                    icon = LucideIcons.Lock,
+                                    iconTint = soft.lavenderInk,
+                                    size = 44.dp,
+                                )
+                            },
+                            actions = {
+                                SoftPill(
+                                    text = "Export",
+                                    tone = SoftPillTone.Ghost,
                                     onClick = { bridge.unlockFromSafeVault(item, null) },
                                 )
-                                SoftChip(
-                                    label = "Delete",
-                                    selected = false,
+                                SoftPill(
+                                    text = "Delete",
+                                    tone = SoftPillTone.Bad,
                                     onClick = { pendingDelete = item },
                                 )
-                            }
-                        }
+                            },
+                        )
                     }
                 }
             }
@@ -828,15 +800,14 @@ fun SafeVaultSheet(
             title = "Delete Encrypted File?",
             subtitle = "Permanently remove ${itemToDelete.name} from Safe Vault. This cannot be undone.",
         ) {
-            Row(
+            SoftButtonRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                spacing = 8.dp,
             ) {
                 SoftButton(
                     label = "Cancel",
                     onClick = { pendingDelete = null },
                     variant = SoftButtonVariant.Soft,
-                    modifier = Modifier.weight(1f),
                 )
                 SoftButton(
                     label = "Delete Permanently",
@@ -845,7 +816,6 @@ fun SafeVaultSheet(
                         pendingDelete = null
                     },
                     variant = SoftButtonVariant.Danger,
-                    modifier = Modifier.weight(1f),
                 )
             }
         }
@@ -871,43 +841,24 @@ fun TrashRestoreSheet(
                 icon = LucideIcons.Trash2,
                 title = "Trash is empty",
                 subtitle = "Items deleted from NexSend appear here until you empty the bin.",
-                iconBg = SoftPalette.Blush,
-                iconTint = SoftPalette.Cocoa,
+                iconBg = soft.blush,
+                iconTint = soft.blushInk,
             )
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 state.trashItems.forEach { item ->
-                    SoftCard(
-                        backgroundColor = s.canvas,
-                        shape = RoundedCornerShape(18.dp),
-                        contentPadding = PaddingValues(12.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = item.name,
-                                    style = SoftType.itemTitle,
-                                    color = s.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = "${NexSendAndroidBridge.formatShortSize(item.sizeBytes)} • ${item.deletedAtFormatted}",
-                                    style = SoftType.meta,
-                                    color = s.ink2,
-                                )
-                            }
-                            SoftChip(
-                                label = "Restore",
-                                selected = true,
+                    SoftFileRow(
+                        title = item.name,
+                        meta = "${NexSendAndroidBridge.formatShortSize(item.sizeBytes)} • ${item.deletedAtFormatted}",
+                        leading = { SoftFileIconBox(categoryOrName = item.name) },
+                        actions = {
+                            SoftPill(
+                                text = "Restore",
+                                tone = SoftPillTone.SoftOrange,
                                 onClick = { bridge.restoreFromTrash(item) },
                             )
-                        }
-                    }
+                        },
+                    )
                 }
                 SoftButton(
                     label = if (confirmEmpty) "Confirm Empty Trash" else "Empty Trash",
@@ -966,8 +917,8 @@ fun AppsPickerSheet(
                 icon = LucideIcons.Smartphone,
                 title = "No matching apps",
                 subtitle = "Try clearing the filter or installing user apps.",
-                iconBg = SoftPalette.Sky,
-                iconTint = SoftPalette.Cobalt,
+                iconBg = soft.sky,
+                iconTint = soft.skyInk,
             )
         } else {
             LazyColumn(
@@ -979,14 +930,13 @@ fun AppsPickerSheet(
                 items(filteredApps, key = { it.packageName }) { app ->
                     val checked = app.packageName in selectedPackages
                     val splitSuffix = if (app.splitApkPaths.isNotEmpty()) " • Split" else ""
-                    val rowShape = RoundedCornerShape(18.dp)
+                    val rowShape = RoundedCornerShape(20.dp)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 56.dp)
+                            .defaultMinSize(minHeight = 64.dp)
                             .clip(rowShape)
-                            .background(if (checked) s.orangeSoft else s.canvas, rowShape)
-                            .then(if (checked) Modifier.border(1.dp, s.orange, rowShape) else Modifier)
+                            .background(if (checked) s.accentSoft else s.card, rowShape)
                             .toggleable(
                                 value = checked,
                                 role = Role.Checkbox,
@@ -998,29 +948,25 @@ fun AppsPickerSheet(
                                     }
                                 },
                             )
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Checkbox(
-                            checked = checked,
-                            onCheckedChange = null,
-                            colors = CheckboxDefaults.colors(checkedColor = s.orange),
-                        )
+                        SoftCheckMark(checked = checked)
                         InstalledAppIconBadge(packageName = app.packageName)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = app.appName,
                                 style = SoftType.itemTitle,
                                 color = s.ink,
-                                maxLines = 1,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 text = "${NexSendAndroidBridge.formatShortSize(app.sizeBytes)}$splitSuffix • ${app.packageName}",
                                 style = SoftType.meta,
                                 color = s.ink2,
-                                maxLines = 1,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -1093,13 +1039,13 @@ internal fun InstalledAppIconBadge(packageName: String) {
             modifier = Modifier
                 .size(36.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(SoftPalette.Sky),
+                .background(soft.sky),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = LucideIcons.Smartphone,
                 contentDescription = null,
-                tint = SoftPalette.OnPastelInk,
+                tint = soft.ink,
                 modifier = Modifier.size(18.dp),
             )
         }
@@ -1174,7 +1120,7 @@ fun PhoneCloneSheet(
     ) {
         if (!hasMediaPerm) {
             SoftCard(
-                backgroundColor = SoftPalette.Butter,
+                backgroundColor = soft.butter,
                 shape = RoundedCornerShape(18.dp),
                 contentPadding = PaddingValues(14.dp),
             ) {
@@ -1182,12 +1128,12 @@ fun PhoneCloneSheet(
                     Text(
                         "Grant Media Access for Full Library Clone",
                         style = SoftType.itemTitle,
-                        color = SoftPalette.OnPastelInk,
+                        color = soft.ink,
                     )
                     Text(
                         "Optional: allow library scan to include existing photos, videos, and audio in one tap.",
                         style = SoftType.meta,
-                        color = SoftPalette.OnPastelSub,
+                        color = soft.ink2,
                     )
                     SoftButton(
                         label = "Allow Media Library Scan",
@@ -1213,9 +1159,10 @@ fun PhoneCloneSheet(
         if (state.nearbyPeers.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Target device", style = SoftType.groupLabel, color = s.ink2)
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     state.nearbyPeers.take(4).forEach { peer ->
                         SoftChip(
@@ -1231,8 +1178,8 @@ fun PhoneCloneSheet(
         SoftSettingGroup {
             CloneToggleRow(
                 icon = LucideIcons.UserRound,
-                iconBg = SoftPalette.Peach,
-                iconTint = SoftPalette.Brown,
+                iconBg = soft.peach,
+                iconTint = soft.peachInk,
                 title = "Contacts (.vcf)",
                 count = counts["contacts"],
                 checked = includeContacts,
@@ -1253,8 +1200,8 @@ fun PhoneCloneSheet(
             SoftSettingDivider()
             CloneToggleRow(
                 icon = LucideIcons.Image,
-                iconBg = SoftPalette.Lavender,
-                iconTint = SoftPalette.Indigo,
+                iconBg = soft.lavender,
+                iconTint = soft.lavenderInk,
                 title = "Photos",
                 count = counts["photos"],
                 checked = includePhotos,
@@ -1263,8 +1210,8 @@ fun PhoneCloneSheet(
             SoftSettingDivider()
             CloneToggleRow(
                 icon = LucideIcons.Film,
-                iconBg = SoftPalette.Butter,
-                iconTint = SoftPalette.Ochre,
+                iconBg = soft.butter,
+                iconTint = soft.butterInk,
                 title = "Videos",
                 count = counts["videos"],
                 checked = includeVideos,
@@ -1273,8 +1220,8 @@ fun PhoneCloneSheet(
             SoftSettingDivider()
             CloneToggleRow(
                 icon = LucideIcons.Headphones,
-                iconBg = SoftPalette.Mint,
-                iconTint = SoftPalette.Ok,
+                iconBg = soft.mint,
+                iconTint = soft.ok,
                 title = "Audio & Music",
                 count = counts["audio"],
                 checked = includeAudio,
@@ -1283,8 +1230,8 @@ fun PhoneCloneSheet(
             SoftSettingDivider()
             CloneToggleRow(
                 icon = LucideIcons.FileText,
-                iconBg = SoftPalette.Blush,
-                iconTint = SoftPalette.Cocoa,
+                iconBg = soft.blush,
+                iconTint = soft.blushInk,
                 title = "Documents & Downloads",
                 count = counts["docs"],
                 checked = includeDocs,
@@ -1293,8 +1240,8 @@ fun PhoneCloneSheet(
             SoftSettingDivider()
             CloneToggleRow(
                 icon = LucideIcons.Smartphone,
-                iconBg = SoftPalette.Sky,
-                iconTint = SoftPalette.Cobalt,
+                iconBg = soft.sky,
+                iconTint = soft.skyInk,
                 title = "Installed Apps (${selectedAppPackages.size}/${state.installedApps.size})",
                 count = state.installedApps.size,
                 checked = includeApps,
@@ -1304,8 +1251,8 @@ fun PhoneCloneSheet(
                 SoftSettingDivider()
                 CloneToggleRow(
                     icon = LucideIcons.Lock,
-                    iconBg = SoftPalette.Pink,
-                    iconTint = SoftPalette.Plum,
+                    iconBg = soft.pink,
+                    iconTint = soft.pinkInk,
                     title = "Safe Vault (${state.vaultItems.size})",
                     count = state.vaultItems.size,
                     checked = includeVault,
@@ -1344,16 +1291,12 @@ fun PhoneCloneSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Checkbox(
-                                checked = picked,
-                                onCheckedChange = null,
-                                colors = CheckboxDefaults.colors(checkedColor = s.orange),
-                            )
+                            SoftCheckMark(checked = picked)
                             Text(
                                 text = app.appName,
                                 style = SoftType.itemTitle,
                                 color = s.ink,
-                                maxLines = 1,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
@@ -1377,7 +1320,7 @@ fun PhoneCloneSheet(
                 CircularProgressIndicator(
                     modifier = Modifier.size(18.dp),
                     strokeWidth = 2.dp,
-                    color = s.orange,
+                    color = s.accentText,
                 )
                 Text(
                     text = state.cloneStatusText.ifBlank { "Streaming selected items…" },

@@ -19,29 +19,29 @@ import org.junit.Test
 class SoftDesignSystemTest {
 
     @Test
-    fun softPaletteMatchesReferenceTokens() {
-        assertEquals(0xFFE8590C, androidColorInt(SoftPalette.Orange).toLong() and 0xFFFFFFFFL)
-        assertEquals(0xFFFDBA2D, androidColorInt(SoftPalette.Yellow).toLong() and 0xFFFFFFFFL)
-        assertEquals(0xFFC9CEFB, androidColorInt(SoftPalette.Lavender).toLong() and 0xFFFFFFFFL)
-        assertEquals(0xFFF6DA72, androidColorInt(SoftPalette.Butter).toLong() and 0xFFFFFFFFL)
-        assertEquals(0xFFC4E3D6, androidColorInt(SoftPalette.Mint).toLong() and 0xFFFFFFFFL)
-        assertEquals(0xFFFFD8BE, androidColorInt(SoftPalette.Peach).toLong() and 0xFFFFFFFFL)
-        assertEquals(0xFF1E1B1A, androidColorInt(SoftPalette.OnPastelInk).toLong() and 0xFFFFFFFFL)
+    fun paletteSharesTheDesktopIrisTokens() {
+        assertEquals(0xFF5448E0, argb(SoftPalette.Iris))
+        assertEquals(0xFF463BC9, argb(SoftPalette.IrisDeep))
+        assertEquals(0xFF6459EA, argb(SoftPalette.IrisBright))
+        assertEquals(argb(SoftPalette.Iris), argb(LightSoftColors.accent))
+        assertEquals(argb(SoftPalette.IrisBright), argb(DarkSoftColors.accent))
+        assertEquals(0xFFE5E1FF, argb(LightSoftColors.accentSoft))
+        assertEquals(0xFF322C7E, argb(DarkSoftColors.accentSoft))
     }
 
     @Test
-    fun softThemesResolveWarmPaperCharcoalAndAmoledCanvases() {
-        assertEquals(0xFFF6F1EC, androidColorInt(LightSoftColors.canvas).toLong() and 0xFFFFFFFFL)
-        assertEquals(0xFFFFFFFF, androidColorInt(LightSoftColors.card).toLong() and 0xFFFFFFFFL)
+    fun themesResolveTintedLightDarkAndAmoledCanvases() {
+        assertEquals(0xFFF3F1FA, argb(LightSoftColors.canvas))
+        assertEquals(0xFFFFFFFF, argb(LightSoftColors.card))
         assertFalse(LightSoftColors.isDark)
         assertFalse(LightSoftColors.isAmoled)
 
-        assertEquals(0xFF14110F, androidColorInt(DarkSoftColors.canvas).toLong() and 0xFFFFFFFFL)
-        assertEquals(0xFF221E1C, androidColorInt(DarkSoftColors.card).toLong() and 0xFFFFFFFFL)
+        assertEquals(0xFF121117, argb(DarkSoftColors.canvas))
+        assertEquals(0xFF1D1C25, argb(DarkSoftColors.card))
         assertTrue(DarkSoftColors.isDark)
         assertFalse(DarkSoftColors.isAmoled)
 
-        assertEquals(0xFF000000, androidColorInt(AmoledSoftColors.canvas).toLong() and 0xFFFFFFFFL)
+        assertEquals(0xFF000000, argb(AmoledSoftColors.canvas))
         assertTrue(AmoledSoftColors.isDark)
         assertTrue(AmoledSoftColors.isAmoled)
 
@@ -50,6 +50,44 @@ class SoftDesignSystemTest {
         assertEquals(AmoledSoftColors, resolveSoftColors("Amoled", systemDark = false))
         assertTrue(resolveIsDarkTheme("Amoled", systemDark = false))
         assertFalse(resolveIsDarkTheme("Light", systemDark = true))
+    }
+
+    @Test
+    fun textAndIconsStayReadableOnEverySurfaceInEveryTheme() {
+        for (c in listOf(LightSoftColors, DarkSoftColors, AmoledSoftColors)) {
+            val name = if (c.isAmoled) "amoled" else if (c.isDark) "dark" else "light"
+            assertTrue("$name ink on card", contrast(c.ink, c.card) >= 7.0)
+            assertTrue("$name ink on canvas", contrast(c.ink, c.canvas) >= 7.0)
+            assertTrue("$name ink2 on card", contrast(c.ink2, c.card) >= 4.5)
+            assertTrue("$name ink2 on canvas", contrast(c.ink2, c.canvas) >= 4.5)
+            assertTrue("$name ink2 on muted", contrast(c.ink2, c.muted) >= 4.5)
+            assertTrue("$name ink3 on card", contrast(c.ink3, c.card) >= 3.0)
+            assertTrue("$name accent text on card", contrast(c.accentText, c.card) >= 4.5)
+            assertTrue("$name accent text on canvas", contrast(c.accentText, c.canvas) >= 4.5)
+            assertTrue("$name label on the filled button", contrast(c.onAccent, c.accent) >= 4.5)
+            assertTrue("$name text on the primary container", contrast(c.onAccentSoft, c.accentSoft) >= 7.0)
+            assertTrue("$name ok", contrast(c.ok, c.okSoft) >= 4.5)
+            assertTrue("$name bad", contrast(c.bad, c.badSoft) >= 4.5)
+            assertTrue("$name warn", contrast(c.warn, c.warnSoft) >= 4.5)
+            assertTrue("$name toast", contrast(c.onInverse, c.inverse) >= 7.0)
+            val tones = listOf(
+                c.lavender to c.lavenderInk,
+                c.butter to c.butterInk,
+                c.mint to c.mintInk,
+                c.peach to c.peachInk,
+                c.blush to c.blushInk,
+                c.pink to c.pinkInk,
+                c.sky to c.skyInk,
+            )
+            for ((bg, ink) in tones) {
+                // A tile is the card with a little of its hue: it follows the theme.
+                assertTrue("$name tile differs from the card", argb(bg) != argb(c.card))
+                assertTrue("$name tile stays near the card", contrast(bg, c.card) < 1.6)
+                assertTrue("$name text on a tile", contrast(c.ink, bg) >= 7.0)
+                assertTrue("$name details on a tile", contrast(c.ink2, bg) >= 4.5)
+                assertTrue("$name icon on a tile", contrast(ink, bg) >= 3.0)
+            }
+        }
     }
 
     @Test
@@ -102,11 +140,24 @@ class SoftDesignSystemTest {
         assertTrue(expandedTablet.showCompanionPane)
     }
 
-    private fun androidColorInt(color: androidx.compose.ui.graphics.Color): Int {
+    private fun argb(color: androidx.compose.ui.graphics.Color): Long {
         val a = (color.alpha * 255f + 0.5f).toInt().coerceIn(0, 255)
         val r = (color.red * 255f + 0.5f).toInt().coerceIn(0, 255)
         val g = (color.green * 255f + 0.5f).toInt().coerceIn(0, 255)
         val b = (color.blue * 255f + 0.5f).toInt().coerceIn(0, 255)
-        return (a shl 24) or (r shl 16) or (g shl 8) or b
+        return ((a shl 24) or (r shl 16) or (g shl 8) or b).toLong() and 0xFFFFFFFFL
+    }
+
+    /** WCAG relative luminance contrast of two opaque colors. */
+    private fun contrast(x: androidx.compose.ui.graphics.Color, y: androidx.compose.ui.graphics.Color): Double {
+        fun channel(v: Float): Double {
+            val c = v.toDouble()
+            return if (c <= 0.03928) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
+        }
+        fun luminance(c: androidx.compose.ui.graphics.Color) =
+            0.2126 * channel(c.red) + 0.7152 * channel(c.green) + 0.0722 * channel(c.blue)
+        val hi = maxOf(luminance(x), luminance(y))
+        val lo = minOf(luminance(x), luminance(y))
+        return (hi + 0.05) / (lo + 0.05)
     }
 }

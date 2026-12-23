@@ -1,9 +1,15 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package app.nexsend.ui.screens
 
+import app.nexsend.ui.soft.softMonogram
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import app.nexsend.ui.soft.softSeedTone
+import app.nexsend.ui.soft.softPlatformIcon
+import app.nexsend.ui.soft.SoftFileRow
 import android.os.Build
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,7 +22,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -28,9 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -39,12 +42,11 @@ import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.TrustedDeviceUiModel
 import app.nexsend.ui.components.LucideIcons
 import app.nexsend.ui.sheets.PeerTrustDialog
-import app.nexsend.ui.soft.FaceMood
 import app.nexsend.ui.soft.SoftButton
 import app.nexsend.ui.soft.SoftButtonVariant
 import app.nexsend.ui.soft.SoftCard
 import app.nexsend.ui.soft.SoftChip
-import app.nexsend.ui.soft.SoftFaceAvatar
+import app.nexsend.ui.soft.SoftAvatar
 import app.nexsend.ui.soft.SoftGroupHeader
 import app.nexsend.ui.soft.SoftPill
 import app.nexsend.ui.soft.SoftPillTone
@@ -57,7 +59,6 @@ import app.nexsend.ui.soft.SoftSettingValueChevron
 import app.nexsend.ui.soft.SoftSubScreenTopBar
 import app.nexsend.ui.soft.SoftSwitch
 import app.nexsend.ui.soft.softPressable
-import app.nexsend.ui.theme.SoftPalette
 import app.nexsend.ui.theme.SoftType
 import app.nexsend.ui.theme.soft
 import org.json.JSONObject
@@ -124,8 +125,8 @@ fun SettingsScreen(
         item(key = "identityCard") {
             SoftRiseIn(index = 0) {
                 SoftCard(
-                    backgroundColor = SoftPalette.Peach,
-                    shape = RoundedCornerShape(30.dp),
+                    backgroundColor = s.accentSoft,
+                    shape = RoundedCornerShape(28.dp),
                     contentPadding = PaddingValues(18.dp),
                 ) {
                     Row(
@@ -137,31 +138,32 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        SoftFaceAvatar(
-                            backgroundColor = Color.White,
-                            mood = FaceMood.Smile,
-                            size = 58.dp,
+                        SoftAvatar(
+                            backgroundColor = s.accent,
+                            iconTint = s.onAccent,
+                            monogram = softMonogram(state.alias.ifBlank { "My Device" }),
+                            size = 56.dp,
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = state.alias.ifBlank { "My Device" },
                                 style = SoftType.tileTitle,
-                                color = SoftPalette.OnPastelInk,
-                                maxLines = 1,
+                                color = s.onAccentSoft,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 text = "${state.localIps.firstOrNull() ?: "Local LAN"} · Port ${state.transferPort}",
-                                style = SoftType.meta.copy(fontSize = 13.sp),
-                                color = SoftPalette.OnPastelSub,
-                                maxLines = 1,
+                                style = SoftType.meta.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                                color = s.onAccentSoft.copy(alpha = 0.76f),
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                         Icon(
                             LucideIcons.ChevronRight,
                             contentDescription = "Edit device profile",
-                            tint = SoftPalette.OnPastelInk,
+                            tint = s.onAccentSoft,
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -191,8 +193,8 @@ fun SettingsScreen(
             SoftSettingGroup {
                 SoftSettingRow(
                     icon = LucideIcons.Folder,
-                    iconBg = SoftPalette.Sky,
-                    iconTint = SoftPalette.Cobalt,
+                    iconBg = soft.sky,
+                    iconTint = soft.skyInk,
                     title = "Save location",
                     subtitle = state.downloadDir,
                     onClick = onPickCustomDownloadFolder,
@@ -216,8 +218,8 @@ fun SettingsScreen(
                     SoftSettingDivider()
                     SoftSettingRow(
                         icon = LucideIcons.Image,
-                        iconBg = SoftPalette.Pink,
-                        iconTint = SoftPalette.Plum,
+                        iconBg = soft.pink,
+                        iconTint = soft.pinkInk,
                         title = "Media to gallery",
                         subtitle = "Photos, videos & music saved to MediaStore",
                         trailing = {
@@ -273,8 +275,8 @@ fun SettingsScreen(
             SoftSettingGroup {
                 SoftSettingRow(
                     icon = LucideIcons.ShieldCheck,
-                    iconBg = SoftPalette.Mint,
-                    iconTint = SoftPalette.Ok,
+                    iconBg = soft.mint,
+                    iconTint = soft.ok,
                     title = "Verify new devices",
                     subtitle = "Confirm 6-digit SAS code & emojis on first connect",
                     trailing = {
@@ -288,8 +290,8 @@ fun SettingsScreen(
                 SoftSettingDivider()
                 SoftSettingRow(
                     icon = LucideIcons.EyeOff,
-                    iconBg = SoftPalette.Lavender,
-                    iconTint = SoftPalette.Indigo,
+                    iconBg = soft.lavender,
+                    iconTint = soft.lavenderInk,
                     title = "Private mode",
                     subtitle = "Don't record transfer history",
                     trailing = {
@@ -303,8 +305,8 @@ fun SettingsScreen(
                 SoftSettingDivider()
                 SoftSettingRow(
                     icon = LucideIcons.ClipboardPaste,
-                    iconBg = SoftPalette.Butter,
-                    iconTint = SoftPalette.Ochre,
+                    iconBg = soft.butter,
+                    iconTint = soft.butterInk,
                     title = "Clipboard sync",
                     subtitle = "Encrypted plain-text sync with My Devices",
                     trailing = {
@@ -332,16 +334,18 @@ fun SettingsScreen(
         // Trusted & Blocked Peers Card
         item(key = "trustedHeader") { SoftGroupHeader("Trusted & blocked peers (${savedTrustPeers.size})") }
         item(key = "trustedGroup") {
-            SoftCard(shape = RoundedCornerShape(26.dp), contentPadding = PaddingValues(16.dp)) {
+            Column {
                 if (savedTrustPeers.isEmpty()) {
-                    Text(
-                        text = "No paired or blocked peer records yet. Trust or block a device from Connect to manage it here.",
-                        style = SoftType.meta.copy(fontSize = 13.sp),
-                        color = s.ink2,
-                    )
+                    SoftCard(contentPadding = PaddingValues(16.dp)) {
+                        Text(
+                            text = "No paired or blocked peer records yet. Trust or block a device from Connect to manage it here.",
+                            style = SoftType.meta.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                            color = s.ink2,
+                        )
+                    }
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        savedTrustPeers.forEachIndexed { idx, rec ->
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        savedTrustPeers.forEach { rec ->
                             val isTrusted = rec.trustLevel.equals("Trusted", ignoreCase = true) ||
                                 rec.trustLevel.equals("Paired", ignoreCase = true)
                             val isMyDevice = rec.trustLevel.equals("MyDevice", ignoreCase = true)
@@ -359,52 +363,35 @@ fun SettingsScreen(
                                 isBlocked -> SoftPillTone.Bad
                                 else -> SoftPillTone.Canvas
                             }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(s.canvas, RoundedCornerShape(16.dp))
-                                    .softPressable { trustDialogDevice = rec }
-                                    .padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Text(
-                                            text = rec.displayName,
-                                            style = SoftType.itemTitle,
-                                            color = s.ink,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
-                                        SoftPill(text = badgeLabel, tone = badgeTone)
-                                    }
-                                    Text(
-                                        text = "${rec.platform} · ${rec.deviceId.take(12)}…",
-                                        style = SoftType.meta,
-                                        color = s.ink2,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                            val (toneBg, toneInk) = softSeedTone(rec.displayName)
+                            SoftFileRow(
+                                title = rec.displayName,
+                                meta = "${rec.platform} · ${rec.deviceId.take(12)}…",
+                                onClick = { trustDialogDevice = rec },
+                                leading = {
+                                    SoftAvatar(
+                                        backgroundColor = if (isBlocked) s.muted else toneBg,
+                                        icon = softPlatformIcon(rec.platform),
+                                        iconTint = if (isBlocked) s.ink2 else toneInk,
+                                        size = 44.dp,
                                     )
-                                }
-                                if (!isMyDevice && !isBlocked) {
+                                },
+                                trailing = { SoftPill(text = badgeLabel, tone = badgeTone) },
+                                actions = {
                                     SoftPill(
-                                        text = "Mine",
+                                        text = "Manage",
                                         tone = SoftPillTone.Ghost,
-                                        onClick = { bridge.setPeerTrust(rec.deviceId, "MyDevice") },
+                                        onClick = { trustDialogDevice = rec },
                                     )
-                                }
-                                SoftPill(
-                                    text = "Manage",
-                                    tone = SoftPillTone.Ink,
-                                    onClick = { trustDialogDevice = rec },
-                                )
-                            }
+                                    if (!isMyDevice && !isBlocked) {
+                                        SoftPill(
+                                            text = "Mark as My Device",
+                                            tone = SoftPillTone.Ghost,
+                                            onClick = { bridge.setPeerTrust(rec.deviceId, "MyDevice") },
+                                        )
+                                    }
+                                },
+                            )
                         }
                     }
                 }
@@ -465,8 +452,8 @@ fun SettingsScreen(
                     SoftSettingDivider()
                     SoftSettingRow(
                         icon = LucideIcons.Sparkles,
-                        iconBg = SoftPalette.Peach,
-                        iconTint = SoftPalette.Orange,
+                        iconBg = soft.peach,
+                        iconTint = soft.peachInk,
                         title = "Reduce motion",
                         subtitle = "Calm transitions & disable floating radar bob",
                         trailing = {
@@ -482,8 +469,8 @@ fun SettingsScreen(
                 SoftSettingDivider()
                 SoftSettingRow(
                     icon = LucideIcons.Bell,
-                    iconBg = SoftPalette.Sky,
-                    iconTint = SoftPalette.Cobalt,
+                    iconBg = soft.sky,
+                    iconTint = soft.skyInk,
                     title = "Notifications",
                     subtitle = "Heads-up alerts for incoming files & browser requests",
                     trailing = {
@@ -498,8 +485,8 @@ fun SettingsScreen(
                 SoftSettingDivider()
                 SoftSettingRow(
                     icon = LucideIcons.Zap,
-                    iconBg = SoftPalette.Butter,
-                    iconTint = SoftPalette.Ochre,
+                    iconBg = soft.butter,
+                    iconTint = soft.butterInk,
                     title = "Sound & haptics",
                     subtitle = "Tactile feedback on buttons, pairing & transfers",
                     trailing = {
@@ -526,11 +513,10 @@ fun SettingsScreen(
                             SoftPill(text = "RTL", tone = SoftPillTone.SoftOrange)
                         }
                     }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         NexSendAndroidBridge.SUPPORTED_LOCALES.forEach { (code, nativeLabel) ->
                             SoftChip(
@@ -550,21 +536,18 @@ fun SettingsScreen(
             SoftSettingGroup {
                 SoftSettingRow(
                     icon = LucideIcons.Wifi,
-                    iconBg = SoftPalette.Mint,
-                    iconTint = SoftPalette.Ok,
+                    iconBg = soft.mint,
+                    iconTint = soft.ok,
                     title = "Network and compatibility",
-                    subtitle = "Ports, speed limits, LocalSend, PairDrop & diagnostics",
+                    subtitle = "Ports ${state.discoveryPort} / ${state.transferPort} · speed limits, LocalSend, PairDrop & diagnostics",
                     onClick = onOpenNetwork,
                     modifier = Modifier.testTag("settings_network_row"),
-                    trailing = {
-                        SoftSettingValueChevron("${state.discoveryPort} / ${state.transferPort}")
-                    },
                 )
                 SoftSettingDivider()
                 SoftSettingRow(
                     icon = LucideIcons.TabletSmartphone,
-                    iconBg = SoftPalette.Blush,
-                    iconTint = SoftPalette.Cocoa,
+                    iconBg = soft.blush,
+                    iconTint = soft.blushInk,
                     title = "Device migration",
                     subtitle = "Transfer contacts, media & apps to a new phone",
                     onClick = onOpenPhoneClone,
@@ -572,8 +555,8 @@ fun SettingsScreen(
                 SoftSettingDivider()
                 SoftSettingRow(
                     icon = LucideIcons.Info,
-                    iconBg = SoftPalette.Lavender,
-                    iconTint = SoftPalette.Indigo,
+                    iconBg = soft.lavender,
+                    iconTint = soft.lavenderInk,
                     title = "About NexSend",
                     subtitle = "Version 0.1.0 · Encrypted LAN & Web Share",
                     onClick = onOpenInfo,

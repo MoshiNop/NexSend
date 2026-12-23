@@ -1,5 +1,6 @@
 package app.nexsend.ui.sheets
 
+import app.nexsend.ui.soft.SoftButtonRow
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -56,19 +57,17 @@ import app.nexsend.bridge.LocalSendPinPromptUiModel
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.SasPairingPromptUiModel
 import app.nexsend.ui.components.LucideIcons
-import app.nexsend.ui.soft.FaceMood
 import app.nexsend.ui.soft.SoftButton
 import app.nexsend.ui.soft.SoftButtonVariant
 import app.nexsend.ui.soft.SoftCard
 import app.nexsend.ui.soft.SoftChip
 import app.nexsend.ui.soft.SoftCodeBoxes
-import app.nexsend.ui.soft.SoftFaceAvatar
+import app.nexsend.ui.soft.SoftAvatar
 import app.nexsend.ui.soft.SoftFloatingDialog
 import app.nexsend.ui.soft.SoftPill
 import app.nexsend.ui.soft.SoftPillTone
 import app.nexsend.ui.soft.SoftSheetContainer
 import app.nexsend.ui.soft.SoftTextField
-import app.nexsend.ui.theme.SoftPalette
 import app.nexsend.ui.theme.SoftType
 import app.nexsend.ui.theme.soft
 
@@ -159,9 +158,8 @@ fun IncomingTransferConsentDialog(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            SoftFaceAvatar(
-                backgroundColor = SoftPalette.Lavender,
-                mood = FaceMood.Smile,
+            SoftAvatar(
+                backgroundColor = soft.lavender,
                 size = 84.dp,
             )
             Text(
@@ -192,7 +190,7 @@ fun IncomingTransferConsentDialog(
 
         if (!prompt.textPreview.isNullOrBlank()) {
             SoftCard(
-                backgroundColor = s.canvas,
+                backgroundColor = s.card,
                 shape = RoundedCornerShape(16.dp),
                 contentPadding = PaddingValues(12.dp),
             ) {
@@ -208,7 +206,7 @@ fun IncomingTransferConsentDialog(
 
         if (offerItems.isNotEmpty()) {
             SoftCard(
-                backgroundColor = s.canvas,
+                backgroundColor = s.card,
                 shape = RoundedCornerShape(18.dp),
                 contentPadding = PaddingValues(10.dp),
             ) {
@@ -238,7 +236,7 @@ fun IncomingTransferConsentDialog(
                             Checkbox(
                                 checked = isChecked,
                                 onCheckedChange = null,
-                                colors = CheckboxDefaults.colors(checkedColor = s.orange),
+                                colors = CheckboxDefaults.colors(checkedColor = s.accent),
                             )
                             IncomingOfferThumbnail(base64Thumb = item.thumbnailBase64)
                             Column(modifier = Modifier.weight(1f)) {
@@ -246,7 +244,7 @@ fun IncomingTransferConsentDialog(
                                     text = item.relativePath,
                                     style = SoftType.itemTitle.copy(fontSize = 13.5.sp),
                                     color = s.ink,
-                                    maxLines = 2,
+                                    maxLines = 3,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 if (item.sizeBytes > 0L) {
@@ -272,7 +270,7 @@ fun IncomingTransferConsentDialog(
 
         if (!effectiveSasDigits.isNullOrBlank() || effectiveSasEmojis.isNotEmpty()) {
             SoftCard(
-                backgroundColor = SoftPalette.Butter,
+                backgroundColor = soft.butter,
                 shape = RoundedCornerShape(18.dp),
                 contentPadding = PaddingValues(14.dp),
             ) {
@@ -280,7 +278,7 @@ fun IncomingTransferConsentDialog(
                     Text(
                         "Verify security code (SAS)",
                         style = SoftType.groupLabel,
-                        color = SoftPalette.OnPastelSub,
+                        color = soft.ink2,
                     )
                     if (!effectiveSasDigits.isNullOrBlank()) {
                         SoftCodeBoxes(code = effectiveSasDigits)
@@ -289,7 +287,7 @@ fun IncomingTransferConsentDialog(
                         Text(
                             text = effectiveSasEmojis.joinToString("  "),
                             style = SoftType.tileTitle,
-                            color = SoftPalette.OnPastelInk,
+                            color = soft.ink,
                         )
                     }
                 }
@@ -297,7 +295,7 @@ fun IncomingTransferConsentDialog(
         }
 
         SoftCard(
-            backgroundColor = s.canvas,
+            backgroundColor = s.card,
             shape = RoundedCornerShape(16.dp),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
         ) {
@@ -311,13 +309,13 @@ fun IncomingTransferConsentDialog(
                         text = "Save to: ${overrideLabel ?: defaultDownloadDir}",
                         style = SoftType.itemTitle.copy(fontSize = 13.sp),
                         color = s.ink,
-                        maxLines = 1,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = "$storageFreeGb GB available on device",
                         style = SoftType.meta,
-                        color = if (storageFreeGb <= 1) s.orange else s.ink2,
+                        color = if (storageFreeGb <= 1) s.accentText else s.ink2,
                     )
                 }
                 SoftChip(
@@ -329,9 +327,9 @@ fun IncomingTransferConsentDialog(
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
+            SoftButtonRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                spacing = 8.dp,
             ) {
                 SoftButton(
                     label = "Decline",
@@ -339,7 +337,6 @@ fun IncomingTransferConsentDialog(
                     variant = SoftButtonVariant.Danger,
                     large = true,
                     modifier = Modifier
-                        .weight(1f)
                         .testTag("incoming_decline_btn"),
                 )
                 SoftButton(
@@ -349,7 +346,6 @@ fun IncomingTransferConsentDialog(
                     variant = SoftButtonVariant.Primary,
                     large = true,
                     modifier = Modifier
-                        .weight(1.25f)
                         .testTag("incoming_accept_btn"),
                 )
             }
@@ -400,7 +396,7 @@ fun SasPairingVerificationDialog(
         subtitle = "Confirm the 6-digit code and emojis match ${prompt.peerName} before trusting this connection.",
     ) {
         SoftCard(
-            backgroundColor = SoftPalette.Butter,
+            backgroundColor = soft.butter,
             shape = RoundedCornerShape(22.dp),
             contentPadding = PaddingValues(16.dp),
         ) {
@@ -409,7 +405,7 @@ fun SasPairingVerificationDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text("One-time SAS code", style = SoftType.groupLabel, color = SoftPalette.OnPastelSub)
+                Text("One-time SAS code", style = SoftType.groupLabel, color = soft.ink2)
                 if (prompt.sasDigits.isNotBlank()) {
                     SoftCodeBoxes(code = prompt.sasDigits, modifier = Modifier.fillMaxWidth())
                 }
@@ -417,33 +413,30 @@ fun SasPairingVerificationDialog(
                     Text(
                         text = prompt.sasEmojis.joinToString("  "),
                         style = SoftType.tileTitle.copy(fontSize = 22.sp),
-                        color = SoftPalette.OnPastelInk,
+                        color = soft.ink,
                     )
                 }
             }
         }
 
-        Row(
+        SoftButtonRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            spacing = 8.dp,
         ) {
             SoftButton(
                 label = "Mismatch",
                 onClick = { onDecision(false, false) },
                 variant = SoftButtonVariant.Danger,
-                modifier = Modifier.weight(1f),
             )
             SoftButton(
                 label = "Once",
                 onClick = { onDecision(true, false) },
                 variant = SoftButtonVariant.Soft,
-                modifier = Modifier.weight(1f),
             )
             SoftButton(
                 label = "Trust",
                 onClick = { onDecision(true, true) },
                 variant = SoftButtonVariant.Primary,
-                modifier = Modifier.weight(1f),
             )
         }
     }
@@ -461,7 +454,7 @@ fun BrowserVisitorApprovalDialog(
         subtitle = "A nearby browser wants to open your Web Share portal on this Wi-Fi.",
     ) {
         SoftCard(
-            backgroundColor = SoftPalette.Lavender,
+            backgroundColor = soft.lavender,
             shape = RoundedCornerShape(18.dp),
             contentPadding = PaddingValues(14.dp),
         ) {
@@ -469,14 +462,14 @@ fun BrowserVisitorApprovalDialog(
                 Text(
                     text = approval.visitorLabel,
                     style = SoftType.sectionTitle,
-                    color = SoftPalette.OnPastelInk,
-                    maxLines = 1,
+                    color = soft.ink,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = "Allow & Keep Active remembers this browser session until you stop Web Share.",
                     style = SoftType.meta,
-                    color = SoftPalette.OnPastelSub,
+                    color = soft.ink2,
                 )
             }
         }
@@ -622,7 +615,7 @@ fun BrowserUploadApprovalDialog(
         if (approval.fileNames.isNotEmpty()) {
             val displayed = if (showAll || approval.fileNames.size <= 5) approval.fileNames else approval.fileNames.take(5)
             SoftCard(
-                backgroundColor = s.canvas,
+                backgroundColor = s.card,
                 shape = RoundedCornerShape(16.dp),
                 contentPadding = PaddingValues(12.dp),
             ) {
@@ -643,21 +636,19 @@ fun BrowserUploadApprovalDialog(
             }
         }
 
-        Row(
+        SoftButtonRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            spacing = 8.dp,
         ) {
             SoftButton(
                 label = "Reject",
                 onClick = { onDecision(false) },
                 variant = SoftButtonVariant.Danger,
-                modifier = Modifier.weight(1f),
             )
             SoftButton(
                 label = "Allow Upload",
                 onClick = { onDecision(true) },
                 variant = SoftButtonVariant.Primary,
-                modifier = Modifier.weight(1f),
             )
         }
     }
@@ -674,7 +665,7 @@ fun IncomingTextDialog(
         title = "Message from ${alert.senderName}",
     ) {
         SoftCard(
-            backgroundColor = SoftPalette.Peach,
+            backgroundColor = soft.peach,
             shape = RoundedCornerShape(18.dp),
             contentPadding = PaddingValues(14.dp),
         ) {
@@ -682,35 +673,33 @@ fun IncomingTextDialog(
                 Text(
                     text = alert.textContent,
                     style = SoftType.body,
-                    color = SoftPalette.OnPastelInk,
+                    color = soft.ink,
                 )
                 if (!alert.savedPath.isNullOrBlank()) {
                     Text(
                         text = "Saved copy: ${alert.savedPath}",
                         style = SoftType.meta,
-                        color = SoftPalette.OnPastelSub,
-                        maxLines = 2,
+                        color = soft.ink2,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
         }
 
-        Row(
+        SoftButtonRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            spacing = 8.dp,
         ) {
             SoftButton(
                 label = "Close",
                 onClick = onDismiss,
                 variant = SoftButtonVariant.Soft,
-                modifier = Modifier.weight(1f),
             )
             SoftButton(
                 label = "Copy Text",
                 onClick = { onCopy(); onDismiss() },
                 variant = SoftButtonVariant.Primary,
-                modifier = Modifier.weight(1f),
             )
         }
     }
@@ -730,28 +719,26 @@ fun LocalSendPinDialog(
         title = "LocalSend PIN Required",
         subtitle = "${prompt.peerDisplayName} requires a PIN to accept this transfer.",
         icon = LucideIcons.Lock,
-        iconTint = SoftPalette.Indigo,
-        iconBackground = SoftPalette.Lavender,
+        iconTint = soft.lavenderInk,
+        iconBackground = soft.lavender,
         dismissible = false,
         onDismiss = { onRespond(null) },
         maxWidth = 380.dp,
         footer = {
-            Row(
+            SoftButtonRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                spacing = 8.dp,
             ) {
                 SoftButton(
                     label = "Cancel",
                     onClick = { onRespond(null) },
                     variant = SoftButtonVariant.Soft,
-                    modifier = Modifier.weight(1f),
                 )
                 SoftButton(
                     label = "Submit PIN",
                     onClick = { onRespond(pinDraft.trim()) },
                     enabled = canSubmit,
                     variant = SoftButtonVariant.Primary,
-                    modifier = Modifier.weight(1f),
                 )
             }
         },
