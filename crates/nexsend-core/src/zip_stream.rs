@@ -238,8 +238,15 @@ where
         };
 
         let normalized_name = zip_name.replace('\\', "/");
-        let clean_name = sanitize_relative_path(&normalized_name)?;
-        let local_hdr = encode_zip64_streaming_local_header(&clean_name)?;
+        // An entry that cannot be named safely is left out, like an unreadable one above.
+        // Failing here would end the response mid-stream (the HTTP headers are already sent),
+        // leaving the visitor with a truncated archive that holds none of the other files.
+        let Ok(clean_name) = sanitize_relative_path(&normalized_name) else {
+            continue;
+        };
+        let Ok(local_hdr) = encode_zip64_streaming_local_header(&clean_name) else {
+            continue;
+        };
         let entry_offset = offset;
 
         out.write_all(&local_hdr)

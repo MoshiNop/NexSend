@@ -48,15 +48,12 @@ const PIN_MAX_FAILURES: u32 = 5;
 const MAX_CONCURRENT_SSE_STREAMS: usize = 32;
 const MAX_SSE_STREAMS_PER_IP: usize = 4;
 
-/// Public JSON payload returned by `GET /api/v1/info` (never leaks host `local_path`).
+/// Public JSON payload returned by `GET /api/v1/info`. It never carries the host `local_path`,
+/// the share URLs, the capability slug, or the device pairing code: the portal needs none of them.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowserPortalInfoResponse {
     pub device_name: String,
     pub status: BrowserShareStatus,
-    pub url: String,
-    #[serde(default)]
-    pub share_url_with_slug: String,
-    pub short_access_code: String,
     pub pin_required: bool,
     #[serde(default)]
     pub authenticated: bool,
@@ -440,9 +437,6 @@ async fn handle_http_connection(
                 let info = BrowserPortalInfoResponse {
                     device_name: snap.local_profile.display_name,
                     status: snap.browser_share.status,
-                    url: String::new(),
-                    share_url_with_slug: String::new(),
-                    short_access_code: String::new(),
                     pin_required: snap.browser_share.pin_code.is_some(),
                     authenticated: false,
                     visitor_approved: false,
@@ -533,27 +527,16 @@ async fn handle_http_connection(
                 )
                 .await;
             }
-            let issued_cookie;
-            let (effective_sid, effective_cookie) = if let Some(c) = set_cookie_hdr {
-                (auth.session_id.clone(), Some(c))
-            } else {
-                let pin_ctx = pin_context_digest(snap.browser_share.pin_code.as_deref());
-                let (sid, cookie) = issue_session_cookie(peer_addr.ip(), &pin_ctx, now);
-                issued_cookie = cookie;
-                let chosen_sid = if auth.from_cookie {
-                    auth.session_id.clone()
-                } else {
-                    sid
-                };
-                (chosen_sid, Some(issued_cookie.as_str()))
-            };
+            // The slug only locates the portal. A session cookie is issued solely by
+            // `authorize_visitor`, so a configured PIN still has to be presented and an
+            // existing session keeps its identity (and its host approval) across reloads.
             if auth.authenticated && snap.browser_share.status == BrowserShareStatus::Running {
                 let visitor_label = format!("Browser ({})", peer_addr.ip());
                 let req_id = format!("vis-req-{now}-{}", rand::random::<u16>());
                 let _ = core.check_or_request_browser_visitor_access(
                     &req_id,
                     &visitor_label,
-                    &effective_sid,
+                    &auth.session_id,
                     now,
                 );
             }
@@ -564,7 +547,7 @@ async fn handle_http_connection(
                 "text/html; charset=utf-8",
                 EMBEDDED_WEB_SHARE_HTML.as_bytes(),
                 None,
-                effective_cookie,
+                set_cookie_hdr,
             )
             .await
         }
@@ -618,21 +601,6 @@ async fn handle_http_connection(
             let info = BrowserPortalInfoResponse {
                 device_name: snap.local_profile.display_name,
                 status: snap.browser_share.status,
-                url: if show_sensitive {
-                    snap.browser_share.url
-                } else {
-                    String::new()
-                },
-                share_url_with_slug: if show_sensitive {
-                    snap.browser_share.share_url_with_slug
-                } else {
-                    String::new()
-                },
-                short_access_code: if show_sensitive {
-                    snap.browser_share.short_access_code
-                } else {
-                    String::new()
-                },
                 pin_required: snap.browser_share.pin_code.is_some(),
                 authenticated: auth.authenticated,
                 visitor_approved,
@@ -1071,8 +1039,15 @@ async fn handle_http_connection(
             };
             let is_one_time = !reserved_ids.is_empty();
 
+            // In one-time mode only the items this request just reserved may be archived;
+            // items another visitor already consumed must not be served a second time.
             let mut sources = Vec::new();
-            for item in &snap.browser_share.shared_items {
+            for item in snap
+                .browser_share
+                .shared_items
+                .iter()
+                .filter(|item| !is_one_time || reserved_ids.contains(&item.item_id))
+            {
                 collect_zip_sources(Path::new(&item.local_path), &item.display_name, &mut sources)
                     .await;
             }
