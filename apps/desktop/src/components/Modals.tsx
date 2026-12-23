@@ -1406,7 +1406,7 @@ export function UtilityModals(props: UtilityModalsProps) {
     return (
       <ModalShell
         theme={theme}
-        title="Safe Vault (ChaCha20-Poly1305)"
+        title="Safe Vault"
         subtitle={
           props.vaultStatus.initialized
             ? props.vaultStatus.unlocked
@@ -1456,8 +1456,8 @@ export function UtilityModals(props: UtilityModalsProps) {
                   setFormError(null);
                   setVaultConfirmPin(e.target.value);
                 }}
-                placeholder="Confirm vault PIN"
-                aria-label="Confirm vault PIN"
+                placeholder="Confirm passcode"
+                aria-label="Confirm passcode"
               />
             )}
             <InlineError theme={theme} message={formError} />
