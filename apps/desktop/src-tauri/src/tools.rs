@@ -1,5 +1,5 @@
 //! Desktop OS utilities for NexSend: OS-protected state persistence (DPAPI / 0600),
-//! encrypted Safe Vault (`NXVLT3` 16 MiB memory-hard KDF + AEAD `index.nxvault`),
+//! encrypted Safe Vault (Argon2id-wrapped master key in `keyslot.json` + AEAD `index.nxvault`),
 //! native OS Recycle Bin / FreeDesktop Trash, Storage Analyzer, Clipboard Paste,
 //! Autostart management, polite native notifications, and native file/folder dialogs.
 
@@ -17,6 +17,7 @@ use nexsend_core::vault::{
     stream_decrypt_file, stream_encrypt_file_v2,
 };
 use nexsend_core::{NexSendCore, PlatformHardwareAdapter};
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, OpenOptions};
@@ -31,6 +32,28 @@ const VAULT_INDEX_MAGIC: &[u8; 7] = b"NXVIDX1";
 const VAULT_INDEX_AAD: &[u8] = b"NEXSEND-VAULT-INDEX-AAD-V1";
 const VAULT_KDF_V3_MEM_KIB: u32 = 16 * 1024; // 16 MiB
 const VAULT_KDF_V3_PASSES: u32 = 3;
+
+/// `kdf_version` written to `config.json` once the vault key lives in `keyslot.json`.
+const VAULT_KDF_VERSION_ARGON2ID: u32 = 4;
+const VAULT_KDF_ALG_ARGON2ID: &str = "argon2id";
+/// Argon2 version 1.3 (RFC 9106), stored as its numeric id 19.
+const VAULT_ARGON2_VERSION: u32 = 0x13;
+/// Argon2id cost for new and upgraded vaults: 64 MiB, 3 passes, 1 lane (the memory size and pass
+/// count of RFC 9106's second recommended setting). One lane because the hash runs on a single
+/// thread here; more lanes would cut the work per lane without making the unlock any faster.
+const VAULT_ARGON2_MEMORY_KIB: u32 = 64 * 1024;
+const VAULT_ARGON2_PASSES: u32 = 3;
+const VAULT_ARGON2_LANES: u32 = 1;
+const VAULT_ARGON2_SALT_LEN: usize = 16;
+/// Largest cost accepted from a key file on disk, so a tampered file cannot make an unlock
+/// attempt allocate unbounded memory or run for hours. Leaves room to raise the defaults.
+const VAULT_ARGON2_MAX_MEMORY_KIB: u32 = 1024 * 1024;
+const VAULT_ARGON2_MAX_PASSES: u32 = 64;
+const VAULT_ARGON2_MAX_LANES: u32 = 16;
+const VAULT_KEY_WRAP_ALG: &str = "chacha20poly1305";
+const VAULT_KEY_SLOT_AAD: &[u8] = b"NEXSEND-VAULT-KEYSLOT-V1";
+const VAULT_KEY_SLOT_FILENAME: &str = "keyslot.json";
+const VAULT_KEY_SLOT_PENDING_FILENAME: &str = "keyslot.pending";
 pub const DPAPI_SENTINEL: &str = "DPAPI_SEALED";
 pub const IDENTITY_DPAPI_FILENAME: &str = "nexsend-identity.dpapi";
 
@@ -81,6 +104,30 @@ struct VaultMeta {
     failed_attempts: u32,
     #[serde(default)]
     locked_until_ms: u64,
+}
+
+/// Contents of `keyslot.json`: the vault master key encrypted under a key derived from the
+/// passcode with Argon2id, together with every parameter needed to derive that key again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct VaultKeySlot {
+    kdf_alg: String,
+    argon2_version: u32,
+    memory_kib: u32,
+    passes: u32,
+    lanes: u32,
+    salt_hex: String,
+    wrap_alg: String,
+    nonce_hex: String,
+    wrapped_key_hex: String,
+}
+
+/// Where the key of the vault on disk comes from.
+enum VaultKeySource {
+    /// `keyslot.json` holds the master key wrapped under an Argon2id key.
+    KeySlot(VaultKeySlot),
+    /// Formats before the key file: the key is derived straight from the passcode.
+    Legacy(VaultMeta),
+    Uninitialized,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -453,10 +500,13 @@ pub fn write_owner_only_file(path: &Path, contents: &[u8]) -> Result<(), String>
 }
 
 // ============================================================================
-// Safe Vault (NXVLT3 16 MiB KDF + Encrypted index.nxvault)
+// Safe Vault (Argon2id key file + Encrypted index.nxvault)
 // ============================================================================
 
 /// `NXVLT3` 16 MiB / 3-pass BLAKE3 memory-hard matrix KDF with data-dependent block indexing.
+///
+/// Kept only to unlock vaults created before the Argon2id key file existed. Such a vault is
+/// moved to the key file the first time it is unlocked; nothing new is created with this KDF.
 pub fn derive_vault_key_memory_hard_v3(
     pin: &str,
     salt: &[u8],
@@ -569,7 +619,156 @@ fn derive_index_subkey(master_key: &[u8; 32]) -> [u8; 32] {
     h.finalize().into()
 }
 
-/// Manages `NXVLT3` Safe Vault storage with encrypted `index.nxvault` manifest and `<uuid>.nxvault` payloads.
+/// Derives the 32-byte key that wraps the vault master key from the passcode with Argon2id.
+///
+/// Takes about 0.1 to 0.3 s on a current desktop and 64 MiB at the default cost, so callers
+/// must run it on a blocking thread. The working memory is wiped before returning.
+fn derive_vault_wrapping_key_argon2id(
+    passcode: &str,
+    salt: &[u8],
+    memory_kib: u32,
+    passes: u32,
+    lanes: u32,
+) -> Result<[u8; 32], String> {
+    if memory_kib > VAULT_ARGON2_MAX_MEMORY_KIB
+        || passes > VAULT_ARGON2_MAX_PASSES
+        || lanes > VAULT_ARGON2_MAX_LANES
+    {
+        return Err("Safe Vault key file asks for an unsupported Argon2id cost.".to_string());
+    }
+    let params = argon2::Params::new(memory_kib, passes, lanes, Some(32))
+        .map_err(|e| format!("Safe Vault key file has invalid Argon2id parameters: {e}"))?;
+    let block_count = params.block_count();
+    let hasher = argon2::Argon2::new(
+        argon2::Algorithm::Argon2id,
+        argon2::Version::V0x13,
+        params,
+    );
+
+    let mut blocks: Vec<argon2::Block> = Vec::new();
+    blocks
+        .try_reserve_exact(block_count)
+        .map_err(|_| "Not enough free memory to unlock Safe Vault.".to_string())?;
+    blocks.resize(block_count, argon2::Block::new());
+
+    let mut key = [0u8; 32];
+    let hashed =
+        hasher.hash_password_into_with_memory(passcode.as_bytes(), salt, &mut key, &mut blocks);
+    blocks.zeroize();
+    if let Err(e) = hashed {
+        key.zeroize();
+        return Err(format!("Safe Vault key derivation failed: {e}"));
+    }
+    Ok(key)
+}
+
+impl VaultKeySlot {
+    /// Wraps `master_key` under a key derived from `passcode` with a fresh random salt.
+    fn seal(
+        master_key: &[u8; 32],
+        passcode: &str,
+        memory_kib: u32,
+        passes: u32,
+        lanes: u32,
+    ) -> Result<Self, String> {
+        let salt: [u8; VAULT_ARGON2_SALT_LEN] = rand::random();
+        let nonce: [u8; 12] = rand::random();
+        let mut slot = Self {
+            kdf_alg: VAULT_KDF_ALG_ARGON2ID.to_string(),
+            argon2_version: VAULT_ARGON2_VERSION,
+            memory_kib,
+            passes,
+            lanes,
+            salt_hex: hex::encode(salt),
+            wrap_alg: VAULT_KEY_WRAP_ALG.to_string(),
+            nonce_hex: hex::encode(nonce),
+            wrapped_key_hex: String::new(),
+        };
+
+        let mut wrapping_key =
+            derive_vault_wrapping_key_argon2id(passcode, &salt, memory_kib, passes, lanes)?;
+        let cipher = ChaCha20Poly1305::new(Key::from_slice(&wrapping_key));
+        wrapping_key.zeroize();
+        let aad = slot.wrap_aad(&salt);
+        let wrapped = cipher
+            .encrypt(
+                Nonce::from_slice(&nonce),
+                Payload {
+                    msg: master_key.as_slice(),
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| "Safe Vault key wrapping failed.".to_string())?;
+        slot.wrapped_key_hex = hex::encode(wrapped);
+        Ok(slot)
+    }
+
+    /// Returns the master key, or `Ok(None)` when the passcode is wrong. `Err` means the key
+    /// file itself is malformed or asks for something this build does not support.
+    fn open(&self, passcode: &str) -> Result<Option<[u8; 32]>, String> {
+        if self.kdf_alg != VAULT_KDF_ALG_ARGON2ID
+            || self.argon2_version != VAULT_ARGON2_VERSION
+            || self.wrap_alg != VAULT_KEY_WRAP_ALG
+        {
+            return Err(
+                "Safe Vault key file uses a format this version of NexSend cannot read."
+                    .to_string(),
+            );
+        }
+        let damaged = || "Safe Vault key file is damaged.".to_string();
+        let salt = hex::decode(&self.salt_hex).map_err(|_| damaged())?;
+        let nonce = hex::decode(&self.nonce_hex).map_err(|_| damaged())?;
+        let wrapped = hex::decode(&self.wrapped_key_hex).map_err(|_| damaged())?;
+        if salt.len() < VAULT_ARGON2_SALT_LEN || nonce.len() != 12 || wrapped.len() != 32 + 16 {
+            return Err(damaged());
+        }
+
+        let mut wrapping_key = derive_vault_wrapping_key_argon2id(
+            passcode,
+            &salt,
+            self.memory_kib,
+            self.passes,
+            self.lanes,
+        )?;
+        let cipher = ChaCha20Poly1305::new(Key::from_slice(&wrapping_key));
+        wrapping_key.zeroize();
+        let aad = self.wrap_aad(&salt);
+        let Ok(mut plain) = cipher.decrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: wrapped.as_slice(),
+                aad: &aad,
+            },
+        ) else {
+            return Ok(None);
+        };
+        let mut master_key = [0u8; 32];
+        master_key.copy_from_slice(&plain);
+        plain.zeroize();
+        Ok(Some(master_key))
+    }
+
+    /// Binds the wrapped key to the derivation parameters stored beside it.
+    fn wrap_aad(&self, salt: &[u8]) -> Vec<u8> {
+        let mut aad = Vec::with_capacity(VAULT_KEY_SLOT_AAD.len() + 16 + salt.len());
+        aad.extend_from_slice(VAULT_KEY_SLOT_AAD);
+        aad.extend_from_slice(&self.argon2_version.to_le_bytes());
+        aad.extend_from_slice(&self.memory_kib.to_le_bytes());
+        aad.extend_from_slice(&self.passes.to_le_bytes());
+        aad.extend_from_slice(&self.lanes.to_le_bytes());
+        aad.extend_from_slice(salt);
+        aad
+    }
+
+    /// True when this slot costs an attacker at least as much per guess as a new one would.
+    fn meets_current_cost(&self) -> bool {
+        self.memory_kib >= VAULT_ARGON2_MEMORY_KIB && self.passes >= VAULT_ARGON2_PASSES
+    }
+}
+
+/// Manages Safe Vault storage: `keyslot.json` (master key wrapped under an Argon2id key),
+/// `config.json` (format marker and lockout counters), the encrypted `index.nxvault` manifest and
+/// `<uuid>.nxvault` payloads.
 pub struct DesktopVault {
     vault_dir: PathBuf,
     unlocked_key: Option<[u8; 32]>,
@@ -604,9 +803,150 @@ impl DesktopVault {
             .and_then(|s| serde_json::from_str::<VaultMeta>(&s).ok())
     }
 
+    fn read_key_slot(path: &Path) -> Result<VaultKeySlot, String> {
+        let raw = fs::read_to_string(path)
+            .map_err(|e| format!("Safe Vault key file could not be read: {e}"))?;
+        serde_json::from_str::<VaultKeySlot>(&raw)
+            .map_err(|_| "Safe Vault key file is damaged.".to_string())
+    }
+
+    /// A vault exists once any of the files that can hold or derive its key is present.
+    fn is_initialized(&self) -> bool {
+        self.config_path().exists()
+            || self.legacy_meta_path().exists()
+            || self.key_slot_path().exists()
+    }
+
+    /// Decides how the vault on disk is unlocked.
+    ///
+    /// Legacy metadata wins while it exists: the upgrade replaces it only after the key file is
+    /// in place and verified, so a key file found beside legacy metadata is the leftover of an
+    /// interrupted upgrade and is written again. A vault whose files exist but cannot be read
+    /// is reported as an error and never treated as a new vault, because creating a vault here
+    /// would overwrite the encrypted index of the existing one.
+    fn key_source(&self) -> Result<VaultKeySource, String> {
+        let meta = Self::read_meta_from_dir(&self.vault_dir);
+        match meta {
+            Some(legacy) if legacy.kdf_version < VAULT_KDF_VERSION_ARGON2ID => {
+                return Ok(VaultKeySource::Legacy(legacy));
+            }
+            _ => {}
+        }
+        if self.key_slot_path().exists() {
+            return Self::read_key_slot(&self.key_slot_path()).map(VaultKeySource::KeySlot);
+        }
+        if meta.is_some() {
+            return Err(
+                "Safe Vault key file (keyslot.json) is missing. Vault contents were left untouched."
+                    .to_string(),
+            );
+        }
+        if self.config_path().exists() || self.legacy_meta_path().exists() {
+            return Err(
+                "Safe Vault settings could not be read. Vault contents were left untouched."
+                    .to_string(),
+            );
+        }
+        Ok(VaultKeySource::Uninitialized)
+    }
+
+    /// `config.json` for a vault whose key lives in `keyslot.json`: a format marker plus the
+    /// lockout counters. The salt and verifier stay empty on purpose. Builds from before the key
+    /// file require a 16-byte salt and stop with an error on this file before writing anything,
+    /// so running an older build cannot damage an upgraded vault.
+    fn key_slot_marker_meta(&self) -> VaultMeta {
+        VaultMeta {
+            salt_hex: String::new(),
+            verifier_hex: String::new(),
+            kdf_version: VAULT_KDF_VERSION_ARGON2ID,
+            kdf_alg: VAULT_KDF_ALG_ARGON2ID.to_string(),
+            iterations: 0,
+            memory_kib: 0,
+            passes: 0,
+            failed_attempts: self.failed_attempts,
+            locked_until_ms: self.locked_until_ms,
+        }
+    }
+
+    fn write_config(&self, meta: &VaultMeta) -> Result<(), String> {
+        let encoded = serde_json::to_string_pretty(meta).map_err(|e| e.to_string())?;
+        atomic_write_bytes_restricted(&self.config_path(), encoded.as_bytes())
+    }
+
+    fn register_failed_attempt(&mut self) {
+        self.failed_attempts = self.failed_attempts.saturating_add(1);
+        if self.failed_attempts >= 3 {
+            let shift = (self.failed_attempts - 3).min(5);
+            let cooldown_ms = (2_000u64 << shift).min(60_000);
+            self.locked_until_ms = now_ms().saturating_add(cooldown_ms);
+        }
+    }
+
+    /// Wraps `master_key` under a fresh Argon2id key and makes the result the vault's key file.
+    ///
+    /// The candidate is written beside the live key file, read back from disk and opened with
+    /// the passcode. Only a candidate that yields the same master key is renamed over
+    /// `keyslot.json`, so a failure at any step leaves the previous way into the vault intact.
+    fn install_verified_key_slot(
+        &self,
+        master_key: &[u8; 32],
+        passcode: &str,
+    ) -> Result<(), String> {
+        let slot = VaultKeySlot::seal(
+            master_key,
+            passcode,
+            VAULT_ARGON2_MEMORY_KIB,
+            VAULT_ARGON2_PASSES,
+            VAULT_ARGON2_LANES,
+        )?;
+        let encoded = serde_json::to_string_pretty(&slot).map_err(|e| e.to_string())?;
+        let pending = self.pending_key_slot_path();
+        atomic_write_bytes_restricted(&pending, encoded.as_bytes())?;
+
+        let reopened = Self::read_key_slot(&pending).and_then(|stored| stored.open(passcode));
+        let verified = match reopened {
+            Ok(Some(mut reread)) => {
+                let same = reread == *master_key;
+                reread.zeroize();
+                same
+            }
+            _ => false,
+        };
+        if !verified {
+            let _ = fs::remove_file(&pending);
+            return Err("Safe Vault key file failed its read-back check.".to_string());
+        }
+        if let Err(e) = fs::rename(&pending, self.key_slot_path()) {
+            let _ = fs::remove_file(&pending);
+            return Err(e.to_string());
+        }
+        Ok(())
+    }
+
+    /// Moves a vault that derives its key straight from the passcode to the Argon2id key file.
+    ///
+    /// The key the legacy derivation produced stays the master key, so the index and every
+    /// stored file keep decrypting without being rewritten. Order matters for crash safety:
+    /// 1. the key file is written and verified while `config.json` still describes the legacy
+    ///    vault, so stopping here leaves the legacy unlock working;
+    /// 2. `config.json` is replaced in one rename by the key-file marker. This discards the
+    ///    legacy salt and verifier, without which the master key cannot be recomputed from a
+    ///    passcode guess by the cheap legacy derivation;
+    /// 3. a leftover `meta.json` from the oldest layout is scrubbed.
+    fn upgrade_legacy_vault_to_key_slot(
+        &self,
+        master_key: &[u8; 32],
+        passcode: &str,
+    ) -> Result<(), String> {
+        self.install_verified_key_slot(master_key, passcode)?;
+        self.write_config(&self.key_slot_marker_meta())?;
+        scrub_and_remove_file(&self.legacy_meta_path());
+        Ok(())
+    }
+
     pub fn status(&self) -> VaultStatus {
         VaultStatus {
-            initialized: self.config_path().exists() || self.legacy_meta_path().exists(),
+            initialized: self.is_initialized(),
             unlocked: self.unlocked_key.is_some(),
         }
     }
@@ -629,9 +969,8 @@ impl DesktopVault {
 
         let trimmed = pin.trim();
         let char_count = trimmed.chars().count();
-        let is_initialized = self.config_path().exists() || self.legacy_meta_path().exists();
 
-        if is_initialized {
+        if self.is_initialized() {
             // Allow unlocking existing legacy 4-digit vaults so existing users aren't locked out
             if char_count < 4 {
                 return Err("Safe Vault passcode must be at least 4 characters.".to_string());
@@ -642,92 +981,118 @@ impl DesktopVault {
 
         fs::create_dir_all(&self.vault_dir).map_err(|e| e.to_string())?;
 
-        if let Some(mut meta) = Self::read_meta_from_dir(&self.vault_dir) {
-            let salt = hex::decode(&meta.salt_hex).map_err(|e| e.to_string())?;
-            if salt.len() != 16 {
-                return Err("Corrupted Safe Vault metadata (invalid salt length).".to_string());
-            }
+        match self.key_source()? {
+            VaultKeySource::KeySlot(slot) => {
+                let Some(mut key) = slot.open(trimmed)? else {
+                    self.register_failed_attempt();
+                    let _ = self.write_config(&self.key_slot_marker_meta());
+                    return Err("Incorrect Safe Vault passcode.".to_string());
+                };
 
-            let mut key = if meta.kdf_version >= 3 {
-                derive_vault_key_memory_hard_v3(
-                    trimmed,
-                    &salt,
-                    if meta.memory_kib > 0 {
-                        meta.memory_kib
-                    } else {
-                        VAULT_KDF_V3_MEM_KIB
-                    },
-                    if meta.passes > 0 {
-                        meta.passes
-                    } else {
-                        VAULT_KDF_V3_PASSES
-                    },
-                )
-            } else if meta.kdf_version == 2 {
-                let rounds = meta.iterations.max(10_000);
-                derive_vault_key_pbkdf2(trimmed, &salt, rounds)
-            } else {
-                derive_vault_key_legacy(trimmed, &salt)
-            };
-
-            let verifier = compute_verifier(&key);
-            if !constant_time_eq_hex(&verifier, &meta.verifier_hex) {
-                key.zeroize();
-                self.failed_attempts = self.failed_attempts.saturating_add(1);
-                if self.failed_attempts >= 3 {
-                    let shift = (self.failed_attempts - 3).min(5);
-                    let cooldown_ms = (2_000u64 << shift).min(60_000);
-                    self.locked_until_ms = now_ms().saturating_add(cooldown_ms);
-                }
-                meta.failed_attempts = self.failed_attempts;
-                meta.locked_until_ms = self.locked_until_ms;
-                if let Ok(encoded) = serde_json::to_string_pretty(&meta) {
-                    let _ = atomic_write_bytes_restricted(&self.config_path(), encoded.as_bytes());
-                }
-                return Err("Incorrect Safe Vault passcode.".to_string());
-            }
-
-            self.failed_attempts = 0;
-            self.locked_until_ms = 0;
-            let migrated_meta_file = self.legacy_meta_path().exists();
-            if meta.failed_attempts != 0 || meta.locked_until_ms != 0 || migrated_meta_file {
-                meta.failed_attempts = 0;
-                meta.locked_until_ms = 0;
-                if let Ok(encoded) = serde_json::to_string_pretty(&meta) {
-                    let _ = atomic_write_bytes_restricted(&self.config_path(), encoded.as_bytes());
-                }
-                if migrated_meta_file && self.config_path().exists() {
+                self.failed_attempts = 0;
+                self.locked_until_ms = 0;
+                let marker_is_current =
+                    Self::read_meta_from_dir(&self.vault_dir).is_some_and(|stored| {
+                        stored.kdf_version >= VAULT_KDF_VERSION_ARGON2ID
+                            && stored.failed_attempts == 0
+                            && stored.locked_until_ms == 0
+                    });
+                if marker_is_current || self.write_config(&self.key_slot_marker_meta()).is_ok() {
+                    // An upgrade interrupted after its commit can leave the oldest metadata
+                    // file behind, still holding the legacy salt and verifier.
                     scrub_and_remove_file(&self.legacy_meta_path());
                 }
+
+                self.lock_vault();
+                self.unlocked_key = Some(key);
+                if !slot.meets_current_cost() {
+                    if let Err(e) = self.install_verified_key_slot(&key, trimmed) {
+                        tracing::warn!("Safe Vault key file keeps its previous Argon2id cost: {e}");
+                    }
+                }
+                key.zeroize();
+                self.migrate_legacy_plaintext_index_if_present()?;
             }
-            self.lock_vault();
-            self.unlocked_key = Some(key);
-            self.migrate_legacy_plaintext_index_if_present()?;
-        } else {
-            let salt: [u8; 16] = rand::random();
-            let key = derive_vault_key_memory_hard_v3(
-                trimmed,
-                &salt,
-                VAULT_KDF_V3_MEM_KIB,
-                VAULT_KDF_V3_PASSES,
-            );
-            let meta = VaultMeta {
-                salt_hex: hex::encode(salt),
-                verifier_hex: compute_verifier(&key),
-                kdf_version: 3,
-                kdf_alg: "NXVLT3".to_string(),
-                iterations: 0,
-                memory_kib: VAULT_KDF_V3_MEM_KIB,
-                passes: VAULT_KDF_V3_PASSES,
-                failed_attempts: 0,
-                locked_until_ms: 0,
-            };
-            let encoded = serde_json::to_string_pretty(&meta).map_err(|e| e.to_string())?;
-            atomic_write_bytes_restricted(&self.config_path(), encoded.as_bytes())?;
-            self.lock_vault();
-            self.unlocked_key = Some(key);
-            // Initialize an empty encrypted index so index.nxvault is present from setup
-            self.save_entries_encrypted(&[])?;
+            VaultKeySource::Legacy(mut meta) => {
+                let salt = hex::decode(&meta.salt_hex).map_err(|e| e.to_string())?;
+                if salt.len() != 16 {
+                    return Err("Corrupted Safe Vault metadata (invalid salt length).".to_string());
+                }
+
+                let mut key = if meta.kdf_version >= 3 {
+                    derive_vault_key_memory_hard_v3(
+                        trimmed,
+                        &salt,
+                        if meta.memory_kib > 0 {
+                            meta.memory_kib
+                        } else {
+                            VAULT_KDF_V3_MEM_KIB
+                        },
+                        if meta.passes > 0 {
+                            meta.passes
+                        } else {
+                            VAULT_KDF_V3_PASSES
+                        },
+                    )
+                } else if meta.kdf_version == 2 {
+                    let rounds = meta.iterations.max(10_000);
+                    derive_vault_key_pbkdf2(trimmed, &salt, rounds)
+                } else {
+                    derive_vault_key_legacy(trimmed, &salt)
+                };
+
+                let verifier = compute_verifier(&key);
+                if !constant_time_eq_hex(&verifier, &meta.verifier_hex) {
+                    key.zeroize();
+                    self.register_failed_attempt();
+                    meta.failed_attempts = self.failed_attempts;
+                    meta.locked_until_ms = self.locked_until_ms;
+                    let _ = self.write_config(&meta);
+                    return Err("Incorrect Safe Vault passcode.".to_string());
+                }
+
+                self.failed_attempts = 0;
+                self.locked_until_ms = 0;
+                self.lock_vault();
+                self.unlocked_key = Some(key);
+
+                // The passcode is now known to be correct, which is the only moment the vault
+                // can be moved to the Argon2id key file. A failed upgrade is not an unlock
+                // failure: the vault stays in its legacy format and the next unlock tries again.
+                if let Err(e) = self.upgrade_legacy_vault_to_key_slot(&key, trimmed) {
+                    tracing::warn!("Safe Vault stays on its legacy key derivation for now: {e}");
+                    let migrated_meta_file = self.legacy_meta_path().exists();
+                    if meta.failed_attempts != 0 || meta.locked_until_ms != 0 || migrated_meta_file
+                    {
+                        meta.failed_attempts = 0;
+                        meta.locked_until_ms = 0;
+                        let _ = self.write_config(&meta);
+                        if migrated_meta_file && self.config_path().exists() {
+                            scrub_and_remove_file(&self.legacy_meta_path());
+                        }
+                    }
+                }
+                key.zeroize();
+                self.migrate_legacy_plaintext_index_if_present()?;
+            }
+            VaultKeySource::Uninitialized => {
+                // The passcode never encrypts data directly: it only wraps this random key, so
+                // the Argon2id cost can be raised later without touching any stored file.
+                let mut master_key = [0u8; 32];
+                rand::rngs::OsRng.fill_bytes(&mut master_key);
+                let installed = self
+                    .install_verified_key_slot(&master_key, trimmed)
+                    .and_then(|()| self.write_config(&self.key_slot_marker_meta()));
+                if let Err(e) = installed {
+                    master_key.zeroize();
+                    return Err(e);
+                }
+                self.lock_vault();
+                self.unlocked_key = Some(master_key);
+                master_key.zeroize();
+                // Initialize an empty encrypted index so index.nxvault is present from setup
+                self.save_entries_encrypted(&[])?;
+            }
         }
 
         Ok(self.list_items())
@@ -952,6 +1317,14 @@ impl DesktopVault {
 
     fn legacy_meta_path(&self) -> PathBuf {
         self.vault_dir.join("meta.json")
+    }
+
+    fn key_slot_path(&self) -> PathBuf {
+        self.vault_dir.join(VAULT_KEY_SLOT_FILENAME)
+    }
+
+    fn pending_key_slot_path(&self) -> PathBuf {
+        self.vault_dir.join(VAULT_KEY_SLOT_PENDING_FILENAME)
     }
 
     fn encrypted_index_path(&self) -> PathBuf {
@@ -3105,6 +3478,601 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    // A vault written by the release before the Argon2id key file (`kdf_version` 3, `NXVLT3`),
+    // captured byte for byte from that code: passcode `orchid-7391`, two stored files.
+    const NXVLT3_FIXTURE_PASSCODE: &str = "orchid-7391";
+    const NXVLT3_FIXTURE_SALT_HEX: &str = "74ff2b327bfdf577a65f8aa0010f0cfa";
+    const NXVLT3_FIXTURE_VERIFIER_HEX: &str =
+        "905cac54a53c08f40ac3928ff0acbc543e02d9cd9be5235ea7fbcf217a810d56";
+    const NXVLT3_FIXTURE_CONFIG: &str = r#"{
+  "salt_hex": "74ff2b327bfdf577a65f8aa0010f0cfa",
+  "verifier_hex": "905cac54a53c08f40ac3928ff0acbc543e02d9cd9be5235ea7fbcf217a810d56",
+  "kdf_version": 3,
+  "kdf_alg": "NXVLT3",
+  "iterations": 0,
+  "memory_kib": 16384,
+  "passes": 3,
+  "failed_attempts": 0,
+  "locked_until_ms": 0
+}"#;
+    const NXVLT3_FIXTURE_FILES: [(&str, &str); 3] = [
+        (
+            "index.nxvault",
+            "4e5856494458311ce9d57e5bcc2a36ea53a173e23ab905558bfcfb632a36d0a61ce28b8bae4f4bd16d46\
+             024a90d774f58639795cc8938ece1cd35c4d1352474afd21e61a92dba6c185f6ba2fce070320442531\
+             933098632947d59d52532e56c265ef6d0ae343b1f8887ec03de6a6cfc9676a96587acd713253ff4838\
+             ebc8561da59e70b956c361b9f4c7bef8d8735008925f3feeb147a3735d605666abb0534469f8b2640a\
+             d7544b7a89d92619b521a9c8132f43c43dce1c6d0bb95cbea49693ad57149febae6b6db38896adf94a\
+             104194b1cf90bfdcb0499279125529983ac349a0e02ce946d063b92d1eb2cfe92b1d34f2a47fcf72ee\
+             5a2c5bf631dced7ff8d5d93e30ad161c557f1245bf0055766e4ba8237f6f8b168a7f4cb0d16fa4315e\
+             5d636f0ac27aa2a03317e29064e6a66121f6cfa8f7dbaa9e6619d8397b4d72a88628e4940669be2f11\
+             ea9ca81cbee0debebbfcd70906752b84b5c1c60537cfb51e2dac3e29c82af0ee76c38d7ed2ce9f19de\
+             3e023e73883b80afd1780f9e93",
+        ),
+        (
+            "2e49f063-ef8d-464d-b582-d63ede15f277.nxvault",
+            "4e58564c5432731cbe84333dd85dd93b8a178c782c742e5d010236000000634384c69cb900251f0550\
+             db24643afb6b71fb752a7bbe4c2caf61e0b87348dc8f13248ccd9c30d3d88e8ead3f6d0ef878d7c44f\
+             2f22",
+        ),
+        (
+            "9d64fe23-1e99-4644-b3fa-6bc7ed2e81db.nxvault",
+            "4e58564c54321dd968612ec18f5ded54cee005e045af20b8362170000000225ea2a211cf298a3db8cf\
+             e29bbaf4587ac6b964fd7f46c5f36226cfc3c81ad326d0dd1490cfab0838af28f9d1410d6e9b5e98a3\
+             9c2a6270553d73a0b2dddee9ff19b533f2bc14e0a1c2d860b77d4c683801c00adae8348afdc3d86ed0\
+             194af74a30e142fd2da66718ed2485dd5f0800",
+        ),
+    ];
+    const NXVLT3_FIXTURE_ALPHA: &[u8] = b"NexSend NXVLT3 fixture: alpha payload\n";
+
+    fn nxvlt3_fixture_beta() -> Vec<u8> {
+        (0u16..96).map(|i| (i * 7 + 3) as u8).collect()
+    }
+
+    fn test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nx_{tag}_{}", rand::random::<u32>()));
+        fs::create_dir_all(dir.join("dl")).unwrap();
+        dir
+    }
+
+    /// Creates a vault the way the code before the Argon2id key file did: the `NXVLT3` key
+    /// derived from the passcode is the master key, with its salt and verifier in `config.json`.
+    fn create_nxvlt3_vault(dir: &Path, passcode: &str, files: &[(&str, &[u8])]) {
+        let vault_dir = dir.join("vault");
+        fs::create_dir_all(&vault_dir).unwrap();
+        let salt: [u8; 16] = rand::random();
+        let key = derive_vault_key_memory_hard_v3(
+            passcode,
+            &salt,
+            VAULT_KDF_V3_MEM_KIB,
+            VAULT_KDF_V3_PASSES,
+        );
+        let meta = VaultMeta {
+            salt_hex: hex::encode(salt),
+            verifier_hex: compute_verifier(&key),
+            kdf_version: 3,
+            kdf_alg: "NXVLT3".to_string(),
+            iterations: 0,
+            memory_kib: VAULT_KDF_V3_MEM_KIB,
+            passes: VAULT_KDF_V3_PASSES,
+            failed_attempts: 0,
+            locked_until_ms: 0,
+        };
+        fs::write(
+            vault_dir.join("config.json"),
+            serde_json::to_string_pretty(&meta).unwrap(),
+        )
+        .unwrap();
+
+        let mut vault = DesktopVault {
+            vault_dir,
+            unlocked_key: Some(key),
+            failed_attempts: 0,
+            locked_until_ms: 0,
+        };
+        vault.save_entries_encrypted(&[]).unwrap();
+        for (name, contents) in files {
+            let src = dir.join("dl").join(name);
+            fs::write(&src, contents).unwrap();
+            vault.lock_file(&src).unwrap();
+        }
+    }
+
+    fn read_config(dir: &Path) -> VaultMeta {
+        serde_json::from_str(&fs::read_to_string(dir.join("vault/config.json")).unwrap()).unwrap()
+    }
+
+    fn read_slot(dir: &Path) -> VaultKeySlot {
+        DesktopVault::read_key_slot(&dir.join("vault").join(VAULT_KEY_SLOT_FILENAME)).unwrap()
+    }
+
+    fn assert_key_slot_format(dir: &Path) {
+        let config = read_config(dir);
+        assert_eq!(config.kdf_version, VAULT_KDF_VERSION_ARGON2ID);
+        assert_eq!(config.kdf_alg, "argon2id");
+        assert!(config.salt_hex.is_empty() && config.verifier_hex.is_empty());
+
+        let slot = read_slot(dir);
+        assert_eq!(slot.kdf_alg, "argon2id");
+        assert_eq!(slot.argon2_version, 19);
+        assert_eq!(slot.memory_kib, 64 * 1024);
+        assert_eq!(slot.passes, 3);
+        assert_eq!(slot.lanes, 1);
+        assert_eq!(slot.wrap_alg, "chacha20poly1305");
+        assert_eq!(hex::decode(&slot.salt_hex).unwrap().len(), 16);
+        assert_eq!(hex::decode(&slot.nonce_hex).unwrap().len(), 12);
+        assert_eq!(hex::decode(&slot.wrapped_key_hex).unwrap().len(), 48);
+        assert!(!dir.join("vault").join(VAULT_KEY_SLOT_PENDING_FILENAME).exists());
+    }
+
+    fn restore_by_name(vault: &mut DesktopVault, dir: &Path, name: &str) -> Vec<u8> {
+        let id = vault
+            .list_items()
+            .into_iter()
+            .find(|item| item.name == name)
+            .unwrap_or_else(|| panic!("{name} is not listed in the vault"))
+            .id;
+        let out = dir.join("dl").join(name);
+        assert!(!out.exists());
+        vault.restore_item(&id, &dir.join("dl")).unwrap();
+        fs::read(&out).unwrap()
+    }
+
+    #[test]
+    fn test_vault_from_previous_release_unlocks_upgrades_and_survives_restart() {
+        let dir = test_dir("v_golden");
+        let vault_dir = dir.join("vault");
+        fs::create_dir_all(&vault_dir).unwrap();
+        fs::write(vault_dir.join("config.json"), NXVLT3_FIXTURE_CONFIG).unwrap();
+        for (name, contents_hex) in NXVLT3_FIXTURE_FILES {
+            fs::write(vault_dir.join(name), hex::decode(contents_hex).unwrap()).unwrap();
+        }
+
+        let mut vault = DesktopVault::new(&dir);
+        assert!(vault.status().initialized);
+        assert!(!vault.status().unlocked);
+
+        // A wrong passcode fails on the old format and starts no upgrade.
+        assert_eq!(
+            vault.setup_or_unlock("orchid-7392").unwrap_err(),
+            "Incorrect Safe Vault passcode."
+        );
+        assert!(!vault.status().unlocked);
+        assert!(!vault_dir.join(VAULT_KEY_SLOT_FILENAME).exists());
+        assert!(!vault_dir.join(VAULT_KEY_SLOT_PENDING_FILENAME).exists());
+        let untouched = read_config(&dir);
+        assert_eq!(untouched.kdf_version, 3);
+        assert_eq!(untouched.salt_hex, NXVLT3_FIXTURE_SALT_HEX);
+        assert_eq!(untouched.verifier_hex, NXVLT3_FIXTURE_VERIFIER_HEX);
+
+        // The right passcode unlocks it and moves it to the Argon2id key file.
+        let items = vault.setup_or_unlock(NXVLT3_FIXTURE_PASSCODE).unwrap();
+        assert_eq!(items.len(), 2);
+        assert!(vault.status().unlocked);
+        assert_key_slot_format(&dir);
+
+        // The legacy salt and verifier are gone from disk, and the upgrade rewrote neither the
+        // index nor any stored file.
+        let raw_config = fs::read_to_string(vault_dir.join("config.json")).unwrap();
+        let raw_slot = fs::read_to_string(vault_dir.join(VAULT_KEY_SLOT_FILENAME)).unwrap();
+        for raw in [&raw_config, &raw_slot] {
+            assert!(!raw.contains(NXVLT3_FIXTURE_SALT_HEX));
+            assert!(!raw.contains(NXVLT3_FIXTURE_VERIFIER_HEX));
+        }
+        for (name, contents_hex) in NXVLT3_FIXTURE_FILES {
+            assert_eq!(
+                fs::read(vault_dir.join(name)).unwrap(),
+                hex::decode(contents_hex).unwrap(),
+                "{name} changed during the upgrade"
+            );
+        }
+
+        assert_eq!(
+            restore_by_name(&mut vault, &dir, "alpha.txt"),
+            NXVLT3_FIXTURE_ALPHA
+        );
+        drop(vault);
+
+        // Restart: all state comes back from disk in the new format.
+        let mut reopened = DesktopVault::new(&dir);
+        assert!(reopened.status().initialized);
+        assert!(!reopened.status().unlocked);
+        let slot_before = fs::read(vault_dir.join(VAULT_KEY_SLOT_FILENAME)).unwrap();
+        assert_eq!(
+            reopened.setup_or_unlock("orchid-7392").unwrap_err(),
+            "Incorrect Safe Vault passcode."
+        );
+        assert!(!reopened.status().unlocked);
+        assert_eq!(
+            fs::read(vault_dir.join(VAULT_KEY_SLOT_FILENAME)).unwrap(),
+            slot_before
+        );
+
+        let items = reopened.setup_or_unlock(NXVLT3_FIXTURE_PASSCODE).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            fs::read(vault_dir.join(VAULT_KEY_SLOT_FILENAME)).unwrap(),
+            slot_before,
+            "a key file at the current cost must not be rewritten"
+        );
+        assert_eq!(
+            restore_by_name(&mut reopened, &dir, "beta.bin"),
+            nxvlt3_fixture_beta()
+        );
+        assert!(reopened.list_items().is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_new_vault_uses_argon2id_key_slot_with_chosen_parameters() {
+        let dir = test_dir("v_new");
+        let mut vault = DesktopVault::new(&dir);
+        assert!(!vault.status().initialized);
+        assert!(vault.setup_or_unlock("54321").is_err());
+        assert!(!vault.status().initialized);
+
+        vault.setup_or_unlock("lantern-88").unwrap();
+        assert!(vault.status().initialized && vault.status().unlocked);
+        assert_key_slot_format(&dir);
+
+        // The master key is random and only reachable through the key file: the passcode opens
+        // the slot, a different passcode does not, and the legacy derivation plays no part.
+        let master_key = vault.unlocked_key.unwrap();
+        let slot = read_slot(&dir);
+        assert_eq!(slot.open("lantern-88").unwrap(), Some(master_key));
+        assert_eq!(slot.open("lantern-89").unwrap(), None);
+        let salt = hex::decode(&slot.salt_hex).unwrap();
+        assert_ne!(
+            derive_vault_key_memory_hard_v3(
+                "lantern-88",
+                &salt,
+                VAULT_KDF_V3_MEM_KIB,
+                VAULT_KDF_V3_PASSES
+            ),
+            master_key
+        );
+
+        // A second vault with the same passcode gets its own salt and master key.
+        let other_dir = test_dir("v_new_b");
+        let mut other = DesktopVault::new(&other_dir);
+        other.setup_or_unlock("lantern-88").unwrap();
+        assert_ne!(read_slot(&other_dir).salt_hex, slot.salt_hex);
+        assert_ne!(other.unlocked_key.unwrap(), master_key);
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&other_dir);
+    }
+
+    #[test]
+    fn test_vault_wrong_passcode_never_starts_or_damages_an_upgrade() {
+        let dir = test_dir("v_wrong");
+        let vault_dir = dir.join("vault");
+        let payload = vec![0x5Au8; 150_000];
+        create_nxvlt3_vault(&dir, "harbour-204", &[("ledger.bin", &payload)]);
+        let legacy = read_config(&dir);
+        let index_before = fs::read(vault_dir.join("index.nxvault")).unwrap();
+
+        let mut vault = DesktopVault::new(&dir);
+        for wrong in ["harbour-205", "HARBOUR-204"] {
+            assert_eq!(
+                vault.setup_or_unlock(wrong).unwrap_err(),
+                "Incorrect Safe Vault passcode."
+            );
+            assert!(!vault.status().unlocked);
+            assert!(vault.list_items().is_empty());
+        }
+        assert!(!vault_dir.join(VAULT_KEY_SLOT_FILENAME).exists());
+        assert!(!vault_dir.join(VAULT_KEY_SLOT_PENDING_FILENAME).exists());
+        let after_wrong = read_config(&dir);
+        assert_eq!(after_wrong.kdf_version, 3);
+        assert_eq!(after_wrong.salt_hex, legacy.salt_hex);
+        assert_eq!(after_wrong.verifier_hex, legacy.verifier_hex);
+        assert_eq!(after_wrong.failed_attempts, 2);
+        assert_eq!(fs::read(vault_dir.join("index.nxvault")).unwrap(), index_before);
+
+        vault.setup_or_unlock("harbour-204").unwrap();
+        assert_key_slot_format(&dir);
+        assert_eq!(read_config(&dir).failed_attempts, 0);
+        vault.lock_vault();
+
+        // Wrong passcodes against the new format leave the key file alone and still count
+        // towards the lockout.
+        let slot_before = fs::read(vault_dir.join(VAULT_KEY_SLOT_FILENAME)).unwrap();
+        for _ in 0..3 {
+            assert_eq!(
+                vault.setup_or_unlock("harbour-205").unwrap_err(),
+                "Incorrect Safe Vault passcode."
+            );
+        }
+        assert!(vault
+            .setup_or_unlock("harbour-204")
+            .unwrap_err()
+            .contains("Too many incorrect PIN attempts"));
+        assert_eq!(
+            fs::read(vault_dir.join(VAULT_KEY_SLOT_FILENAME)).unwrap(),
+            slot_before
+        );
+        let locked_out = read_config(&dir);
+        assert_eq!(locked_out.kdf_version, VAULT_KDF_VERSION_ARGON2ID);
+        assert_eq!(locked_out.failed_attempts, 3);
+        assert!(locked_out.locked_until_ms > 0);
+
+        // Once the cooldown has passed the right passcode still opens the vault.
+        vault.locked_until_ms = 0;
+        vault.setup_or_unlock("harbour-204").unwrap();
+        assert_eq!(restore_by_name(&mut vault, &dir, "ledger.bin"), payload);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_vault_failed_upgrade_keeps_legacy_vault_usable_and_retries() {
+        let dir = test_dir("v_retry");
+        let vault_dir = dir.join("vault");
+        let first = vec![0xC3u8; 150_000];
+        let second = b"second file".to_vec();
+        create_nxvlt3_vault(
+            &dir,
+            "meadow-5512",
+            &[("first.bin", &first), ("second.txt", &second)],
+        );
+        let legacy = read_config(&dir);
+
+        // A directory in the key file's place makes the final rename of the upgrade fail.
+        fs::create_dir_all(vault_dir.join(VAULT_KEY_SLOT_FILENAME)).unwrap();
+
+        let mut vault = DesktopVault::new(&dir);
+        assert_eq!(vault.setup_or_unlock("meadow-5512").unwrap().len(), 2);
+        let still_legacy = read_config(&dir);
+        assert_eq!(still_legacy.kdf_version, 3);
+        assert_eq!(still_legacy.salt_hex, legacy.salt_hex);
+        assert_eq!(still_legacy.verifier_hex, legacy.verifier_hex);
+        assert!(!vault_dir.join(VAULT_KEY_SLOT_PENDING_FILENAME).exists());
+        assert_eq!(restore_by_name(&mut vault, &dir, "first.bin"), first);
+        drop(vault);
+
+        // With the obstacle gone, the next unlock completes the upgrade.
+        fs::remove_dir(vault_dir.join(VAULT_KEY_SLOT_FILENAME)).unwrap();
+        let mut reopened = DesktopVault::new(&dir);
+        assert_eq!(reopened.setup_or_unlock("meadow-5512").unwrap().len(), 1);
+        assert_key_slot_format(&dir);
+        drop(reopened);
+
+        let mut restarted = DesktopVault::new(&dir);
+        restarted.setup_or_unlock("meadow-5512").unwrap();
+        assert_eq!(restore_by_name(&mut restarted, &dir, "second.txt"), second);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_vault_interrupted_upgrade_states_stay_unlockable() {
+        // Stopped after the key file was written but before `config.json` was replaced: the
+        // legacy metadata still decides, and the leftover key file (here one that belongs to a
+        // different key) is replaced by a correct one.
+        let dir = test_dir("v_crash_a");
+        let vault_dir = dir.join("vault");
+        create_nxvlt3_vault(&dir, "quartz-9034", &[("note.txt", b"interrupted upgrade")]);
+        let stray = VaultKeySlot::seal(&[0x11u8; 32], "quartz-9034", 8 * 1024, 1, 1).unwrap();
+        fs::write(
+            vault_dir.join(VAULT_KEY_SLOT_FILENAME),
+            serde_json::to_string_pretty(&stray).unwrap(),
+        )
+        .unwrap();
+        fs::write(vault_dir.join(VAULT_KEY_SLOT_PENDING_FILENAME), b"partial").unwrap();
+
+        let mut vault = DesktopVault::new(&dir);
+        assert_eq!(vault.setup_or_unlock("quartz-9034").unwrap().len(), 1);
+        assert_key_slot_format(&dir);
+        assert_ne!(read_slot(&dir), stray);
+        drop(vault);
+
+        // Stopped after `config.json` was replaced but before the oldest metadata file was
+        // scrubbed: the key file decides and the leftover legacy salt is removed.
+        let legacy_leftover = serde_json::json!({
+            "salt_hex": hex::encode([3u8; 16]),
+            "verifier_hex": "00".repeat(32),
+            "kdf_version": 2,
+            "iterations": 10_000
+        });
+        fs::write(
+            vault_dir.join("meta.json"),
+            serde_json::to_vec_pretty(&legacy_leftover).unwrap(),
+        )
+        .unwrap();
+        let mut vault = DesktopVault::new(&dir);
+        assert_eq!(vault.setup_or_unlock("quartz-9034").unwrap().len(), 1);
+        assert!(!vault_dir.join("meta.json").exists());
+        drop(vault);
+
+        // `config.json` lost or unreadable: the key file alone is enough, and the marker with
+        // the lockout counters is written again.
+        for damaged_config in [None, Some(&b"{ not json"[..])] {
+            match damaged_config {
+                None => fs::remove_file(vault_dir.join("config.json")).unwrap(),
+                Some(bytes) => fs::write(vault_dir.join("config.json"), bytes).unwrap(),
+            }
+            let mut vault = DesktopVault::new(&dir);
+            assert!(vault.status().initialized);
+            assert!(vault.setup_or_unlock("qu").is_err());
+            assert!(vault.setup_or_unlock("quartz-9035").is_err());
+            assert_eq!(vault.setup_or_unlock("quartz-9034").unwrap().len(), 1);
+            assert_key_slot_format(&dir);
+        }
+
+        let mut vault = DesktopVault::new(&dir);
+        vault.setup_or_unlock("quartz-9034").unwrap();
+        assert_eq!(
+            restore_by_name(&mut vault, &dir, "note.txt"),
+            b"interrupted upgrade"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_vault_with_unreadable_key_material_is_never_reinitialized() {
+        // Key file missing from an upgraded vault.
+        let dir = test_dir("v_nokey");
+        let vault_dir = dir.join("vault");
+        let mut vault = DesktopVault::new(&dir);
+        vault.setup_or_unlock("saffron-31").unwrap();
+        let src = dir.join("dl").join("keep.txt");
+        fs::write(&src, b"must not be orphaned").unwrap();
+        vault.lock_file(&src).unwrap();
+        drop(vault);
+
+        let slot_bytes = fs::read(vault_dir.join(VAULT_KEY_SLOT_FILENAME)).unwrap();
+        let index_bytes = fs::read(vault_dir.join("index.nxvault")).unwrap();
+        fs::remove_file(vault_dir.join(VAULT_KEY_SLOT_FILENAME)).unwrap();
+
+        let mut vault = DesktopVault::new(&dir);
+        assert!(vault.status().initialized);
+        let err = vault.setup_or_unlock("saffron-31").unwrap_err();
+        assert!(err.contains("keyslot.json"), "unexpected err: {err}");
+        assert!(!vault.status().unlocked);
+        assert!(!vault_dir.join(VAULT_KEY_SLOT_FILENAME).exists());
+        assert_eq!(fs::read(vault_dir.join("index.nxvault")).unwrap(), index_bytes);
+
+        // A key file that asks for an absurd amount of memory is refused before any work is
+        // done, and is not counted as a wrong passcode.
+        let mut greedy: VaultKeySlot = serde_json::from_slice(&slot_bytes).unwrap();
+        greedy.memory_kib = u32::MAX;
+        fs::write(
+            vault_dir.join(VAULT_KEY_SLOT_FILENAME),
+            serde_json::to_string_pretty(&greedy).unwrap(),
+        )
+        .unwrap();
+        let err = vault.setup_or_unlock("saffron-31").unwrap_err();
+        assert!(err.contains("unsupported Argon2id cost"), "unexpected err: {err}");
+        assert_eq!(vault.failed_attempts, 0);
+
+        // Putting the key file back makes the vault usable again.
+        fs::write(vault_dir.join(VAULT_KEY_SLOT_FILENAME), &slot_bytes).unwrap();
+        vault.setup_or_unlock("saffron-31").unwrap();
+        assert_eq!(
+            restore_by_name(&mut vault, &dir, "keep.txt"),
+            b"must not be orphaned"
+        );
+        let _ = fs::remove_dir_all(&dir);
+
+        // Legacy vault whose metadata cannot be parsed: an error, not a fresh empty vault
+        // written over the existing index.
+        let dir = test_dir("v_badmeta");
+        let vault_dir = dir.join("vault");
+        create_nxvlt3_vault(&dir, "saffron-31", &[("keep.txt", b"must not be orphaned")]);
+        let good_config = fs::read(vault_dir.join("config.json")).unwrap();
+        let index_bytes = fs::read(vault_dir.join("index.nxvault")).unwrap();
+        fs::write(vault_dir.join("config.json"), b"{ not json").unwrap();
+
+        let mut vault = DesktopVault::new(&dir);
+        let err = vault.setup_or_unlock("saffron-31").unwrap_err();
+        assert!(err.contains("could not be read"), "unexpected err: {err}");
+        assert!(!vault.status().unlocked);
+        assert_eq!(fs::read(vault_dir.join("config.json")).unwrap(), b"{ not json");
+        assert_eq!(fs::read(vault_dir.join("index.nxvault")).unwrap(), index_bytes);
+        assert!(!vault_dir.join(VAULT_KEY_SLOT_FILENAME).exists());
+
+        fs::write(vault_dir.join("config.json"), &good_config).unwrap();
+        assert_eq!(vault.setup_or_unlock("saffron-31").unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_vault_key_slot_below_current_cost_is_rewrapped_on_unlock() {
+        let dir = test_dir("v_rewrap");
+        let vault_dir = dir.join("vault");
+        let mut vault = DesktopVault::new(&dir);
+        vault.setup_or_unlock("willow-7708").unwrap();
+        let src = dir.join("dl").join("kept.txt");
+        fs::write(&src, b"survives a cost raise").unwrap();
+        vault.lock_file(&src).unwrap();
+        let master_key = vault.unlocked_key.unwrap();
+        drop(vault);
+
+        // Stands in for a vault written when the defaults were lower than they are now.
+        let cheaper = VaultKeySlot::seal(&master_key, "willow-7708", 8 * 1024, 1, 1).unwrap();
+        assert!(!cheaper.meets_current_cost());
+        fs::write(
+            vault_dir.join(VAULT_KEY_SLOT_FILENAME),
+            serde_json::to_string_pretty(&cheaper).unwrap(),
+        )
+        .unwrap();
+
+        let mut vault = DesktopVault::new(&dir);
+        assert!(vault.setup_or_unlock("willow-7709").is_err());
+        assert_eq!(read_slot(&dir), cheaper);
+        assert_eq!(vault.setup_or_unlock("willow-7708").unwrap().len(), 1);
+        assert_key_slot_format(&dir);
+        assert_eq!(vault.unlocked_key.unwrap(), master_key);
+        drop(vault);
+
+        let mut restarted = DesktopVault::new(&dir);
+        restarted.setup_or_unlock("willow-7708").unwrap();
+        assert_eq!(
+            restore_by_name(&mut restarted, &dir, "kept.txt"),
+            b"survives a cost raise"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_vault_oldest_formats_upgrade_and_keep_their_short_passcode() {
+        // `kdf_version` 2 (PBKDF2) in `meta.json` and `kdf_version` 1 (iterated BLAKE3) in
+        // `config.json`, each with a 4-digit passcode from before the 6-character minimum.
+        for kdf_version in [1u32, 2] {
+            let dir = test_dir("v_oldest");
+            let vault_dir = dir.join("vault");
+            fs::create_dir_all(&vault_dir).unwrap();
+            let salt: [u8; 16] = rand::random();
+            let key = if kdf_version == 2 {
+                derive_vault_key_pbkdf2("4321", &salt, 10_000)
+            } else {
+                derive_vault_key_legacy("4321", &salt)
+            };
+            let meta = serde_json::json!({
+                "salt_hex": hex::encode(salt),
+                "verifier_hex": compute_verifier(&key),
+                "kdf_version": kdf_version,
+                "iterations": 10_000
+            });
+            let meta_name = if kdf_version == 2 { "meta.json" } else { "config.json" };
+            fs::write(
+                vault_dir.join(meta_name),
+                serde_json::to_vec_pretty(&meta).unwrap(),
+            )
+            .unwrap();
+            let mut seeded = DesktopVault {
+                vault_dir: vault_dir.clone(),
+                unlocked_key: Some(key),
+                failed_attempts: 0,
+                locked_until_ms: 0,
+            };
+            let src = dir.join("dl").join("old.txt");
+            fs::write(&src, b"from an old release").unwrap();
+            seeded.lock_file(&src).unwrap();
+            drop(seeded);
+
+            let mut vault = DesktopVault::new(&dir);
+            assert!(vault.setup_or_unlock("4322").is_err());
+            assert_eq!(vault.setup_or_unlock("4321").unwrap().len(), 1);
+            assert_key_slot_format(&dir);
+            assert!(!vault_dir.join("meta.json").exists());
+            drop(vault);
+
+            let mut restarted = DesktopVault::new(&dir);
+            assert!(restarted.setup_or_unlock("4322").is_err());
+            restarted.setup_or_unlock("4321").unwrap();
+            assert_eq!(
+                restore_by_name(&mut restarted, &dir, "old.txt"),
+                b"from an old release"
+            );
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]

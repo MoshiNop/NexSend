@@ -2,7 +2,7 @@
 //!
 //! Links `nexsend-core` directly in-process and exposes real IPC command handlers,
 //! throttled live event forwarding with lag resync, OS-protected state persistence,
-//! encrypted Safe Vault (`NXVLT3`), OS Recycle Bin / FreeDesktop Trash, Storage Summary,
+//! encrypted Safe Vault (Argon2id key file), OS Recycle Bin / FreeDesktop Trash, Storage Summary,
 //! native clipboard paste, polite OS notifications, autostart, system tray, and single-instance handoff.
 
 pub mod tools;
@@ -2532,11 +2532,16 @@ async fn cmd_vault_unlock(
     pin: String,
 ) -> Result<Vec<VaultItem>, String> {
     let vault = state.vault.clone();
+    // Argon2id takes a noticeable fraction of a second by design, so the unlock stays on the
+    // blocking pool. The passcode copy owned by this command is wiped once it has been used.
     tokio::task::spawn_blocking(move || {
-        vault
+        let mut pin = pin;
+        let unlocked = vault
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .setup_or_unlock(&pin)
+            .setup_or_unlock(&pin);
+        zeroize::Zeroize::zeroize(&mut pin);
+        unlocked
     })
     .await
     .map_err(|e| e.to_string())?

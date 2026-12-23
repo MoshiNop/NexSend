@@ -22,6 +22,7 @@ sha2 = "0.10"
 ed25519-dalek = { version = "3.0", features = ["rand_core", "zeroize"] }
 x25519-dalek = { version = "3.0", features = ["static_secrets", "zeroize"] }
 chacha20poly1305 = "0.10"
+argon2 = { version = "0.6", default-features = false, features = ["zeroize"] }
 socket2 = { version = "0.6", features = ["all"] }
 bytes = "1.12"
 crc32fast = "1.5"
@@ -46,6 +47,12 @@ unicode-normalization = "0.1"
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
 futures-util = { version = "0.3", features = ["sink"] }
 str0m = { version = "0.25", default-features = false, features = ["rust-crypto"] }
+
+# Argon2id (the Safe Vault passcode KDF) is roughly fifteen times slower without optimisation:
+# about 3.8 s per vault unlock in a debug build against about 0.2 s. Optimising only this crate
+# keeps `tauri dev` and the vault tests usable while the rest of the dev build stays unoptimised.
+[profile.dev.package.argon2]
+opt-level = 3
 
 # Release builds ship to end users as the desktop app, the CLI and the Android JNI library.
 # Thin LTO with a single codegen unit and stripped symbols cuts binary size substantially.
