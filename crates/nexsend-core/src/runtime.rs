@@ -270,7 +270,24 @@ impl NexSendRuntime {
                                 && !base_bind_ip.is_loopback()
                             {
                                 let s = core_disc.state_snapshot(now);
-                                if s.effective_visibility != VisibilityMode::Hidden {
+                                if s.effective_visibility == VisibilityMode::ContactsOnly {
+                                    // Contacts only: nothing that identifies this device is
+                                    // broadcast. Trusted devices already in view get the signed
+                                    // presence directly; others are looked for with an anonymous
+                                    // rendezvous datagram only they can recognise.
+                                    let room = core_disc.active_room_code();
+                                    let short_code = Some(core_disc.local_short_access_code());
+                                    let cur_id = core_disc.local_identity();
+                                    let cur_tx_port = tx_port_ref.load(Ordering::Relaxed);
+                                    for target in crate::net_discovery::contacts_only_presence_targets(&s.nearby_devices, active_disc_port) {
+                                        let _ = active_udp.send_beacon_with_identity_and_code(BeaconKind::Presence, target, &cur_id, cur_tx_port, room.clone(), short_code.clone()).await;
+                                    }
+                                    let trusted_ids = crate::net_discovery::trusted_contact_device_ids(&s.trusted_devices);
+                                    let mcast_target = SocketAddr::new(IpAddr::V4(active_mcast), active_disc_port);
+                                    let bcast_target = SocketAddr::new(IpAddr::V4(Ipv4Addr::BROADCAST), active_disc_port);
+                                    let _ = active_udp.send_contact_rendezvous(mcast_target, &cur_id.profile.device_id, &trusted_ids).await;
+                                    let _ = active_udp.send_contact_rendezvous(bcast_target, &cur_id.profile.device_id, &trusted_ids).await;
+                                } else if s.effective_visibility == VisibilityMode::Everyone {
                                     let room = core_disc.active_room_code();
                                     let short_code = Some(core_disc.local_short_access_code());
                                     let cur_id = core_disc.local_identity();
@@ -323,7 +340,11 @@ impl NexSendRuntime {
                                 if core_disc.is_server_running()
                                     && s.effective_visibility != VisibilityMode::Hidden
                                 {
-                                    if is_mdns_nexsend_ptr_query(pkt) {
+                                    // An mDNS query is anonymous, so only a device visible to
+                                    // everyone answers it with its name.
+                                    if s.effective_visibility == VisibilityMode::Everyone
+                                        && is_mdns_nexsend_ptr_query(pkt)
+                                    {
                                         let cur_tx_port = tx_port_ref.load(Ordering::Relaxed);
                                         let host_ip = s
                                             .local_ips
