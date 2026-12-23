@@ -2102,7 +2102,15 @@ async fn receive_stream_with_transport_inner(
                 root_folder,
                 entries,
             } => {
-                let (needed_relative_paths, skipped_unchanged_count) =
+                // Comparing the query against local files tells the sender which paths exist here
+                // and whether their contents match, all before the user has agreed to anything,
+                // and lets the following offer replace files in place. That is reserved for
+                // devices the user has marked as trusted. Anyone else gets a plan that asks for
+                // everything (no local file is examined) and an ordinary transfer that follows
+                // the user's own conflict policy.
+                let peer_is_trusted =
+                    receiver_core.is_peer_trusted(&channel.peer_profile.device_id);
+                let (needed_relative_paths, skipped_unchanged_count) = if peer_is_trusted {
                     crate::folder_sync::evaluate_receiver_folder_delta(
                         receiver_core,
                         save_dir,
@@ -2110,9 +2118,20 @@ async fn receive_stream_with_transport_inner(
                         &root_folder,
                         &entries,
                     )
-                    .await?;
+                    .await?
+                } else {
+                    let everything = entries
+                        .iter()
+                        .filter_map(|entry| sanitize_relative_path(&entry.relative_path).ok())
+                        .collect::<Vec<String>>();
+                    (everything, 0)
+                };
                 let has_needed = !needed_relative_paths.is_empty();
-                let planned_paths: HashSet<String> = needed_relative_paths.iter().cloned().collect();
+                let planned_paths: HashSet<String> = if peer_is_trusted {
+                    needed_relative_paths.iter().cloned().collect()
+                } else {
+                    HashSet::new()
+                };
                 channel
                     .send_frame(&ProtocolFrame::FolderSyncPlan {
                         needed_relative_paths,
