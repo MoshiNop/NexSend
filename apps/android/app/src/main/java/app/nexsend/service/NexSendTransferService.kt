@@ -209,6 +209,19 @@ class NexSendTransferService : Service() {
         return START_STICKY
     }
 
+    /**
+     * A notification action that lets something in (an incoming transfer, a Web Share visitor,
+     * a browser upload). On Android 12+ it requires the device to be unlocked first, so a
+     * person holding the locked phone cannot approve from the lock screen.
+     */
+    private fun buildApprovingAction(title: String, intent: PendingIntent): Notification.Action {
+        val builder = Notification.Action.Builder(null, title, intent)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAuthenticationRequired(true)
+        }
+        return builder.build()
+    }
+
     private fun promoteToForeground(state: AndroidUiState) {
         val notification = buildNotification(state)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -524,7 +537,7 @@ class NexSendTransferService : Service() {
             .setContentIntent(openPending)
             .setContentTitle("Incoming from ${prompt.senderName}")
             .setContentText(detailText)
-            .addAction(Notification.Action.Builder(null, "Accept", acceptPending).build())
+            .addAction(buildApprovingAction("Accept", acceptPending))
             .addAction(Notification.Action.Builder(null, "Decline", declinePending).build())
             .build()
     }
@@ -571,7 +584,7 @@ class NexSendTransferService : Service() {
             .setContentIntent(openPending)
             .setContentTitle("Web Share Visitor Request")
             .setContentText("$visitorLabel wants to open your Web Share portal")
-            .addAction(Notification.Action.Builder(null, "Accept", acceptPending).build())
+            .addAction(buildApprovingAction("Accept", acceptPending))
             .addAction(Notification.Action.Builder(null, "Decline", declinePending).build())
             .build()
     }
@@ -620,7 +633,7 @@ class NexSendTransferService : Service() {
             .setContentIntent(openPending)
             .setContentTitle("Browser Upload from $clientLabel")
             .setContentText("$fileCount file(s) • ${NexSendAndroidBridge.formatShortSize(totalBytes)}")
-            .addAction(Notification.Action.Builder(null, "Accept", acceptPending).build())
+            .addAction(buildApprovingAction("Accept", acceptPending))
             .addAction(Notification.Action.Builder(null, "Decline", declinePending).build())
             .build()
     }
