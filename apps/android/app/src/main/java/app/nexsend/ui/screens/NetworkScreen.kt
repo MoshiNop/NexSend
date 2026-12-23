@@ -487,8 +487,8 @@ fun NetworkScreen(
                     icon = LucideIcons.Link2,
                     iconBg = SoftPalette.Peach,
                     iconTint = SoftPalette.Orange,
-                    title = "Relay server (Wormhole)",
-                    subtitle = "Opt-in E2EE relay across 5G or isolated Wi-Fi",
+                    title = "Relay server",
+                    subtitle = "Opt-in E2EE relay to reach your paired devices off the local network",
                     trailing = {
                         SoftSwitch(
                             checked = state.enableInternetRelayOptIn,
