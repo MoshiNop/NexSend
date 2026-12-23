@@ -819,29 +819,49 @@ test("NexSendDesktopApp sets dir=rtl on .ns-shell and binds localized_bundle str
   assert.match(ltrHtml, /dir="ltr"[^>]*class="ns-shell"|class="ns-shell"[^>]*dir="ltr"/);
 });
 
-test("NexSend Soft theme system exposes warm canvas tokens, pastel bento tones, and removes legacy aurora/wallpaper DOM", () => {
+test("Desktop theme is neutral with one accent, readable in light, dark and AMOLED, and has no decorative backdrop DOM", () => {
   assert.equal(SoftPalette.Orange, "#E8590C");
-  assert.equal(SoftPalette.Lavender, "#C9CEFB");
-  assert.equal(SoftPalette.OnPastelInk, "#1E1B1A");
 
   const light = resolveDesktopTheme("Light");
-  assert.equal(light.bgPage, "#F6F1EC");
-  assert.equal(light.textPrimary, "#1E1B1A");
-  assert.equal(light.brandBlue, "#E8590C");
   const dark = resolveDesktopTheme("Dark");
-  assert.equal(dark.bgPage, "#14110F");
-  assert.equal(dark.textPrimary, "#F6F1EC");
   const amoled = resolveDesktopTheme("Amoled");
+  assert.equal(light.bgPage, "#F5F4F1");
+  assert.equal(light.textPrimary, "#1B1A18");
+  assert.equal(dark.bgPage, "#141413");
+  assert.equal(dark.textPrimary, "#ECEBE8");
   assert.equal(amoled.bgPage, "#000000");
   assert.equal(light.isDark, false);
   assert.equal(dark.isDark, true);
   assert.equal(amoled.isAmoled, true);
-  assert.equal(light.tones.lavender.bg, "#C9CEFB");
-  assert.equal(dark.tones.lavender.bg, "#C9CEFB");
-  assert.equal(dark.tones.peach.fg, "#1E1B1A");
+
+  // WCAG contrast of text on its surface.
+  const luminance = (hex: string) => {
+    const [r, g, b] = [1, 3, 5].map((i) => {
+      const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+      return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a: string, b: string) => {
+    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  for (const theme of [light, dark, amoled]) {
+    assert.ok(contrast(theme.textPrimary, theme.bgCard) >= 7, "primary text on card");
+    assert.ok(contrast(theme.textMuted, theme.bgCard) >= 4.5, "muted text on card");
+    assert.ok(contrast(theme.textMuted, theme.bgPage) >= 4.5, "muted text on page");
+    assert.ok(contrast(theme.accentText, theme.bgCard) >= 4.5, "accent text on card");
+    assert.ok(contrast(theme.onAccent, theme.accentSolid) >= 4.5, "label on the primary button");
+    // Tiles are neutral surfaces: they follow the theme instead of staying pastel in the dark.
+    for (const tone of Object.values(theme.tones)) {
+      assert.equal(tone.bg, theme.bgCard);
+      assert.equal(tone.fg, theme.textPrimary);
+      assert.ok(contrast(tone.accent, tone.bg) >= 4.5, "tile icon on tile");
+    }
+  }
 
   const html = renderToStaticMarkup(<NexSendDesktopApp initialSnapshot={makeMockSnapshot()} />);
-  assert.match(html, /class="ns-soft-top-glow"/);
+  assert.doesNotMatch(html, /ns-soft-top-glow/);
   assert.doesNotMatch(html, /data-wallpaper=/);
   assert.doesNotMatch(html, /ns-aurora-bg/);
   assert.match(html, /viewBox="0 0 24 24"/);
