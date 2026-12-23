@@ -421,6 +421,32 @@ pub fn load_or_init_protected_core_state(
     }
 }
 
+/// Copies the persisted state files aside as `<name>.unreadable-<unix_ms>` and returns the copies.
+///
+/// Called when the saved state cannot be loaded (corrupt JSON, an identity blob DPAPI can no
+/// longer unseal, a transient read error). The shell then continues with a fresh identity and its
+/// next save replaces the originals, so without this copy the device identity, trusted pairings,
+/// history, and settings would be lost with no way to recover them.
+pub fn preserve_unreadable_state_files(data_dir: &Path, now_unix_ms: u64) -> Vec<PathBuf> {
+    let mut preserved = Vec::new();
+    for name in ["nexsend-state.json", IDENTITY_DPAPI_FILENAME] {
+        let source = data_dir.join(name);
+        if !source.is_file() {
+            continue;
+        }
+        let backup = data_dir.join(format!("{name}.unreadable-{now_unix_ms}"));
+        if fs::copy(&source, &backup).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&backup, fs::Permissions::from_mode(0o600));
+            }
+            preserved.push(backup);
+        }
+    }
+    preserved
+}
+
 /// Writes an IPC lock or secret metadata file with strict `0600` owner-only permissions on Unix.
 pub fn write_owner_only_file(path: &Path, contents: &[u8]) -> Result<(), String> {
     atomic_write_bytes_restricted(path, contents)
@@ -2447,10 +2473,9 @@ fn atomic_write_bytes_restricted(target: &Path, bytes: &[u8]) -> Result<(), Stri
             return Err(e.to_string());
         }
     }
-    #[cfg(windows)]
-    if target.exists() {
-        let _ = fs::remove_file(target);
-    }
+    // `fs::rename` replaces an existing target on every supported platform (on Windows through
+    // `MOVEFILE_REPLACE_EXISTING`). Deleting the target first would open a window in which a
+    // failed rename leaves neither the old nor the new contents on disk.
     if let Err(e) = fs::rename(&tmp, target) {
         let _ = fs::remove_file(&tmp);
         return Err(e.to_string());
@@ -2572,11 +2597,12 @@ fn collect_files_recursive(dir: &Path, out: &mut Vec<DesktopFileEntry>) {
     }
 }
 
+/// Matches only file names that NexSend itself creates. The sweep runs over the user's download
+/// folder, so a looser pattern (such as any `*.resume.json`) would delete unrelated user files.
 pub fn is_nexsend_temp_artifact(lower: &str) -> bool {
     lower.ends_with(".nexsend.part")
         || (lower.contains(".nexsend.") && lower.ends_with(".part"))
         || lower.ends_with(".nexsend.resume.json")
-        || lower.ends_with(".resume.json")
         || lower.ends_with(".nexsend.resume.tmp")
         || lower.ends_with(".nexsend.tmp")
         || (lower.starts_with("nexsend_web_dl_") && lower.ends_with(".tmp"))
@@ -3189,6 +3215,9 @@ mod tests {
         let orphan_resume = dl.join("tx-old.nexsend.resume.json");
         let active_part = dl.join("big.iso.nexsend.tx-live-99.part");
         let real_download = dl.join("keep_me.pdf");
+        // A user file that merely looks similar to a resume journal must never be swept.
+        let user_resume_doc = dl.join("jane.resume.json");
+        fs::write(&user_resume_doc, b"{}").unwrap();
         let orphan_paste = paste.join("Screenshot_100.png");
         let staged_paste = paste.join("Screenshot_staged.png");
 
@@ -3216,6 +3245,7 @@ mod tests {
         assert!(!orphan_part.exists());
         assert!(!orphan_resume.exists());
         assert!(!orphan_paste.exists());
+        assert!(user_resume_doc.exists());
         assert!(active_part.exists());
         assert!(real_download.exists());
         assert!(staged_paste.exists());

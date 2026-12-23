@@ -239,7 +239,15 @@ impl DesktopShellState {
             &ip_str,
             Some(hw.clone()),
         )
-        .unwrap_or_else(|_| {
+        .unwrap_or_else(|load_error| {
+            // Starting fresh means the next save replaces the stored identity, so keep a copy of
+            // whatever could not be read before that happens.
+            let preserved = tools::preserve_unreadable_state_files(&dir, now_ms());
+            tracing::error!(
+                error = %load_error,
+                preserved_copies = preserved.len(),
+                "saved NexSend state could not be loaded; starting with a fresh identity"
+            );
             NexSendCore::new(
                 fallback,
                 DeviceFormFactor::Desktop,
@@ -3007,6 +3015,9 @@ fn try_forward_to_running_instance(
     reader.read_line(&mut reply).is_ok() && reply.trim() == "OK"
 }
 
+/// Upper bound on one single-instance IPC message (token, command and forwarded paths).
+const SINGLE_INSTANCE_IPC_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
 fn spawn_single_instance_listener(
     app: tauri::AppHandle,
     shell: Arc<DesktopShellState>,
@@ -3030,7 +3041,9 @@ fn spawn_single_instance_listener(
             let Ok(cloned) = stream.try_clone() else {
                 continue;
             };
-            let mut reader = BufReader::new(cloned);
+            // Any local process can connect to this loopback port. Cap what one connection may
+            // send so an unauthenticated peer cannot make the app buffer without limit.
+            let mut reader = BufReader::new(std::io::Read::take(cloned, SINGLE_INSTANCE_IPC_MAX_BYTES));
             let mut header_tok = String::new();
             if reader.read_line(&mut header_tok).is_err() || header_tok.trim() != token {
                 continue;
