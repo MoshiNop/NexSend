@@ -124,17 +124,6 @@ pub(crate) enum RuntimeOutboundTask {
         target_addr: SocketAddr,
         folder_path: String,
     },
-    SendViaRelayWormhole {
-        transfer_id: String,
-        relay_addr: SocketAddr,
-        wormhole_code: String,
-        paths: Vec<String>,
-    },
-    ReceiveViaRelayWormhole {
-        transfer_id: String,
-        relay_addr: SocketAddr,
-        wormhole_code: String,
-    },
     SendOfflineQueuedFiles {
         queue_id: String,
         target_device_id: DeviceId,
@@ -1810,83 +1799,6 @@ impl NexSendCore {
                     transfer_id,
                     target_addr,
                     folder_path: clean_folder,
-                });
-            }
-
-            CoreCommand::SendViaRelayWormhole {
-                wormhole_code,
-                paths,
-            } => {
-                let code = wormhole_code.trim().to_uppercase();
-                if code.len() < 4 {
-                    return Err(CoreError::InvalidPairingCode);
-                }
-                if paths.is_empty() {
-                    return Err(CoreError::ActionUnavailable {
-                        message: "Select at least one file or folder to send via Wormhole."
-                            .to_string(),
-                    });
-                }
-                let relay_addr =
-                    crate::relay_net::parse_relay_server_addr(&guard.settings.relay_server_url)?;
-                guard.transfer_counter += 1;
-                let transfer_id = format!("wh-tx-{}-{now_unix_ms}", guard.transfer_counter);
-                let placeholder_items: Vec<TransferItemManifest> = paths
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, p)| {
-                        let name = Path::new(p)
-                            .file_name()
-                            .map(|n| n.to_string_lossy().to_string())
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| format!("item-{}", idx + 1));
-                        TransferItemManifest {
-                            file_id: format!("wh-item-{}", idx + 1),
-                            relative_path: name,
-                            size_bytes: 0,
-                            mime_type: "application/octet-stream".to_string(),
-                            content_kind: TransferContentKind::File,
-                            total_chunks: 1,
-                            full_file_blake3_hex: compute_blake3_hex(b""),
-                            thumbnail_base64: None,
-                            is_executable_warning: false,
-                            modified_unix_ms: Some(now_unix_ms),
-                        }
-                    })
-                    .collect();
-                let mut session = TransferSession::new(
-                    &transfer_id,
-                    "WORMHOLE-PEER",
-                    format!("Wormhole ({code})"),
-                    TransferDirection::Sending,
-                    TransportKind::Relay,
-                    placeholder_items,
-                );
-                session.status = TransferStatus::Queued;
-                let snap = session.snapshot(now_unix_ms);
-                guard.transfers.insert(transfer_id.clone(), session);
-                events.push(CoreEvent::TransferProgressUpdated { progress: snap });
-                outbound_tasks.push(RuntimeOutboundTask::SendViaRelayWormhole {
-                    transfer_id,
-                    relay_addr,
-                    wormhole_code: code,
-                    paths,
-                });
-            }
-
-            CoreCommand::ReceiveViaRelayWormhole { wormhole_code } => {
-                let code = wormhole_code.trim().to_uppercase();
-                if code.len() < 4 {
-                    return Err(CoreError::InvalidPairingCode);
-                }
-                let relay_addr =
-                    crate::relay_net::parse_relay_server_addr(&guard.settings.relay_server_url)?;
-                guard.transfer_counter += 1;
-                let transfer_id = format!("wh-rx-{}-{now_unix_ms}", guard.transfer_counter);
-                outbound_tasks.push(RuntimeOutboundTask::ReceiveViaRelayWormhole {
-                    transfer_id,
-                    relay_addr,
-                    wormhole_code: code,
                 });
             }
 
@@ -3624,7 +3536,7 @@ impl NexSendCore {
     /// whoever currently answers there is not necessarily the selected device. Without this
     /// check any other identity reachable at that address would receive the files, subject only
     /// to its own trust state. Transfers that were not queued for a known device identity
-    /// (direct address sends, `PENDING-` manual placeholders, wormhole sessions) are not bound.
+    /// (direct address sends, `PENDING-` manual placeholders) are not bound.
     pub fn verify_outgoing_peer_identity(
         &self,
         transfer_id: &str,

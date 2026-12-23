@@ -255,15 +255,6 @@ pub enum CoreCommand {
         folder_path: String,
     },
 
-    /// Sends one or more files/folders across networks via an E2EE Relay Wormhole code.
-    SendViaRelayWormhole {
-        wormhole_code: String,
-        paths: Vec<String>,
-    },
-
-    /// Receives an incoming cross-network transfer via an E2EE Relay Wormhole code.
-    ReceiveViaRelayWormhole { wormhole_code: String },
-
     /// Queues files/folders for automatic delivery as soon as a paired (`Trusted` / `MyDevice`) peer comes online.
     QueueForOfflinePeer {
         target_device_id: DeviceId,

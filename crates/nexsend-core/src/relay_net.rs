@@ -1,6 +1,6 @@
-//! Self-Hostable Zero-Knowledge End-to-End Encrypted Relay & Wormhole Engine.
+//! Self-Hostable Zero-Knowledge End-to-End Encrypted Relay for paired devices.
 //!
-//! All control metadata (`WormholeJoin`, `PresenceRegister`, `PresenceConnect`) is sealed inside
+//! All control metadata (`PresenceRegister`, `PresenceConnect`) is sealed inside
 //! `RelayEnvelope` (`ChaCha20-Poly1305` + `BLAKE3` KDF), and matched data streams are blindly
 //! spliced via `tokio::io::copy_bidirectional` while `EncryptedPeerChannel` (`X25519` + `Ed25519` +
 //! `ChaCha20-Poly1305` + `BLAKE3`) runs end-to-end between the peers. The relay server never sees
@@ -10,11 +10,8 @@ use crate::crypto::compute_blake3_hex;
 use crate::discovery::DiscoveryMethod;
 use crate::engine::NexSendCore;
 use crate::error::{CoreError, CoreResult};
-use crate::folder_scanner::scan_paths_for_transfer;
 use crate::identity::{derive_device_id, verify_peer_signature, DeviceProfile, LocalDeviceIdentity};
-use crate::net_transport::{
-    receive_stream_with_transport, send_files_over_stream, CompletedLanTransfer, OutgoingFileSpec,
-};
+use crate::net_transport::receive_stream_with_transport;
 use crate::rooms_and_relay::RelayEnvelope;
 use crate::transport::{TransportEndpoint, TransportKind};
 use serde::{Deserialize, Serialize};
@@ -34,24 +31,14 @@ pub const DEFAULT_RELAY_PORT: u16 = 53325;
 const MAX_RELAY_CONTROL_BYTES: usize = 64 * 1024;
 const RELAY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const RELAY_ROOM_IDLE_TTL: Duration = Duration::from_secs(300);
-const DIRECT_CANDIDATE_RACE_TIMEOUT: Duration = Duration::from_millis(800);
 const MAX_TOTAL_RELAY_CONNECTIONS: usize = 256;
 const MAX_PER_IP_CONNECTIONS: usize = 24;
 const MAX_PER_IP_RATE_PER_MIN: u32 = 120;
-
-const SPLICE_MODE_RELAY: &[u8; 4] = b"NXRL";
-const SPLICE_MODE_DIRECT: &[u8; 4] = b"NXDR";
 
 /// Wire control messages sent from a NexSend client to `RelayServer`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum RelayClientControl {
-    WormholeJoin {
-        channel_hash_hex: String,
-        role_is_sender: bool,
-        candidate_lan_addrs: Vec<SocketAddr>,
-        sealed_hello: RelayEnvelope,
-    },
     PresenceRegister {
         rendezvous_id: String,
         sealed_presence: RelayEnvelope,
@@ -73,11 +60,6 @@ pub enum RelayClientControl {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum RelayServerControl {
-    WormholeMatched {
-        peer_observed_addr: SocketAddr,
-        peer_candidate_addrs: Vec<SocketAddr>,
-        peer_sealed_hello: RelayEnvelope,
-    },
     PresenceRegistered,
     PresenceSnapshot {
         online: Vec<(String, RelayEnvelope)>,
@@ -91,13 +73,6 @@ pub enum RelayServerControl {
     Error {
         message: String,
     },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct WormholeHelloPlaintext {
-    device_id: String,
-    direct_listen_addrs: Vec<SocketAddr>,
-    timestamp_unix_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -147,18 +122,6 @@ impl PresencePlaintext {
         )
         .into_bytes()
     }
-}
-
-/// Computes the blind wormhole channel hash seen by `RelayServer`:
-/// `blake3("NEXSEND-WORMHOLE-CH-V1:" + normalized_wormhole_code)`.
-pub fn derive_wormhole_channel_hash(wormhole_code: &str) -> String {
-    let norm = wormhole_code.trim().to_uppercase();
-    compute_blake3_hex(format!("NEXSEND-WORMHOLE-CH-V1:{norm}").as_bytes())
-}
-
-fn derive_wormhole_envelope_secret(wormhole_code: &str) -> [u8; 32] {
-    let norm = wormhole_code.trim().to_uppercase();
-    blake3::derive_key("NEXSEND-WORMHOLE-ENV-SECRET-V1", norm.as_bytes())
 }
 
 /// Computes the blind presence rendezvous identifier for `device_id`:
@@ -230,16 +193,6 @@ pub fn parse_relay_server_addr(raw: &str) -> CoreResult<SocketAddr> {
     })
 }
 
-struct WaitingWormholePeer {
-    stream: TcpStream,
-    peer_addr: SocketAddr,
-    role_is_sender: bool,
-    candidate_lan_addrs: Vec<SocketAddr>,
-    sealed_hello: RelayEnvelope,
-    created_at: Instant,
-    _permit: OwnedSemaphorePermit,
-}
-
 struct RegisteredPresenceEntry {
     sealed_presence: RelayEnvelope,
     notify_tx: mpsc::Sender<RelayServerControl>,
@@ -253,7 +206,6 @@ struct PendingPresenceConnect {
 }
 
 struct RelayState {
-    wormhole_rooms: HashMap<String, WaitingWormholePeer>,
     presence_entries: HashMap<String, RegisteredPresenceEntry>,
     pending_connects: HashMap<String, PendingPresenceConnect>,
     ip_active_counts: HashMap<IpAddr, usize>,
@@ -263,7 +215,6 @@ struct RelayState {
 impl RelayState {
     fn new() -> Self {
         Self {
-            wormhole_rooms: HashMap::new(),
             presence_entries: HashMap::new(),
             pending_connects: HashMap::new(),
             ip_active_counts: HashMap::new(),
@@ -272,8 +223,6 @@ impl RelayState {
     }
 
     fn sweep_expired(&mut self, now: Instant) {
-        self.wormhole_rooms
-            .retain(|_, w| now.duration_since(w.created_at) < RELAY_ROOM_IDLE_TTL);
         self.presence_entries.retain(|_, p| {
             now.duration_since(p.last_seen) < RELAY_ROOM_IDLE_TTL && !p.notify_tx.is_closed()
         });
@@ -456,7 +405,7 @@ impl RelayServer {
                     let rx_shut = shutdown_rx.clone();
                     tokio::spawn(async move {
                         let _ip_guard = ip_guard;
-                        let _ = handle_relay_client(stream, peer_addr, st, permit, rx_shut).await;
+                        let _ = handle_relay_client(stream, st, permit, rx_shut).await;
                     });
                 }
             }
@@ -467,7 +416,6 @@ impl RelayServer {
 
 async fn handle_relay_client(
     mut stream: TcpStream,
-    peer_addr: SocketAddr,
     state: Arc<Mutex<RelayState>>,
     permit: OwnedSemaphorePermit,
     mut shutdown_rx: watch::Receiver<bool>,
@@ -476,93 +424,6 @@ async fn handle_relay_client(
         read_json_packet(&mut stream, RELAY_HANDSHAKE_TIMEOUT).await?;
 
     match ctrl {
-        RelayClientControl::WormholeJoin {
-            channel_hash_hex,
-            role_is_sender,
-            candidate_lan_addrs,
-            sealed_hello,
-        } => {
-            let norm_hash = channel_hash_hex.trim().to_ascii_lowercase();
-            if norm_hash.len() < 16 || norm_hash.len() > 128 {
-                let _ = write_json_packet(
-                    &mut stream,
-                    &RelayServerControl::Error {
-                        message: "Invalid wormhole channel hash".to_string(),
-                    },
-                    RELAY_HANDSHAKE_TIMEOUT,
-                )
-                .await;
-                return Ok(());
-            }
-
-            let maybe_matched = {
-                let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-                guard.sweep_expired(Instant::now());
-                match guard.wormhole_rooms.get(&norm_hash) {
-                    Some(existing) if existing.role_is_sender != role_is_sender => {
-                        guard.wormhole_rooms.remove(&norm_hash)
-                    }
-                    _ => {
-                        if guard.wormhole_rooms.len() >= 1024 {
-                            return Ok(());
-                        }
-                        guard.wormhole_rooms.insert(
-                            norm_hash,
-                            WaitingWormholePeer {
-                                stream,
-                                peer_addr,
-                                role_is_sender,
-                                candidate_lan_addrs,
-                                sealed_hello,
-                                created_at: Instant::now(),
-                                _permit: permit,
-                            },
-                        );
-                        return Ok(());
-                    }
-                }
-            };
-
-            if let Some(mut first) = maybe_matched {
-                let msg_to_first = RelayServerControl::WormholeMatched {
-                    peer_observed_addr: peer_addr,
-                    peer_candidate_addrs: candidate_lan_addrs.clone(),
-                    peer_sealed_hello: sealed_hello.clone(),
-                };
-                let msg_to_second = RelayServerControl::WormholeMatched {
-                    peer_observed_addr: first.peer_addr,
-                    peer_candidate_addrs: first.candidate_lan_addrs.clone(),
-                    peer_sealed_hello: first.sealed_hello.clone(),
-                };
-
-                if write_json_packet(&mut first.stream, &msg_to_first, RELAY_HANDSHAKE_TIMEOUT)
-                    .await
-                    .is_err()
-                {
-                    // First peer dropped while waiting; park second peer as the active waiter.
-                    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.wormhole_rooms.insert(
-                        channel_hash_hex.trim().to_ascii_lowercase(),
-                        WaitingWormholePeer {
-                            stream,
-                            peer_addr,
-                            role_is_sender,
-                            candidate_lan_addrs,
-                            sealed_hello,
-                            created_at: Instant::now(),
-                            _permit: permit,
-                        },
-                    );
-                    return Ok(());
-                }
-
-                write_json_packet(&mut stream, &msg_to_second, RELAY_HANDSHAKE_TIMEOUT).await?;
-                // Blind zero-knowledge TCP splice: relay never decrypts or inspects payload bytes.
-                let _ = tokio::io::copy_bidirectional(&mut first.stream, &mut stream).await;
-            }
-            Ok(())
-        }
-
         RelayClientControl::PresenceRegister {
             rendezvous_id,
             sealed_presence,
@@ -754,365 +615,40 @@ async fn handle_relay_client(
     }
 }
 
-/// Options controlling direct candidate racing before falling back to spliced relay transport.
-#[derive(Debug, Clone, Copy)]
-pub struct WormholeOptions {
-    pub allow_direct_lan_race: bool,
-    pub match_timeout: Duration,
-}
-
-impl Default for WormholeOptions {
-    fn default() -> Self {
-        Self {
-            allow_direct_lan_race: true,
-            match_timeout: Duration::from_secs(120),
-        }
-    }
-}
-
-/// Sends files/folders across arbitrary networks via a `RelayServer` using a shared `wormhole_code`.
-pub async fn send_via_wormhole(
-    sender_core: &NexSendCore,
-    relay_addr: SocketAddr,
-    wormhole_code: &str,
-    transfer_id: impl Into<String>,
-    paths: &[PathBuf],
-) -> CoreResult<CompletedLanTransfer> {
-    let snap = sender_core.state_snapshot(now_unix_ms());
-    let opts = WormholeOptions {
-        allow_direct_lan_race: snap.settings.enable_lan_wifi,
-        ..WormholeOptions::default()
-    };
-    send_via_wormhole_with_options(sender_core, relay_addr, wormhole_code, transfer_id, paths, opts)
-        .await
-}
-
-/// Sends files/folders via `RelayServer` with explicit `WormholeOptions` (useful for testing pure relay splice vs direct race).
-pub async fn send_via_wormhole_with_options(
-    sender_core: &NexSendCore,
-    relay_addr: SocketAddr,
-    wormhole_code: &str,
-    transfer_id: impl Into<String>,
-    paths: &[PathBuf],
-    options: WormholeOptions,
-) -> CoreResult<CompletedLanTransfer> {
-    let norm_code = wormhole_code.trim().to_uppercase();
-    if norm_code.len() < 4 {
-        return Err(CoreError::InvalidPairingCode);
-    }
-    let tid = transfer_id.into();
-    let scanned = scan_paths_for_transfer(paths, TransportKind::Relay.recommended_chunk_bytes())
-        .await?;
-    if scanned.is_empty() {
-        return Err(CoreError::ActionUnavailable {
-            message: "No transferable files or folders found for wormhole send.".to_string(),
-        });
-    }
-    let specs: Vec<OutgoingFileSpec> = scanned.into_iter().map(|(s, _)| s).collect();
-
-    let local_id = sender_core.local_identity();
-    let env_secret = derive_wormhole_envelope_secret(&norm_code);
-    let hello_pt = WormholeHelloPlaintext {
-        device_id: local_id.profile.device_id.clone(),
-        direct_listen_addrs: Vec::new(),
-        timestamp_unix_ms: now_unix_ms(),
-    };
-    let sealed_hello = RelayEnvelope::seal(
-        &norm_code,
-        &env_secret,
-        1,
-        &serde_json::to_vec(&hello_pt).unwrap_or_default(),
-    )?;
-
-    let mut relay_stream = tokio::time::timeout(RELAY_HANDSHAKE_TIMEOUT, TcpStream::connect(relay_addr))
-        .await
-        .map_err(|_| CoreError::ConnectionTimedOut)?
-        .map_err(|e| CoreError::ConnectionFailed {
-            detail: format!("Failed to reach relay server {relay_addr}: {e}"),
-        })?;
-
-    write_json_packet(
-        &mut relay_stream,
-        &RelayClientControl::WormholeJoin {
-            channel_hash_hex: derive_wormhole_channel_hash(&norm_code),
-            role_is_sender: true,
-            candidate_lan_addrs: Vec::new(),
-            sealed_hello,
-        },
-        RELAY_HANDSHAKE_TIMEOUT,
-    )
-    .await?;
-
-    let matched: RelayServerControl =
-        read_json_packet(&mut relay_stream, options.match_timeout).await?;
-    let RelayServerControl::WormholeMatched {
-        peer_sealed_hello,
-        peer_candidate_addrs,
-        ..
-    } = matched
-    else {
-        return Err(CoreError::ConnectionFailed {
-            detail: format!("Relay wormhole match failed: {matched:?}"),
-        });
-    };
-
-    let peer_hello_bytes = peer_sealed_hello.open(&env_secret)?;
-    let peer_hello: WormholeHelloPlaintext =
-        serde_json::from_slice(&peer_hello_bytes).map_err(|_| CoreError::InvalidPairingCode)?;
-
-    let mut candidates = peer_hello.direct_listen_addrs;
-    for c in peer_candidate_addrs {
-        if !candidates.contains(&c) {
-            candidates.push(c);
-        }
-    }
-
-    // Fast 800ms direct candidate endpoint race when allowed and candidates exist; otherwise splice over Relay!
-    if options.allow_direct_lan_race && !candidates.is_empty() {
-        if let Some(direct_stream) =
-            try_race_direct_candidates(&norm_code, &env_secret, &candidates).await
-        {
-            let _ = relay_stream.write_all(SPLICE_MODE_DIRECT).await;
-            let _ = relay_stream.flush().await;
-            drop(relay_stream);
-            return send_files_over_stream(
-                sender_core,
-                direct_stream,
-                TransportKind::Lan,
-                tid,
-                &specs,
-                0,
+/// Decides whether a relay channel request may be answered.
+///
+/// The requester must be a `MyDevice` or `Trusted` record, found by its rendezvous id, and its
+/// hello must open with that record's presence key and carry that record's device id.
+///
+/// This keeps strangers from making this device open relay connections. It does not prove who
+/// is on the other end: the presence key is derived from values a paired device publishes, so
+/// the end-to-end handshake that follows on the channel remains what authenticates the peer.
+pub(crate) fn relay_channel_request_is_from_paired_device(
+    trusted_devices: &[crate::crypto::TrustRecord],
+    requester_rendezvous_id: &str,
+    sealed_hello: &RelayEnvelope,
+) -> bool {
+    let wanted = requester_rendezvous_id.trim().to_ascii_lowercase();
+    trusted_devices
+        .iter()
+        .filter(|record| {
+            matches!(
+                record.trust_level,
+                crate::crypto::TrustLevel::MyDevice | crate::crypto::TrustLevel::Trusted
             )
-            .await;
-        }
-    }
-
-    relay_stream
-        .write_all(SPLICE_MODE_RELAY)
-        .await
-        .map_err(|e| CoreError::IoError {
-            message: e.to_string(),
-        })?;
-    relay_stream.flush().await.map_err(|e| CoreError::IoError {
-        message: e.to_string(),
-    })?;
-
-    send_files_over_stream(
-        sender_core,
-        relay_stream,
-        TransportKind::Relay,
-        tid,
-        &specs,
-        0,
-    )
-    .await
-}
-
-/// Receives an incoming wormhole transfer across networks via `RelayServer`.
-pub async fn receive_via_wormhole(
-    receiver_core: &NexSendCore,
-    relay_addr: SocketAddr,
-    wormhole_code: &str,
-    save_dir: &Path,
-) -> CoreResult<CompletedLanTransfer> {
-    let snap = receiver_core.state_snapshot(now_unix_ms());
-    let opts = WormholeOptions {
-        allow_direct_lan_race: snap.settings.enable_lan_wifi,
-        ..WormholeOptions::default()
-    };
-    receive_via_wormhole_with_options(receiver_core, relay_addr, wormhole_code, save_dir, opts)
-        .await
-}
-
-/// Receives an incoming wormhole transfer via `RelayServer` with explicit `WormholeOptions`.
-pub async fn receive_via_wormhole_with_options(
-    receiver_core: &NexSendCore,
-    relay_addr: SocketAddr,
-    wormhole_code: &str,
-    save_dir: &Path,
-    options: WormholeOptions,
-) -> CoreResult<CompletedLanTransfer> {
-    let norm_code = wormhole_code.trim().to_uppercase();
-    if norm_code.len() < 4 {
-        return Err(CoreError::InvalidPairingCode);
-    }
-
-    let snap = receiver_core.state_snapshot(now_unix_ms());
-    let (direct_listener, direct_addrs) = if options.allow_direct_lan_race {
-        match TcpListener::bind("0.0.0.0:0").await {
-            Ok(l) => {
-                let port = l.local_addr().map(|a| a.port()).unwrap_or(0);
-                let mut addrs = Vec::new();
-                if port > 0 {
-                    for raw_ip in &snap.local_ips {
-                        if let Ok(ip) = raw_ip.parse::<IpAddr>() {
-                            if !ip.is_unspecified() {
-                                addrs.push(SocketAddr::new(ip, port));
-                            }
-                        }
-                    }
-                }
-                (Some(l), addrs)
-            }
-            Err(_) => (None, Vec::new()),
-        }
-    } else {
-        (None, Vec::new())
-    };
-
-    let local_id = receiver_core.local_identity();
-    let env_secret = derive_wormhole_envelope_secret(&norm_code);
-    let hello_pt = WormholeHelloPlaintext {
-        device_id: local_id.profile.device_id,
-        direct_listen_addrs: direct_addrs.clone(),
-        timestamp_unix_ms: now_unix_ms(),
-    };
-    let sealed_hello = RelayEnvelope::seal(
-        &norm_code,
-        &env_secret,
-        1,
-        &serde_json::to_vec(&hello_pt).unwrap_or_default(),
-    )?;
-
-    let mut relay_stream = tokio::time::timeout(RELAY_HANDSHAKE_TIMEOUT, TcpStream::connect(relay_addr))
-        .await
-        .map_err(|_| CoreError::ConnectionTimedOut)?
-        .map_err(|e| CoreError::ConnectionFailed {
-            detail: format!("Failed to reach relay server {relay_addr}: {e}"),
-        })?;
-
-    write_json_packet(
-        &mut relay_stream,
-        &RelayClientControl::WormholeJoin {
-            channel_hash_hex: derive_wormhole_channel_hash(&norm_code),
-            role_is_sender: false,
-            candidate_lan_addrs: direct_addrs,
-            sealed_hello,
-        },
-        RELAY_HANDSHAKE_TIMEOUT,
-    )
-    .await?;
-
-    let matched: RelayServerControl =
-        read_json_packet(&mut relay_stream, options.match_timeout).await?;
-    let RelayServerControl::WormholeMatched {
-        peer_sealed_hello, ..
-    } = matched
-    else {
-        return Err(CoreError::ConnectionFailed {
-            detail: format!("Relay wormhole match failed: {matched:?}"),
-        });
-    };
-    let _ = peer_sealed_hello.open(&env_secret)?;
-
-    let (chosen_stream, chosen_transport) = match direct_listener {
-        Some(listener) => {
-            accept_direct_or_spliced_relay(listener, relay_stream, &norm_code, &env_secret).await?
-        }
-        None => {
-            let mut mode_buf = [0u8; 4];
-            tokio::time::timeout(RELAY_HANDSHAKE_TIMEOUT, relay_stream.read_exact(&mut mode_buf))
-                .await
-                .map_err(|_| CoreError::ConnectionTimedOut)?
-                .map_err(|e| CoreError::ConnectionFailed {
-                    detail: e.to_string(),
-                })?;
-            (relay_stream, TransportKind::Relay)
-        }
-    };
-
-    receive_stream_with_transport(
-        receiver_core,
-        chosen_stream,
-        chosen_transport,
-        save_dir,
-        BTreeMap::new(),
-    )
-    .await?
-    .ok_or_else(|| CoreError::IoError {
-        message: "Incoming wormhole transfer was declined or cancelled".to_string(),
-    })
-}
-
-async fn try_race_direct_candidates(
-    norm_code: &str,
-    env_secret: &[u8; 32],
-    candidates: &[SocketAddr],
-) -> Option<TcpStream> {
-    let deadline = tokio::time::Instant::now() + DIRECT_CANDIDATE_RACE_TIMEOUT;
-    for &cand in candidates.iter().take(6) {
-        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if rem.is_zero() {
-            break;
-        }
-        let Ok(Ok(mut stream)) = tokio::time::timeout(rem, TcpStream::connect(cand)).await else {
-            continue;
-        };
-        let Ok(ping_env) = RelayEnvelope::seal(norm_code, env_secret, 2, b"DIRECT-RACE-V1") else {
-            continue;
-        };
-        if write_json_packet(&mut stream, &ping_env, Duration::from_millis(400))
-            .await
-            .is_err()
-        {
-            continue;
-        }
-        let mut ack = [0u8; 4];
-        if tokio::time::timeout(Duration::from_millis(400), stream.read_exact(&mut ack))
-            .await
-            .is_ok_and(|r| r.is_ok() && &ack == SPLICE_MODE_DIRECT)
-        {
-            return Some(stream);
-        }
-    }
-    None
-}
-
-async fn accept_direct_or_spliced_relay(
-    direct_listener: TcpListener,
-    mut relay_stream: TcpStream,
-    _norm_code: &str,
-    env_secret: &[u8; 32],
-) -> CoreResult<(TcpStream, TransportKind)> {
-    let mut mode_buf = [0u8; 4];
-    loop {
-        tokio::select! {
-            acc = direct_listener.accept() => {
-                if let Ok((mut dstream, _)) = acc {
-                    if let Ok(env) = read_json_packet::<RelayEnvelope>(&mut dstream, Duration::from_millis(500)).await {
-                        if env.open(env_secret).is_ok_and(|pt| pt == b"DIRECT-RACE-V1")
-                            && dstream.write_all(SPLICE_MODE_DIRECT).await.is_ok()
-                            && dstream.flush().await.is_ok()
-                        {
-                            return Ok((dstream, TransportKind::Lan));
-                        }
-                    }
-                }
-            }
-            res = tokio::time::timeout(RELAY_HANDSHAKE_TIMEOUT, relay_stream.read_exact(&mut mode_buf)) => {
-                let io_res = res.map_err(|_| CoreError::ConnectionTimedOut)?;
-                io_res.map_err(|e| CoreError::ConnectionFailed {
-                    detail: e.to_string(),
-                })?;
-                if &mode_buf == SPLICE_MODE_RELAY {
-                    return Ok((relay_stream, TransportKind::Relay));
-                }
-                // Sender signaled SPLICE_MODE_DIRECT; finish accepting if still queued on direct_listener
-                let (mut dstream, _) = tokio::time::timeout(Duration::from_secs(2), direct_listener.accept())
-                    .await
-                    .map_err(|_| CoreError::ConnectionTimedOut)?
-                    .map_err(|e| CoreError::IoError { message: e.to_string() })?;
-                let env: RelayEnvelope = read_json_packet(&mut dstream, Duration::from_secs(2)).await?;
-                let pt = env.open(env_secret)?;
-                if pt != b"DIRECT-RACE-V1" {
-                    return Err(CoreError::AuthenticationFailed);
-                }
-                dstream.write_all(SPLICE_MODE_DIRECT).await.map_err(|e| CoreError::IoError { message: e.to_string() })?;
-                dstream.flush().await.map_err(|e| CoreError::IoError { message: e.to_string() })?;
-                return Ok((dstream, TransportKind::Lan));
-            }
-        }
-    }
+        })
+        .filter(|record| {
+            derive_presence_rendezvous_id(&record.profile.device_id).eq_ignore_ascii_case(&wanted)
+        })
+        .any(|record| {
+            let secret = derive_presence_envelope_secret(
+                &record.profile.device_id,
+                &record.profile.public_key_hex,
+            );
+            sealed_hello
+                .open(&secret)
+                .is_ok_and(|claimed| claimed == record.profile.device_id.as_bytes())
+        })
 }
 
 /// Opens an on-demand spliced relay `TcpStream` to an online paired `MyDevice` / `Trusted` peer.
@@ -1433,7 +969,22 @@ async fn run_single_presence_session(
                             );
                         }
                     }
-                    RelayServerControl::IncomingChannelRequest { session_token, .. } => {
+                    RelayServerControl::IncomingChannelRequest {
+                        session_token,
+                        requester_rendezvous_id,
+                        sealed_hello,
+                    } => {
+                        // The relay forwards whatever a requester sent. Open a data channel only
+                        // for a paired device whose hello opens with that device's presence key
+                        // and names that device; anything else is dropped without an answer.
+                        let trusted = core.state_snapshot(now_unix_ms()).trusted_devices;
+                        if !relay_channel_request_is_from_paired_device(
+                            &trusted,
+                            &requester_rendezvous_id,
+                            &sealed_hello,
+                        ) {
+                            continue;
+                        }
                         let accept_core = core.clone();
                         let accept_dir = save_dir.to_path_buf();
                         tokio::spawn(async move {

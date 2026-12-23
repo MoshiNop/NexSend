@@ -7847,19 +7847,6 @@ mod tests {
                 "sync_folder_delta",
             ),
             (
-                CoreCommand::SendViaRelayWormhole {
-                    wormhole_code: "ALPHA-7741".to_string(),
-                    paths: vec!["a.bin".to_string()],
-                },
-                "send_via_relay_wormhole",
-            ),
-            (
-                CoreCommand::ReceiveViaRelayWormhole {
-                    wormhole_code: "ALPHA-7741".to_string(),
-                },
-                "receive_via_relay_wormhole",
-            ),
-            (
                 CoreCommand::QueueForOfflinePeer {
                     target_device_id: "AABBCCDDEEFF0011".to_string(),
                     paths: vec!["b.bin".to_string()],
@@ -7889,11 +7876,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_cross_network_relay_wormhole_and_mydevice_presence() {
-        use crate::relay_net::{
-            receive_via_wormhole_with_options, send_via_wormhole_with_options, RelayServer,
-            WormholeOptions,
-        };
+    async fn test_cross_network_relay_mydevice_presence() {
+        use crate::relay_net::RelayServer;
         use crate::runtime::{NexSendRuntime, RuntimeConfig};
         use crate::settings::QuickSaveMode;
         use crate::transport::TransportKind;
@@ -7904,18 +7888,8 @@ mod tests {
             std::process::id(),
             rand::random::<u32>()
         ));
-        let src_dir = temp_root.join("src");
-        let splice_dst = temp_root.join("splice_dst");
-        let race_dst = temp_root.join("race_dst");
         let rt_b_dst = temp_root.join("rt_b_dst");
-        tokio::fs::create_dir_all(&src_dir).await.unwrap();
-        tokio::fs::create_dir_all(&splice_dst).await.unwrap();
-        tokio::fs::create_dir_all(&race_dst).await.unwrap();
         tokio::fs::create_dir_all(&rt_b_dst).await.unwrap();
-
-        let payload: Vec<u8> = (0..180_000u32).map(|i| ((i * 31 + 7) % 251) as u8).collect();
-        let src_file = src_dir.join("cross_network_bundle.bin");
-        tokio::fs::write(&src_file, &payload).await.unwrap();
 
         let relay = RelayServer::bind("127.0.0.1:0".parse().unwrap())
             .await
@@ -7923,103 +7897,7 @@ mod tests {
         let relay_addr = relay.local_addr();
         let relay_handle = relay.spawn();
 
-        // 1. Pure zero-knowledge relay splice wormhole transfer (`allow_direct_lan_race: false`)
-        let sender_a = NexSendCore::new(
-            AppSettings {
-                device_name: "Nomad Laptop".to_string(),
-                require_sas_verification_on_first_connect: false,
-                ..AppSettings::default()
-            },
-            DeviceFormFactor::Laptop,
-            DevicePlatform::Linux,
-            "127.0.0.1",
-            None,
-        );
-        let receiver_b = NexSendCore::new(
-            AppSettings {
-                device_name: "Remote Studio".to_string(),
-                quick_save_mode: QuickSaveMode::On,
-                require_sas_verification_on_first_connect: false,
-                ..AppSettings::default()
-            },
-            DeviceFormFactor::Desktop,
-            DevicePlatform::Windows,
-            "127.0.0.1",
-            None,
-        );
-
-        let rx_clone = receiver_b.clone();
-        let splice_dst_clone = splice_dst.clone();
-        let rx_task = tokio::spawn(async move {
-            receive_via_wormhole_with_options(
-                &rx_clone,
-                relay_addr,
-                "ORBIT-4821",
-                &splice_dst_clone,
-                WormholeOptions {
-                    allow_direct_lan_race: false,
-                    match_timeout: Duration::from_secs(15),
-                },
-            )
-            .await
-        });
-
-        let tx_done = send_via_wormhole_with_options(
-            &sender_a,
-            relay_addr,
-            "ORBIT-4821",
-            "tx-wormhole-splice",
-            std::slice::from_ref(&src_file),
-            WormholeOptions {
-                allow_direct_lan_race: false,
-                match_timeout: Duration::from_secs(15),
-            },
-        )
-        .await
-        .unwrap();
-        let rx_done = rx_task.await.unwrap().unwrap();
-        assert_eq!(tx_done.sas.digits, rx_done.sas.digits);
-        assert_eq!(
-            tokio::fs::read(splice_dst.join("cross_network_bundle.bin"))
-                .await
-                .unwrap(),
-            payload
-        );
-
-        // 2. Direct candidate race (`allow_direct_lan_race: true`) wins on reachable endpoint
-        let rx_race_core = receiver_b.clone();
-        let race_dst_clone = race_dst.clone();
-        let rx_race_task = tokio::spawn(async move {
-            receive_via_wormhole_with_options(
-                &rx_race_core,
-                relay_addr,
-                "RACE-9910",
-                &race_dst_clone,
-                WormholeOptions {
-                    allow_direct_lan_race: true,
-                    match_timeout: Duration::from_secs(15),
-                },
-            )
-            .await
-        });
-        let tx_race_done = send_via_wormhole_with_options(
-            &sender_a,
-            relay_addr,
-            "RACE-9910",
-            "tx-wormhole-race",
-            std::slice::from_ref(&src_file),
-            WormholeOptions {
-                allow_direct_lan_race: true,
-                match_timeout: Duration::from_secs(15),
-            },
-        )
-        .await
-        .unwrap();
-        let rx_race_done = rx_race_task.await.unwrap().unwrap();
-        assert_eq!(tx_race_done.total_bytes, payload.len() as u64);
-        assert_eq!(rx_race_done.total_bytes, payload.len() as u64);
-
-        // 3. `PresenceRegister` / `PresenceConnect` for paired `MyDevice` peers across networks (`enable_lan_wifi: false`)
+        // `PresenceRegister` / `PresenceConnect` for paired `MyDevice` peers across networks (`enable_lan_wifi: false`)
         let mydev_a = NexSendCore::new(
             AppSettings {
                 device_name: "MyPhone-A".to_string(),
@@ -8140,6 +8018,76 @@ mod tests {
             }
         }
         assert!(got_relayed_text, "E2EE text snippet must traverse on-demand relay splice");
+
+        // A device that is not paired with B gets no relay channel, even though it knows B's
+        // device id: B drops the request, so the stranger never receives `ChannelSpliced`.
+        let stranger = NexSendCore::new(
+            AppSettings {
+                device_name: "Stranger".to_string(),
+                enable_internet_relay_opt_in: true,
+                relay_server_url: relay_addr.to_string(),
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Linux,
+            "127.0.0.1",
+            None,
+        );
+        let stranger_attempt = tokio::time::timeout(
+            Duration::from_millis(1_500),
+            crate::relay_net::connect_peer_via_relay(relay_addr, &stranger, &prof_b.device_id),
+        )
+        .await;
+        assert!(
+            !matches!(stranger_attempt, Ok(Ok(_))),
+            "an unpaired requester must not be given a relay channel"
+        );
+
+        // The same rule, checked directly: the hello must open with the key of the paired
+        // record that the rendezvous id points to, and name that record's device.
+        let trusted_by_b = mydev_b.state_snapshot(4_000).trusted_devices;
+        let hello_from = |core: &NexSendCore, claimed_rendezvous_of: &str| {
+            let profile = core.local_identity().profile;
+            let secret = blake3::derive_key(
+                "NEXSEND-MYDEV-PRESENCE-SECRET-V1",
+                format!(
+                    "{}:{}",
+                    profile.device_id.trim().to_uppercase(),
+                    profile.public_key_hex.trim().to_ascii_lowercase()
+                )
+                .as_bytes(),
+            );
+            let envelope = crate::rooms_and_relay::RelayEnvelope::seal(
+                "hello-test",
+                &secret,
+                1,
+                profile.device_id.as_bytes(),
+            )
+            .unwrap();
+            (
+                crate::relay_net::derive_presence_rendezvous_id(claimed_rendezvous_of),
+                envelope,
+            )
+        };
+        let (rv_a, hello_a) = hello_from(&mydev_a, &prof_a.device_id);
+        assert!(crate::relay_net::relay_channel_request_is_from_paired_device(
+            &trusted_by_b,
+            &rv_a,
+            &hello_a
+        ));
+        let stranger_id = stranger.local_identity().profile.device_id;
+        let (rv_stranger, hello_stranger) = hello_from(&stranger, &stranger_id);
+        assert!(!crate::relay_net::relay_channel_request_is_from_paired_device(
+            &trusted_by_b,
+            &rv_stranger,
+            &hello_stranger
+        ));
+        // A stranger's hello sent under the paired device's rendezvous id is refused as well.
+        assert!(!crate::relay_net::relay_channel_request_is_from_paired_device(
+            &trusted_by_b,
+            &rv_a,
+            &hello_stranger
+        ));
 
         rt_a.shutdown().await;
         rt_b.shutdown().await;

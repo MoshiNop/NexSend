@@ -678,11 +678,10 @@ impl NexSendRuntime {
             }));
         }
 
-        // Task #4: Outbound text, room manifest, clipboard, delta sync, wormhole, and offline-queue dispatcher
+        // Task #4: Outbound text, room manifest, clipboard, delta sync, and offline-queue dispatcher
         let (compat_scan_tx, compat_scan_rx) = watch::channel(0u64);
         if let Some(mut outbound_rx) = core.take_outbound_rx() {
             let core_out = core.clone();
-            let default_dl_dir = config.download_dir.clone();
             let scan_tx_out = compat_scan_tx.clone();
             let mut rx_shutdown = shutdown_tx.subscribe();
             tasks.push(tokio::spawn(async move {
@@ -698,7 +697,6 @@ impl NexSendRuntime {
                                 break;
                             };
                             let task_core = core_out.clone();
-                            let task_dl_dir = default_dl_dir.clone();
                             let task_scan_tx = scan_tx_out.clone();
                             tokio::spawn(async move {
                                 match task {
@@ -808,54 +806,6 @@ impl NexSendRuntime {
                                             .await
                                         {
                                             task_core.fail_transfer(&transfer_id, err.to_string());
-                                        }
-                                    }
-                                    crate::engine::RuntimeOutboundTask::SendViaRelayWormhole {
-                                        transfer_id,
-                                        relay_addr,
-                                        wormhole_code,
-                                        paths,
-                                    } => {
-                                        let path_bufs: Vec<PathBuf> =
-                                            paths.into_iter().map(PathBuf::from).collect();
-                                        if let Err(err) = crate::relay_net::send_via_wormhole(
-                                            &task_core,
-                                            relay_addr,
-                                            &wormhole_code,
-                                            &transfer_id,
-                                            &path_bufs,
-                                        )
-                                        .await
-                                        {
-                                            task_core
-                                                .fail_transfer(&transfer_id, err.user_message());
-                                        }
-                                    }
-                                    crate::engine::RuntimeOutboundTask::ReceiveViaRelayWormhole {
-                                        transfer_id,
-                                        relay_addr,
-                                        wormhole_code,
-                                    } => {
-                                        let s = task_core.state_snapshot(now_ms());
-                                        let cfg_dl =
-                                            s.settings.save_rules.default_download_dir.trim();
-                                        let rx_dir = if cfg_dl.is_empty()
-                                            || cfg_dl == "Downloads/NexSend"
-                                        {
-                                            task_dl_dir
-                                        } else {
-                                            PathBuf::from(cfg_dl)
-                                        };
-                                        if let Err(err) = crate::relay_net::receive_via_wormhole(
-                                            &task_core,
-                                            relay_addr,
-                                            &wormhole_code,
-                                            &rx_dir,
-                                        )
-                                        .await
-                                        {
-                                            task_core
-                                                .fail_transfer(&transfer_id, err.user_message());
                                         }
                                     }
                                     crate::engine::RuntimeOutboundTask::SendOfflineQueuedFiles {
