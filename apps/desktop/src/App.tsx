@@ -44,11 +44,11 @@ import {
 import {
   NexSendLogoMark,
   SoftFaceAvatar,
-  SoftHeroArtwork,
 } from "./components/ShowcaseArtwork";
 import {
   LucideArrowLeftRight,
   LucideFolder,
+  LucideFolderPlus,
   LucideHouse,
   LucidePlus,
   LucideQrCode,
@@ -56,7 +56,7 @@ import {
   LucideSettings,
   LucideTabletSmartphone,
 } from "./components/LucideIcons";
-import { SoftPalette, formatBytes, resolveDesktopTheme } from "./theme";
+import { SoftPalette, UI, formatBytes, resolveDesktopTheme } from "./theme";
 import { selectActiveDesktopModal } from "./utils/transferHelpers";
 
 export type TabId = "start" | "browse" | "transfer" | "connect" | "utilities";
@@ -1114,6 +1114,16 @@ export function NexSendDesktopApp({
     "--ns-rim": theme.glassRim,
     "--ns-select-bg": theme.bgCard,
     "--ns-select-fg": theme.textPrimary,
+    "--ns-card": theme.bgCard,
+    "--ns-text": theme.textPrimary,
+    "--ns-muted": theme.textMuted,
+    "--ns-hover": theme.bgHover,
+    "--ns-pill": theme.bgPill,
+    "--ns-border-strong": theme.isDark ? "#45433F" : "#CFCCC6",
+    "--ns-focus-ring": theme.isDark ? "rgba(255, 139, 76, 0.22)" : "rgba(194, 65, 12, 0.16)",
+    "--ns-shadow-overlay": theme.shadowOverlay,
+    "--ns-scroll": theme.isDark ? "rgba(236, 235, 232, 0.22)" : "rgba(27, 26, 24, 0.22)",
+    "--ns-scroll-hover": theme.isDark ? "rgba(236, 235, 232, 0.38)" : "rgba(27, 26, 24, 0.38)",
   } as React.CSSProperties;
 
   if (!snapshot) {
@@ -1132,7 +1142,6 @@ export function NexSendDesktopApp({
           padding: 24,
         }}
       >
-        <div className="ns-soft-top-glow" aria-hidden="true" />
         <div
           className="ns-glass-card ns-view-enter"
           style={{
@@ -1148,7 +1157,7 @@ export function NexSendDesktopApp({
           }}
         >
           <NexSendLogoMark size={68} />
-          <h1 style={{ margin: 0, fontSize: 26, fontWeight: 800, letterSpacing: -0.6 }}>NexSend</h1>
+          <h1 style={{ margin: 0, fontSize: 26, fontWeight: 600, letterSpacing: -0.6 }}>NexSend</h1>
           <div style={{ fontSize: 13.5, color: theme.textMuted, lineHeight: 1.5 }}>
             {loadError ?? "Starting local discovery & encrypted transport engine..."}
           </div>
@@ -1158,11 +1167,11 @@ export function NexSendDesktopApp({
               onClick={() => void refreshSnapshot()}
               style={{
                 border: "none",
-                borderRadius: 999,
+                borderRadius: 7,
                 padding: "10px 20px",
                 background: SoftPalette.Orange,
                 color: "#FFFFFF",
-                fontWeight: 700,
+                fontWeight: 600,
                 fontSize: 13,
                 cursor: "pointer",
               }}
@@ -1193,28 +1202,45 @@ export function NexSendDesktopApp({
   ];
 
   const renderNavIcon = (id: TabId, active: boolean, compact = false) => {
-    const color = active
-      ? compact
-        ? SoftPalette.Orange
-        : theme.isDark
-        ? "#1E1B1A"
-        : "#FFFFFF"
-      : theme.textMuted;
+    const color = active ? (compact ? theme.accentText : theme.textPrimary) : theme.textMuted;
+    const size = 16;
     switch (id) {
       case "start":
-        return <LucideHouse size={18} color={color} />;
+        return <LucideHouse size={size} color={color} />;
       case "browse":
-        return <LucideFolder size={18} color={color} />;
+        return <LucideFolder size={size} color={color} />;
       case "transfer":
-        return <LucideArrowLeftRight size={18} color={color} />;
+        return <LucideArrowLeftRight size={size} color={color} />;
       case "connect":
-        return <LucideTabletSmartphone size={18} color={color} />;
+        return <LucideTabletSmartphone size={size} color={color} />;
       case "utilities":
-        return <LucideSettings size={18} color={color} />;
+        return <LucideSettings size={size} color={color} />;
     }
   };
 
   const activeNavTitle = navItems.find((n) => n.id === tab)?.label ?? "NexSend";
+
+  const kbdStyle: React.CSSProperties = {
+    fontFamily: "inherit",
+    fontSize: 11,
+    fontWeight: 400,
+    flexShrink: 0,
+  };
+  const topbarButtonStyle: React.CSSProperties = {
+    border: `1px solid ${theme.borderSubtle}`,
+    borderRadius: UI.radiusControl,
+    height: UI.controlHeight + 2,
+    background: theme.bgCard,
+    color: theme.textPrimary,
+    padding: "0 11px",
+    fontSize: 12.5,
+    fontWeight: 500,
+    cursor: "pointer",
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 6,
+    whiteSpace: "nowrap",
+  };
 
   const sharedScreenProps = {
     theme,
@@ -1279,43 +1305,21 @@ export function NexSendDesktopApp({
         color: theme.textPrimary,
       }}
     >
-      {/* Subtle warm top peach horizon glow */}
-      {!theme.isAmoled && <div className="ns-soft-top-glow" aria-hidden="true" />}
-
       <div
         ref={shellRef}
         dir={isRtl ? "rtl" : "ltr"}
         className="ns-shell"
         aria-hidden={anyModalOpen ? "true" : undefined}
       >
-        {/* Desktop Left Navigation Rail */}
+        {/* Navigation rail */}
         <aside
           className="ns-sidebar"
           aria-label="Primary navigation"
-          style={{
-            background: theme.isAmoled ? "#0A0908" : theme.isDark ? "#191614" : "#FAF6F2",
-          }}
+          style={{ background: theme.bgChrome }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: 11, padding: "4px 6px" }}>
-            <NexSendLogoMark size={38} />
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 17, fontWeight: 800, letterSpacing: -0.4, lineHeight: 1.1 }}>
-                NexSend
-              </div>
-              <div
-                style={{
-                  fontSize: 11,
-                  color: theme.textMuted,
-                  whiteSpace: "nowrap",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                }}
-              >
-                {snapshot.active_transfers.length > 0
-                  ? `${snapshot.active_transfers.length} active transfer`
-                  : `${snapshot.nearby_devices.length} nearby device${snapshot.nearby_devices.length === 1 ? "" : "s"}`}
-              </div>
-            </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 9, padding: "2px 8px 4px" }}>
+            <NexSendLogoMark size={26} />
+            <div style={{ fontSize: 14.5, fontWeight: 500, letterSpacing: -0.2 }}>NexSend</div>
           </div>
 
           <button
@@ -1323,38 +1327,28 @@ export function NexSendDesktopApp({
             onClick={() => void pickAndStage(false)}
             title={`Pick and stage files (${MOD_SHORTCUT_PREFIX}O)`}
             style={{
-              border: "none",
-              borderRadius: 999,
-              padding: "11px 16px",
-              background: SoftPalette.Orange,
-              color: "#FFFFFF",
-              fontWeight: 700,
-              fontSize: 13.5,
+              border: `1px solid ${theme.accentSolid}`,
+              borderRadius: UI.radiusControl,
+              minHeight: 34,
+              padding: "0 10px",
+              background: theme.accentSolid,
+              color: theme.onAccent,
+              fontWeight: 500,
+              fontSize: 13,
               cursor: "pointer",
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
-              boxShadow: "0 6px 18px rgba(232, 89, 12, 0.26)",
             }}
           >
-            <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <LucidePlus size={16} color="#FFFFFF" />
+            <span style={{ display: "flex", alignItems: "center", gap: 7 }}>
+              <LucidePlus size={15} color={theme.onAccent} />
               <span>{locStrings["action.send"] ?? "Send Files"}</span>
             </span>
-            <span
-              style={{
-                fontSize: 10.5,
-                padding: "2px 7px",
-                borderRadius: 999,
-                background: "rgba(255,255,255,0.22)",
-                fontWeight: 600,
-              }}
-            >
-              {MOD_SHORTCUT_PREFIX}O
-            </span>
+            <kbd style={{ ...kbdStyle, color: theme.onAccent, opacity: 0.8 }}>{MOD_SHORTCUT_PREFIX}O</kbd>
           </button>
 
-          <nav aria-label="Primary navigation" style={{ display: "grid", gap: 4 }}>
+          <nav aria-label="Primary navigation" style={{ display: "grid", gap: 2 }}>
             {navItems.map((item, idx) => {
               const active = tab === item.id;
               return (
@@ -1364,125 +1358,130 @@ export function NexSendDesktopApp({
                   aria-current={active ? "page" : undefined}
                   title={`${item.label} (${MOD_SHORTCUT_PREFIX}${idx + 1})`}
                   className={`ns-nav-btn ${active ? "is-active" : ""}`}
-                  style={{
-                    color: active ? (theme.isDark ? "#1E1B1A" : "#FFFFFF") : theme.textMuted,
-                  }}
+                  style={{ color: active ? theme.textPrimary : theme.textMuted }}
                 >
                   {renderNavIcon(item.id, active)}
-                  <span style={{ flex: 1 }}>{item.label}</span>
+                  <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {item.label}
+                  </span>
                   {item.badge !== undefined && item.badge > 0 ? (
                     <span
                       style={{
-                        fontSize: 11,
-                        fontWeight: 700,
-                        padding: "2px 8px",
-                        borderRadius: 999,
-                        background: active ? SoftPalette.Orange : theme.bgPill,
-                        color: active ? "#FFFFFF" : theme.textPrimary,
+                        fontSize: 11.5,
+                        fontWeight: 500,
+                        color: item.id === "transfer" && snapshot.active_transfers.length > 0 ? theme.accentText : theme.textMuted,
                       }}
                     >
                       {item.badge}
                     </span>
                   ) : (
-                    <span style={{ fontSize: 10, opacity: 0.65 }}>
+                    <kbd style={{ ...kbdStyle, color: theme.textMuted, opacity: 0.7 }}>
                       {MOD_SHORTCUT_PREFIX}{idx + 1}
-                    </span>
+                    </kbd>
                   )}
                 </button>
               );
             })}
           </nav>
 
-          <div style={{ marginTop: "auto", display: "grid", gap: 8 }}>
+          <div style={{ marginTop: "auto", display: "grid", gap: 2 }}>
             <button
-              className="ns-pressable"
+              className="ns-nav-btn"
               onClick={() => setReduceMotion((v) => !v)}
               title="Toggle reduced UI animations"
-              style={{
-                border: `1px solid ${theme.borderSubtle}`,
-                borderRadius: 999,
-                background: theme.bgCard,
-                color: theme.textMuted,
-                padding: "8px 13px",
-                fontSize: 11.5,
-                fontWeight: 600,
-                cursor: "pointer",
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-              }}
+              aria-pressed={reduceMotion}
+              style={{ color: theme.textMuted, justifyContent: "space-between", fontSize: 12.5 }}
             >
               <span>Fluid Motion</span>
-              <span style={{ color: reduceMotion ? theme.textMuted : SoftPalette.Orange, fontWeight: 700 }}>
+              <span style={{ color: theme.textPrimary, fontWeight: 500 }}>
                 {reduceMotion ? "Reduced" : "On"}
               </span>
             </button>
 
             <button
-              className="ns-pressable"
+              className="ns-nav-btn"
               onClick={() =>
                 setModal({ type: "alias_edit", currentAlias: snapshot.local_profile.display_name })
               }
+              title="Rename this device"
               style={{
-                border: `1px solid ${theme.borderSubtle}`,
-                borderRadius: 18,
-                background: theme.bgCard,
                 color: theme.textPrimary,
-                padding: "10px 12px",
-                cursor: "pointer",
-                textAlign: "start",
-                display: "flex",
-                alignItems: "center",
-                gap: 10,
+                padding: "8px 9px",
+                borderTop: `1px solid ${theme.borderSubtle}`,
+                borderRadius: 0,
+                marginTop: 6,
+                paddingTop: 12,
               }}
             >
-              <SoftFaceAvatar seed={snapshot.local_profile.display_name} size={34} />
+              <SoftFaceAvatar seed={snapshot.local_profile.display_name} size={28} />
               <div style={{ minWidth: 0, flex: 1 }}>
-                <div style={{ fontSize: 12.5, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                <div style={{ fontSize: 12.5, fontWeight: 500, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                   {snapshot.local_profile.display_name}
                 </div>
-                <div style={{ fontSize: 11, color: theme.textMuted, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                  {snapshot.local_ips[0] ?? "127.0.0.1"} • {snapshot.effective_visibility}
+                <div style={{ fontSize: 11.5, color: theme.textMuted, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {snapshot.local_ips[0] ?? "127.0.0.1"} · {snapshot.effective_visibility}
                 </div>
               </div>
             </button>
           </div>
         </aside>
 
-        {/* Right Workspace Pane */}
+        {/* Workspace */}
         <div className="ns-workspace">
-          <header
-            className="ns-topbar"
-            style={{
-              background: theme.bgPage,
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 120 }}>
+          <header className="ns-topbar" style={{ background: theme.bgChrome }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
               <span className="ns-compact-brand">
-                <NexSendLogoMark size={30} />
+                <NexSendLogoMark size={24} />
               </span>
-              <div>
-                <div style={{ fontSize: 16, fontWeight: 800, letterSpacing: -0.3 }}>{activeNavTitle}</div>
-                <div style={{ fontSize: 11.5, color: theme.textMuted }}>
-                  {locStrings["app.tagline"] ? `${locStrings["app.tagline"]} • ` : ""}
-                  {snapshot.browser_share.status === "Running" ? "Web Share Live" : "Encrypted LAN Ready"}
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 15, fontWeight: 500, letterSpacing: -0.2, lineHeight: 1.25, whiteSpace: "nowrap" }}>
+                  {activeNavTitle}
+                </div>
+                <div
+                  style={{
+                    fontSize: 11.5,
+                    color: theme.textMuted,
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: "50%",
+                      background: snapshot.server_running ? SoftPalette.OnlineDot : theme.textMuted,
+                      flexShrink: 0,
+                    }}
+                  />
+                  <span>
+                    {locStrings["app.tagline"] ? `${locStrings["app.tagline"]} · ` : ""}
+                    {snapshot.active_transfers.length > 0
+                      ? `${snapshot.active_transfers.length} active transfer${snapshot.active_transfers.length === 1 ? "" : "s"}`
+                      : snapshot.browser_share.status === "Running"
+                      ? "Web Share Live"
+                      : "Encrypted LAN Ready"}
+                  </span>
                 </div>
               </div>
             </div>
 
-            <div style={{ position: "relative", flex: 1, maxWidth: 420 }}>
+            <div style={{ position: "relative", flex: 1, maxWidth: 380, minWidth: 160 }}>
               <span
                 aria-hidden="true"
                 style={{
                   position: "absolute",
-                  insetInlineStart: 13,
+                  insetInlineStart: 10,
                   top: "50%",
                   transform: "translateY(-50%)",
                   display: "inline-flex",
                   pointerEvents: "none",
                 }}
               >
-                <LucideSearch size={15} color={theme.textMuted} />
+                <LucideSearch size={14} color={theme.textMuted} />
               </span>
               <input
                 ref={searchInputRef}
@@ -1494,13 +1493,14 @@ export function NexSendDesktopApp({
                 style={{
                   width: "100%",
                   boxSizing: "border-box",
-                  borderRadius: 999,
+                  height: UI.controlHeight + 2,
+                  borderRadius: UI.radiusControl,
                   border: `1px solid ${theme.borderSubtle}`,
-                  background: theme.bgCardAlt,
+                  background: theme.bgCard,
                   color: theme.textPrimary,
-                  paddingBlock: 9,
-                  paddingInlineStart: 36,
-                  paddingInlineEnd: 34,
+                  paddingBlock: 0,
+                  paddingInlineStart: 31,
+                  paddingInlineEnd: 30,
                   fontSize: 13,
                 }}
               />
@@ -1510,15 +1510,18 @@ export function NexSendDesktopApp({
                   aria-label="Clear search"
                   style={{
                     position: "absolute",
-                    insetInlineEnd: 10,
+                    insetInlineEnd: 6,
                     top: "50%",
                     transform: "translateY(-50%)",
+                    width: 22,
+                    height: 22,
+                    borderRadius: 5,
                     border: "none",
                     background: "transparent",
                     color: theme.textMuted,
                     cursor: "pointer",
-                    fontSize: 14,
-                    fontWeight: 700,
+                    fontSize: 15,
+                    lineHeight: 1,
                   }}
                 >
                   ×
@@ -1526,41 +1529,29 @@ export function NexSendDesktopApp({
               )}
             </div>
 
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
               <button
-                className="ns-pressable"
+                className="ns-pressable ns-compact-only"
+                onClick={() => void pickAndStage(false)}
+                title={`Pick and stage files (${MOD_SHORTCUT_PREFIX}O)`}
+                style={{ ...topbarButtonStyle, background: theme.accentSolid, borderColor: theme.accentSolid, color: theme.onAccent }}
+              >
+                <LucidePlus size={14} color={theme.onAccent} />
+                <span>Send</span>
+              </button>
+              <button
+                className="ns-pressable ns-topbar-secondary"
                 onClick={() => void handleScanNetwork()}
-                style={{
-                  border: `1px solid ${theme.borderSubtle}`,
-                  borderRadius: 999,
-                  background: theme.bgCard,
-                  color: theme.textPrimary,
-                  padding: "8px 13px",
-                  fontSize: 12,
-                  fontWeight: 700,
-                  cursor: "pointer",
-                }}
+                style={topbarButtonStyle}
               >
                 Scan LAN
               </button>
               <button
                 className="ns-pressable"
                 onClick={() => setModal({ type: "qr_connect" })}
-                style={{
-                  border: `1px solid ${theme.glassRim}`,
-                  borderRadius: 999,
-                  background: theme.brandBlueSoft,
-                  color: theme.accentText,
-                  padding: "8px 14px",
-                  fontSize: 12,
-                  fontWeight: 700,
-                  cursor: "pointer",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 6,
-                }}
+                style={topbarButtonStyle}
               >
-                <LucideQrCode size={14} color={theme.accentText} />
+                <LucideQrCode size={14} color={theme.textPrimary} />
                 <span>Pair QR</span>
               </button>
             </div>
@@ -1598,12 +1589,12 @@ export function NexSendDesktopApp({
               className="ns-pressable"
               style={{
                 border: "none",
-                borderRadius: 999,
-                padding: "8px 12px",
+                borderRadius: UI.radiusControl,
+                padding: "7px 11px",
                 background: active ? theme.brandBlueSoft : "transparent",
                 color: active ? theme.accentText : theme.textMuted,
-                fontSize: 11.5,
-                fontWeight: active ? 700 : 600,
+                fontSize: 12,
+                fontWeight: active ? 500 : 500,
                 cursor: "pointer",
                 display: "flex",
                 alignItems: "center",
@@ -1623,19 +1614,19 @@ export function NexSendDesktopApp({
         <div
           style={{
             position: "fixed",
-            inset: 16,
+            inset: 12,
             zIndex: 95,
-            borderRadius: 28,
-            border: `2.5px dashed ${SoftPalette.Orange}`,
-            background: theme.isDark ? "rgba(20, 17, 15, 0.92)" : "rgba(246, 241, 236, 0.94)",
+            borderRadius: 7,
+            border: `2px dashed ${theme.accentText}`,
+            background: theme.isDark ? "rgba(20, 20, 19, 0.86)" : "rgba(245, 244, 241, 0.88)",
             display: "grid",
             placeItems: "center",
             pointerEvents: "none",
           }}
         >
           <div style={{ textAlign: "center", display: "grid", justifyItems: "center", gap: 10 }}>
-            <SoftHeroArtwork size={116} />
-            <div style={{ fontSize: 22, fontWeight: 800, color: SoftPalette.Orange }}>
+            <LucideFolderPlus size={30} color={theme.accentText} />
+            <div style={{ fontSize: 17, fontWeight: 500, color: theme.textPrimary }}>
               {dragTargetKind === "peer"
                 ? "Drop to send directly to this peer"
                 : dragTargetKind === "webshare"
@@ -1680,14 +1671,15 @@ export function NexSendDesktopApp({
               alignItems: "center",
               gap: 10,
               maxWidth: 520,
-              background: theme.isDark ? "#2C2724" : "#1E1B1A",
-              color: "#F6F1EC",
-              border: `1px solid ${theme.isDark ? "#3F3834" : "rgba(255, 255, 255, 0.12)"}`,
-              borderRadius: 999,
-              padding: "9px 18px 9px 12px",
+              background: theme.isDark ? "#2B2A28" : "#1B1A18",
+              color: "#F5F4F1",
+              border: `1px solid ${theme.isDark ? "#45433F" : "rgba(255, 255, 255, 0.10)"}`,
+              borderRadius: 8,
+              padding: "9px 14px 9px 12px",
               fontSize: 12.5,
-              fontWeight: 650,
-              boxShadow: "0 12px 28px rgba(30, 27, 26, 0.24)",
+              fontWeight: 500,
+              textAlign: "start",
+              boxShadow: theme.shadowOverlay,
               cursor: "pointer",
             }}
           >
