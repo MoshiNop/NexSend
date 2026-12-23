@@ -43,7 +43,6 @@ import {
   bytesPerSecToMbpsInput,
   computeRadarPeerPositions,
   filterBrowseEntries,
-  generateWormholeCode,
   getTransferStatusVisual,
   mbpsInputToBytesPerSec,
   parseQrConnectPayload,
@@ -729,7 +728,7 @@ test("My & Paired Devices renders MyDevice badge, Online/Offline status, Queue S
   assert.match(html, /Mark as My Device/);
 });
 
-test("CrossPlatformScreen renders Cross-Network Wormhole panel and share_url_with_slug Copy Expiring Capability Link", () => {
+test("CrossPlatformScreen renders share_url_with_slug Copy Expiring Capability Link and no wormhole controls", () => {
   const base = makeMockSnapshot();
   const props = makeScreenProps({
     browser_share: {
@@ -747,13 +746,8 @@ test("CrossPlatformScreen renders Cross-Network Wormhole panel and share_url_wit
   const html = renderToStaticMarkup(<CrossPlatformScreen {...props} />);
   assert.match(html, /http:\/\/192\.168\.1\.10:53320\/s\/k9x4m2p7q8n3/);
   assert.match(html, /Copy Expiring Capability Link/);
-  assert.match(html, /Cross-Network Wormhole &amp; E2EE Relay/);
-  assert.match(html, /Relay Enabled \(127\.0\.0\.1:53325\)/);
-  assert.match(html, /Send Staged via Wormhole/);
-  assert.match(html, /Receive via Wormhole/);
-
-  const wormhole = generateWormholeCode();
-  assert.match(wormhole, /^\d{3}-[a-z]+-[a-z]+$/);
+  // The code-based wormhole transfer was removed from the product.
+  assert.doesNotMatch(html, /wormhole/i);
 });
 
 test("UtilitiesScreen renders Clipboard Sync, LocalSend v2 (:53317) toggle, Relay config, and 9-locale Language selector", () => {
