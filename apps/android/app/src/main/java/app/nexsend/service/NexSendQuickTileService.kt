@@ -82,11 +82,20 @@ class NexSendQuickTileService : TileService() {
         super.onDestroy()
     }
 
+    override fun onClick() {
+        super.onClick()
+        // Changing who can see this device is not something to allow from a locked phone.
+        if (isLocked) {
+            unlockAndRun { handleTileClick() }
+        } else {
+            handleTileClick()
+        }
+    }
+
     // The Intent overload of startActivityAndCollapse is only reached below API 34, where the
     // PendingIntent overload does not exist.
     @android.annotation.SuppressLint("StartActivityAndCollapseDeprecated")
-    override fun onClick() {
-        super.onClick()
+    private fun handleTileClick() {
         val currentMode = NexSendAppHolder.getIfAlive()
             ?.takeIf { it.isNativeInitialized }
             ?.uiState
