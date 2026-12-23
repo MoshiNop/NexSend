@@ -2902,3 +2902,71 @@ async fn test_localsend_dynamic_pin_prompt_retry_cancel_and_text() {
     let _ = tokio::fs::remove_dir_all(&src_dir).await;
     let _ = tokio::fs::remove_dir_all(&rx_dir).await;
 }
+
+/// Regression test for LocalSend tests that failed at random with a TLS handshake timeout.
+///
+/// The endpoint registry is shared by the whole process. Every running core used to send
+/// keepalive probes to every endpoint in it, and to wipe all of it when its own LocalSend
+/// compatibility was turned off. With several cores in one process, as in this test suite, a
+/// core probed listeners that only another core knew about and kept them busy while their
+/// own client waited.
+#[test]
+fn test_localsend_endpoint_registry_keeps_each_core_to_the_endpoints_it_found() {
+    use crate::localsend_compat::{
+        clear_localsend_endpoints_found_by, get_localsend_endpoint_meta,
+        localsend_endpoints_found_by, register_localsend_endpoint_meta_for,
+    };
+
+    let first = make_test_core("Registry First", DevicePlatform::Linux);
+    let second = make_test_core("Registry Second", DevicePlatform::Windows);
+    assert_eq!(first.instance_token(), first.clone().instance_token());
+    assert_ne!(first.instance_token(), second.instance_token());
+
+    // Documentation-only addresses (RFC 5737), so no other test shares these entries.
+    let meta = |last_octet: u8| LocalSendEndpointMeta {
+        addr: SocketAddr::from(([203, 0, 113, last_octet], 53317)),
+        protocol: "https".to_string(),
+        fingerprint: Some("AB".repeat(32)),
+        version: "2.1".to_string(),
+        download: false,
+        device_id: format!("LS-REGISTRY-{last_octet}"),
+        last_seen_unix_ms: 1_000,
+    };
+    let only_first = meta(1);
+    let shared = meta(2);
+    let nobody = meta(3);
+    register_localsend_endpoint_meta_for(&first, only_first.clone());
+    register_localsend_endpoint_meta_for(&first, shared.clone());
+    register_localsend_endpoint_meta_for(&second, shared.clone());
+    register_localsend_endpoint_meta(nobody.clone());
+
+    let found_by = |core: &NexSendCore| {
+        let mut addrs: Vec<SocketAddr> = localsend_endpoints_found_by(core.instance_token())
+            .into_iter()
+            .map(|m| m.addr)
+            .collect();
+        addrs.sort();
+        addrs
+    };
+    // A core keeps alive what it found itself, and nothing else.
+    assert_eq!(found_by(&first), vec![only_first.addr, shared.addr]);
+    assert_eq!(found_by(&second), vec![shared.addr]);
+    // Lookups by address stay open to every core.
+    assert_eq!(get_localsend_endpoint_meta(nobody.addr), Some(nobody.clone()));
+
+    // New metadata for a known endpoint does not take it away from the core that found it.
+    register_localsend_endpoint_meta(only_first.clone());
+    assert_eq!(found_by(&first), vec![only_first.addr, shared.addr]);
+
+    // Turning LocalSend compatibility off in one core forgets only that core's endpoints.
+    clear_localsend_endpoints_found_by(second.instance_token());
+    assert_eq!(found_by(&second), Vec::<SocketAddr>::new());
+    assert_eq!(found_by(&first), vec![only_first.addr, shared.addr]);
+    assert!(get_localsend_endpoint_meta(shared.addr).is_some());
+    assert!(get_localsend_endpoint_meta(nobody.addr).is_some());
+
+    clear_localsend_endpoints_found_by(first.instance_token());
+    assert!(get_localsend_endpoint_meta(only_first.addr).is_none());
+    assert!(get_localsend_endpoint_meta(shared.addr).is_none());
+    assert!(get_localsend_endpoint_meta(nobody.addr).is_some());
+}
