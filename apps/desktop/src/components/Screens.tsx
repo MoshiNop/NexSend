@@ -266,6 +266,32 @@ function isTransferTerminalStatus(status: TransferProgressSnapshot["status"]): b
   );
 }
 
+/** The platform name as its maker writes it. */
+function platformLabel(platform: string): string {
+  switch (platform) {
+    case "MacOs":
+      return "macOS";
+    case "Ios":
+      return "iOS";
+    case "ChromeOs":
+      return "ChromeOS";
+    default:
+      return platform;
+  }
+}
+
+/** How a device stands with the user, in plain words. */
+function trustLabel(trustLevel: string): string {
+  switch (trustLevel) {
+    case "MyDevice":
+      return "My device";
+    case "Unknown":
+      return "Not paired";
+    default:
+      return trustLevel;
+  }
+}
+
 function platformShortGlyph(platform: string): string {
   switch (platform) {
     case "Android":
@@ -908,8 +934,9 @@ export function StartScreen(p: ScreenSharedProps) {
                               whiteSpace: "nowrap",
                             }}
                           >
-                            {peer.profile.platform} · {peer.endpoints[0]?.address ?? "no IP"} ·{" "}
-                            {peer.trust_level} · {peer.connection_quality_label}
+                            {platformLabel(peer.profile.platform)}
+                            {p.showAdvanced ? ` · ${peer.endpoints[0]?.address ?? "no IP"}` : ""} ·{" "}
+                            {trustLabel(peer.trust_level)} · {peer.connection_quality_label}
                           </div>
                         </button>
                         <button
@@ -1275,7 +1302,7 @@ export function StartScreen(p: ScreenSharedProps) {
                             </span>
                           </div>
                           <div style={{ fontSize: 11.5, color: theme.textMuted, marginTop: 2 }}>
-                            {entry.profile.platform}
+                            {platformLabel(entry.profile.platform)}
                             {p.showAdvanced && entry.endpointAddress ? ` • ${entry.endpointAddress}` : ""}
                             {p.showAdvanced ? ` • ${id.slice(0, 12)}…` : ""}
                           </div>
@@ -2870,7 +2897,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                       }}
                     >
                       {isMulti ? (chosen ? "☑ " : "☐ ") : ""}
-                      {peer.profile.display_name} ({peer.profile.platform})
+                      {peer.profile.display_name} ({platformLabel(peer.profile.platform)})
                       {peer.protocol_kind && peer.protocol_kind !== "NexSend"
                         ? ` • ${peer.protocol_kind}`
                         : ""}
@@ -4085,8 +4112,9 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                           {rec.profile.display_name} ({rec.trust_level})
                         </div>
                         <div style={{ color: theme.textMuted }}>
-                          {rec.profile.platform} • {!isBlocked ? `${liveStatus.statusLabel} • ` : ""}
-                          {id.slice(0, 12)}…
+                          {platformLabel(rec.profile.platform)}
+                          {!isBlocked ? ` • ${liveStatus.statusLabel}` : ""}
+                          {p.showAdvanced ? ` • ${id.slice(0, 12)}…` : ""}
                         </div>
                       </div>
                       <div style={{ display: "flex", gap: 6, flexShrink: 0, flexWrap: "wrap", justifyContent: "flex-end" }}>
