@@ -53,7 +53,6 @@ import {
   filterBrowseEntries,
   filterHistoryEntries,
   formatBandwidthLimitLabel,
-  generateWormholeCode,
   getFileExtensionBadge,
   getTransferStatusVisual,
   isPreviewableRasterImage,
@@ -112,7 +111,6 @@ export interface ScreenSharedProps {
   onVaultLockPath: (path: string) => Promise<void>;
   onTrashMovePath: (path: string) => Promise<void>;
   onQueueForOfflinePeer?: (deviceId: string) => Promise<void>;
-  onSendStagedViaWormhole?: (wormholeCode: string) => Promise<void>;
   onSyncFolderDelta?: (deviceId: string) => Promise<void>;
   onPushClipboardNow?: () => Promise<void>;
   onUpdateRelayConfig?: (enableInternetRelayOptIn: boolean, relayServerUrl: string) => Promise<void>;
@@ -1170,14 +1168,6 @@ export function StartScreen(p: ScreenSharedProps) {
                   Persistent MyDevice & Trusted peers with live LAN/Relay status, folder delta sync, and offline auto-queue
                 </div>
               </div>
-              <button
-                type="button"
-                className="ns-pressable"
-                style={btnStyle(theme, "soft")}
-                onClick={() => p.onNavigateTab("connect")}
-              >
-                Cross-Network Wormhole →
-              </button>
             </div>
 
             {pairedDevices.length === 0 ? (
@@ -3280,7 +3270,6 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
   const { theme, snapshot } = p;
   const [roomInput, setRoomInput] = useState(snapshot.active_room?.room_code ?? "");
   const [dropTitle, setDropTitle] = useState("");
-  const [wormholeCode, setWormholeCode] = useState("");
   const [pinInput, setPinInput] = useState(
     snapshot.settings.large_file_link_password || snapshot.browser_share.pin_code || "",
   );
@@ -3488,134 +3477,6 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
               ))}
             </div>
           )}
-        </div>
-      </div>
-
-      {/* Cross-Network Wormhole & E2EE Relay Panel */}
-      <div className="ns-glass-card" style={{ ...cardStyle(theme), display: "grid", gap: 12 }}>
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            gap: 10,
-            flexWrap: "wrap",
-          }}
-        >
-          <div>
-            <div style={{ fontSize: 14, fontWeight: 600 }}>
-              Cross-Network Wormhole & E2EE Relay
-            </div>
-            <div style={{ fontSize: 12, color: theme.textMuted }}>
-              End-to-end encrypted one-time Wormhole transfer across NATs and separate networks (ChaCha20-Poly1305)
-            </div>
-          </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <span
-              style={{
-                padding: "4px 10px",
-                borderRadius: 5,
-                fontSize: 11.5,
-                fontWeight: 600,
-                background: snapshot.settings.enable_internet_relay_opt_in
-                  ? theme.okBg
-                  : theme.bgCardAlt,
-                color: snapshot.settings.enable_internet_relay_opt_in
-                  ? theme.okText
-                  : theme.textMuted,
-                border: `1px solid ${theme.borderSubtle}`,
-              }}
-            >
-              {snapshot.settings.enable_internet_relay_opt_in
-                ? `Relay Enabled (${snapshot.settings.relay_server_url || "Default"})`
-                : "Relay Opt-In Disabled"}
-            </span>
-            <button
-              type="button"
-              className="ns-pressable"
-              style={btnStyle(theme, "neutral")}
-              onClick={() => p.onNavigateTab("utilities")}
-            >
-              Relay Settings →
-            </button>
-          </div>
-        </div>
-
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-          <input
-            className="ns-input"
-            aria-label="Wormhole code"
-            value={wormholeCode}
-            onChange={(e) => setWormholeCode(e.target.value)}
-            placeholder="Enter or generate Wormhole code (e.g. 742-cobalt-falcon)"
-            style={{
-              flex: "1 1 240px",
-              borderRadius: 7,
-              border: `1px solid ${theme.borderSubtle}`,
-              background: theme.bgCardAlt,
-              color: theme.textPrimary,
-              padding: "9px 12px",
-              fontSize: 12.5,
-            }}
-          />
-          <button
-            type="button"
-            className="ns-pressable"
-            style={btnStyle(theme, "neutral")}
-            onClick={() => setWormholeCode(generateWormholeCode())}
-          >
-            Generate Code
-          </button>
-          {wormholeCode.trim().length > 0 && (
-            <button
-              type="button"
-              className="ns-pressable"
-              style={btnStyle(theme, "neutral")}
-              onClick={() => p.onCopy(wormholeCode.trim(), "Wormhole code")}
-            >
-              Copy Code
-            </button>
-          )}
-          <button
-            type="button"
-            className="ns-pressable"
-            style={btnStyle(theme, "primary")}
-            onClick={() => {
-              const code = wormholeCode.trim() || generateWormholeCode();
-              if (!wormholeCode.trim()) setWormholeCode(code);
-              if (p.onSendStagedViaWormhole) {
-                void p.onSendStagedViaWormhole(code);
-              } else {
-                void p.onDispatch({
-                  command: "send_via_relay_wormhole",
-                  wormhole_code: code,
-                  paths: [],
-                });
-              }
-            }}
-          >
-            {snapshot.staged_send_items.length > 0
-              ? `Send Staged via Wormhole (${snapshot.staged_send_items.length})`
-              : "Send Staged via Wormhole"}
-          </button>
-          <button
-            type="button"
-            className="ns-pressable"
-            style={btnStyle(theme, "soft")}
-            onClick={() => {
-              const trimmed = wormholeCode.trim();
-              if (trimmed.length < 4) {
-                p.onNotify("Enter the sender's Wormhole code (4+ characters) to receive.");
-                return;
-              }
-              void p.onDispatch({
-                command: "receive_via_relay_wormhole",
-                wormhole_code: trimmed,
-              });
-            }}
-          >
-            Receive via Wormhole
-          </button>
         </div>
       </div>
 
@@ -4612,7 +4473,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
             <SwitchToggle
               theme={theme}
               label="Enable E2EE Internet Relay (Opt-In)"
-              hint="Allow encrypted cross-network Wormhole & MyDevice relay transfers when off-LAN"
+              hint="Reach your paired devices through an encrypted relay when they are not on this network"
               checked={Boolean(snapshot.settings.enable_internet_relay_opt_in)}
               onChange={(checked) =>
                 void p.onUpdateRelayConfig?.(checked, relayUrlInput)
