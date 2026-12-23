@@ -159,8 +159,9 @@ fun IncomingTransferConsentDialog(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             SoftAvatar(
-                backgroundColor = soft.lavender,
-                size = 84.dp,
+                backgroundColor = s.accentSoft,
+                iconTint = s.onAccentSoft,
+                size = 72.dp,
             )
             Text(
                 text = "${prompt.senderName} wants to send",
