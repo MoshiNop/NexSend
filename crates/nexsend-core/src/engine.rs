@@ -138,6 +138,15 @@ pub(crate) enum RuntimeOutboundTask {
     },
 }
 
+/// Whether the transport proved the identity a sender claims.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SenderIdentityProof {
+    /// The sender proved possession of the key its identifier is derived from.
+    Verified,
+    /// The sender only stated who it is.
+    Unverified,
+}
+
 /// Thread-safe handle to the shared NexSend Rust brain.
 #[derive(Clone)]
 pub struct NexSendCore {
@@ -2724,6 +2733,43 @@ impl NexSendCore {
         override_save_dir: Option<&Path>,
         now_unix_ms: u64,
     ) -> CoreResult<Vec<CoreEvent>> {
+        self.handle_incoming_transfer_offer_checked(
+            transfer_id,
+            sender,
+            SenderIdentityProof::Verified,
+            items,
+            text_preview,
+            transport,
+            chunk_size_bytes,
+            session_nonce,
+            verify_storage,
+            override_save_dir,
+            now_unix_ms,
+        )
+    }
+
+    /// Registers an incoming offer, stating whether anything proved who the sender is.
+    ///
+    /// The compatibility protocols let a sender name itself. With
+    /// [`SenderIdentityProof::Unverified`] that name still labels the transfer and is still
+    /// checked against the block list, but it earns nothing from a trust record or favorite
+    /// that carries the same identifier, and it cannot rewrite that record.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn handle_incoming_transfer_offer_checked(
+        &self,
+        transfer_id: impl Into<String>,
+        sender: DeviceProfile,
+        sender_proof: SenderIdentityProof,
+        items: Vec<TransferItemManifest>,
+        text_preview: Option<String>,
+        transport: TransportKind,
+        chunk_size_bytes: u32,
+        session_nonce: &[u8],
+        verify_storage: bool,
+        override_save_dir: Option<&Path>,
+        now_unix_ms: u64,
+    ) -> CoreResult<Vec<CoreEvent>> {
+        let sender_is_verified = sender_proof == SenderIdentityProof::Verified;
         let mut total_bytes = 0u64;
         let mut sanitized_items = Vec::with_capacity(items.len());
         for mut item in items {
@@ -2773,8 +2819,14 @@ impl NexSendCore {
                 }
             }
 
-            guard.trust_store.upsert_peer(sender.clone(), now_unix_ms);
-            Ok(guard.trust_store.trust_level(&sender.device_id))
+            if sender_is_verified {
+                guard.trust_store.upsert_peer(sender.clone(), now_unix_ms);
+                return Ok(guard.trust_store.trust_level(&sender.device_id));
+            }
+            if guard.trust_store.get(&sender.device_id).is_none() {
+                guard.trust_store.upsert_peer(sender.clone(), now_unix_ms);
+            }
+            Ok(TrustLevel::Unknown)
         })();
         if let Some(msg) = key_mismatch_alert {
             let _ = self.event_tx.send(CoreEvent::ErrorBanner { user_message: msg });
@@ -2787,10 +2839,11 @@ impl NexSendCore {
             .auto_accept_max_size_mb
             .saturating_mul(1024 * 1024);
 
-        let is_favorite_peer = guard
-            .trust_store
-            .get(&sender.device_id)
-            .is_some_and(|r| r.is_favorite);
+        let is_favorite_peer = sender_is_verified
+            && guard
+                .trust_store
+                .get(&sender.device_id)
+                .is_some_and(|r| r.is_favorite);
         let should_auto_accept = match guard.settings.quick_save_mode {
             QuickSaveMode::Off => false,
             QuickSaveMode::Favorites => match trust_level {

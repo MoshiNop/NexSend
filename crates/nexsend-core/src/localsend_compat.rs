@@ -15,7 +15,7 @@ use crate::compat_io::{
 };
 use crate::crypto::compute_blake3_hex;
 use crate::discovery::{is_safe_local_interface, DiscoveryMethod, PeerProtocolKind, VisibilityMode};
-use crate::engine::NexSendCore;
+use crate::engine::{NexSendCore, SenderIdentityProof};
 use crate::error::{CoreError, CoreResult};
 use crate::identity::{DeviceFormFactor, DevicePlatform, DeviceProfile};
 use crate::net_transport::OutgoingFileSpec;
@@ -1162,7 +1162,18 @@ async fn handle_localsend_http(
             }
             let _slot_guard = PendingSlotGuard(state);
 
-            let sender_profile = prep.info.to_device_profile();
+            // A sender that completed TLS with a client certificate is whoever holds that
+            // certificate's key, so the certificate fingerprint replaces the one written in the
+            // request body, as the official LocalSend receiver does. Without a certificate
+            // (plain HTTP, or a client that presents none) the fingerprint is only a claim.
+            let (sender_profile, sender_proof) = match client_cert_fp {
+                Some(cert_fp) => {
+                    let mut proven = prep.info.clone();
+                    proven.fingerprint = cert_fp.to_string();
+                    (proven.to_device_profile(), SenderIdentityProof::Verified)
+                }
+                None => (prep.info.to_device_profile(), SenderIdentityProof::Unverified),
+            };
             if core.is_peer_blocked(&sender_profile.device_id) {
                 return write_simple_http(
                     stream,
@@ -1271,9 +1282,10 @@ async fn handle_localsend_http(
 
             let session_id = core.next_transfer_id("ls-rx", now);
             // Empty nonce skips NexSend SAS prompt (LocalSend verifies identity via TLS cert / PIN).
-            core.handle_incoming_transfer_offer_with_options(
+            core.handle_incoming_transfer_offer_checked(
                 &session_id,
                 sender_profile.clone(),
+                sender_proof,
                 manifests,
                 text_preview.clone(),
                 TransportKind::Lan,

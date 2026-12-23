@@ -20,7 +20,7 @@ use crate::compat_io::{
 };
 use crate::crypto::compute_blake3_hex;
 use crate::discovery::{DiscoveryMethod, PeerProtocolKind};
-use crate::engine::{NexSendCore, PairDropControlAction};
+use crate::engine::{NexSendCore, PairDropControlAction, SenderIdentityProof};
 use crate::error::{CoreError, CoreResult};
 use crate::identity::{DeviceFormFactor, DevicePlatform, DeviceProfile};
 use crate::net_transport::{CompletedLanTransfer, OutgoingFileSpec};
@@ -2118,9 +2118,11 @@ async fn handle_pairdrop_app_message(
 
             let session_id = core.next_transfer_id("pd-rx", now);
             if core
-                .handle_incoming_transfer_offer_with_options(
+                // A PairDrop peer is named by the signaling server, not by a key it proved.
+                .handle_incoming_transfer_offer_checked(
                     &session_id,
                     peer_profile.clone(),
+                    SenderIdentityProof::Unverified,
                     manifests,
                     None,
                     TransportKind::Relay,
