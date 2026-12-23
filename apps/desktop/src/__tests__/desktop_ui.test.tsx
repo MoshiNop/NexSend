@@ -201,6 +201,11 @@ function makeScreenProps(
     onVaultLockPath: noopAsync,
     onTrashMovePath: noopAsync,
     onNotify: () => {},
+    // Most tests look at everything a screen can show; the basic view has tests of its own.
+    showAdvanced: true,
+    onSetShowAdvanced: () => {},
+    reduceMotion: false,
+    onSetReduceMotion: () => {},
     ...propOverrides,
   };
 }
@@ -814,16 +819,18 @@ test("NexSendDesktopApp sets dir=rtl on .ns-shell and binds localized_bundle str
   assert.match(ltrHtml, /dir="ltr"[^>]*class="ns-shell"|class="ns-shell"[^>]*dir="ltr"/);
 });
 
-test("Desktop theme is neutral with one accent, readable in light, dark and AMOLED, and has no decorative backdrop DOM", () => {
+test("Desktop theme has one primary color on tinted surfaces, readable in light, dark and AMOLED, and has no decorative backdrop DOM", () => {
   assert.equal(SoftPalette.Orange, "#E8590C");
+  assert.equal(SoftPalette.Iris, "#5448E0");
 
   const light = resolveDesktopTheme("Light");
   const dark = resolveDesktopTheme("Dark");
   const amoled = resolveDesktopTheme("Amoled");
-  assert.equal(light.bgPage, "#F5F4F1");
-  assert.equal(light.textPrimary, "#1B1A18");
-  assert.equal(dark.bgPage, "#141413");
-  assert.equal(dark.textPrimary, "#ECEBE8");
+  assert.equal(light.bgPage, "#F5F4FA");
+  assert.equal(light.textPrimary, "#1B1A22");
+  assert.equal(light.accentSolid, SoftPalette.Iris);
+  assert.equal(dark.bgPage, "#121117");
+  assert.equal(dark.textPrimary, "#ECEAF3");
   assert.equal(amoled.bgPage, "#000000");
   assert.equal(light.isDark, false);
   assert.equal(dark.isDark, true);
@@ -847,10 +854,13 @@ test("Desktop theme is neutral with one accent, readable in light, dark and AMOL
     assert.ok(contrast(theme.textMuted, theme.bgPage) >= 4.5, "muted text on page");
     assert.ok(contrast(theme.accentText, theme.bgCard) >= 4.5, "accent text on card");
     assert.ok(contrast(theme.onAccent, theme.accentSolid) >= 4.5, "label on the primary button");
-    // Tiles are neutral surfaces: they follow the theme instead of staying pastel in the dark.
+    // A tile is the card surface with a little of its accent mixed in: it follows the theme
+    // instead of staying pastel in the dark, and stays close enough to the card to read as one.
     for (const tone of Object.values(theme.tones)) {
-      assert.equal(tone.bg, theme.bgCard);
+      assert.notEqual(tone.bg, theme.bgCard);
+      assert.ok(contrast(tone.bg, theme.bgCard) < 1.35, "tile tint stays close to the card");
       assert.equal(tone.fg, theme.textPrimary);
+      assert.ok(contrast(tone.fg, tone.bg) >= 7, "tile text on tile");
       assert.ok(contrast(tone.accent, tone.bg) >= 4.5, "tile icon on tile");
     }
   }
@@ -1093,4 +1103,88 @@ test("Progress reports alone do not count as a snapshot change for screens that 
   assert.equal(differsOnlyInTransferProgress(base, timer), false);
   // A full refresh from the core builds every field anew.
   assert.equal(differsOnlyInTransferProgress(base, makeMockSnapshot({ active_transfers: [transfer] })), false);
+});
+
+test("Basic view keeps everyday controls and leaves the advanced ones behind the option", () => {
+  const withView = (showAdvanced: boolean) => makeScreenProps({}, { showAdvanced });
+
+  // Settings: appearance, downloads and devices are always there; tools and tuning are advanced.
+  const basicSettings = renderToStaticMarkup(<UtilitiesScreen {...withView(false)} />);
+  assert.match(basicSettings, /Show advanced options/);
+  assert.match(basicSettings, /Reduce motion/);
+  assert.match(basicSettings, /Downloads folder/);
+  assert.match(basicSettings, /Paired &amp; blocked devices/);
+  for (const advancedOnly of [
+    /Network Diagnostics/,
+    /Bandwidth Limits/,
+    /LocalSend v2 Compatibility/,
+    /PairDrop Compatibility/,
+    /Relay Server Endpoint/,
+    /Regenerate Identity/,
+    /Push Clipboard Now/,
+  ]) {
+    assert.doesNotMatch(basicSettings, advancedOnly);
+  }
+  const advancedSettings = renderToStaticMarkup(<UtilitiesScreen {...withView(true)} />);
+  for (const advancedOnly of [
+    /Network Diagnostics/,
+    /Bandwidth Limits/,
+    /LocalSend v2 Compatibility/,
+    /PairDrop Compatibility/,
+    /Relay Server Endpoint/,
+    /Regenerate Identity/,
+    /Push Clipboard Now/,
+  ]) {
+    assert.match(advancedSettings, advancedOnly);
+  }
+
+  // Home: folder sync and the send mode switch are advanced; sending and pairing are not.
+  const basicHome = renderToStaticMarkup(<StartScreen {...withView(false)} />);
+  assert.doesNotMatch(basicHome, /Sync Folder \(Delta\)/);
+  assert.doesNotMatch(basicHome, /Send Mode/);
+  assert.match(basicHome, /Visibility/);
+  assert.match(basicHome, /Auto-Accept/);
+  const advancedHome = renderToStaticMarkup(<StartScreen {...withView(true)} />);
+  assert.match(advancedHome, /Sync Folder \(Delta\)/);
+  assert.match(advancedHome, /Send Mode/);
+
+  // Transfers: the queue, the target and manual connect stay; tuning details are advanced.
+  const basicTransfers = renderToStaticMarkup(<TransferScreen {...withView(false)} />);
+  assert.match(basicTransfers, /\+ IP \/ Code/);
+  assert.doesNotMatch(basicTransfers, /Transport profile/);
+  assert.doesNotMatch(basicTransfers, /Mode:/);
+  assert.match(renderToStaticMarkup(<TransferScreen {...withView(true)} />), /Transport profile/);
+
+  // Connect: browser sharing and its protections stay; group rooms are advanced.
+  const basicConnect = renderToStaticMarkup(<CrossPlatformScreen {...withView(false)} />);
+  assert.match(basicConnect, /Web Access &amp; Link Security/);
+  assert.doesNotMatch(basicConnect, /Local LAN Group Room/);
+  assert.match(renderToStaticMarkup(<CrossPlatformScreen {...withView(true)} />), /Local LAN Group Room/);
+});
+
+test("A mode chosen in the advanced view stays reachable after the advanced view is turned off", () => {
+  const base = makeMockSnapshot();
+  const multi = makeScreenProps(
+    { settings: { ...base.settings, send_mode: "MultipleRecipients" } },
+    { showAdvanced: false },
+  );
+  assert.match(renderToStaticMarkup(<StartScreen {...multi} />), /Send Mode/);
+  assert.match(renderToStaticMarkup(<TransferScreen {...multi} />), /Mode:/);
+});
+
+test("Per-file icon actions carry accessible names", () => {
+  const downloads: DesktopFileEntry[] = [
+    {
+      name: "notes.txt",
+      path: "C:/Users/Alex/Downloads/notes.txt",
+      size_bytes: 2_048,
+      category: "Documents",
+      modified_ms: 1_794_981_600_000,
+      modified_display: "2026-11-18 06:00",
+    },
+  ];
+  const html = renderToStaticMarkup(<BrowseScreen {...makeScreenProps({}, { downloads })} />);
+  for (const name of ["Show in Folder", "Stage to send", "Move to Vault", "Move to Trash"]) {
+    assert.match(html, new RegExp(`aria-label="${name}"`));
+  }
 });
