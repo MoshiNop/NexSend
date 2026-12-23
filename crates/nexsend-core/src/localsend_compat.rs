@@ -368,9 +368,38 @@ pub struct LocalSendEndpointMeta {
     pub last_seen_unix_ms: u64,
 }
 
-fn known_localsend_endpoints_map() -> &'static Mutex<HashMap<SocketAddr, LocalSendEndpointMeta>> {
-    static MAP: OnceLock<Mutex<HashMap<SocketAddr, LocalSendEndpointMeta>>> = OnceLock::new();
+/// One entry of the endpoint registry: what is known about the endpoint, and which cores
+/// in this process found it themselves.
+struct KnownLocalSendEndpoint {
+    meta: LocalSendEndpointMeta,
+    /// [`NexSendCore::instance_token`] of every core that discovered this endpoint.
+    finders: HashSet<usize>,
+}
+
+/// The registry is shared by the whole process, while a process can hold more than one core
+/// (the test suite runs dozens side by side). Each entry therefore records which cores found
+/// it, so that a core keeps alive and clears only its own endpoints and never contacts a
+/// listener that another core happened to register.
+fn known_localsend_endpoints_map() -> &'static Mutex<HashMap<SocketAddr, KnownLocalSendEndpoint>> {
+    static MAP: OnceLock<Mutex<HashMap<SocketAddr, KnownLocalSendEndpoint>>> = OnceLock::new();
     MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn store_localsend_endpoint_meta(meta: LocalSendEndpointMeta, finder: Option<usize>) {
+    let mut guard = known_localsend_endpoints_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= 1024 && !guard.contains_key(&meta.addr) {
+        guard.clear();
+    }
+    let entry = guard.entry(meta.addr).or_insert_with(|| KnownLocalSendEndpoint {
+        meta: meta.clone(),
+        finders: HashSet::new(),
+    });
+    entry.meta = meta;
+    if let Some(token) = finder {
+        entry.finders.insert(token);
+    }
 }
 
 /// Records `addr` as a discovered LocalSend endpoint (defaulting to HTTP unless metadata is known).
@@ -381,34 +410,62 @@ pub fn register_localsend_endpoint(addr: SocketAddr) {
     if guard.len() >= 1024 && !guard.contains_key(&addr) {
         guard.clear();
     }
-    guard.entry(addr).or_insert(LocalSendEndpointMeta {
-        addr,
-        protocol: "http".to_string(),
-        fingerprint: None,
-        version: "2.1".to_string(),
-        download: false,
-        device_id: format!("LS-{}", addr.ip()),
-        last_seen_unix_ms: now_unix_ms(),
+    guard.entry(addr).or_insert_with(|| KnownLocalSendEndpoint {
+        meta: LocalSendEndpointMeta {
+            addr,
+            protocol: "http".to_string(),
+            fingerprint: None,
+            version: "2.1".to_string(),
+            download: false,
+            device_id: format!("LS-{}", addr.ip()),
+            last_seen_unix_ms: now_unix_ms(),
+        },
+        finders: HashSet::new(),
     });
 }
 
 /// Records full discovered metadata (`protocol`, `fingerprint`, `version`, `download`) for a LocalSend endpoint.
+///
+/// An endpoint recorded this way belongs to no core: every core can look it up, but none
+/// sends it keepalive probes. Discovery inside a running core uses
+/// [`register_localsend_endpoint_meta_for`].
 pub fn register_localsend_endpoint_meta(meta: LocalSendEndpointMeta) {
-    let mut guard = known_localsend_endpoints_map()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    if guard.len() >= 1024 && !guard.contains_key(&meta.addr) {
-        guard.clear();
-    }
-    guard.insert(meta.addr, meta);
+    store_localsend_endpoint_meta(meta, None);
 }
 
-/// Removes all tracked LocalSend endpoints (e.g., when LocalSend compatibility is turned off).
+/// Records metadata for an endpoint that `core` discovered, so that `core` keeps it alive and
+/// forgets it when its LocalSend compatibility is turned off.
+pub fn register_localsend_endpoint_meta_for(core: &NexSendCore, meta: LocalSendEndpointMeta) {
+    store_localsend_endpoint_meta(meta, Some(core.instance_token()));
+}
+
+/// Removes all tracked LocalSend endpoints of every core in the process.
 pub fn clear_localsend_endpoints() {
     known_localsend_endpoints_map()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clear();
+}
+
+/// Forgets the endpoints found by the core with this [`NexSendCore::instance_token`] (e.g.,
+/// when its LocalSend compatibility is turned off). An endpoint that another core also found
+/// stays known to that core.
+pub fn clear_localsend_endpoints_found_by(finder: usize) {
+    known_localsend_endpoints_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|_, known| !known.finders.remove(&finder) || !known.finders.is_empty());
+}
+
+/// The endpoints that the core with this [`NexSendCore::instance_token`] found itself.
+pub(crate) fn localsend_endpoints_found_by(finder: usize) -> Vec<LocalSendEndpointMeta> {
+    known_localsend_endpoints_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .filter(|known| known.finders.contains(&finder))
+        .map(|known| known.meta.clone())
+        .collect()
 }
 
 /// Returns `true` if `addr` was discovered via the LocalSend compatibility bridge.
@@ -425,7 +482,7 @@ pub fn get_localsend_endpoint_meta(addr: SocketAddr) -> Option<LocalSendEndpoint
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(&addr)
-        .cloned()
+        .map(|known| known.meta.clone())
 }
 
 /// LocalSend v2.x Multicast Announcement & Peer Info DTO.
@@ -949,7 +1006,7 @@ async fn handle_localsend_http(
                 if fp_valid && !peer_dto.fingerprint.eq_ignore_ascii_case(local_fp) && peer_dto.port > 0 {
                     let ep_sock = SocketAddr::new(peer_addr.ip(), peer_dto.port);
                     let peer_prof = peer_dto.to_device_profile();
-                    register_localsend_endpoint_meta(LocalSendEndpointMeta {
+                    register_localsend_endpoint_meta_for(core, LocalSendEndpointMeta {
                         addr: ep_sock,
                         protocol: peer_dto.protocol.to_ascii_lowercase(),
                         fingerprint: Some(peer_dto.fingerprint.clone()),
@@ -1752,7 +1809,7 @@ pub async fn send_to_localsend_v2_peer(
         });
     }
     let tid = transfer_id.into();
-    let peer_meta = resolve_or_probe_peer_meta(target_addr).await;
+    let peer_meta = resolve_or_probe_peer_meta(sender_core, target_addr).await;
     let use_https = peer_meta
         .as_ref()
         .is_some_and(|m| m.protocol.eq_ignore_ascii_case("https"));
@@ -2003,7 +2060,7 @@ pub async fn send_text_to_localsend_peer(
     text_content: &str,
 ) -> CoreResult<LocalSendTransferSummary> {
     let tid = transfer_id.into();
-    let peer_meta = resolve_or_probe_peer_meta(target_addr).await;
+    let peer_meta = resolve_or_probe_peer_meta(sender_core, target_addr).await;
     let use_https = peer_meta
         .as_ref()
         .is_some_and(|m| m.protocol.eq_ignore_ascii_case("https"));
@@ -2206,7 +2263,10 @@ async fn prepare_localsend_upload_with_dynamic_pin(
     Err(CoreError::AuthenticationFailed)
 }
 
-async fn resolve_or_probe_peer_meta(target_addr: SocketAddr) -> Option<LocalSendEndpointMeta> {
+async fn resolve_or_probe_peer_meta(
+    core: &NexSendCore,
+    target_addr: SocketAddr,
+) -> Option<LocalSendEndpointMeta> {
     if let Some(meta) = get_localsend_endpoint_meta(target_addr) {
         if meta.fingerprint.is_some() {
             return Some(meta);
@@ -2237,7 +2297,7 @@ async fn resolve_or_probe_peer_meta(target_addr: SocketAddr) -> Option<LocalSend
                     device_id: format!("LS-{}", target_addr.ip()),
                     last_seen_unix_ms: now_unix_ms(),
                 };
-                register_localsend_endpoint_meta(meta.clone());
+                register_localsend_endpoint_meta_for(core, meta.clone());
                 return Some(meta);
             }
         }
@@ -2315,7 +2375,7 @@ pub async fn scan_localsend_subnets(
                                 dto.version,
                                 dto.device_model.as_deref().unwrap_or("Peer")
                             );
-                            register_localsend_endpoint_meta(LocalSendEndpointMeta {
+                            register_localsend_endpoint_meta_for(&core_c, LocalSendEndpointMeta {
                                 addr: target,
                                 protocol: proto.to_string(),
                                 fingerprint: Some(dto.fingerprint.clone()),
@@ -2384,7 +2444,7 @@ pub(crate) fn spawn_runtime_localsend_loop(
             let should_run = core.is_server_running() && snap.settings.enable_localsend_compat;
             if !should_run {
                 core.remove_peers_by_protocol(PeerProtocolKind::LocalSend);
-                clear_localsend_endpoints();
+                clear_localsend_endpoints_found_by(core.instance_token());
                 tokio::select! {
                     _ = shutdown_rx.changed() => {
                         if *shutdown_rx.borrow() {
@@ -2577,12 +2637,7 @@ pub(crate) fn spawn_runtime_localsend_loop(
                         }
                         // Lightweight HTTP/HTTPS /info keepalive probe on discovered LocalSend peers so
                         // quiet peers stay visible beyond NexSend's 6s native UDP timer.
-                        let metas: Vec<LocalSendEndpointMeta> = known_localsend_endpoints_map()
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .values()
-                            .cloned()
-                            .collect();
+                        let metas = localsend_endpoints_found_by(core.instance_token());
                         for meta in metas {
                             let core_p = core.clone();
                             tokio::spawn(async move {
@@ -2641,7 +2696,7 @@ pub(crate) fn spawn_runtime_localsend_loop(
                                     let ep_sock = SocketAddr::new(src_addr.ip(), dto.port);
                                     let peer_prof = dto.to_device_profile();
                                     let use_https = dto.protocol.eq_ignore_ascii_case("https");
-                                    register_localsend_endpoint_meta(LocalSendEndpointMeta {
+                                    register_localsend_endpoint_meta_for(&core, LocalSendEndpointMeta {
                                         addr: ep_sock,
                                         protocol: dto.protocol.to_ascii_lowercase(),
                                         fingerprint: Some(dto.fingerprint.clone()),

@@ -384,6 +384,14 @@ impl NexSendCore {
         self.event_tx.subscribe()
     }
 
+    /// Identifies this core among the cores of one process; every clone of the handle
+    /// returns the same value. Process-wide registries use it to tell the entries of one
+    /// core from those of another. It says nothing about the device identity and changes
+    /// from run to run.
+    pub(crate) fn instance_token(&self) -> usize {
+        Arc::as_ptr(&self.inner) as usize
+    }
+
     /// Returns a clone of the local cryptographic device identity.
     pub fn local_identity(&self) -> LocalDeviceIdentity {
         let guard = self.inner.lock().expect("core mutex poisoned");
@@ -1123,7 +1131,7 @@ impl NexSendCore {
                 sync_transport_manager_from_settings(&mut guard.transport_manager, &settings);
                 guard.clipboard_sync.enabled_opt_in = settings.enable_clipboard_sync;
                 if prev_localsend && !settings.enable_localsend_compat {
-                    crate::localsend_compat::clear_localsend_endpoints();
+                    crate::localsend_compat::clear_localsend_endpoints_found_by(self.instance_token());
                     remove_peers_by_protocol_locked(
                         &mut guard.discovery,
                         PeerProtocolKind::LocalSend,
@@ -1931,7 +1939,7 @@ impl NexSendCore {
                 guard.settings.localsend_pin = pin;
                 guard.settings.normalize_consistency();
                 if !enabled {
-                    crate::localsend_compat::clear_localsend_endpoints();
+                    crate::localsend_compat::clear_localsend_endpoints_found_by(self.instance_token());
                     remove_peers_by_protocol_locked(
                         &mut guard.discovery,
                         PeerProtocolKind::LocalSend,
