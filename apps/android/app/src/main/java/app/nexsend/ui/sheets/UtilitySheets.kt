@@ -2,6 +2,7 @@
 
 package app.nexsend.ui.sheets
 
+import app.nexsend.ui.soft.softMonogram
 import app.nexsend.ui.soft.SoftButtonRow
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -445,8 +446,10 @@ fun ProfileSheet(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             SoftAvatar(
-                backgroundColor = soft.peach,
-                size = 64.dp,
+                backgroundColor = s.accent,
+                iconTint = s.onAccent,
+                monogram = softMonogram(state.alias.ifBlank { "My Device" }),
+                size = 60.dp,
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(state.alias, style = SoftType.sectionTitle, color = s.ink)
