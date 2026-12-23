@@ -5,7 +5,8 @@ ignore = [
     # NexSend uses the `rsa` crate for one thing only: generating the key pair of the
     # self-signed LocalSend TLS certificate. Every private-key operation of that key (the TLS
     # handshake signature) is performed by `ring` through rustls, never by this crate, so the
-    # vulnerable code path is not reachable. rsa 0.10 was tried and made LocalSend TLS
-    # handshakes fail intermittently; revisit when that is understood.
+    # vulnerable code path is not reachable. An upgrade to rsa 0.10 (the fixed release) was
+    # tried: with it the LocalSend TLS tests failed in most runs on the development machine,
+    # against rarely with 0.9. The cause was not established, so the upgrade is deferred.
     "RUSTSEC-2023-0071",
 ]
