@@ -7,8 +7,8 @@
       (pref === "System" &&
         window.matchMedia &&
         window.matchMedia("(prefers-color-scheme: dark)").matches);
-    var bg = pref === "Amoled" ? "#000000" : isDark ? "#14110F" : "#F6F1EC";
-    var fg = isDark ? "#F6F1EC" : "#1E1B1A";
+    var bg = pref === "Amoled" ? "#000000" : isDark ? "#141413" : "#F5F4F1";
+    var fg = isDark ? "#ECEBE8" : "#1B1A18";
     var root = document.documentElement;
     root.style.backgroundColor = bg;
     root.style.color = fg;
