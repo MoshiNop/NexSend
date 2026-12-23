@@ -361,6 +361,9 @@ impl PairDropWirePeer {
     }
 }
 
+/// Largest base64 text payload accepted from a PairDrop peer (1 MiB of text).
+const PAIRDROP_MAX_TEXT_BASE64_BYTES: usize = 1_400_000;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PairDropFileHeaderItem {
     name: String,
@@ -2387,7 +2390,16 @@ async fn handle_pairdrop_app_message(
             }
         }
         "text" => {
-            if let Some(encoded) = val.get("text").and_then(|v| v.as_str()) {
+            // PairDrop delivers text without a consent step. Keep that bounded: nothing from a
+            // blocked device, and nothing larger than the text limit used everywhere else.
+            if core.is_peer_blocked(&peer_profile.device_id) {
+                return;
+            }
+            if let Some(encoded) = val
+                .get("text")
+                .and_then(|v| v.as_str())
+                .filter(|encoded| encoded.len() <= PAIRDROP_MAX_TEXT_BASE64_BYTES)
+            {
                 if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded.trim()) {
                     if let Ok(txt) = String::from_utf8(bytes) {
                         core.notify_incoming_text_received(
