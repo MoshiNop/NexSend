@@ -52,7 +52,7 @@ export function QrSvgPreview({ svg, size = 176 }: { svg: string; size?: number }
         style={{
           width: size,
           height: size,
-          borderRadius: 14,
+          borderRadius: 8,
           display: "grid",
           placeItems: "center",
           background: "#FFFFFF",
@@ -72,7 +72,7 @@ export function QrSvgPreview({ svg, size = 176 }: { svg: string; size?: number }
       style={{
         width: size,
         height: size,
-        borderRadius: 14,
+        borderRadius: 8,
         background: "#FFFFFF",
         padding: 8,
         boxSizing: "border-box",
@@ -199,7 +199,7 @@ function ModalShell({
           overflowY: "auto",
           background: theme.bgCard,
           color: theme.textPrimary,
-          borderRadius: 28,
+          borderRadius: 10,
           border: `1px solid ${theme.borderSubtle}`,
           boxShadow: "0 24px 56px rgba(20, 17, 15, 0.28)",
           padding: 24,
@@ -211,7 +211,7 @@ function ModalShell({
       >
         <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
           <div>
-            <h2 id={titleId} style={{ margin: 0, fontSize: 19, fontWeight: 800, letterSpacing: -0.4 }}>
+            <h2 id={titleId} style={{ margin: 0, fontSize: 19, fontWeight: 600, letterSpacing: -0.4 }}>
               {title}
             </h2>
             {subtitle && (
@@ -228,10 +228,10 @@ function ModalShell({
                 border: `1px solid ${theme.borderSubtle}`,
                 background: theme.bgCardAlt,
                 color: theme.textPrimary,
-                borderRadius: 999,
+                borderRadius: 7,
                 padding: "6px 14px",
                 fontSize: 12,
-                fontWeight: 700,
+                fontWeight: 600,
                 cursor: "pointer",
               }}
             >
@@ -269,10 +269,10 @@ function pillButtonStyle(
         : variant === "danger"
         ? "1px solid rgba(217, 45, 32, 0.22)"
         : `1px solid ${theme.borderSubtle}`,
-    borderRadius: 999,
+    borderRadius: 7,
     padding: "9px 17px",
     fontSize: 13,
-    fontWeight: 700,
+    fontWeight: 600,
     background: bg,
     color: fg,
     cursor: disabled ? "not-allowed" : "pointer",
@@ -288,7 +288,7 @@ function inputStyle(theme: DesktopTheme): React.CSSProperties {
   return {
     width: "100%",
     boxSizing: "border-box",
-    borderRadius: 16,
+    borderRadius: 8,
     border: `1px solid ${theme.borderSubtle}`,
     background: theme.bgCardAlt,
     color: theme.textPrimary,
@@ -305,10 +305,10 @@ function InlineError({ theme, message }: { theme: DesktopTheme; message: string 
       style={{
         background: theme.dangerBg,
         color: theme.dangerText,
-        borderRadius: 10,
+        borderRadius: 6,
         padding: "8px 11px",
         fontSize: 12,
-        fontWeight: 600,
+        fontWeight: 500,
       }}
     >
       {message}
@@ -421,7 +421,7 @@ export function SasPairingVerificationModal({
         style={{
           background: theme.brandBlueSoft,
           border: `1px solid ${theme.borderSubtle}`,
-          borderRadius: 18,
+          borderRadius: 8,
           padding: 16,
           display: "flex",
           flexDirection: "column",
@@ -429,7 +429,7 @@ export function SasPairingVerificationModal({
         }}
       >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <div style={{ fontSize: 11, fontWeight: 800, color: theme.accentText, letterSpacing: 0.4 }}>
+          <div style={{ fontSize: 11, fontWeight: 600, color: theme.accentText, letterSpacing: 0.4 }}>
             SECURITY VERIFICATION CODE
           </div>
           <div style={{ fontSize: 22 }}>{prompt.sas.emojis.join(" ")}</div>
@@ -551,7 +551,7 @@ export function IncomingConsentModal({
           style={{
             background: theme.brandBlueSoft,
             border: `1px solid ${theme.borderSubtle}`,
-            borderRadius: 18,
+            borderRadius: 8,
             padding: 14,
             display: "flex",
             flexDirection: "column",
@@ -559,7 +559,7 @@ export function IncomingConsentModal({
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <div style={{ fontSize: 11, fontWeight: 800, color: theme.accentText, letterSpacing: 0.4 }}>
+            <div style={{ fontSize: 11, fontWeight: 600, color: theme.accentText, letterSpacing: 0.4 }}>
               SECURITY VERIFICATION CODE
             </div>
             <div style={{ fontSize: 20 }}>{prompt.sas.emojis.join(" ")}</div>
@@ -572,7 +572,7 @@ export function IncomingConsentModal({
         <div
           style={{
             background: theme.bgCardAlt,
-            borderRadius: 12,
+            borderRadius: 7,
             padding: 12,
             fontSize: 13,
             whiteSpace: "pre-wrap",
@@ -588,10 +588,10 @@ export function IncomingConsentModal({
           style={{
             background: theme.dangerBg,
             color: theme.dangerText,
-            borderRadius: 12,
+            borderRadius: 7,
             padding: "9px 12px",
             fontSize: 12,
-            fontWeight: 700,
+            fontWeight: 600,
           }}
         >
           ⚠ Security warning: one or more files look executable or installable. Only accept from trusted peers.
@@ -603,7 +603,7 @@ export function IncomingConsentModal({
         style={{
           background: theme.bgCardAlt,
           border: `1px solid ${theme.borderSubtle}`,
-          borderRadius: 14,
+          borderRadius: 8,
           padding: "9px 12px",
           display: "flex",
           justifyContent: "space-between",
@@ -613,14 +613,14 @@ export function IncomingConsentModal({
         }}
       >
         <div style={{ minWidth: 0, flex: "1 1 200px" }}>
-          <div style={{ fontSize: 11, fontWeight: 700, color: theme.textMuted }}>
+          <div style={{ fontSize: 11, fontWeight: 600, color: theme.textMuted }}>
             Save destination {overrideSaveDir ? "(Custom for this transfer)" : ""}
             {freeBytes !== undefined && freeBytes > 0 ? ` • ${formatBytes(freeBytes)} free` : ""}
           </div>
           <div
             style={{
               fontSize: 12,
-              fontWeight: 700,
+              fontWeight: 600,
               overflow: "hidden",
               textOverflow: "ellipsis",
               whiteSpace: "nowrap",
@@ -655,7 +655,7 @@ export function IncomingConsentModal({
 
       {prompt.items.length > 1 && (
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12 }}>
-          <span style={{ color: theme.textMuted, fontWeight: 600 }}>
+          <span style={{ color: theme.textMuted, fontWeight: 500 }}>
             {selectedIds.length} of {prompt.items.length} file(s) selected ({formatBytes(selectedBytes)})
           </span>
           <button
@@ -665,7 +665,7 @@ export function IncomingConsentModal({
               border: "none",
               background: "transparent",
               color: theme.accentText,
-              fontWeight: 700,
+              fontWeight: 600,
               fontSize: 12,
               cursor: "pointer",
               padding: "2px 4px",
@@ -694,7 +694,7 @@ export function IncomingConsentModal({
                 border: item.is_executable_warning
                   ? `1px solid ${theme.dangerText}`
                   : `1px solid ${theme.borderSubtle}`,
-                borderRadius: 12,
+                borderRadius: 7,
                 padding: "8px 11px",
                 fontSize: 12,
                 gap: 10,
@@ -728,7 +728,7 @@ export function IncomingConsentModal({
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <div
                     style={{
-                      fontWeight: 650,
+                      fontWeight: 600,
                       overflow: "hidden",
                       textOverflow: "ellipsis",
                       whiteSpace: "nowrap",
@@ -742,11 +742,11 @@ export function IncomingConsentModal({
                         display: "inline-block",
                         marginTop: 2,
                         padding: "1px 7px",
-                        borderRadius: 999,
+                        borderRadius: 5,
                         background: theme.dangerBg,
                         color: theme.dangerText,
                         fontSize: 10.5,
-                        fontWeight: 800,
+                        fontWeight: 600,
                       }}
                     >
                       ⚠ Executable Warning
@@ -774,7 +774,7 @@ export function IncomingConsentModal({
       )}
 
       {!canAccept && (
-        <div style={{ fontSize: 11.5, color: theme.dangerText, fontWeight: 600 }}>
+        <div style={{ fontSize: 11.5, color: theme.dangerText, fontWeight: 500 }}>
           Select at least one file to accept, or click Decline.
         </div>
       )}
@@ -837,10 +837,10 @@ export function BrowserUploadApprovalModal({
             key={`${name}-${idx}`}
             style={{
               background: theme.bgCardAlt,
-              borderRadius: 10,
+              borderRadius: 6,
               padding: "8px 11px",
               fontSize: 12,
-              fontWeight: 600,
+              fontWeight: 500,
               overflow: "hidden",
               textOverflow: "ellipsis",
               whiteSpace: "nowrap",
@@ -902,7 +902,7 @@ export function BrowserVisitorApprovalModal({
       <div
         style={{
           background: theme.bgCardAlt,
-          borderRadius: 12,
+          borderRadius: 7,
           padding: "10px 12px",
           fontSize: 13,
           color: theme.textMuted,
@@ -963,7 +963,7 @@ export function IncomingTextModal({
       <div
         style={{
           background: theme.bgCardAlt,
-          borderRadius: 14,
+          borderRadius: 8,
           padding: 14,
           fontSize: 13,
           lineHeight: 1.5,
@@ -1217,7 +1217,7 @@ export function UtilityModals(props: UtilityModalsProps) {
           }}
           style={{ display: "flex", flexDirection: "column", gap: 8 }}
         >
-          <div style={{ fontSize: 12, fontWeight: 700, color: theme.textMuted }}>CONNECT BY SHORT CODE OR TICKET</div>
+          <div style={{ fontSize: 12, fontWeight: 600, color: theme.textMuted }}>CONNECT BY SHORT CODE OR TICKET</div>
           <div style={{ display: "flex", gap: 8 }}>
             <input
               className="ns-input"
@@ -1265,7 +1265,7 @@ export function UtilityModals(props: UtilityModalsProps) {
           }}
           style={{ display: "flex", flexDirection: "column", gap: 8 }}
         >
-          <div style={{ fontSize: 12, fontWeight: 700, color: theme.textMuted }}>CONNECT DIRECTLY BY IP & PORT</div>
+          <div style={{ fontSize: 12, fontWeight: 600, color: theme.textMuted }}>CONNECT DIRECTLY BY IP & PORT</div>
           <div className="ns-ip-port-grid">
             <input
               className="ns-input"
@@ -1511,7 +1511,7 @@ export function UtilityModals(props: UtilityModalsProps) {
                 style={{
                   background: theme.bgCardAlt,
                   border: `1px solid ${theme.borderSubtle}`,
-                  borderRadius: 14,
+                  borderRadius: 8,
                   padding: "10px 12px",
                   display: "flex",
                   justifyContent: "space-between",
@@ -1521,7 +1521,7 @@ export function UtilityModals(props: UtilityModalsProps) {
                   fontSize: 12,
                 }}
               >
-                <span style={{ fontWeight: 600 }}>
+                <span style={{ fontWeight: 500 }}>
                   Encrypt & move <b>{pendingVaultLock.name}</b> from Downloads into Vault?
                 </span>
                 <div style={{ display: "flex", gap: 6 }}>
@@ -1560,14 +1560,14 @@ export function UtilityModals(props: UtilityModalsProps) {
                       justifyContent: "space-between",
                       alignItems: "center",
                       background: theme.bgCardAlt,
-                      borderRadius: 12,
+                      borderRadius: 7,
                       padding: "9px 12px",
                       fontSize: 12,
                       gap: 10,
                     }}
                   >
                     <div style={{ minWidth: 0 }}>
-                      <div style={{ fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      <div style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                         {item.name}
                       </div>
                       <div style={{ color: theme.textMuted }}>{formatBytes(item.size_bytes)}</div>
@@ -1603,14 +1603,14 @@ export function UtilityModals(props: UtilityModalsProps) {
                   justifyContent: "space-between",
                   alignItems: "center",
                   background: theme.bgCardAlt,
-                  borderRadius: 12,
+                  borderRadius: 7,
                   padding: "9px 12px",
                   fontSize: 12,
                   gap: 10,
                 }}
               >
                 <div style={{ minWidth: 0 }}>
-                  <div style={{ fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <div style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                     {item.name}
                   </div>
                   <div style={{ color: theme.textMuted, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -1673,7 +1673,7 @@ export function UtilityModals(props: UtilityModalsProps) {
           style={{
             background: theme.bgCardAlt,
             border: `1px solid ${theme.borderSubtle}`,
-            borderRadius: 16,
+            borderRadius: 8,
             padding: "12px 14px",
             display: "flex",
             justifyContent: "space-between",
@@ -1683,7 +1683,7 @@ export function UtilityModals(props: UtilityModalsProps) {
           }}
         >
           <div style={{ minWidth: 0, flex: 1 }}>
-            <div style={{ fontSize: 13, fontWeight: 700, wordBreak: "break-word" }}>
+            <div style={{ fontSize: 13, fontWeight: 600, wordBreak: "break-word" }}>
               {isConnected
                 ? `Connected to ${pdStatus?.server_url || cleanInputUrl}`
                 : pdEnabled
@@ -1701,9 +1701,9 @@ export function UtilityModals(props: UtilityModalsProps) {
           <span
             style={{
               padding: "4px 10px",
-              borderRadius: 999,
+              borderRadius: 5,
               fontSize: 11.5,
-              fontWeight: 700,
+              fontWeight: 600,
               background: isConnected
                 ? theme.okBg
                 : pdEnabled
@@ -1736,13 +1736,13 @@ export function UtilityModals(props: UtilityModalsProps) {
           style={{
             background: theme.bgCardAlt,
             border: `1px solid ${theme.borderSubtle}`,
-            borderRadius: 16,
+            borderRadius: 8,
             padding: 12,
             display: "grid",
             gap: 8,
           }}
         >
-          <div style={{ fontSize: 12, fontWeight: 700, color: theme.textMuted }}>
+          <div style={{ fontSize: 12, fontWeight: 600, color: theme.textMuted }}>
             SIGNALING SERVER URL
           </div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
@@ -1786,19 +1786,19 @@ export function UtilityModals(props: UtilityModalsProps) {
           style={{
             background: theme.bgCardAlt,
             border: `1px solid ${theme.borderSubtle}`,
-            borderRadius: 16,
+            borderRadius: 8,
             padding: 12,
             display: "grid",
             gap: 10,
           }}
         >
-          <div style={{ fontSize: 12, fontWeight: 700, color: theme.textMuted }}>
+          <div style={{ fontSize: 12, fontWeight: 600, color: theme.textMuted }}>
             PAIR NEW DEVICE (6-DIGIT KEY)
           </div>
           <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
             {pdStatus?.active_pair_key ? (
               <>
-                <span style={{ fontSize: 13.5, fontWeight: 800, color: theme.accentText }}>
+                <span style={{ fontSize: 13.5, fontWeight: 600, color: theme.accentText }}>
                   Pair Code: {pdStatus.active_pair_key}
                 </span>
                 <button
@@ -1863,18 +1863,18 @@ export function UtilityModals(props: UtilityModalsProps) {
           style={{
             background: theme.bgCardAlt,
             border: `1px solid ${theme.borderSubtle}`,
-            borderRadius: 16,
+            borderRadius: 8,
             padding: 12,
             display: "grid",
             gap: 10,
           }}
         >
-          <div style={{ fontSize: 12, fontWeight: 700, color: theme.textMuted }}>
+          <div style={{ fontSize: 12, fontWeight: 600, color: theme.textMuted }}>
             PUBLIC ROOM (CROSS-NETWORK)
           </div>
           {pdStatus?.public_room_id ? (
             <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-              <span style={{ fontSize: 13.5, fontWeight: 800, color: theme.accentText }}>
+              <span style={{ fontSize: 13.5, fontWeight: 600, color: theme.accentText }}>
                 Public Room: {pdStatus.public_room_id}
               </span>
               <button
@@ -1999,20 +1999,20 @@ export function UtilityModals(props: UtilityModalsProps) {
                   style={{
                     background: theme.bgCardAlt,
                     border: `1px solid ${theme.borderSubtle}`,
-                    borderRadius: 14,
+                    borderRadius: 8,
                     padding: "10px 12px",
                     display: "grid",
                     gap: 4,
                   }}
                 >
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                    <span style={{ fontSize: 13, fontWeight: 700 }}>{f.title}</span>
+                    <span style={{ fontSize: 13, fontWeight: 600 }}>{f.title}</span>
                     <span
                       style={{
                         fontSize: 10.5,
-                        fontWeight: 700,
+                        fontWeight: 600,
                         padding: "2px 8px",
-                        borderRadius: 999,
+                        borderRadius: 5,
                         background: badgeBg,
                         color: badgeColor,
                       }}
@@ -2022,7 +2022,7 @@ export function UtilityModals(props: UtilityModalsProps) {
                   </div>
                   <div style={{ fontSize: 12, color: theme.textMuted, lineHeight: 1.4 }}>{f.plain_explanation}</div>
                   {f.suggested_fix && (
-                    <div style={{ fontSize: 11.5, color: theme.textPrimary, fontWeight: 600 }}>
+                    <div style={{ fontSize: 11.5, color: theme.textPrimary, fontWeight: 500 }}>
                       Fix: {f.suggested_fix}
                     </div>
                   )}
@@ -2136,18 +2136,18 @@ export function UtilityModals(props: UtilityModalsProps) {
           style={{
             background: theme.brandBlueSoft,
             color: theme.textPrimary,
-            borderRadius: 12,
+            borderRadius: 7,
             padding: "8px 11px",
             fontSize: 12,
-            fontWeight: 600,
+            fontWeight: 500,
           }}
         >
           Transport Security: Mandatory E2EE (X25519 + ChaCha20-Poly1305)
         </div>
 
         {props.firewallCommand && (
-          <div style={{ background: theme.bgCardAlt, borderRadius: 12, padding: 10, fontSize: 11, wordBreak: "break-all" }}>
-            <div style={{ fontWeight: 700, marginBottom: 4 }}>OS Firewall Helper Command</div>
+          <div style={{ background: theme.bgCardAlt, borderRadius: 7, padding: 10, fontSize: 11, wordBreak: "break-all" }}>
+            <div style={{ fontWeight: 600, marginBottom: 4 }}>OS Firewall Helper Command</div>
             <div>{props.firewallCommand}</div>
           </div>
         )}
@@ -2398,7 +2398,7 @@ export function QrConnectModal({
         <div style={{ display: "grid", gap: 12 }}>
           <div
             style={{
-              borderRadius: 18,
+              borderRadius: 8,
               overflow: "hidden",
               background: "#0B1224",
               border: `1px solid ${theme.borderSubtle}`,
@@ -2457,7 +2457,7 @@ export function QrConnectModal({
           </div>
 
           {scanStatus && (
-            <div style={{ fontSize: 12, color: theme.accentText, fontWeight: 600 }}>{scanStatus}</div>
+            <div style={{ fontSize: 12, color: theme.accentText, fontWeight: 500 }}>{scanStatus}</div>
           )}
 
           <form
@@ -2493,12 +2493,12 @@ export function QrConnectModal({
           <div
             style={{
               fontSize: 11,
-              fontWeight: 800,
+              fontWeight: 600,
               letterSpacing: 0.4,
               color: theme.accentText,
               background: theme.brandBlueSoft,
               padding: "4px 12px",
-              borderRadius: 999,
+              borderRadius: 5,
             }}
           >
             NEXSEND-TO-NEXSEND PAIRING QR (LAN)
@@ -2507,7 +2507,7 @@ export function QrConnectModal({
             style={{
               position: "relative",
               padding: 18,
-              borderRadius: 24,
+              borderRadius: 10,
               background: theme.isDark ? "#0B1224" : "#FFFFFF",
               border: theme.isDark
                 ? "1px solid rgba(56, 189, 248, 0.36)"
@@ -2520,7 +2520,7 @@ export function QrConnectModal({
             <QrSvgPreview svg={pairingQrSvg} size={190} />
           </div>
           <div style={{ textAlign: "center" }}>
-            <div style={{ fontSize: 11, fontWeight: 700, color: theme.textMuted, marginBottom: 4 }}>
+            <div style={{ fontSize: 11, fontWeight: 600, color: theme.textMuted, marginBottom: 4 }}>
               PEER PAIRING CODE (LAN)
             </div>
             <SegmentedCodeStrip code={snapshot.browser_share.short_access_code} dark={theme.isDark} />
