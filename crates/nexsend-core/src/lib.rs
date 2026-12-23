@@ -8576,6 +8576,25 @@ mod tests {
         .await
         .unwrap();
 
+        // Delta sync compares the sender's listing with local files and replaces changed ones in
+        // place, so the receiver only does it for a device it trusts.
+        let sender_profile = sender.local_identity().profile;
+        receiver.notify_peer_discovered(
+            sender_profile.clone(),
+            DiscoveryMethod::UdpBroadcast,
+            vec![],
+            1_000,
+        );
+        receiver
+            .dispatch(
+                CoreCommand::SetPeerTrust {
+                    device_id: sender_profile.device_id.clone(),
+                    trust_level: TrustLevel::Trusted,
+                },
+                1_001,
+            )
+            .unwrap();
+
         // Round 1: initial sync transfers all 3 files + 1 empty directory
         let r1 = sync_folder_delta_over_lan(&sender, rt_rx.transfer_addr, "sync-r1", &src_folder)
             .await
@@ -8623,6 +8642,35 @@ mod tests {
                 .await
                 .unwrap(),
             b"pub const READY: bool = true;\n"
+        );
+
+        // Regression: once the sender is no longer trusted, a sync query learns nothing about
+        // local files (everything is reported as needed) and existing files are kept: the
+        // incoming copies are saved beside them under the default Rename policy.
+        receiver
+            .dispatch(
+                CoreCommand::SetPeerTrust {
+                    device_id: sender_profile.device_id.clone(),
+                    trust_level: TrustLevel::Unknown,
+                },
+                2_000,
+            )
+            .unwrap();
+        let r4 = sync_folder_delta_over_lan(&sender, rt_rx.transfer_addr, "sync-r4", &src_folder)
+            .await
+            .unwrap();
+        assert_eq!(r4.skipped_unchanged_count, 0);
+        assert_eq!(r4.transferred_files_count, 4);
+        assert_eq!(
+            tokio::fs::read(dst_dir.join("WorkspaceRepo/src/lib.rs"))
+                .await
+                .unwrap(),
+            updated_lib,
+            "the existing file must be left untouched"
+        );
+        assert!(
+            dst_dir.join("WorkspaceRepo/src/lib (1).rs").is_file(),
+            "the untrusted copy is saved beside the existing file"
         );
 
         rt_rx.shutdown().await;
