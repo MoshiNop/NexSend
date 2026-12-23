@@ -6,7 +6,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
-import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
 
 /**
@@ -165,6 +164,10 @@ object LucideIcons {
         lucide("ChevronLeft", "m15 18-6-6 6-6")
     }
 
+    val ChevronUp: ImageVector by lazy {
+        lucide("ChevronUp", "m18 15-6-6-6 6")
+    }
+
     val ChevronDown: ImageVector by lazy {
         lucide("ChevronDown", "m6 9 6 6 6-6")
     }
@@ -254,6 +257,12 @@ object LucideIcons {
         lucide("Smartphone", rectD(5f, 2f, 14f, 20f, 2f), "M12 18h.01")
     }
 
+    val Laptop: ImageVector by lazy {
+        lucide(
+            "Laptop",
+            "M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16",
+        )
+    }
     val Monitor: ImageVector by lazy {
         lucide("Monitor", rectD(2f, 3f, 20f, 14f, 2f), "M8 21L16 21", "M12 17L12 21")
     }
