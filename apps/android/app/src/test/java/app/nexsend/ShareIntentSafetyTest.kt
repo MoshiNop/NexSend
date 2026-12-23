@@ -64,3 +64,27 @@ class ShareIntentSafetyTest {
         assertFalse(NexSendAndroidBridge.isPeerTrustedForAutoSend("Blocked", false))
     }
 }
+
+class SafeVaultLockoutTest {
+
+    @Test
+    fun lockoutGrowsWithConsecutiveFailuresUpToAnHour() {
+        assertTrue(NexSendAndroidBridge.vaultLockoutCooldownMs(1) == 0L)
+        assertTrue(NexSendAndroidBridge.vaultLockoutCooldownMs(2) == 0L)
+        var previous = 0L
+        for (attempt in 3L..12L) {
+            val wait = NexSendAndroidBridge.vaultLockoutCooldownMs(attempt)
+            assertTrue("attempt $attempt", wait >= previous && wait > 0L)
+            previous = wait
+        }
+        assertTrue(NexSendAndroidBridge.vaultLockoutCooldownMs(10) == 60 * 60_000L)
+        assertTrue(NexSendAndroidBridge.vaultLockoutCooldownMs(500) == 60 * 60_000L)
+    }
+
+    @Test
+    fun lockoutWaitIsShownInReadableUnits() {
+        assertTrue(NexSendAndroidBridge.formatVaultLockoutWait(5) == "5s")
+        assertTrue(NexSendAndroidBridge.formatVaultLockoutWait(300) == "5 min")
+        assertTrue(NexSendAndroidBridge.formatVaultLockoutWait(3600) == "1 h")
+    }
+}
