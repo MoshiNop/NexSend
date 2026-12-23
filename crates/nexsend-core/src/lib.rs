@@ -9486,4 +9486,181 @@ mod tests {
 
         let _ = tokio::fs::remove_dir_all(&temp_dir).await;
     }
+
+
+    fn contacts_only_test_core(name: &str) -> NexSendCore {
+        let core = NexSendCore::new(
+            AppSettings {
+                device_name: name.to_string(),
+                ..AppSettings::default()
+            },
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "127.0.0.1",
+            None,
+        );
+        core.dispatch(
+            CoreCommand::SetVisibilityMode {
+                mode: VisibilityMode::ContactsOnly,
+            },
+            1_000,
+        )
+        .unwrap();
+        core
+    }
+
+    fn contacts_only_test_trust(core: &NexSendCore, contact: &NexSendCore) {
+        let profile = contact.local_identity().profile;
+        core.notify_peer_discovered(profile.clone(), DiscoveryMethod::UdpBroadcast, vec![], 1_000);
+        core.dispatch(
+            CoreCommand::SetPeerTrust {
+                device_id: profile.device_id.clone(),
+                trust_level: TrustLevel::Trusted,
+            },
+            1_001,
+        )
+        .unwrap();
+        core.notify_peer_lost(&profile.device_id);
+    }
+
+    /// Regression: a `ContactsOnly` device used to broadcast its signed name and id to the
+    /// whole network. It now sends an anonymous datagram that only a trusted contact answers.
+    #[tokio::test]
+    async fn test_contacts_only_rendezvous_reveals_identity_only_to_trusted_contacts() {
+        use crate::net_discovery::{
+            contacts_only_presence_targets, trusted_contact_device_ids, ContactRendezvousBeacon,
+            UdpDiscoveryNode,
+        };
+
+        let alice = contacts_only_test_core("Alice Laptop");
+        let bob = contacts_only_test_core("Bob Phone");
+        let stranger = contacts_only_test_core("Stranger");
+        contacts_only_test_trust(&alice, &bob);
+        contacts_only_test_trust(&bob, &alice);
+        // The stranger knows Alice's id, but Alice is not looking for the stranger.
+        contacts_only_test_trust(&stranger, &alice);
+
+        let alice_id = alice.local_identity();
+        let bob_id = bob.local_identity();
+        let alice_trusted = trusted_contact_device_ids(&alice.state_snapshot(2_000).trusted_devices);
+        assert_eq!(alice_trusted, vec![bob_id.profile.device_id.clone()]);
+
+        let bind = |core: &NexSendCore| {
+            UdpDiscoveryNode::bind("127.0.0.1:0".parse().unwrap(), core.local_identity(), 53319)
+        };
+        let alice_node = bind(&alice).await.unwrap();
+        let bob_node = bind(&bob).await.unwrap();
+        let stranger_node = bind(&stranger).await.unwrap();
+
+        // What goes on the wire names nobody.
+        let sniffer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        alice_node
+            .send_contact_rendezvous(
+                sniffer.local_addr().unwrap(),
+                &alice_id.profile.device_id,
+                &alice_trusted,
+            )
+            .await
+            .unwrap();
+        let mut raw = vec![0u8; 8192];
+        let (len, _) = sniffer.recv_from(&mut raw).await.unwrap();
+        let wire = String::from_utf8_lossy(&raw[..len]).to_string();
+        assert!(!wire.contains(&alice_id.profile.device_id));
+        assert!(!wire.contains(&bob_id.profile.device_id));
+        assert!(!wire.contains("Alice"));
+        assert!(!wire.contains(&alice_id.profile.public_key_hex));
+        let parsed: ContactRendezvousBeacon = serde_json::from_str(&wire).unwrap();
+        assert_eq!(parsed.tags_hex.len(), 1);
+
+        // The stranger hears it and stays silent.
+        alice_node
+            .send_contact_rendezvous(
+                stranger_node.local_addr().unwrap(),
+                &alice_id.profile.device_id,
+                &alice_trusted,
+            )
+            .await
+            .unwrap();
+        assert!(stranger_node
+            .recv_and_process_once(&stranger)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(tokio::time::timeout(
+            std::time::Duration::from_millis(250),
+            alice_node.recv_and_process_once(&alice)
+        )
+        .await
+        .is_err());
+
+        // Bob recognises his contact and answers Alice alone with his signed presence.
+        alice_node
+            .send_contact_rendezvous(
+                bob_node.local_addr().unwrap(),
+                &alice_id.profile.device_id,
+                &alice_trusted,
+            )
+            .await
+            .unwrap();
+        assert!(bob_node.recv_and_process_once(&bob).await.unwrap().is_none());
+        let reply = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            alice_node.recv_and_process_once(&alice),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+        assert_eq!(reply.profile.device_id, bob_id.profile.device_id);
+
+        // Alice now sees Bob and keeps him updated directly, not by broadcast.
+        let nearby = alice.state_snapshot(now_ms_for_tests()).nearby_devices;
+        let targets = contacts_only_presence_targets(&nearby, 53318);
+        assert_eq!(targets, vec!["127.0.0.1:53318".parse().unwrap()]);
+
+        // A hidden device answers nobody, trusted or not.
+        bob.dispatch(
+            CoreCommand::SetVisibilityMode {
+                mode: VisibilityMode::Hidden,
+            },
+            3_000,
+        )
+        .unwrap();
+        alice_node
+            .send_contact_rendezvous(
+                bob_node.local_addr().unwrap(),
+                &alice_id.profile.device_id,
+                &alice_trusted,
+            )
+            .await
+            .unwrap();
+        assert!(bob_node.recv_and_process_once(&bob).await.unwrap().is_none());
+        assert!(tokio::time::timeout(
+            std::time::Duration::from_millis(250),
+            alice_node.recv_and_process_once(&alice)
+        )
+        .await
+        .is_err());
+
+        // Stale, replayed and malformed datagrams are not recognised.
+        let fresh = ContactRendezvousBeacon::new(&alice_id.profile.device_id, &alice_trusted, 10_000_000).unwrap();
+        let bob_trusted = vec![alice_id.profile.device_id.clone()];
+        assert!(fresh.is_from_trusted_contact_looking_for(&bob_id.profile.device_id, &bob_trusted, 10_000_500));
+        assert!(!fresh.is_from_trusted_contact_looking_for(&bob_id.profile.device_id, &bob_trusted, 10_000_000 + 600_000));
+        assert!(!fresh.is_from_trusted_contact_looking_for(&bob_id.profile.device_id, &[], 10_000_500));
+        let mut shifted = fresh.clone();
+        shifted.timestamp_unix_ms += 1;
+        assert!(!shifted.is_from_trusted_contact_looking_for(&bob_id.profile.device_id, &bob_trusted, 10_000_500));
+        let mut oversized = fresh.clone();
+        oversized.tags_hex = vec![fresh.tags_hex[0].clone(); 65];
+        assert!(!oversized.is_from_trusted_contact_looking_for(&bob_id.profile.device_id, &bob_trusted, 10_000_500));
+        assert!(ContactRendezvousBeacon::new(&alice_id.profile.device_id, &[], 1).is_none());
+    }
+
+    fn now_ms_for_tests() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+    }
 }
