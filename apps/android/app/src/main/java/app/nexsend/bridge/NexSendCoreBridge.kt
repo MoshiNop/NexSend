@@ -683,6 +683,29 @@ class NexSendAndroidBridge(
         context.getSharedPreferences("nexsend_sync_prefs", Context.MODE_PRIVATE)
     }
 
+    private val vaultStore = object : SafeVaultStore {
+        override fun getString(key: String): String? = vaultPrefs.getString(key, null)
+
+        override fun getInt(key: String, default: Int): Int = vaultPrefs.getInt(key, default)
+
+        // commit(), not apply(): the key upgrade removes old values only after this returns true.
+        override fun commit(
+            strings: Map<String, String>,
+            ints: Map<String, Int>,
+            removals: Set<String>
+        ): Boolean {
+            val editor = vaultPrefs.edit()
+            removals.forEach { editor.remove(it) }
+            strings.forEach { (key, value) -> editor.putString(key, value) }
+            ints.forEach { (key, value) -> editor.putInt(key, value) }
+            return editor.commit()
+        }
+    }
+
+    // One unlock or setup at a time: two racing setups could otherwise leave the session holding
+    // a different file key than the one that was stored.
+    private val vaultKeyingLock = Any()
+
     @Volatile
     private var activeVaultPin: String? = null
 
@@ -761,7 +784,7 @@ class NexSendAndroidBridge(
 
                 val customUri = syncPrefs.getString(KEY_CUSTOM_TREE_URI, null)
                 val customLabel = syncPrefs.getString(KEY_CUSTOM_TREE_LABEL, null)
-                val vaultInit = vaultPrefs.contains("vault_verifier")
+                val vaultInit = SafeVaultKeying.readStored(vaultStore) != StoredSafeVault.None
                 val detectedIps = detectLocalIpv4AddressesCached(forceRefresh = true)
                 val firstIp = detectedIps.firstOrNull() ?: "127.0.0.1"
                 primaryIp = firstIp
@@ -2906,14 +2929,9 @@ class NexSendAndroidBridge(
     // =========================================================================
     // Portable Safe Vault backed exclusively by Rust `nexsend-core` (`NXVLT2` ChaCha20-Poly1305)
     // =========================================================================
-    private fun ByteArray.toHexLower(): String =
-        joinToString("") { "%02x".format(it.toInt() and 0xFF) }
-
-    private fun deriveNativeVaultKeyHex(
-        pin: String,
-        saltHex: String,
-        iterations: Int = VAULT_PBKDF2_ROUNDS
-    ): String? {
+    // PBKDF2-HMAC-SHA256 in the Rust core. The iteration count comes from the stored vault record
+    // (see SafeVaultKeying), never from a default here.
+    private fun deriveNativeVaultKeyHex(pin: String, saltHex: String, iterations: Int): String? {
         if (!NexSendNative.isLoaded) return null
         val resp = NexSendNative.nativeVaultDeriveKeyHex(pin, saltHex, iterations)
         return safeCatching("CoreBridge", "parse nativeVaultDeriveKeyHex") {
@@ -2935,7 +2953,11 @@ class NexSendAndroidBridge(
             setupOrUnlockSafeVault(pin)
         }
 
-    fun setupOrUnlockSafeVault(pin: String): Boolean {
+    fun setupOrUnlockSafeVault(pin: String): Boolean = synchronized(vaultKeyingLock) {
+        setupOrUnlockSafeVaultLocked(pin)
+    }
+
+    private fun setupOrUnlockSafeVaultLocked(pin: String): Boolean {
         val now = System.currentTimeMillis()
         // The attempt counter and lockout are stored, not just held in memory: otherwise
         // force-stopping the app would hand out a fresh set of guesses each time.
@@ -2950,10 +2972,7 @@ class NexSendAndroidBridge(
             return false
         }
         val trimmed = pin.trim()
-        val storedSaltHex = vaultPrefs.getString("vault_salt_hex", null)
-        val storedVerifier = vaultPrefs.getString("vault_verifier", null)
-        val storedRounds = vaultPrefs.getInt("vault_kdf_rounds", VAULT_PBKDF2_ROUNDS)
-        val isExistingVault = storedSaltHex != null && storedVerifier != null
+        val isExistingVault = SafeVaultKeying.readStored(vaultStore) != StoredSafeVault.None
         val minRequiredLen = if (isExistingVault) 4 else 6
         if (trimmed.length < minRequiredLen) {
             showToast("Passcode must be at least $minRequiredLen characters")
@@ -2964,36 +2983,48 @@ class NexSendAndroidBridge(
             return false
         }
 
-        if (storedSaltHex != null && storedVerifier != null) {
-            val keyHex = deriveNativeVaultKeyHex(trimmed, storedSaltHex, storedRounds) ?: run {
-                showToast("Failed to derive Safe Vault key")
-                return false
+        if (isExistingVault) {
+            // A vault with older key-derivation parameters is moved to the current ones inside
+            // unlock(), and only once the PIN has been confirmed.
+            val result = safeCatching("CoreBridge", "unlock Safe Vault") {
+                SafeVaultKeying.unlock(
+                    store = vaultStore,
+                    pin = trimmed,
+                    deriveKeyHex = ::deriveNativeVaultKeyHex,
+                    computeVerifier = NexSendNative::nativeVaultComputeVerifier,
+                    random = SecureRandom()
+                )
+            } ?: SafeVaultUnlockResult.Unavailable("Failed to derive Safe Vault key")
+            return when (result) {
+                is SafeVaultUnlockResult.Unlocked -> {
+                    if (result.upgrade == SafeVaultUpgrade.PENDING) {
+                        NexSendDiagLog.warn(
+                            "CoreBridge",
+                            "Safe Vault key upgrade not completed; it will be retried on the next unlock"
+                        )
+                    }
+                    handleVaultMatchResult(true, trimmed, result.masterKeyHex, "Safe Vault unlocked ✓")
+                }
+                is SafeVaultUnlockResult.WrongPin -> handleVaultMatchResult(false, trimmed, null, "")
+                is SafeVaultUnlockResult.Unavailable -> {
+                    showToast(result.reason)
+                    false
+                }
             }
-            val candidateVerifier = NexSendNative.nativeVaultComputeVerifier(keyHex)
-            val matched = candidateVerifier.isNotBlank() && MessageDigest.isEqual(
-                storedVerifier.toByteArray(Charsets.UTF_8),
-                candidateVerifier.toByteArray(Charsets.UTF_8)
-            )
-            return handleVaultMatchResult(matched, trimmed, keyHex, "Safe Vault unlocked ✓")
         }
 
-        val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
-        val saltHex = salt.toHexLower()
-        val keyHex = deriveNativeVaultKeyHex(trimmed, saltHex, VAULT_PBKDF2_ROUNDS) ?: run {
+        val masterKeyHex = safeCatching("CoreBridge", "create Safe Vault") {
+            SafeVaultKeying.createVault(
+                store = vaultStore,
+                pin = trimmed,
+                deriveKeyHex = ::deriveNativeVaultKeyHex,
+                random = SecureRandom()
+            )
+        } ?: run {
             showToast("Failed to initialize Safe Vault key")
             return false
         }
-        val verifier = NexSendNative.nativeVaultComputeVerifier(keyHex)
-        if (verifier.isBlank()) {
-            showToast("Failed to compute Safe Vault verifier")
-            return false
-        }
-        vaultPrefs.edit()
-            .putString("vault_salt_hex", saltHex)
-            .putString("vault_verifier", verifier)
-            .putInt("vault_kdf_rounds", VAULT_PBKDF2_ROUNDS)
-            .apply()
-        return handleVaultMatchResult(true, trimmed, keyHex, "Safe Vault PIN initialized ✓")
+        return handleVaultMatchResult(true, trimmed, masterKeyHex, "Safe Vault PIN initialized ✓")
     }
 
     // The failed-attempt count is written synchronously on purpose (see below).
@@ -3102,21 +3133,28 @@ class NexSendAndroidBridge(
         return allCleared
     }
 
+    // May derive a key from the PIN, which is slow: call it off the main thread.
     private fun resolveActiveVaultKeyHex(pin: String?): String? {
         activeVaultKeyHex?.takeIf { it.length == 64 }?.let { return it }
         val trimmed = pin?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val saltHex = vaultPrefs.getString("vault_salt_hex", null) ?: return null
-        val rounds = vaultPrefs.getInt("vault_kdf_rounds", VAULT_PBKDF2_ROUNDS)
-        return deriveNativeVaultKeyHex(trimmed, saltHex, rounds)
+        val result = safeCatching("CoreBridge", "derive Safe Vault key from PIN") {
+            SafeVaultKeying.verifyPin(
+                stored = SafeVaultKeying.readStored(vaultStore),
+                pin = trimmed,
+                deriveKeyHex = ::deriveNativeVaultKeyHex,
+                computeVerifier = NexSendNative::nativeVaultComputeVerifier
+            )
+        }
+        return (result as? SafeVaultUnlockResult.Unlocked)?.masterKeyHex
     }
 
     fun lockContentUrisIntoSafeVault(uris: List<Uri>, pin: String? = null) {
-        val keyHex = resolveActiveVaultKeyHex(pin)
-        if (keyHex == null) {
-            showToast("Unlock or initialize Safe Vault PIN first")
-            return
-        }
         scope.launch {
+            val keyHex = resolveActiveVaultKeyHex(pin)
+            if (keyHex == null) {
+                showToast("Unlock or initialize Safe Vault PIN first")
+                return@launch
+            }
             awaitNativeReady()
             stageDir.mkdirs()
             vaultDir.mkdirs()
@@ -3153,12 +3191,12 @@ class NexSendAndroidBridge(
     }
 
     fun lockStagedFileIntoSafeVault(item: StagedFileUiModel, pin: String? = null) {
-        val keyHex = resolveActiveVaultKeyHex(pin)
-        if (keyHex == null) {
-            showToast("Unlock or initialize Safe Vault PIN first")
-            return
-        }
         scope.launch {
+            val keyHex = resolveActiveVaultKeyHex(pin)
+            if (keyHex == null) {
+                showToast("Unlock or initialize Safe Vault PIN first")
+                return@launch
+            }
             awaitNativeReady()
             vaultDir.mkdirs()
             safeCatching("CoreBridge", "lockStagedFileIntoSafeVault") {
@@ -3186,12 +3224,12 @@ class NexSendAndroidBridge(
     }
 
     fun moveReceivedFileToVault(entry: RecentFileUiModel, pin: String? = null) {
-        val keyHex = resolveActiveVaultKeyHex(pin)
-        if (keyHex == null) {
-            showToast("Unlock or initialize Safe Vault PIN first")
-            return
-        }
         scope.launch {
+            val keyHex = resolveActiveVaultKeyHex(pin)
+            if (keyHex == null) {
+                showToast("Unlock or initialize Safe Vault PIN first")
+                return@launch
+            }
             awaitNativeReady()
             stageDir.mkdirs()
             vaultDir.mkdirs()
@@ -3277,13 +3315,13 @@ class NexSendAndroidBridge(
     }
 
     fun unlockFromSafeVault(vaultItem: VaultFileUiModel, pin: String? = null) {
-        val effectivePin = pin?.takeIf { it.isNotBlank() } ?: activeVaultPin
-        val keyHex = resolveActiveVaultKeyHex(effectivePin)
-        if (keyHex == null) {
-            showToast("Enter Safe Vault PIN to decrypt")
-            return
-        }
         scope.launch {
+            val effectivePin = pin?.takeIf { it.isNotBlank() } ?: activeVaultPin
+            val keyHex = resolveActiveVaultKeyHex(effectivePin)
+            if (keyHex == null) {
+                showToast("Enter Safe Vault PIN to decrypt")
+                return@launch
+            }
             awaitNativeReady()
             stageDir.mkdirs()
             val tempDecrypted = File(stageDir, "vault_restore_${UUID.randomUUID()}_${sanitizeSingleName(vaultItem.name)}")
@@ -6519,7 +6557,6 @@ class NexSendAndroidBridge(
         fun isPeerTrustedForAutoSend(trustLevel: String, isFavorite: Boolean): Boolean =
             isFavorite || trustLevel == "Trusted" || trustLevel == "MyDevice"
 
-        private const val VAULT_PBKDF2_ROUNDS = 100_000
         private const val NET_CACHE_TTL_MS = 3_000L
         private const val KEY_CUSTOM_TREE_URI = "custom_download_tree_uri"
         private const val KEY_CUSTOM_TREE_LABEL = "custom_download_tree_label"
