@@ -538,6 +538,27 @@ fn parse_cli_args(raw: &[String]) -> Result<CliParsed, String> {
     })
 }
 
+/// Saves CLI state, first restoring the Quick Save mode that `--yes` overrode for this run.
+fn persist_cli_state(
+    core: &NexSendCore,
+    data_dir: &Path,
+    quick_save_mode_to_persist: Option<QuickSaveMode>,
+) {
+    if let Some(mode) = quick_save_mode_to_persist {
+        let _ = core.dispatch(
+            CoreCommand::SetQuickSaveMode { mode },
+            now_ms(),
+        );
+    }
+    if let Err(err) = core.save_to_dir(data_dir) {
+        eprintln!(
+            "Warning: could not save NexSend state to '{}': {}",
+            data_dir.display(),
+            err.user_message()
+        );
+    }
+}
+
 fn spawn_cli_event_assistant(
     core: NexSendCore,
     auto_accept: bool,
@@ -546,7 +567,14 @@ fn spawn_cli_event_assistant(
     let mut rx = core.subscribe_events();
     tokio::spawn(async move {
         let mut last_pct_by_transfer: HashMap<String, u64> = HashMap::new();
-        while let Ok(ev) = rx.recv().await {
+        loop {
+            let ev = match rx.recv().await {
+                Ok(ev) => ev,
+                // Falling behind on a burst of progress events must not end the assistant:
+                // approval and verification prompts that follow would go unanswered.
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            };
             match ev {
                 CoreEvent::SasPairingVerificationRequired { peer_profile, sas } => {
                     if auto_accept {
@@ -1479,11 +1507,8 @@ async fn main() {
         device_name: std::env::var("COMPUTERNAME")
             .or_else(|_| std::env::var("HOSTNAME"))
             .unwrap_or_else(|_| "NexSend CLI".to_string()),
-        quick_save_mode: if parsed.auto_accept {
-            QuickSaveMode::On
-        } else {
-            QuickSaveMode::Off
-        },
+        // `--yes` is applied below as a per-run override; it is never the persisted default.
+        quick_save_mode: QuickSaveMode::Off,
         ..AppSettings::default()
     };
 
@@ -1517,7 +1542,12 @@ async fn main() {
         );
     }
 
-    // Preserve saved QuickSaveMode unless --yes was explicitly passed on the CLI.
+    // `--yes` turns Quick Save on for this run only. The mode that was saved before is written
+    // back whenever state is persisted, so a single `-y` does not leave every later run (and the
+    // desktop app sharing this data directory) auto-accepting transfers.
+    let quick_save_mode_to_persist = parsed
+        .auto_accept
+        .then(|| core.state_snapshot(now_ms()).settings.quick_save_mode);
     if parsed.auto_accept {
         let _ = core.dispatch(
             CoreCommand::SetQuickSaveMode {
@@ -1735,7 +1765,7 @@ async fn main() {
                 }
             };
 
-            let _ = core.save_to_dir(&data_dir);
+            persist_cli_state(&core, &data_dir, quick_save_mode_to_persist);
             let web_port = rt.browser_share_addr.port();
             let web_url = if snap.browser_share.short_access_code.is_empty() {
                 format!("http://{lan_ip}:{web_port}")
@@ -1766,7 +1796,7 @@ async fn main() {
             println!("  Quick Save    : {quick_save_label}");
             let _ = tokio::signal::ctrl_c().await;
             assistant.abort();
-            let _ = core.save_to_dir(&data_dir);
+            persist_cli_state(&core, &data_dir, quick_save_mode_to_persist);
             rt.shutdown().await;
         }
 
@@ -1853,7 +1883,7 @@ async fn main() {
                 }
             }
             assistant.abort();
-            let _ = core.save_to_dir(&data_dir);
+            persist_cli_state(&core, &data_dir, quick_save_mode_to_persist);
         }
 
         "receive" => {
@@ -1896,7 +1926,7 @@ async fn main() {
                 parsed.json_output,
             )
             .await;
-            let _ = core.save_to_dir(&data_dir);
+            persist_cli_state(&core, &data_dir, quick_save_mode_to_persist);
 
             match res {
                 Ok(done) => {
@@ -1953,7 +1983,7 @@ async fn main() {
                 parsed.json_output,
             )
             .await;
-            let _ = core.save_to_dir(&data_dir);
+            persist_cli_state(&core, &data_dir, quick_save_mode_to_persist);
 
             match res {
                 Ok((tid, file_count, done)) => {
@@ -2007,7 +2037,7 @@ async fn main() {
                 effective_auto_accept,
             )
             .await;
-            let _ = core.save_to_dir(&data_dir);
+            persist_cli_state(&core, &data_dir, quick_save_mode_to_persist);
 
             match res {
                 Ok((tid, done)) => {
@@ -2062,7 +2092,7 @@ async fn main() {
                 parsed.json_output,
             )
             .await;
-            let _ = core.save_to_dir(&data_dir);
+            persist_cli_state(&core, &data_dir, quick_save_mode_to_persist);
 
             match res {
                 Ok((_tid, summary)) => {
@@ -2159,7 +2189,7 @@ async fn main() {
                 parsed.json_output,
             )
             .await;
-            let _ = core.save_to_dir(&data_dir);
+            persist_cli_state(&core, &data_dir, quick_save_mode_to_persist);
 
             match res {
                 Ok((tid, done)) => {
@@ -2232,7 +2262,7 @@ async fn main() {
                 parsed.json_output,
             )
             .await;
-            let _ = core.save_to_dir(&data_dir);
+            persist_cli_state(&core, &data_dir, quick_save_mode_to_persist);
 
             match res {
                 Ok(done) => {
