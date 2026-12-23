@@ -140,6 +140,18 @@ fun hasCargoNdkOnPath(isWindows: Boolean): Boolean {
     return pathDirs.any { dir -> dir.isNotBlank() && File(dir, exeName).isFile }
 }
 
+/**
+ * Starts the process and copies its output into the build log until it ends.
+ *
+ * `inheritIO()` is not used here: in a forked Gradle daemon nothing reads the inherited pipe,
+ * so a talkative child such as cargo blocks as soon as the pipe is full and the build hangs.
+ */
+fun startForwardingOutput(builder: ProcessBuilder): Process {
+    val proc = builder.redirectErrorStream(true).start()
+    proc.inputStream.bufferedReader().useLines { lines -> lines.forEach { println(it) } }
+    return proc
+}
+
 tasks.register("buildRustJniLibs") {
     group = "rust"
     description = "Cross-compiles crates/nexsend-ffi into src/main/jniLibs/{arm64-v8a,armeabi-v7a,x86_64}/libnexsend_ffi.so"
@@ -200,8 +212,7 @@ tasks.register("buildRustJniLibs") {
                     environment()["ANDROID_NDK_HOME"] = ndkDir.absolutePath
                     environment()["CARGO_TARGET_DIR"] = cargoTargetDir.absolutePath
                 }
-                .inheritIO()
-                .start()
+                .let(::startForwardingOutput)
             val code = proc.waitFor()
             if (code != 0) {
                 throw GradleException("cargo ndk build failed with exit code $code")
@@ -253,8 +264,7 @@ tasks.register("buildRustJniLibs") {
                             environment()["AR_$envSafeTriple"] = llvmAr.absolutePath
                         }
                     }
-                    .inheritIO()
-                    .start()
+                    .let(::startForwardingOutput)
                 val code = proc.waitFor()
                 if (code != 0) {
                     throw GradleException("cargo build for $rustTriple failed with exit code $code")
