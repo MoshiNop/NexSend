@@ -2,6 +2,8 @@
 
 package app.nexsend.ui.sheets
 
+import app.nexsend.ui.soft.softSurface
+import app.nexsend.ui.soft.SoftIconBox
 import app.nexsend.ui.soft.SoftLabel
 import app.nexsend.ui.soft.SoftCheckMark
 import app.nexsend.ui.soft.SoftFileIconBox
@@ -119,7 +121,8 @@ fun SendPickerSheet(
                 icon = LucideIcons.FileText,
                 title = "Files",
                 subtitle = "Any document",
-                bg = soft.lavender,
+                bg = soft.butter,
+                tint = soft.butterInk,
                 onClick = {
                     onDismissForPicker()
                     onPickFiles()
@@ -132,7 +135,8 @@ fun SendPickerSheet(
                 icon = LucideIcons.Folder,
                 title = "Folder",
                 subtitle = "Delta sync tree",
-                bg = soft.butter,
+                bg = soft.lavender,
+                tint = soft.lavenderInk,
                 onClick = {
                     onDismissForPicker()
                     onPickFolder()
@@ -151,6 +155,7 @@ fun SendPickerSheet(
                 title = "Photos",
                 subtitle = "Photo Picker",
                 bg = soft.peach,
+                tint = soft.peachInk,
                 onClick = {
                     onDismissForPicker()
                     onPickPhotos()
@@ -163,7 +168,8 @@ fun SendPickerSheet(
                 icon = LucideIcons.Film,
                 title = "Videos",
                 subtitle = "Original quality",
-                bg = soft.mint,
+                bg = soft.blush,
+                tint = soft.blushInk,
                 onClick = {
                     onDismissForPicker()
                     onPickVideos()
@@ -225,33 +231,20 @@ private fun SoftSendOptionTile(
     title: String,
     subtitle: String,
     bg: Color,
+    tint: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
         modifier = modifier
             .defaultMinSize(minHeight = 96.dp)
-            .clip(RoundedCornerShape(22.dp))
-            .background(bg)
+            .softSurface(soft.card, RoundedCornerShape(22.dp), soft.line)
             .softPressable(onClick = onClick)
             .semantics { contentDescription = "$title, $subtitle" }
-            .padding(16.dp),
+            .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color.White.copy(alpha = 0.72f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = soft.ink,
-                modifier = Modifier.size(19.dp),
-            )
-        }
+        SoftIconBox(icon = icon, background = bg, tint = tint, size = 38.dp)
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = SoftType.itemTitle, color = soft.ink)
             Text(subtitle, style = SoftType.meta, color = soft.ink2)
@@ -405,8 +398,7 @@ fun HotspotAndBluetoothSheet(
         subtitle = "Transfer without a Wi-Fi router using Local-Only Hotspot, 5 GHz Wi-Fi Direct, or BLE Fast Beacon.",
     ) {
         SoftCard(
-            backgroundColor = if (state.hotspotActive) soft.butter else s.card,
-            shape = RoundedCornerShape(22.dp),
+            backgroundColor = if (state.hotspotActive) s.accentSoft else s.card,
             contentPadding = PaddingValues(16.dp),
         ) {
             val ink = if (state.hotspotActive) soft.ink else s.ink
@@ -478,8 +470,7 @@ fun HotspotAndBluetoothSheet(
         }
 
         SoftCard(
-            backgroundColor = if (state.wifiDirectActive) soft.mint else s.card,
-            shape = RoundedCornerShape(22.dp),
+            backgroundColor = if (state.wifiDirectActive) s.accentSoft else s.card,
             contentPadding = PaddingValues(16.dp),
         ) {
             val ink = if (state.wifiDirectActive) soft.ink else s.ink
