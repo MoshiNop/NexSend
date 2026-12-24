@@ -95,7 +95,7 @@ impl QrMatrix {
         }
 
         let mut data_cw = Vec::with_capacity(total_data_cw);
-        for chunk in bits.chunks_exact(8) {
+        for chunk in bits.as_chunks::<8>().0 {
             let mut v = 0u8;
             for &b in chunk {
                 v = (v << 1) | b;
