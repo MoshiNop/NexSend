@@ -67,9 +67,23 @@ Light, dark or automatic mode, four surface palettes (Paper, Mist, Sage, Snow) a
 
 ## Quick start
 
-There are no prebuilt downloads in this repository yet: you build the apps from source. The full instructions, with prerequisites for each platform, are in [Building from source](docs/BUILDING.md).
+### Download
 
-### Desktop (Windows and Linux)
+Prebuilt files are on the [Releases](https://github.com/MoshiNop/NexSend/releases) page.
+
+| File | For |
+| :-- | :-- |
+| `NexSend-<version>-android-arm64-v8a.apk` | Most Android phones and tablets. The smaller download |
+| `NexSend-<version>-android-universal.apk` | Any supported Android device: 64-bit ARM, 32-bit ARM and x86_64 |
+| `NexSend-<version>-windows-x64-setup.exe` | 64-bit Windows |
+
+The Windows installer is not code-signed, so SmartScreen warns the first time it runs. On Android, allow your browser or file manager to install apps when asked. For Linux and the command-line tool, build from source.
+
+### Build from source
+
+The full instructions, with prerequisites for each platform, are in [Building from source](docs/BUILDING.md).
+
+**Desktop (Windows and Linux)**
 
 ```bash
 npm --prefix apps/desktop ci
@@ -77,7 +91,7 @@ npm --prefix apps/desktop run tauri dev      # run the app
 npm --prefix apps/desktop run tauri build    # build installers
 ```
 
-### Android
+**Android**
 
 ```bash
 cd apps/android
@@ -85,6 +99,8 @@ cd apps/android
 ```
 
 ### Command line
+
+The command-line tool runs from source:
 
 ```bash
 # See who is nearby
