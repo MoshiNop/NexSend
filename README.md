@@ -13,7 +13,7 @@ No account, no cloud upload, no telemetry. One Rust engine behind every app.
 ![License](https://img.shields.io/badge/license-MIT-4F4FB0)
 
 [Features](#features) ·
-[Screenshots](#screenshots) ·
+[Appearance](#appearance) ·
 [Quick start](#quick-start) ·
 [How it works](#how-it-works) ·
 [Security](#security-at-a-glance) ·
@@ -21,7 +21,7 @@ No account, no cloud upload, no telemetry. One Rust engine behind every app.
 
 <br>
 
-<img src="assets/screenshots/desktop-home-light.png" alt="NexSend desktop app, Home screen" width="860">
+<img src="assets/screenshots/nexsend-light.png" alt="NexSend on the desktop and on Android" width="860">
 
 </div>
 
@@ -53,23 +53,13 @@ No account, no cloud upload, no telemetry. One Rust engine behind every app.
 
 The interface is English only.
 
-## Screenshots
+## Appearance
+
+Light, dark or automatic mode, four surface palettes (Paper, Mist, Sage, Snow) and six accents. Both apps follow the same design; the details are in the [design system](docs/DESIGN_SYSTEM.md).
 
 <div align="center">
 
-<img src="assets/screenshots/android-light.png" alt="NexSend for Android: Home, Transfer, Files and Connect" width="860">
-
-<br><br>
-
-<img src="assets/screenshots/android-dark.png" alt="NexSend for Android in dark mode: Home, Transfer, Appearance settings and Connect" width="860">
-
-<br><br>
-
-<img src="assets/screenshots/desktop-home-dark.png" alt="NexSend desktop app in dark mode" width="860">
-
-<br><br>
-
-<img src="assets/screenshots/desktop-themes.png" alt="Six of the palette and accent combinations" width="860">
+<img src="assets/screenshots/nexsend-dark.png" alt="NexSend in dark mode on the desktop and on Android" width="860">
 
 <sub>Rendered from the apps' own interface code with sample data.</sub>
 
