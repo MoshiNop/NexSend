@@ -121,9 +121,9 @@ Two springier variants are reserved for small parts that should land with a slig
 | :-- | :-- | :-- |
 | **Dock** | Android | A floating pill with four destinations and a round accent **+** in the middle. The active destination expands to show its label |
 | **Tick dial** | Transfer | 72 ticks around a large percentage; ticks light up in turn and the leading one takes the accent |
-| **Radar** | Home | Concentric rings with nearby devices placed around "you" and a slow sweep in the accent |
+| **Radar** | Home | Concentric rings with nearby devices placed around "you" and a slow sweep in the accent, one turn in 8 seconds |
 | **Segmented control** | Everywhere | A pill track with a raised thumb for one-of-a-few choices |
-| **Skin swatch** | Appearance | A miniature page and card in the palette's colors with a stroke of the current accent |
+| **Skin swatch** | Appearance | A miniature page and card in the palette's colors with a stroke of the current accent. The page is washed with the palette's hue stated plainly (sand for Paper, blue for Mist, green for Sage, white or grey for Snow), so the four are told apart at a glance |
 | **Accent dot** | Appearance | A disc of the accent; the chosen one gains a ring and a check |
 | **Mono label** | Everywhere | Small uppercase Geist Mono, for section headers and metadata |
 
