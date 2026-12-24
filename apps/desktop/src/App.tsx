@@ -1375,7 +1375,7 @@ export function NexSendDesktopApp({
             <span>{locStrings["action.send"] ?? "Send Files"}</span>
           </button>
 
-          <nav aria-label="Primary navigation" style={{ display: "grid", gap: 2 }}>
+          <nav aria-label="Primary navigation" style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 2 }}>
             {navItems.map((item, idx) => {
               const active = tab === item.id;
               return (
@@ -1388,7 +1388,7 @@ export function NexSendDesktopApp({
                   style={{ color: active ? theme.textPrimary : theme.textMuted }}
                 >
                   {renderNavIcon(item.id, active)}
-                  <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <span style={{ flex: 1, minWidth: 0, lineHeight: 1.25 }}>
                     {item.label}
                   </span>
                   {item.badge !== undefined && item.badge > 0 && (
@@ -1419,7 +1419,7 @@ export function NexSendDesktopApp({
             })}
           </nav>
 
-          <div style={{ marginTop: "auto", display: "grid", gap: 2 }}>
+          <div style={{ marginTop: "auto", display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 2 }}>
             <button
               className="ns-nav-btn"
               onClick={() =>
@@ -1443,10 +1443,21 @@ export function NexSendDesktopApp({
                 size={38}
               />
               <div style={{ minWidth: 0, flex: 1 }}>
-                <div style={{ fontSize: 13.5, fontWeight: 400, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                <div
+                  style={{
+                    fontSize: 13.5,
+                    fontWeight: 400,
+                    lineHeight: 1.25,
+                    display: "-webkit-box",
+                    WebkitBoxOrient: "vertical",
+                    WebkitLineClamp: 2,
+                    overflow: "hidden",
+                    overflowWrap: "anywhere",
+                  }}
+                >
                   {snapshot.local_profile.display_name}
                 </div>
-                <div className="ns-micro" style={{ marginTop: 3, color: theme.textMuted, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                <div className="ns-micro" style={{ marginTop: 3, color: theme.textMuted, lineHeight: 1.35 }}>
                   {snapshot.effective_visibility === "Everyone"
                     ? "Visible to everyone"
                     : snapshot.effective_visibility === "ContactsOnly"
@@ -1501,7 +1512,7 @@ export function NexSendDesktopApp({
               </div>
             </div>
 
-            <div style={{ position: "relative", flex: 1, maxWidth: 440, minWidth: 160 }}>
+            <div className="ns-toolbar-search" style={{ position: "relative", flex: 1, maxWidth: 440, minWidth: 160 }}>
               <span
                 aria-hidden="true"
                 style={{
