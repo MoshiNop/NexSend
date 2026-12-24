@@ -47,10 +47,11 @@ android {
         versionCode = 1
         versionName = "0.1.0"
 
-        if (!requestedAbis.isNullOrEmpty()) {
-            ndk {
-                abiFilters += requestedAbis
-            }
+        // Package only the ABIs the Rust engine is built for. Without a filter, libraries that
+        // ship an x86 build would put a lib/x86 folder in the APK with no engine in it, and the
+        // app would install on a 32-bit x86 device and then fail to start.
+        ndk {
+            abiFilters += requestedAbis?.takeIf { it.isNotEmpty() } ?: allAndroidAbis.keys
         }
     }
 
