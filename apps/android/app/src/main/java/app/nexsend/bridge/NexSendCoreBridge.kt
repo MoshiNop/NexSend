@@ -501,6 +501,10 @@ data class AndroidUiState(
     val conflictResolutionPolicy: String = "Rename",
     val sendMode: String = "SingleRecipient",
     val themeMode: String = "System",
+    /** Surface palette: "paper", "mist", "sage" or "snow". */
+    val uiSkin: String = "paper",
+    /** Accent: "claret", "ochre", "pine", "azure", "iris", "mulberry" or "dynamic". */
+    val uiAccent: String = "claret",
     val saveToGallery: Boolean = true,
     val autoFinishTransfers: Boolean = true,
     val privacyNoHistoryMode: Boolean = false,
@@ -5749,6 +5753,8 @@ class NexSendAndroidBridge(
                         conflictResolutionPolicy = settings?.optString("conflict_resolution_policy", "Rename") ?: "Rename",
                         sendMode = settings?.optString("send_mode", "SingleRecipient") ?: "SingleRecipient",
                         themeMode = settings?.optString("theme", "System") ?: "System",
+                        uiSkin = settings?.optString("ui_skin", "paper")?.ifBlank { "paper" } ?: "paper",
+                        uiAccent = settings?.optString("ui_accent", "claret")?.ifBlank { "claret" } ?: "claret",
                         browserShareRunning = browser?.optString("status", "Running") == "Running",
                         browserShareUrl = browser?.optString("url", "http://$mainIp:$webPort") ?: "http://$mainIp:$webPort",
                         browserShareSlugUrl = browser?.optString("share_url_with_slug", "").orEmpty(),

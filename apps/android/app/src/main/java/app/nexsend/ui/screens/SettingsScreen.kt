@@ -1,5 +1,29 @@
 package app.nexsend.ui.screens
 
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateColorAsState
+import app.nexsend.ui.soft.SoftEase
+import app.nexsend.ui.soft.SoftLabel
+import app.nexsend.ui.theme.SoftAccent
+import app.nexsend.ui.theme.SoftSkin
 import app.nexsend.ui.soft.softMonogram
 import app.nexsend.ui.soft.softSeedTone
 import app.nexsend.ui.soft.softPlatformIcon
@@ -402,7 +426,7 @@ fun SettingsScreen(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text("Theme", style = SoftType.itemTitle, color = s.ink)
+                    Text("Mode", style = SoftType.itemTitle, color = s.ink)
                     SoftSegmentedControl(
                         options = primaryThemeLabels,
                         selectedIndex = selectedThemeIdx,
@@ -413,31 +437,90 @@ fun SettingsScreen(
                                 put("command", "set_theme_preference")
                                 put("theme", mode)
                             }
-                            bridge.dispatchCommand(cmd.toString(), "Theme set to $mode")
+                            bridge.dispatchCommand(cmd.toString(), "Mode set to ${primaryThemeLabels[idx]}")
                         },
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SoftChip(
-                            label = "AMOLED Black",
-                            selected = state.themeMode.equals("Amoled", ignoreCase = true),
-                            onClick = {
-                                val cmd = JSONObject().apply {
-                                    put("command", "set_theme_preference")
-                                    put("theme", "Amoled")
-                                }
-                                bridge.dispatchCommand(cmd.toString(), "Theme set to Amoled")
-                            },
-                        )
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            SoftChip(
-                                label = "Dynamic",
-                                selected = state.themeMode.equals("Dynamic", ignoreCase = true),
+                }
+
+                SoftSettingDivider()
+                val activeSkin = SoftSkin.fromId(state.uiSkin)
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    SoftTextWithPillRow(title = "Theme", value = activeSkin.label)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SoftSkin.entries.forEach { skin ->
+                            SoftSkinSwatch(
+                                skin = skin,
+                                selected = skin == activeSkin,
                                 onClick = {
                                     val cmd = JSONObject().apply {
-                                        put("command", "set_theme_preference")
-                                        put("theme", "Dynamic")
+                                        put("command", "set_appearance")
+                                        put("skin", skin.id)
                                     }
-                                    bridge.dispatchCommand(cmd.toString(), "Theme set to Dynamic")
+                                    bridge.dispatchCommand(cmd.toString(), "Theme set to ${skin.label}")
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+
+                SoftSettingDivider()
+                val dynamicChosen = SoftAccent.isDynamic(state.uiAccent)
+                val dynamicOffered = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                val activeAccent = SoftAccent.fromId(state.uiAccent)
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    SoftTextWithPillRow(
+                        title = "Accent",
+                        value = if (dynamicChosen && dynamicOffered) "System colors" else activeAccent.label,
+                    )
+                    // One row at every width: the discs keep their size where there is room and
+                    // shrink together where there is not.
+                    val dotModifier = Modifier.weight(1f, fill = false).widthIn(max = 44.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SoftAccent.entries.forEach { accent ->
+                            SoftAccentDot(
+                                modifier = dotModifier,
+                                color = accent.color(s.isDark),
+                                checkColor = s.onAccent,
+                                selected = accent == activeAccent && !(dynamicChosen && dynamicOffered),
+                                label = "${accent.label} accent",
+                                onClick = {
+                                    val cmd = JSONObject().apply {
+                                        put("command", "set_appearance")
+                                        put("accent", accent.id)
+                                    }
+                                    bridge.dispatchCommand(cmd.toString(), "Accent set to ${accent.label}")
+                                },
+                            )
+                        }
+                        if (dynamicOffered) {
+                            // The accent of the system's own colors (wallpaper colors on Android 12 and later).
+                            SoftAccentDot(
+                                modifier = dotModifier,
+                                color = MaterialTheme.colorScheme.primary.takeIf { dynamicChosen } ?: s.ink3,
+                                checkColor = if (dynamicChosen) s.onAccent else s.card,
+                                selected = dynamicChosen,
+                                label = "System colors accent",
+                                icon = LucideIcons.Sparkles,
+                                onClick = {
+                                    val cmd = JSONObject().apply {
+                                        put("command", "set_appearance")
+                                        put("accent", SoftAccent.DYNAMIC_ID)
+                                    }
+                                    bridge.dispatchCommand(cmd.toString(), "Accent follows system colors")
                                 },
                             )
                         }
@@ -555,6 +638,153 @@ fun SettingsScreen(
             onSetTrust = { newLevel -> bridge.setPeerTrust(rec.deviceId, newLevel) },
             onForget = { bridge.forgetPeer(rec.deviceId) },
             onDismiss = { trustDialogDevice = null },
+        )
+    }
+}
+
+/** A setting's name on the left and its current value, as a quiet label, on the right. */
+@Composable
+private fun SoftTextWithPillRow(title: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, style = SoftType.itemTitle, color = soft.ink, modifier = Modifier.weight(1f))
+        SoftLabel(text = value, color = soft.ink3, maxLines = 1)
+    }
+}
+
+/** A small picture of a surface palette: its page, a card on it and a stroke of the accent. */
+@Composable
+private fun SoftSkinSwatch(
+    skin: SoftSkin,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val s = soft
+    val edge by animateColorAsState(
+        targetValue = if (selected) s.accent else s.line,
+        animationSpec = tween(250, easing = SoftEase),
+        label = "skinEdge",
+    )
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .border(1.5.dp, edge, RoundedCornerShape(16.dp))
+            .softPressable(onClick = onClick)
+            .semantics {
+                contentDescription = "${skin.label} theme"
+                role = Role.RadioButton
+                this.selected = selected
+            }
+            .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 9.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(skin.canvas(s.isDark))
+                .border(1.dp, s.line, RoundedCornerShape(11.dp)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .padding(start = 7.dp, end = 7.dp, top = 8.dp)
+                    .fillMaxWidth()
+                    .height(19.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(skin.card(s.isDark))
+                    .border(1.dp, s.line, RoundedCornerShape(6.dp)),
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 7.dp, bottom = 8.dp)
+                    .size(width = 22.dp, height = 5.dp)
+                    .clip(CircleShape)
+                    .background(s.accent),
+            )
+        }
+        SoftLabel(
+            text = skin.label,
+            color = if (selected) s.ink else s.ink3,
+            maxLines = 1,
+            modifier = Modifier.clearAndSetSemantics { },
+        )
+    }
+}
+
+/** One accent to pick: a disc of the color, ringed and checked when it is the chosen one. */
+@Composable
+private fun SoftAccentDot(
+    color: Color,
+    checkColor: Color,
+    selected: Boolean,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+) {
+    val ring by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = tween(250, easing = SoftEase),
+        label = "accentRing",
+    )
+    // The touch target is taller than the disc, so a narrow disc is still easy to hit.
+    Box(
+        modifier = modifier
+            .height(48.dp)
+            .softPressable(onClick = onClick)
+            .semantics {
+                contentDescription = label
+                role = Role.RadioButton
+                this.selected = selected
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .drawBehind {
+                    // The ring sits outside the disc, with a gap of the card between them.
+                    drawCircle(
+                        color = color.copy(alpha = ring),
+                        radius = size.minDimension / 2f - 1.dp.toPx(),
+                        style = Stroke(2.dp.toPx()),
+                    )
+                }
+                .padding(4.dp)
+                .clip(CircleShape)
+                .background(color),
+            contentAlignment = Alignment.Center,
+        ) {
+            AccentDotMark(icon = icon, selected = selected, tint = checkColor, ring = ring)
+        }
+    }
+}
+
+@Composable
+private fun AccentDotMark(icon: ImageVector?, selected: Boolean, tint: Color, ring: Float) {
+    if (icon != null && !selected) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
+    } else {
+        // The check fades and grows in with the ring.
+        Icon(
+            LucideIcons.Check,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier
+                .size(16.dp)
+                .graphicsLayer {
+                    alpha = ring
+                    scaleX = 0.5f + 0.5f * ring
+                    scaleY = 0.5f + 0.5f * ring
+                },
         )
     }
 }

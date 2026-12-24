@@ -213,6 +213,8 @@ fun NexSendComposeRoot(
     NexSendTheme(
         themeMode = state.themeMode,
         systemDark = isSystemInDarkTheme(),
+        skin = state.uiSkin,
+        accent = state.uiAccent,
     ) {
         CompositionLocalProvider(
             // The interface is English only, so it reads left to right whatever the system language.

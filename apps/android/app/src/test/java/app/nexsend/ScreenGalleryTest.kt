@@ -97,6 +97,7 @@ import kotlin.math.roundToInt
  * - `-Pgallery.matrix=default|full|smoke`
  * - `-Pgallery.width=320,360,412` `-Pgallery.theme=light,dark` `-Pgallery.font=1.0,1.3`
  * - `-Pgallery.variant=rich,empty` keeps only these variants
+ * - `-Pgallery.skin=mist` `-Pgallery.accent=azure` render in that surface palette and accent
  * - `-Pgallery.height=800` `-Pgallery.density=2.0` `-Pgallery.pages=6` `-Pgallery.settleMs=1500`
  *
  * The report is information, not an assertion. The test fails only when a capture throws.
@@ -360,7 +361,12 @@ class ScreenGalleryTest {
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             AppRoot(state, bridge, FiveScreenTab.HOME)
-            NexSendTheme(themeMode = state.themeMode, systemDark = isSystemInDarkTheme()) {
+            NexSendTheme(
+                themeMode = state.themeMode,
+                systemDark = isSystemInDarkTheme(),
+                skin = state.uiSkin,
+                accent = state.uiAccent,
+            ) {
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val windowLayout = remember(maxWidth, maxHeight) {
                         resolveSoftWindowLayout(maxWidth = maxWidth, maxHeight = maxHeight)
@@ -384,6 +390,12 @@ class ScreenGalleryTest {
     // ---------------------------------------------------------------------------------------
     // Run configuration
     // ---------------------------------------------------------------------------------------
+
+    /** `-Pgallery.skin=` and `-Pgallery.accent=` render every capture in that palette and accent. */
+    private fun withAppearance(state: AndroidUiState): AndroidUiState = state.copy(
+        uiSkin = prop("gallery.skin") ?: state.uiSkin,
+        uiAccent = prop("gallery.accent") ?: state.uiAccent,
+    )
 
     private fun prop(name: String): String? = System.getProperty(name)?.trim()?.takeIf { it.isNotEmpty() }
 
@@ -766,7 +778,7 @@ class ScreenGalleryTest {
                 var activityDecor: View? = null
                 scenario.onActivity { activity ->
                     activityDecor = activity.window.decorView
-                    activity.setContent { job.spec.content(job.variant.state, bridge, job.variant.name) }
+                    activity.setContent { job.spec.content(withAppearance(job.variant.state), bridge, job.variant.name) }
                 }
                 settle(settleMs)
 

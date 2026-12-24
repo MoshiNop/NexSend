@@ -1,5 +1,9 @@
 package app.nexsend
 
+import androidx.compose.ui.graphics.Color
+import app.nexsend.ui.theme.softColors
+import app.nexsend.ui.theme.SoftAccent
+import app.nexsend.ui.theme.SoftSkin
 import androidx.compose.ui.unit.dp
 import app.nexsend.ui.theme.AmoledSoftColors
 import app.nexsend.ui.theme.DarkSoftColors
@@ -54,9 +58,64 @@ class SoftDesignSystemTest {
     }
 
     @Test
+    fun appearanceResolvesModePaletteAndAccentFromTheStoredNames() {
+        assertEquals(listOf("paper", "mist", "sage", "snow"), SoftSkin.entries.map { it.id })
+        assertEquals(
+            listOf("claret", "ochre", "pine", "azure", "iris", "mulberry"),
+            SoftAccent.entries.map { it.id },
+        )
+
+        val mistAzure = resolveSoftColors("Light", systemDark = false, skin = "mist", accent = "azure")
+        assertEquals(0xFFE9ECF0, argb(mistAzure.canvas))
+        assertEquals(0xFFFFFFFF, argb(mistAzure.card))
+        assertEquals(0xFF2C5F8F, argb(mistAzure.accent))
+        assertFalse(mistAzure.isDark)
+
+        val sageIrisDark = resolveSoftColors("Dark", systemDark = false, skin = " Sage ", accent = "IRIS")
+        assertEquals(0xFF090C09, argb(sageIrisDark.canvas))
+        assertEquals(0xFF1A1F1A, argb(sageIrisDark.card))
+        assertEquals(0xFFA3A4F2, argb(sageIrisDark.accent))
+        assertTrue(sageIrisDark.isDark)
+        assertFalse(sageIrisDark.isAmoled)
+
+        // Auto follows the system; the dark Snow palette is pure black.
+        val snowAuto = resolveSoftColors("System", systemDark = true, skin = "snow", accent = "pine")
+        assertEquals(0xFF000000, argb(snowAuto.canvas))
+        assertTrue(snowAuto.isAmoled)
+        assertEquals(0xFFEFEFEF, argb(resolveSoftColors("System", systemDark = false, skin = "snow").canvas))
+        assertEquals(AmoledSoftColors, resolveSoftColors("Dark", systemDark = false, skin = "snow", accent = "claret"))
+
+        // Names the app does not know fall back to the defaults; so does "dynamic" without system colors.
+        assertEquals(LightSoftColors, resolveSoftColors("Light", systemDark = false, skin = "neon", accent = "#ff00ff"))
+        assertEquals(LightSoftColors, resolveSoftColors("Light", systemDark = false, skin = null, accent = "dynamic"))
+        assertTrue(SoftAccent.isDynamic(" Dynamic "))
+        assertFalse(SoftAccent.isDynamic("claret"))
+
+        // The system's own accent replaces the named one, with its own label color.
+        val system = resolveSoftColors(
+            "Light",
+            systemDark = false,
+            skin = "paper",
+            accent = "dynamic",
+            systemAccent = Color(0xFF00639B) to Color.White,
+        )
+        assertEquals(0xFF00639B, argb(system.accent))
+        assertEquals(0xFFFFFFFF, argb(system.onAccent))
+        assertEquals(argb(LightSoftColors.canvas), argb(system.canvas))
+    }
+
+    @Test
     fun textAndIconsStayReadableOnEverySurfaceInEveryTheme() {
-        for (c in listOf(LightSoftColors, DarkSoftColors, AmoledSoftColors)) {
-            val name = if (c.isAmoled) "amoled" else if (c.isDark) "dark" else "light"
+        // Every mode, surface palette and accent the user can pick.
+        val everyTheme = listOf(false, true).flatMap { dark ->
+            SoftSkin.entries.flatMap { skin ->
+                SoftAccent.entries.map { accent ->
+                    "${if (dark) "dark" else "light"}/${skin.id}/${accent.id}" to softColors(dark, skin, accent)
+                }
+            }
+        }
+        assertEquals(2 * 4 * 6, everyTheme.size)
+        for ((name, c) in everyTheme) {
             assertTrue("$name ink on card", contrast(c.ink, c.card) >= 7.0)
             assertTrue("$name ink on canvas", contrast(c.ink, c.canvas) >= 7.0)
             assertTrue("$name ink2 on card", contrast(c.ink2, c.card) >= 4.5)

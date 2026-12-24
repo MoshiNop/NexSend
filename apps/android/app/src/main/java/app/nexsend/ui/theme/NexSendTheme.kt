@@ -1,5 +1,6 @@
 package app.nexsend.ui.theme
 
+import androidx.compose.runtime.remember
 import android.content.Context
 import android.os.Build
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -135,19 +136,93 @@ private val DarkToneInks = ToneInks(
     sky = Color(0xFF7FB2E3),
 )
 
+/**
+ * A surface palette: the page, the card on it, the quiet fill, and the two quieter inks, for light
+ * and for dark. The dark Snow palette is pure black.
+ */
+enum class SoftSkin(
+    val id: String,
+    val label: String,
+    internal val lightCanvas: Color,
+    internal val lightCard: Color,
+    internal val lightMuted: Color,
+    internal val lightInk2: Color,
+    internal val lightInk3: Color,
+    internal val darkCanvas: Color,
+    internal val darkCard: Color,
+    internal val darkMuted: Color,
+    internal val darkInk2: Color,
+    internal val darkInk3: Color,
+) {
+    Paper(
+        "paper", "Paper",
+        Color(0xFFEFECE5), Color(0xFFFFFEFB), Color(0xFFE3DFD6), Color(0xFF5F5C55), Color(0xFF75726A),
+        Color(0xFF0B0B0A), Color(0xFF1D1D1B), Color(0xFF30302C), Color(0xFFB4B1A9), Color(0xFF8E8B83),
+    ),
+    Mist(
+        "mist", "Mist",
+        Color(0xFFE9ECF0), Color(0xFFFFFFFF), Color(0xFFDCE1E7), Color(0xFF585D64), Color(0xFF6C737C),
+        Color(0xFF090B0E), Color(0xFF1A1E24), Color(0xFF2D323A), Color(0xFFB1B6BD), Color(0xFF8B919A),
+    ),
+    Sage(
+        "sage", "Sage",
+        Color(0xFFE8ECE3), Color(0xFFFDFEFB), Color(0xFFDAE0D3), Color(0xFF595E53), Color(0xFF6E7467),
+        Color(0xFF090C09), Color(0xFF1A1F1A), Color(0xFF2C332C), Color(0xFFB1B7AC), Color(0xFF8B9286),
+    ),
+    Snow(
+        "snow", "Snow",
+        Color(0xFFEFEFEF), Color(0xFFFFFFFF), Color(0xFFE2E2E2), Color(0xFF5C5C5C), Color(0xFF727272),
+        Color(0xFF000000), Color(0xFF171717), Color(0xFF2A2A2A), Color(0xFFB4B4B4), Color(0xFF8E8E8E),
+    );
+
+    fun canvas(dark: Boolean): Color = if (dark) darkCanvas else lightCanvas
+    fun card(dark: Boolean): Color = if (dark) darkCard else lightCard
+
+    companion object {
+        /** The stored name as a palette; anything unknown is the default. */
+        fun fromId(raw: String?): SoftSkin =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: Paper
+    }
+}
+
+/** An accent: its color on light surfaces and its lighter form for dark ones. */
+enum class SoftAccent(val id: String, val label: String, val light: Color, val dark: Color) {
+    Claret("claret", "Claret", SoftPalette.Claret, SoftPalette.ClaretBright),
+    Ochre("ochre", "Ochre", Color(0xFF85601E), Color(0xFFE2B869)),
+    Pine("pine", "Pine", Color(0xFF2F6B52), Color(0xFF7CC7A2)),
+    Azure("azure", "Azure", Color(0xFF2C5F8F), Color(0xFF7FB2E3)),
+    Iris("iris", "Iris", Color(0xFF4F4FB0), Color(0xFFA3A4F2)),
+    Mulberry("mulberry", "Mulberry", Color(0xFF7E3F78), Color(0xFFCF94CB));
+
+    fun color(dark: Boolean): Color = if (dark) this.dark else light
+
+    companion object {
+        /** The stored name of the accent taken from the system's own colors (Android 12 and later). */
+        const val DYNAMIC_ID = "dynamic"
+
+        /** The stored name as an accent; anything unknown, `dynamic` included, is the default. */
+        fun fromId(raw: String?): SoftAccent =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: Claret
+
+        fun isDynamic(raw: String?): Boolean = raw?.trim().equals(DYNAMIC_ID, ignoreCase = true)
+    }
+}
+
 private fun softColors(
     isDark: Boolean,
-    isAmoled: Boolean,
-    canvas: Color,
-    card: Color,
-    muted: Color,
-    ink2: Color,
-    ink3: Color,
-    glowAlpha: Float,
+    skin: SoftSkin,
+    accent: Color,
+    onAccent: Color = if (isDark) Color(0xFF0E0E0C) else Color.White,
 ): SoftColors {
+    val canvas = skin.canvas(isDark)
+    val card = skin.card(isDark)
+    val muted = if (isDark) skin.darkMuted else skin.lightMuted
+    val ink2 = if (isDark) skin.darkInk2 else skin.lightInk2
+    val ink3 = if (isDark) skin.darkInk3 else skin.lightInk3
+    val isAmoled = isDark && skin == SoftSkin.Snow
+    val glowAlpha = if (!isDark) 0.09f else if (isAmoled) 0.12f else 0.15f
     val inks = if (isDark) DarkToneInks else LightToneInks
     val ink = if (isDark) Color(0xFFF6F4EE) else Color(0xFF141412)
-    val accent = if (isDark) SoftPalette.ClaretBright else SoftPalette.Claret
     // How much of the hue goes into a tile.
     val tint = if (isDark) 0.16f else 0.17f
     fun tone(hue: Color) = lerp(card, hue, tint)
@@ -164,7 +239,7 @@ private fun softColors(
         ink2 = ink2,
         ink3 = ink3,
         accent = accent,
-        onAccent = if (isDark) Color(0xFF0E0E0C) else Color.White,
+        onAccent = onAccent,
         accentSoft = lerp(card, accent, if (isDark) 0.14f else 0.10f),
         onAccentSoft = ink,
         accentLine = accent.copy(alpha = if (isDark) 0.34f else 0.30f),
@@ -195,38 +270,16 @@ private fun softColors(
     )
 }
 
-val LightSoftColors = softColors(
-    isDark = false,
-    isAmoled = false,
-    canvas = Color(0xFFEFECE5),
-    card = Color(0xFFFFFEFB),
-    muted = Color(0xFFE3DFD6),
-    ink2 = Color(0xFF5F5C55),
-    ink3 = Color(0xFF75726A),
-    glowAlpha = 0.09f,
-)
+/** The colors for a mode, a surface palette and an accent. */
+fun softColors(isDark: Boolean, skin: SoftSkin, accent: SoftAccent): SoftColors =
+    softColors(isDark = isDark, skin = skin, accent = accent.color(isDark))
 
-val DarkSoftColors = softColors(
-    isDark = true,
-    isAmoled = false,
-    canvas = Color(0xFF0B0B0A),
-    card = Color(0xFF1D1D1B),
-    muted = Color(0xFF30302C),
-    ink2 = Color(0xFFB4B1A9),
-    ink3 = Color(0xFF8E8B83),
-    glowAlpha = 0.15f,
-)
+val LightSoftColors = softColors(isDark = false, skin = SoftSkin.Paper, accent = SoftAccent.Claret)
 
-val AmoledSoftColors = softColors(
-    isDark = true,
-    isAmoled = true,
-    canvas = Color(0xFF000000),
-    card = Color(0xFF171717),
-    muted = Color(0xFF2A2A2A),
-    ink2 = Color(0xFFB4B4B4),
-    ink3 = Color(0xFF8E8E8E),
-    glowAlpha = 0.12f,
-)
+val DarkSoftColors = softColors(isDark = true, skin = SoftSkin.Paper, accent = SoftAccent.Claret)
+
+/** Pure black: the dark Snow palette. */
+val AmoledSoftColors = softColors(isDark = true, skin = SoftSkin.Snow, accent = SoftAccent.Claret)
 
 // Geist and Geist Mono are variable fonts (SIL Open Font License 1.1). Each weight used by the
 // app is named here so the family resolves it from the weight axis.
@@ -555,13 +608,24 @@ fun resolveIsDarkTheme(themeMode: String, systemDark: Boolean): Boolean = when (
     else -> systemDark
 }
 
-fun resolveSoftColors(themeMode: String, systemDark: Boolean): SoftColors {
-    val isAmoled = themeMode.equals("Amoled", ignoreCase = true)
+/**
+ * The colors for the stored appearance choices. `themeMode` is the mode; the older `Amoled` mode
+ * is dark with the Snow palette. `systemAccent`, when given, is the accent taken from the
+ * system's colors and replaces the named one.
+ */
+fun resolveSoftColors(
+    themeMode: String,
+    systemDark: Boolean,
+    skin: String? = null,
+    accent: String? = null,
+    systemAccent: Pair<Color, Color>? = null,
+): SoftColors {
     val isDark = resolveIsDarkTheme(themeMode, systemDark)
-    return when {
-        isAmoled -> AmoledSoftColors
-        isDark -> DarkSoftColors
-        else -> LightSoftColors
+    val palette = if (themeMode.equals("Amoled", ignoreCase = true)) SoftSkin.Snow else SoftSkin.fromId(skin)
+    return if (systemAccent != null) {
+        softColors(isDark = isDark, skin = palette, accent = systemAccent.first, onAccent = systemAccent.second)
+    } else {
+        softColors(isDark = isDark, skin = palette, accent = SoftAccent.fromId(accent))
     }
 }
 
@@ -604,22 +668,25 @@ private fun softMaterialColorScheme(palette: SoftColors): ColorScheme {
 fun NexSendTheme(
     themeMode: String = "System",
     systemDark: Boolean = false,
+    skin: String? = null,
+    accent: String? = null,
     content: @Composable () -> Unit,
 ) {
-    val palette = resolveSoftColors(themeMode, systemDark)
     val context = LocalContext.current
-    val useDynamic = themeMode.equals("Dynamic", ignoreCase = true) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val materialScheme = when {
-        useDynamic && palette.isDark -> dynamicDarkColorScheme(context).copy(
-            background = palette.canvas,
-            surface = palette.card,
-        )
-        useDynamic -> dynamicLightColorScheme(context).copy(
-            background = palette.canvas,
-            surface = palette.card,
-        )
-        else -> softMaterialColorScheme(palette)
+    val isDark = resolveIsDarkTheme(themeMode, systemDark)
+    // "Dynamic" takes the accent from the system's own colors, where the system has them.
+    val useDynamic = (SoftAccent.isDynamic(accent) || themeMode.equals("Dynamic", ignoreCase = true)) &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val systemAccent = if (useDynamic) {
+        val scheme = if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        scheme.primary to scheme.onPrimary
+    } else {
+        null
     }
+    val palette = remember(themeMode, isDark, skin, accent, systemAccent) {
+        resolveSoftColors(themeMode, systemDark = isDark, skin = skin, accent = accent, systemAccent = systemAccent)
+    }
+    val materialScheme = remember(palette) { softMaterialColorScheme(palette) }
 
     val motionPolicy = SoftMotionPolicy(reduced = SoftMotionSettings.reduceMotion)
 
