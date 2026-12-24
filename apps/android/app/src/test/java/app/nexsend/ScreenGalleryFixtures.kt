@@ -34,7 +34,7 @@ object ScreenGalleryFixtures {
     /** A fixed instant, so that captures do not change from run to run. */
     private const val NOW_MS = 1_798_000_000_000L
 
-    const val LONG_PEER_NAME = "Moshiur's Galaxy S24 Ultra 5G"
+    const val LONG_PEER_NAME = "Jasmine's Galaxy S24 Ultra 5G"
 
     /** A fresh install: nothing nearby, nothing staged, no history, default settings. */
     val empty: AndroidUiState = AndroidUiState(
