@@ -3347,6 +3347,148 @@ mod tests {
     }
 
     #[test]
+    fn appearance_mode_skin_and_accent_change_persist_and_fold_older_modes() {
+        use crate::settings::ThemePreference;
+
+        let dir = std::env::temp_dir().join(format!(
+            "nexsend_appearance_{}_{}",
+            std::process::id(),
+            rand::random::<u32>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let new_core = || {
+            NexSendCore::new(
+                AppSettings::default(),
+                DeviceFormFactor::Desktop,
+                DevicePlatform::Linux,
+                "127.0.0.1",
+                None,
+            )
+        };
+
+        let core = new_core();
+        let defaults = core.state_snapshot(1_000).settings;
+        assert_eq!(defaults.theme, ThemePreference::System);
+        assert_eq!(defaults.ui_skin, "paper");
+        assert_eq!(defaults.ui_accent, "claret");
+
+        // Each choice changes on its own and leaves the others alone.
+        let cmd: CoreCommand =
+            serde_json::from_str(r#"{"command":"set_appearance","skin":"Mist"}"#).unwrap();
+        core.dispatch(cmd, 1_010).unwrap();
+        let cmd: CoreCommand =
+            serde_json::from_str(r#"{"command":"set_appearance","accent":"azure"}"#).unwrap();
+        core.dispatch(cmd, 1_020).unwrap();
+        core.dispatch(
+            CoreCommand::SetThemePreference {
+                theme: ThemePreference::Dark,
+            },
+            1_030,
+        )
+        .unwrap();
+        let chosen = core.state_snapshot(1_040).settings;
+        assert_eq!(chosen.theme, ThemePreference::Dark);
+        assert_eq!(chosen.ui_skin, "mist");
+        assert_eq!(chosen.ui_accent, "azure");
+
+        // Every offered name is accepted; an unknown one falls back to the default.
+        for skin in crate::settings::UI_SKINS {
+            core.dispatch(
+                CoreCommand::SetAppearance {
+                    skin: Some(skin.to_string()),
+                    accent: None,
+                },
+                1_050,
+            )
+            .unwrap();
+            assert_eq!(core.state_snapshot(1_051).settings.ui_skin, *skin);
+        }
+        for accent in crate::settings::UI_ACCENTS {
+            core.dispatch(
+                CoreCommand::SetAppearance {
+                    skin: None,
+                    accent: Some(accent.to_string()),
+                },
+                1_060,
+            )
+            .unwrap();
+            assert_eq!(core.state_snapshot(1_061).settings.ui_accent, *accent);
+        }
+        core.dispatch(
+            CoreCommand::SetAppearance {
+                skin: Some("neon".to_string()),
+                accent: Some("#ff00ff".to_string()),
+            },
+            1_070,
+        )
+        .unwrap();
+        let fallback = core.state_snapshot(1_071).settings;
+        assert_eq!(fallback.ui_skin, "paper");
+        assert_eq!(fallback.ui_accent, "claret");
+
+        // The choices survive a restart.
+        core.dispatch(
+            CoreCommand::SetAppearance {
+                skin: Some("sage".to_string()),
+                accent: Some("iris".to_string()),
+            },
+            1_080,
+        )
+        .unwrap();
+        core.save_to_dir(&dir).unwrap();
+        let reloaded = NexSendCore::load_or_init(
+            &dir,
+            AppSettings::default(),
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Linux,
+            "127.0.0.1",
+            None,
+        )
+        .unwrap();
+        let restored = reloaded.state_snapshot(1_100).settings;
+        assert_eq!(restored.theme, ThemePreference::Dark);
+        assert_eq!(restored.ui_skin, "sage");
+        assert_eq!(restored.ui_accent, "iris");
+
+        // The older pure-black mode is the dark Snow palette; system colors are an accent.
+        let core = new_core();
+        core.dispatch(
+            CoreCommand::SetThemePreference {
+                theme: ThemePreference::Amoled,
+            },
+            2_000,
+        )
+        .unwrap();
+        let black = core.state_snapshot(2_001).settings;
+        assert_eq!(black.theme, ThemePreference::Dark);
+        assert_eq!(black.ui_skin, "snow");
+        core.dispatch(
+            CoreCommand::SetThemePreference {
+                theme: ThemePreference::Dynamic,
+            },
+            2_010,
+        )
+        .unwrap();
+        let system = core.state_snapshot(2_011).settings;
+        assert_eq!(system.theme, ThemePreference::System);
+        assert_eq!(system.ui_accent, "dynamic");
+
+        // A settings file from before these fields existed loads with the defaults.
+        let mut legacy = serde_json::to_value(AppSettings::default()).unwrap();
+        let fields = legacy.as_object_mut().unwrap();
+        fields.remove("ui_skin");
+        fields.remove("ui_accent");
+        fields.insert("theme".to_string(), serde_json::json!("Amoled"));
+        let mut parsed: AppSettings = serde_json::from_value(legacy).unwrap();
+        parsed.normalize_consistency();
+        assert_eq!(parsed.theme, ThemePreference::Dark);
+        assert_eq!(parsed.ui_skin, "snow");
+        assert_eq!(parsed.ui_accent, "claret");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn english_is_the_only_language_and_set_locale_is_not_a_command() {
         // Settings written by a build that offered Arabic load as English.
         let core = NexSendCore::new(

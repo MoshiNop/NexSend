@@ -1310,6 +1310,21 @@ impl NexSendCore {
 
             CoreCommand::SetThemePreference { theme } => {
                 guard.settings.theme = theme;
+                guard.settings.normalize_consistency();
+                events.push(CoreEvent::SettingsUpdated {
+                    settings: guard.settings.clone(),
+                });
+            }
+
+            CoreCommand::SetAppearance { skin, accent } => {
+                if let Some(skin) = skin {
+                    guard.settings.ui_skin =
+                        crate::settings::normalize_ui_skin(&skin).to_string();
+                }
+                if let Some(accent) = accent {
+                    guard.settings.ui_accent =
+                        crate::settings::normalize_ui_accent(&accent).to_string();
+                }
                 events.push(CoreEvent::SettingsUpdated {
                     settings: guard.settings.clone(),
                 });

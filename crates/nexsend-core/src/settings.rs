@@ -12,6 +12,35 @@ pub enum ThemePreference {
     Dynamic,
 }
 
+/// Surface palettes the interface can wear. The first is the default.
+pub const UI_SKINS: &[&str] = &["paper", "mist", "sage", "snow"];
+
+/// Accent colors the interface can use. The first is the default. `"dynamic"` takes the
+/// accent from the system (Android 12+ wallpaper colors); shells without one use the default.
+pub const UI_ACCENTS: &[&str] = &[
+    "claret", "ochre", "pine", "azure", "iris", "mulberry", "dynamic",
+];
+
+/// Returns the canonical name of a surface palette, or the default for an unknown one.
+pub fn normalize_ui_skin(raw: &str) -> &'static str {
+    let wanted = raw.trim().to_ascii_lowercase();
+    UI_SKINS
+        .iter()
+        .copied()
+        .find(|skin| *skin == wanted)
+        .unwrap_or(UI_SKINS[0])
+}
+
+/// Returns the canonical name of an accent color, or the default for an unknown one.
+pub fn normalize_ui_accent(raw: &str) -> &'static str {
+    let wanted = raw.trim().to_ascii_lowercase();
+    UI_ACCENTS
+        .iter()
+        .copied()
+        .find(|accent| *accent == wanted)
+        .unwrap_or(UI_ACCENTS[0])
+}
+
 /// Normalizes cross-platform Web Share link expiry strings into canonical policy codes.
 pub fn normalize_link_expiry_code(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -181,6 +210,10 @@ pub struct AppSettings {
     pub enable_sound_and_haptics: bool,
     pub theme: ThemePreference,
     pub accent_color_hex: String,
+    /// Surface palette, one of [`UI_SKINS`].
+    pub ui_skin: String,
+    /// Accent color, one of [`UI_ACCENTS`].
+    pub ui_accent: String,
     pub locale_code: String,
     pub privacy_no_history_mode: bool,
     pub auto_clear_history_days: Option<u32>,
@@ -215,6 +248,22 @@ impl AppSettings {
     /// Synchronizes mirrored settings fields and keeps mandatory wire encryption flags honest.
     pub fn normalize_consistency(&mut self) {
         self.locale_code = crate::i18n::normalize_locale(&self.locale_code).to_string();
+        // Appearance is three choices: mode (light, dark or the system's), surface palette and
+        // accent. The two older modes fold into them: pure black is the dark Snow palette, and
+        // system colors are an accent.
+        match self.theme {
+            ThemePreference::Amoled => {
+                self.theme = ThemePreference::Dark;
+                self.ui_skin = "snow".to_string();
+            }
+            ThemePreference::Dynamic => {
+                self.theme = ThemePreference::System;
+                self.ui_accent = "dynamic".to_string();
+            }
+            _ => {}
+        }
+        self.ui_skin = normalize_ui_skin(&self.ui_skin).to_string();
+        self.ui_accent = normalize_ui_accent(&self.ui_accent).to_string();
         self.auto_finish_transfers = self.auto_close_when_done;
         self.large_file_link_expiry =
             normalize_link_expiry_code(&self.large_file_link_expiry).to_string();
@@ -328,6 +377,8 @@ impl Default for AppSettings {
             enable_sound_and_haptics: true,
             theme: ThemePreference::System,
             accent_color_hex: "#486D9A".to_string(),
+            ui_skin: UI_SKINS[0].to_string(),
+            ui_accent: UI_ACCENTS[0].to_string(),
             locale_code: "en".to_string(),
             privacy_no_history_mode: false,
             auto_clear_history_days: None,

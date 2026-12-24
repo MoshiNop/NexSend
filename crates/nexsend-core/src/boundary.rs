@@ -146,6 +146,15 @@ pub enum CoreCommand {
     /// Toggles Dark, Light, or System theme preference across all UI shells.
     SetThemePreference { theme: ThemePreference },
 
+    /// Chooses the surface palette and/or the accent color. A field left out keeps its value;
+    /// an unknown name falls back to the default.
+    SetAppearance {
+        #[serde(default)]
+        skin: Option<String>,
+        #[serde(default)]
+        accent: Option<String>,
+    },
+
     /// Sends a plain-text snippet, link, or clipboard payload to one or more nearby devices.
     SendTextSnippet {
         target_device_ids: Vec<DeviceId>,
