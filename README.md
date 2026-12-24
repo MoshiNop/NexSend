@@ -1,101 +1,229 @@
+<div align="center">
+
+<img src="assets/brand/nexsend-icon-squircle.png" alt="NexSend" width="112" height="112">
+
 # NexSend
 
-Fast, private, cross-platform local file and text sharing powered by a shared Rust engine (`nexsend-core`).
+**Send files, folders and text between your devices over the local network.**<br>
+No account, no cloud upload, no telemetry. One Rust engine behind every app.
 
-NexSend transfers files, nested folders, and text snippets directly over your local network or Wi-Fi Hotspot with zero accounts, zero cloud uploads, and zero telemetry.
+![Version](https://img.shields.io/badge/version-0.1.0-A3423F)
+![Platforms](https://img.shields.io/badge/platforms-Android%20%C2%B7%20Windows%20%C2%B7%20Linux%20%C2%B7%20CLI-2C5F8F)
+![Engine](https://img.shields.io/badge/engine-Rust-2F6B52)
+![License](https://img.shields.io/badge/license-MIT-4F4FB0)
 
-> **Network note:** PairDrop compatibility is opt-in. When you turn it on, NexSend keeps a connection to a PairDrop signalling server (`https://pairdrop.net` unless you configure your own) so PairDrop browsers can find this device. LocalSend compatibility is on by default and stays on the local network.
+[Features](#features) ·
+[Screenshots](#screenshots) ·
+[Quick start](#quick-start) ·
+[How it works](#how-it-works) ·
+[Security](#security-at-a-glance) ·
+[Documentation](#documentation)
 
----
+<br>
 
-## Shipped Capabilities
+<img src="assets/screenshots/desktop-home-light.png" alt="NexSend desktop app, Home screen" width="860">
 
-- **Shared Rust Engine (`nexsend-core`)**: Unified state machine, locale-independent multi-NIC discovery, `binary-chunk-v2` zero-Base64 encrypted transport, single-pass streaming `BLAKE3`, `deflate-v1` adaptive compression, bandwidth QoS token buckets, resumable `.part` chunk journals, incremental folder delta sync (`folder_sync`), LocalSend v2.1 interoperability (`:53317`, on by default) and opt-in PairDrop interoperability, and a self-hostable zero-knowledge E2EE Relay for paired devices (`relay_net`).
-- **End-to-End Encrypted Peer Transfers**: Ephemeral contributory X25519 key exchange + Ed25519 V2 full-profile signatures + ChaCha20-Poly1305 AEAD framing with length-header AAD, session-bound 6-digit + 4-emoji SAS verification, and per-chunk + full-file `BLAKE3` integrity checks.
-- **Hybrid Local, Offline & Cross-Network Connectivity**:
-  - **Same Network**: Signed UDP beacons (`:53318` multicast `224.0.0.167` + per-NIC directed subnet broadcasts), RFC 6762 `_nexsend._tcp.local` mDNS (`:5353`), smart dual-purpose QR pairing, and targeted 6-digit pairing codes (including in `Hidden` mode).
-  - **Offline Routerless**: Android `LocalOnlyHotspot` (with `WIFI:` auto-join QR), 5 GHz Wi-Fi Direct (`WifiP2pManager`), and 20-byte BLE Fast Beacon proximity wake (`BluetoothLeAdvertiser` / `BluetoothLeScanner`).
-  - **Cross-Network (Opt-In)**: Self-hostable zero-knowledge E2EE TCP Relay (`nexsend-cli serve-relay`) that connects your paired devices when they are on different networks, persistent **"My & Paired Devices"** presence, and **Queue-Until-Online** automatic delivery.
-- **Folder Structure, Delta Sync & Metadata Preservation**: Preserves nested relative hierarchies, empty directories, and original file modification timestamps (`mtime`), supports fast metadata-first **Incremental Folder Delta Sync**, per-file subset acceptance & custom destination overrides, and `Rename` / `Overwrite` / `SkipIdentical` conflict policies.
-- **Zero-Install Browser Share Portal v2 (`:53320`)**: Embedded single-file web UI (`apps/web-share/index.html`) with `/api/v1/prepare-upload` batch upload approval, upload cancel + live speed/ETA, zero-temp streaming `STORE` ZIP64 downloads over chunked HTTP, 5-minute `"one-time"` `Range` leases, expiring `/s/<slug>` capability URLs, optional `#key=` client-side WebCrypto `AES-GCM` mode, DNS-rebinding `Host` & CSRF guards, and an English-only interface.
-- **Multi-Surface Clients** (English-only interface):
-  - **Android** (`apps/android`): Kotlin + Jetpack Compose with the NexSend Soft UI (light, dark or automatic mode, four surface palettes including a `#000000` dark, six accents plus Android 12+ system colors), 3-ABI JNI v3 (`arm64-v8a`, `armeabi-v7a`, `x86_64`), Direct Share targets, split-APK `.apks` `PackageInstaller`, Gallery `MediaStore` routing, Quick Settings Tile, and streaming Contacts `.vcf`/Media/Apps migration.
-  - **Desktop** (`apps/desktop`): Windows & Linux native app (Tauri v2 + React 18 + TypeScript) with the same mode, surface palette and accent choices, Windows DPAPI identity sealing, AEAD-encrypted `index.nxvault` (random vault key wrapped under an Argon2id passcode key), native OS Recycle Bin/Trash, `Ctrl+V` screenshot/file/text paste, polite OS notifications, autostart, and opt-in `MyDevice` E2EE Clipboard Sync.
-  - **Headless CLI** (`crates/nexsend-cli`): `discover`, `send`, `send-text`, `sync`, `receive`, `serve-web`, `serve-relay`, `daemon`, `locales`, `snapshot`, and `diagnostics`.
+</div>
 
----
+<br>
 
-## Repository Layout
+## Why NexSend
+
+- **Local first.** Devices find each other on the same Wi-Fi or Ethernet and talk directly. Nothing is uploaded anywhere.
+- **Encrypted between apps.** Every NexSend-to-NexSend transfer is end-to-end encrypted and checked for integrity, and a short code lets you confirm who is on the other end.
+- **Works with what people already have.** A phone without the app can use the built-in browser page. LocalSend devices are supported out of the box, PairDrop on request.
+- **One engine, four surfaces.** Android, Windows, Linux and a command-line tool all run the same Rust core, so behaviour is the same everywhere.
+
+## Features
+
+| | |
+| :-- | :-- |
+| **Files, folders and text** | Nested folders, empty directories and modification times are preserved. Text and links are sent as notes. |
+| **Resume and verify** | Interrupted transfers continue from where they stopped. Every chunk and every finished file is checked with BLAKE3. |
+| **Pairing** | Automatic discovery on the LAN, QR codes, 6-digit pairing codes and manual `IP:port`. |
+| **Receive on your terms** | Ask every time, auto-accept from trusted devices, or accept everything up to a size limit. Choose files and the save folder per transfer. |
+| **Web Share** | A page served from your device on port `53320`. Visitors download what you share and upload to you from any browser, with an optional PIN and per-visitor approval. |
+| **Folder sync** | One-way incremental sync: only new or changed files are sent when the receiving device trusts the sender. |
+| **Offline** | Android can create a local-only hotspot or a Wi-Fi Direct group when there is no router. |
+| **Across networks** | An optional relay you host yourself connects your paired devices when they are on different networks. |
+| **Interoperability** | LocalSend v2 (on by default, port `53317`) and PairDrop (off by default). |
+| **Desktop extras** | Safe Vault, drag and drop, paste with <kbd>Ctrl</kbd>+<kbd>V</kbd>, tray icon, speed limits, clipboard sync between your own devices. |
+| **Android extras** | Share sheet and Direct Share targets, Quick Settings tile, APK and split-APK install, gallery routing, Phone Clone migration. |
+| **Appearance** | Light, dark or automatic mode, four surface palettes and six accents on Android and desktop. |
+
+The interface is English only.
+
+## Screenshots
+
+<div align="center">
+
+<img src="assets/screenshots/android-light.png" alt="NexSend for Android: Home, Transfer, Files and Connect" width="860">
+
+<br><br>
+
+<img src="assets/screenshots/android-dark.png" alt="NexSend for Android in dark mode: Home, Transfer, Appearance settings and Connect" width="860">
+
+<br><br>
+
+<img src="assets/screenshots/desktop-home-dark.png" alt="NexSend desktop app in dark mode" width="860">
+
+<br><br>
+
+<img src="assets/screenshots/desktop-themes.png" alt="Six of the palette and accent combinations" width="860">
+
+<sub>Rendered from the apps' own interface code with sample data.</sub>
+
+</div>
+
+## Quick start
+
+There are no prebuilt downloads in this repository yet: you build the apps from source. The full instructions, with prerequisites for each platform, are in [Building from source](docs/BUILDING.md).
+
+### Desktop (Windows and Linux)
+
+```bash
+npm --prefix apps/desktop ci
+npm --prefix apps/desktop run tauri dev      # run the app
+npm --prefix apps/desktop run tauri build    # build installers
+```
+
+### Android
+
+```bash
+cd apps/android
+./gradlew assembleDebug      # needs the Android SDK, NDK and cargo-ndk
+```
+
+### Command line
+
+```bash
+# See who is nearby
+cargo run -p nexsend-cli -- discover
+
+# Receive one transfer into ./Downloads
+cargo run -p nexsend-cli -- receive -d ./Downloads
+
+# Send files or folders to an address, a pairing code, a nexsend:// link or a device name
+cargo run -p nexsend-cli -- send 192.168.1.25:53319 ./Photos ./Report.pdf
+
+# Share a folder with any browser on the network, protected by a PIN
+cargo run -p nexsend-cli -- serve-web ./SharedFolder --pin 482910
+```
+
+Every command and flag is described in the [CLI reference](docs/CLI.md).
+
+### Your first transfer
+
+1. Open NexSend on two devices on the same network. Each appears on the other's **Home** screen.
+2. On the sender, choose files and pick the other device.
+3. The first time two devices meet, both show the same 6-digit code and four emoji. Compare them and confirm.
+4. On the receiver, review the offer and choose **Accept**.
+
+The [User guide](docs/USER_GUIDE.md) covers pairing, Web Share, auto-accept, folder sync and every setting.
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph Apps
+        A["Android<br/>Kotlin · Compose"]
+        D["Desktop<br/>Tauri · React"]
+        C["CLI"]
+        W["Any browser"]
+    end
+    subgraph Core["nexsend-core (Rust)"]
+        E["State, commands, events"]
+        N["Discovery"]
+        T["Encrypted transfer"]
+        X["LocalSend · PairDrop adapters"]
+        S["Web Share server"]
+    end
+    A -- "JNI, JSON" --> E
+    D -- "Tauri IPC" --> E
+    C --> E
+    W -- "HTTP" --> S
+    E --> N & T & X & S
+```
+
+The apps are thin shells. They send commands to the core and draw the state it reports; discovery, cryptography, transfer and storage logic live in one place. [Architecture](docs/ARCHITECTURE.md) explains the modules, the data flows and the wire protocol.
+
+### Ports
+
+| Port | Protocol | Used for | Default |
+| :-- | :-- | :-- | :-- |
+| `53318` | UDP | Discovery beacons (multicast `224.0.0.167` and subnet broadcast) | On |
+| `5353` | UDP | mDNS service `_nexsend._tcp.local` | On |
+| `53319` | TCP | Encrypted transfers between NexSend devices | On |
+| `53320` | TCP | Web Share page (HTTP) | Starts with the app |
+| `53317` | TCP + UDP | LocalSend compatibility | On |
+| `53325` | TCP | Relay server, only on the machine that hosts one | Off |
+
+If devices do not see each other, allow these through the firewall. See [Configuration](docs/CONFIGURATION.md#firewall).
+
+## Security at a glance
+
+| What | How |
+| :-- | :-- |
+| Device identity | An Ed25519 key pair per device. The key is pinned the first time you meet a device; a changed key is refused. |
+| Key exchange | Ephemeral X25519, signed by both sides, with a commit-then-reveal step so the verification code cannot be forced by someone in the middle. |
+| Encryption | ChaCha20-Poly1305 on every frame, with a counter nonce per direction. |
+| Integrity | BLAKE3 per chunk and per file before a file is moved into place. |
+| Verification | A 6-digit code plus four emoji, derived from both keys and the session. |
+| Received paths | Path traversal, absolute paths, reserved names and symlinks inside the save folder are rejected. Executable file types raise a warning. |
+
+> [!IMPORTANT]
+> These guarantees apply to transfers between NexSend apps. **Web Share is plain HTTP on your local network**: a PIN and approvals control who gets in, but the traffic is not encrypted. LocalSend and PairDrop follow their own protocols. Turning PairDrop on contacts a signalling server on the internet (`https://pairdrop.net` unless you set your own).
+
+The project has not had an independent security audit. [Privacy and security](docs/PRIVACY_AND_SECURITY.md) lists what is protected, what is not, and the known limits.
+
+## Documentation
+
+| Guide | What is in it |
+| :-- | :-- |
+| [User guide](docs/USER_GUIDE.md) | Using the Android and desktop apps, screen by screen |
+| [CLI reference](docs/CLI.md) | Every `nexsend-cli` command, flag, prompt and output |
+| [Configuration](docs/CONFIGURATION.md) | Settings and their defaults, ports, firewall, where data is stored |
+| [Building from source](docs/BUILDING.md) | Prerequisites, build, test, signing and release for each platform |
+| [Architecture](docs/ARCHITECTURE.md) | Modules, data flows and the wire protocol |
+| [Privacy and security](docs/PRIVACY_AND_SECURITY.md) | Threat model, cryptography and known limits |
+| [Protocol adapters](docs/PROTOCOL_ADAPTERS.md) | LocalSend and PairDrop interoperability, and how to add another protocol |
+| [Design system](docs/DESIGN_SYSTEM.md) | Colors, type, shapes and motion shared by the apps |
+| [Feature reference](docs/FEATURE_SPEC.md) | What each platform supports |
+
+## Repository layout
 
 ```text
 NexSend/
 ├── crates/
-│   ├── nexsend-core/       # Shared Rust core (discovery, E2EE TCP transport, Web Share, Vault, state)
-│   ├── nexsend-ffi/        # Manual JNI + C-ABI JSON bridge embedding Tokio + NexSendRuntime
-│   └── nexsend-cli/        # Headless CLI & automation runner
+│   ├── nexsend-core/     Shared engine: discovery, transfer, Web Share, adapters, state
+│   ├── nexsend-ffi/      JNI and C bridge that embeds the engine in other apps
+│   └── nexsend-cli/      Command-line tool
 ├── apps/
-│   ├── android/            # Android app (Kotlin + Jetpack Compose Material 3)
-│   ├── desktop/            # Windows & Linux app (Tauri v2 + React + TypeScript)
-│   └── web-share/          # Embedded zero-install Browser Share portal (HTML/CSS/JS)
-├── packaging/              # Windows Explorer context menu & Linux desktop integration scripts
-└── docs/                   # Architecture, security/privacy, design system & feature specs
+│   ├── android/          Android app (Kotlin, Jetpack Compose)
+│   ├── desktop/          Windows and Linux app (Tauri v2, React, TypeScript)
+│   └── web-share/        The single-file page served to browsers
+├── packaging/            "Send with NexSend" file-manager entries for Windows and Linux
+├── assets/               Icons and screenshots
+└── docs/                 Documentation
 ```
 
----
+## Project status
 
-## Quick Start & Build
+NexSend is at version `0.1.0`. Android (8.0 and later), Windows and Linux are supported, along with the command-line tool. There is no macOS or iOS app.
 
-### 1. Rust Workspace & CLI
+Checks run on every change:
+
 ```bash
-# Lint & run all Rust tests
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --all-targets
-
-# Discover nearby peers
-cargo run -p nexsend-cli -- discover
-
-# Receive files/folders into ./Downloads (interactive SAS + consent, or pass -y to auto-accept)
-cargo run -p nexsend-cli -- receive -d ./Downloads
-
-# Send files or nested folders by IP:Port, 6-digit code, nexsend:// URI, or peer name/ID
-cargo run -p nexsend-cli -- send 192.168.1.25:53319 ./Photos ./Report.pdf
-
-# Host files/folders in the Browser Share portal
-cargo run -p nexsend-cli -- serve-web ./SharedFolder ./Archive.zip --pin 482910
-
-# Incremental delta-sync a folder to a peer (transfers only new/modified files).
-# The receiver compares against its existing files only for a device it trusts; an unattended
-# CLI receiver opts in with `receive --yes --trust-senders`. Otherwise everything is sent and saved
-# under the receiver's normal conflict policy.
-cargo run -p nexsend-cli -- sync 192.168.1.25:53319 ./ProjectDir
-
-# Self-host a zero-knowledge E2EE Relay. Paired devices that turn the relay on in Settings and
-# point it at this address can then reach each other from different networks.
-cargo run -p nexsend-cli -- serve-relay --port 53325
-```
-
-### 2. Desktop App (Windows & Linux)
-```bash
-npm --prefix apps/desktop ci
 npm --prefix apps/desktop test
-npm --prefix apps/desktop run build
-cargo test -p nexsend-desktop
+cd apps/android && ./gradlew testDebugUnitTest
 ```
 
-### 3. Android App
-```bash
-cd apps/android && ./gradlew testDebugUnitTest assembleDebug
-```
+## Contributing
 
----
-
-## Documentation
-
-- [Architecture & Protocol Specification](docs/ARCHITECTURE.md)
-- [Privacy Policy & Security Overview](docs/PRIVACY_AND_SECURITY.md)
-- [Design System & Screen Blueprints](docs/DESIGN_SYSTEM.md)
-- [Feature Specification & User Stories](docs/FEATURE_SPEC.md)
+Bug reports and pull requests are welcome. Before you open one, run the checks above; [Building from source](docs/BUILDING.md) explains how to set up each toolchain. Behaviour that touches discovery, pairing or transfer belongs in `nexsend-core`, with a test beside it, so that every app gets the same fix.
 
 ## License
 
-Released under the [MIT License](LICENSE).
+[MIT](LICENSE)
