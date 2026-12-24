@@ -19,6 +19,7 @@ import {
   UtilityModals,
 } from "../components/Modals";
 import { NexSendDesktopApp } from "../App";
+import { TransferDial } from "../components/ShowcaseArtwork";
 import { differsOnlyInTransferProgress } from "../utils/snapshotStability";
 import {
   BrowseScreen,
@@ -1226,4 +1227,33 @@ test("Devices are drawn as platform icons on a tinted disc, never as emoji", () 
   const html = renderToStaticMarkup(<StartScreen {...makeScreenProps()} />);
   assert.doesNotMatch(html, /\p{Extended_Pictographic}/u);
   assert.match(html, /Nearby devices/);
+});
+
+test("The transfer dial lights its ticks in step with the percentage and marks the leading one", () => {
+  const theme = resolveDesktopTheme("Light");
+  const half = renderToStaticMarkup(<TransferDial percent={50} caption="In progress" theme={theme} />);
+  assert.equal((half.match(/<line /g) ?? []).length, 72);
+  assert.equal((half.match(/class="is-on/g) ?? []).length, 36);
+  assert.equal((half.match(/class="is-on is-head"/g) ?? []).length, 1);
+  assert.match(half, /aria-label="50 percent complete"/);
+  assert.match(half, /In progress/);
+
+  const empty = renderToStaticMarkup(<TransferDial percent={-5} caption="Queued" theme={theme} />);
+  assert.equal((empty.match(/class="is-on/g) ?? []).length, 0);
+  assert.match(empty, /aria-label="0 percent complete"/);
+
+  // A finished transfer lights every tick and has no leading tick left to mark.
+  const done = renderToStaticMarkup(<TransferDial percent={140} caption="Completed" theme={theme} />);
+  assert.equal((done.match(/class="is-on"/g) ?? []).length, 72);
+  assert.doesNotMatch(done, /is-head/);
+  assert.match(done, /aria-label="100 percent complete"/);
+});
+
+test("Files shows disk use as one figure, a labelled bar and the free space", () => {
+  const html = renderToStaticMarkup(<BrowseScreen {...makeScreenProps()} />);
+  assert.match(html, /Downloads Storage/);
+  assert.match(html, /role="img" aria-label="\d+ percent of the disk is used"/);
+  assert.match(html, /\d+% used/);
+  assert.match(html, /Other files/);
+  assert.match(html, /200 GB free/);
 });
