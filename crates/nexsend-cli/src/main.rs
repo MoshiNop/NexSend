@@ -1402,7 +1402,7 @@ fn print_help(topic: Option<&str>) {
     println!("  send-text <target> <message>     Send a quick text/link snippet over encrypted LAN");
     println!("  serve-relay [--port 53325]       Start self-hostable zero-knowledge E2EE relay for paired devices");
     println!("  diagnostics [--json]             Run socket/firewall probes & privacy-scrubbed diagnostic check");
-    println!("  locales [code]                   List supported locales and inspect localized strings");
+    println!("  locales                          Show the UI language (English) and its text catalog");
     println!("  demo                             Run local loopback discovery & E2E verification");
     println!("  help                             Show this usage guide (also shown when no command is passed)");
     println!();
