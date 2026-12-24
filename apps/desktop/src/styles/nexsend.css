@@ -165,7 +165,7 @@ input[type="radio"] {
   position: relative;
   z-index: 1;
   display: grid;
-  grid-template-columns: 236px minmax(0, 1fr);
+  grid-template-columns: 248px minmax(0, 1fr);
   min-height: 100vh;
 }
 
@@ -589,7 +589,7 @@ a:focus-visible,
 
 .ns-grid-home-radar {
   display: grid;
-  grid-template-columns: minmax(280px, 0.9fr) minmax(260px, 1.1fr);
+  grid-template-columns: minmax(372px, 0.9fr) minmax(260px, 1.1fr);
   gap: 16px;
   align-items: start;
 }
@@ -919,6 +919,13 @@ a:focus-visible,
   display: none !important;
 }
 
+/* The radar needs its full width to keep device names clear of its edge. */
+@media (max-width: 1150px) {
+  .ns-grid-home-radar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 1020px) {
   .ns-grid-home,
   .ns-hero-layout {
@@ -993,16 +1000,20 @@ a:focus-visible,
     padding: 12px 16px;
   }
 
+  /* With no sidebar the tool row carries the brand and the Send button too, so the search
+     field takes a row of its own and its placeholder is never cut. */
+  .ns-toolbar-search {
+    order: 5;
+    flex: 1 1 100% !important;
+    max-width: none !important;
+  }
+
   .ns-page-head {
     padding: 8px 16px 16px;
   }
 
   .ns-main {
     padding: 0 16px 104px;
-  }
-
-  .ns-grid-home-radar {
-    grid-template-columns: minmax(0, 1fr);
   }
 }
 
