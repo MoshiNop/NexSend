@@ -1,5 +1,6 @@
 package app.nexsend.ui.sheets
 
+import app.nexsend.ui.soft.SoftCheckMark
 import app.nexsend.ui.soft.SoftLabel
 import app.nexsend.ui.soft.SoftButtonRow
 import android.graphics.BitmapFactory
@@ -23,8 +24,6 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -235,11 +234,7 @@ fun IncomingTransferConsentDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Checkbox(
-                                checked = isChecked,
-                                onCheckedChange = null,
-                                colors = CheckboxDefaults.colors(checkedColor = s.accent),
-                            )
+                            SoftCheckMark(checked = isChecked)
                             IncomingOfferThumbnail(base64Thumb = item.thumbnailBase64)
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
