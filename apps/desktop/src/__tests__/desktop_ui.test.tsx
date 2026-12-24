@@ -826,18 +826,20 @@ test("NexSendDesktopApp sets dir=rtl on .ns-shell and binds localized_bundle str
   assert.match(ltrHtml, /dir="ltr"[^>]*class="ns-shell"|class="ns-shell"[^>]*dir="ltr"/);
 });
 
-test("Desktop theme has one primary color on tinted surfaces, readable in light, dark and AMOLED, and has no decorative backdrop DOM", () => {
-  assert.equal(SoftPalette.Orange, "#E8590C");
-  assert.equal(SoftPalette.Iris, "#5448E0");
+test("Desktop theme has one accent on paper surfaces, readable in light, dark and AMOLED, and has no decorative backdrop DOM", () => {
+  assert.equal(SoftPalette.Claret, "#A3423F");
+  assert.equal(SoftPalette.ClaretBright, "#E08C82");
 
   const light = resolveDesktopTheme("Light");
   const dark = resolveDesktopTheme("Dark");
   const amoled = resolveDesktopTheme("Amoled");
-  assert.equal(light.bgPage, "#F3F1FA");
-  assert.equal(light.textPrimary, "#1B1A22");
-  assert.equal(light.accentSolid, SoftPalette.Iris);
-  assert.equal(dark.bgPage, "#121117");
-  assert.equal(dark.textPrimary, "#ECEAF3");
+  assert.equal(light.bgPage, "#EFECE5");
+  assert.equal(light.bgCard, "#FFFEFB");
+  assert.equal(light.textPrimary, "#141412");
+  assert.equal(light.accentSolid, SoftPalette.Claret);
+  assert.equal(dark.bgPage, "#0B0B0A");
+  assert.equal(dark.textPrimary, "#F6F4EE");
+  assert.equal(dark.accentSolid, SoftPalette.ClaretBright);
   assert.equal(amoled.bgPage, "#000000");
   assert.equal(light.isDark, false);
   assert.equal(dark.isDark, true);
@@ -1196,10 +1198,10 @@ test("Per-file icon actions carry accessible names", () => {
   }
 });
 
-test("The window has one page title, in the top bar, and screens never repeat it", () => {
+test("The window has one page title, in the header, and screens never repeat it", () => {
   const app = renderToStaticMarkup(<NexSendDesktopApp initialSnapshot={makeMockSnapshot()} />);
   assert.equal((app.match(/<h1/g) ?? []).length, 1);
-  assert.match(app, /<h1 class="ns-page-title"/);
+  assert.match(app, /<header class="ns-topbar">.*<h1 class="ns-page-title[ "].*<\/header>/s);
   for (const Screen of [StartScreen, BrowseScreen, TransferScreen, CrossPlatformScreen, UtilitiesScreen]) {
     assert.doesNotMatch(renderToStaticMarkup(<Screen {...makeScreenProps()} />), /<h1/);
   }

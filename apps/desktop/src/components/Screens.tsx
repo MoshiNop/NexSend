@@ -15,9 +15,11 @@ import {
 import type { TabId } from "../App";
 import {
   DesktopTheme,
-  SoftPalette,
   UI,
+  iconBoxStyle,
+  microLabel,
   mixHex,
+  monoFact,
   formatBytes,
   formatDateTime,
   formatEta,
@@ -53,6 +55,7 @@ import {
   LucideRadio,
   LucideShieldCheck,
   LucideX,
+  LucideArrowUpRight,
 } from "./LucideIcons";
 import {
   BrowseSortMode,
@@ -76,10 +79,10 @@ import {
 } from "../utils/transferHelpers";
 import { ActiveModal, QrSvgPreview } from "./Modals";
 import {
-  CircularTransferRing,
   DeviceAvatar,
   NexSendLogoMark,
   SegmentedCodeStrip,
+  TransferDial,
 } from "./ShowcaseArtwork";
 
 export interface ScreenSharedProps {
@@ -134,12 +137,15 @@ export interface ScreenSharedProps {
   onSetReduceMotion: (next: boolean) => void;
 }
 
-/** A flat surface on the canvas. Give the element the `ns-card` class so lists inside it pick the nested fill. */
+/** A hairline card on the page. Give the element the `ns-card` class so lists inside it pick the nested fill. */
+/** Temporary and partial files in the storage bar. */
+const SoftAmber = "#E0A23A";
+
 function cardStyle(theme: DesktopTheme, bg?: string): React.CSSProperties {
   return {
     background: bg ?? theme.bgCard,
     borderRadius: UI.radiusCard,
-    padding: 20,
+    padding: 22,
     color: theme.textPrimary,
   };
 }
@@ -155,21 +161,25 @@ function btnStyle(
 ): React.CSSProperties {
   const map = {
     primary: { bg: theme.accentSolid, fg: theme.onAccent, border: "transparent" },
-    neutral: { bg: "transparent", fg: theme.accentText, border: theme.outline },
-    danger: { bg: theme.dangerBg, fg: theme.dangerText, border: "transparent" },
-    soft: { bg: theme.primaryContainer, fg: theme.onPrimaryContainer, border: "transparent" },
-    text: { bg: "transparent", fg: theme.accentText, border: "transparent" },
+    neutral: { bg: theme.bgCard, fg: theme.textPrimary, border: theme.borderSubtle },
+    danger: { bg: theme.bgCard, fg: theme.dangerText, border: theme.borderSubtle },
+    soft: { bg: theme.bgPill, fg: theme.textPrimary, border: "transparent" },
+    text: { bg: "transparent", fg: theme.textPrimary, border: "transparent" },
   }[tone];
+  // A text button is a quiet link: the small monospaced label, in ink.
+  const typography: React.CSSProperties =
+    tone === "text"
+      ? { ...microLabel(), lineHeight: 1.2 }
+      : { fontSize: 13.5, fontWeight: 400, lineHeight: 1.2 };
   return {
     border: `1px solid ${map.border}`,
     borderRadius: UI.radiusButton,
     minHeight: UI.controlHeight,
-    padding: tone === "text" ? "0 12px" : "0 16px",
-    fontSize: 13,
-    fontWeight: 700,
-    lineHeight: 1.2,
+    padding: tone === "text" ? "0 10px" : "0 16px",
+    ...typography,
     background: map.bg,
     color: map.fg,
+    boxShadow: tone === "neutral" || tone === "danger" ? theme.shadowCard : "none",
     cursor: disabled ? "not-allowed" : "pointer",
     opacity: disabled ? 0.45 : 1,
     whiteSpace: "nowrap",
@@ -188,8 +198,9 @@ function iconBtnStyle(theme: DesktopTheme, tone: "neutral" | "danger" | "soft" =
     minWidth: UI.controlHeight,
     padding: 0,
     border: "1px solid transparent",
+    boxShadow: "none",
     color: tone === "neutral" ? theme.textMuted : btnStyle(theme, tone).color,
-    background: tone === "neutral" ? "transparent" : btnStyle(theme, tone).background,
+    background: tone === "soft" ? btnStyle(theme, tone).background : "transparent",
   };
 }
 
@@ -212,7 +223,7 @@ function SectionHeader({
           {title}
         </h2>
         {subtitle && (
-          <div style={{ fontSize: 12.5, fontWeight: 500, color: theme.textMuted, marginTop: 2 }}>{subtitle}</div>
+          <div style={{ fontSize: 13, fontWeight: 400, color: theme.textMuted, marginTop: 5 }}>{subtitle}</div>
         )}
       </div>
       {children && <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>{children}</div>}
@@ -230,23 +241,23 @@ function StatusChip({
   tone?: "neutral" | "accent" | "ok" | "danger" | "warn";
   children: React.ReactNode;
 }) {
+  // A hairline pill: the state is carried by the color of the words and of the border.
   const map = {
-    neutral: { bg: theme.bgPill, fg: theme.textMuted },
-    accent: { bg: theme.primaryContainer, fg: theme.onPrimaryContainer },
-    ok: { bg: theme.okBg, fg: theme.okText },
-    danger: { bg: theme.dangerBg, fg: theme.dangerText },
-    warn: { bg: theme.warnBg, fg: theme.warnText },
+    neutral: { fg: theme.textMuted, border: theme.outline },
+    accent: { fg: theme.accentText, border: theme.primaryEdge },
+    ok: { fg: theme.okText, border: theme.isDark ? "rgba(79, 216, 149, 0.45)" : "rgba(62, 142, 105, 0.5)" },
+    danger: { fg: theme.dangerText, border: theme.isDark ? "rgba(255, 138, 122, 0.45)" : "rgba(179, 38, 30, 0.4)" },
+    warn: { fg: theme.warnText, border: theme.isDark ? "rgba(226, 184, 105, 0.45)" : "rgba(122, 84, 16, 0.4)" },
   }[tone];
   return (
     <span
       style={{
-        fontSize: 11.5,
-        fontWeight: 700,
+        ...microLabel(map.fg),
         lineHeight: "20px",
         padding: "0 8px",
-        borderRadius: UI.radiusChip,
-        background: map.bg,
-        color: map.fg,
+        borderRadius: UI.radiusButton,
+        background: theme.bgCard,
+        border: `1px solid ${map.border}`,
         whiteSpace: "nowrap",
         flexShrink: 0,
       }}
@@ -283,8 +294,8 @@ function SwitchToggle({
       }}
     >
       <div style={{ minWidth: 0 }}>
-        <div style={{ fontSize: 13.5, fontWeight: 600, color: theme.textPrimary }}>{label}</div>
-        {hint && <div style={{ fontSize: 12.5, fontWeight: 500, color: theme.textMuted, marginTop: 2 }}>{hint}</div>}
+        <div style={{ fontSize: 14, fontWeight: 400, letterSpacing: "-0.01em", color: theme.textPrimary }}>{label}</div>
+        {hint && <div style={{ fontSize: 12.5, fontWeight: 400, color: theme.textMuted, marginTop: 2 }}>{hint}</div>}
       </div>
       <div style={{ position: "relative", flexShrink: 0 }}>
         <input
@@ -307,10 +318,8 @@ function SwitchToggle({
             width: 46,
             height: 28,
             borderRadius: UI.radiusButton,
-            background: checked ? theme.accentSolid : theme.bgPill,
-            border: `2px solid ${checked ? theme.accentSolid : theme.outline}`,
-            transition: "background-color 200ms cubic-bezier(0.2, 0, 0, 1), border-color 200ms cubic-bezier(0.2, 0, 0, 1)",
-            padding: 2,
+            background: checked ? theme.accentSolid : theme.track,
+            padding: 3,
             boxSizing: "border-box",
             display: "flex",
             alignItems: "center",
@@ -319,11 +328,12 @@ function SwitchToggle({
           <div
             className="ns-switch-thumb"
             style={{
-              width: 20,
-              height: 20,
+              width: 22,
+              height: 22,
               borderRadius: "50%",
-              background: checked ? theme.onAccent : theme.isDark ? "#A19EB5" : "#77748B",
-              transform: checked ? "translateX(18px) scale(1)" : "translateX(0) scale(0.7)",
+              background: theme.isDark ? "#F6F4EE" : "#FFFFFF",
+              boxShadow: "0 1px 3px rgba(0, 0, 0, 0.25)",
+              transform: checked ? "translateX(18px)" : "translateX(0)",
             }}
           />
         </div>
@@ -439,12 +449,9 @@ export function StartScreen(p: ScreenSharedProps) {
   // Secondary actions on the send panel sit on the panel's own color.
   const heroSecondaryStyle: React.CSSProperties = {
     ...btnStyle(theme, "neutral"),
-    minHeight: 44,
-    padding: "0 18px",
-    fontSize: 13.5,
-    background: theme.isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(255, 255, 255, 0.72)",
-    border: "1px solid transparent",
-    color: theme.onPrimaryContainer,
+    minHeight: 48,
+    padding: "0 20px",
+    fontSize: 14.5,
   };
 
   const receiveRows = [
@@ -526,58 +533,65 @@ export function StartScreen(p: ScreenSharedProps) {
             overflow: "hidden",
             background: theme.primaryContainer,
             color: theme.onPrimaryContainer,
+            border: `1px solid ${theme.primaryEdge}`,
+            boxShadow: theme.shadowCard,
             borderRadius: 28,
-            padding: "28px 30px 26px",
+            padding: "22px 24px 24px",
             display: "flex",
             flexDirection: "column",
             justifyContent: "space-between",
-            gap: 22,
+            gap: 26,
             minWidth: 0,
-            minHeight: 228,
+            minHeight: 248,
           }}
         >
-          <svg
-            aria-hidden="true"
-            width="340"
-            height="340"
-            viewBox="0 0 340 340"
-            fill="none"
-            style={{ position: "absolute", insetInlineEnd: -110, top: -96, pointerEvents: "none" }}
-          >
-            {[168, 128, 88, 48].map((r, i) => (
-              <circle
-                key={r}
-                cx="170"
-                cy="170"
-                r={r}
-                stroke={theme.onPrimaryContainer}
-                strokeOpacity={0.05 + i * 0.035}
-                strokeWidth="1.5"
-              />
-            ))}
-            <circle cx="170" cy="170" r="20" fill={theme.onPrimaryContainer} fillOpacity="0.1" />
-          </svg>
           <div style={{ position: "relative", minWidth: 0 }}>
-            <div
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 7,
-                fontSize: 12.5,
-                fontWeight: 700,
-                opacity: 0.78,
-                marginBottom: 10,
-              }}
-            >
-              <LucideLock size={14} />
-              <span>Encrypted end to end</span>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+              <div style={{ ...microLabel(theme.textMuted), display: "inline-flex", alignItems: "center", gap: 8 }}>
+                <LucideLock size={13} />
+                <span>Send · Encrypted end to end</span>
+              </div>
+              <span
+                aria-hidden="true"
+                style={{
+                  width: 34,
+                  height: 34,
+                  borderRadius: "50%",
+                  display: "grid",
+                  placeItems: "center",
+                  flexShrink: 0,
+                  background: theme.isDark ? "rgba(224, 140, 130, 0.16)" : "rgba(163, 66, 63, 0.14)",
+                  color: theme.accentText,
+                }}
+              >
+                <LucideArrowUpRight size={16} />
+              </span>
             </div>
-            <h2 style={{ margin: 0, fontSize: 30, fontWeight: 800, letterSpacing: -0.9, lineHeight: 1.12 }}>
-              {stagedCount > 0
-                ? `${stagedCount} item${stagedCount === 1 ? "" : "s"} ready to send`
-                : "Send files"}
-            </h2>
-            <p style={{ margin: "8px 0 0", fontSize: 14, fontWeight: 500, lineHeight: 1.5, opacity: 0.82, maxWidth: 460 }}>
+            {stagedCount > 0 ? (
+              <h2
+                style={{
+                  margin: "14px 0 0",
+                  display: "flex",
+                  alignItems: "baseline",
+                  flexWrap: "wrap",
+                  columnGap: 14,
+                  rowGap: 4,
+                  fontWeight: 500,
+                }}
+              >
+                <span className="ns-figure" style={{ fontSize: 84, color: theme.accentText }}>
+                  {stagedCount}
+                </span>
+                <span style={{ fontSize: 22, letterSpacing: "-0.03em", lineHeight: 1.1 }}>
+                  item{stagedCount === 1 ? "" : "s"} ready to send
+                </span>
+              </h2>
+            ) : (
+              <h2 style={{ margin: "18px 0 0", fontSize: 44, fontWeight: 500, letterSpacing: "-0.045em", lineHeight: 1 }}>
+                Send files
+              </h2>
+            )}
+            <p style={{ margin: "10px 0 0", fontSize: 14, fontWeight: 400, lineHeight: 1.5, color: theme.textMuted, maxWidth: 460 }}>
               {stagedCount > 0
                 ? `${formatBytes(stagedBytes)} staged. Choose a device below, or review the queue first.`
                 : "Drop files or folders anywhere in this window, or choose them here."}
@@ -592,23 +606,24 @@ export function StartScreen(p: ScreenSharedProps) {
                       display: "inline-flex",
                       alignItems: "center",
                       gap: 7,
-                      maxWidth: 190,
+                      maxWidth: 200,
                       height: 30,
-                      padding: "0 11px 0 9px",
-                      borderRadius: UI.radiusChip,
-                      background: theme.isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(255, 255, 255, 0.55)",
+                      padding: "0 12px 0 10px",
+                      borderRadius: UI.radiusButton,
+                      background: theme.bgCard,
+                      border: `1px solid ${theme.borderSubtle}`,
                       fontSize: 12.5,
-                      fontWeight: 600,
+                      fontWeight: 500,
                     }}
                   >
-                    <LucideFileText size={14} />
+                    <LucideFileText size={14} color={theme.textMuted} />
                     <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                       {item.relative_path.split(/[\\/]/).pop() || item.relative_path}
                     </span>
                   </span>
                 ))}
                 {stagedCount > 3 && (
-                  <span style={{ alignSelf: "center", fontSize: 12.5, fontWeight: 700, opacity: 0.8, paddingInlineStart: 4 }}>
+                  <span style={{ ...microLabel(theme.textMuted), alignSelf: "center", paddingInlineStart: 6 }}>
                     +{stagedCount - 3} more
                   </span>
                 )}
@@ -619,7 +634,7 @@ export function StartScreen(p: ScreenSharedProps) {
             <button
               className="ns-pressable"
               onClick={() => void handlePrimaryHeroAction()}
-              style={{ ...btnStyle(theme, "primary"), minHeight: 44, padding: "0 22px", fontSize: 14 }}
+              style={{ ...btnStyle(theme, "primary"), minHeight: 48, padding: "0 24px", fontSize: 14.5 }}
             >
               <LucideSend size={17} />
               <span>
@@ -676,11 +691,11 @@ export function StartScreen(p: ScreenSharedProps) {
                 <span style={{ color: row.emphasis ? theme.accentText : theme.textMuted, display: "inline-flex" }}>
                   {row.icon}
                 </span>
-                <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: 600 }}>{row.label}</span>
+                <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: 500 }}>{row.label}</span>
                 <span
                   style={{
                     fontSize: 13,
-                    fontWeight: 700,
+                    fontWeight: 500,
                     color: row.emphasis ? theme.accentText : theme.textMuted,
                     overflow: "hidden",
                     textOverflow: "ellipsis",
@@ -712,10 +727,10 @@ export function StartScreen(p: ScreenSharedProps) {
                 <span style={{ color: codeRevealed ? theme.accentText : theme.textMuted, display: "inline-flex" }}>
                   <LucideKeyRound size={18} />
                 </span>
-                <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: 600, whiteSpace: "nowrap" }}>
+                <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: 500, whiteSpace: "nowrap" }}>
                   Instant Pair Code
                 </span>
-                <span style={{ fontSize: 13, fontWeight: 700, color: codeRevealed ? theme.accentText : theme.textMuted, whiteSpace: "nowrap" }}>
+                <span style={{ fontSize: 13, fontWeight: 500, color: codeRevealed ? theme.accentText : theme.textMuted, whiteSpace: "nowrap" }}>
                   {codeRevealed ? "Hide Code" : "Reveal Code"}
                 </span>
                 <LucideChevronRight size={16} color={theme.textMuted} />
@@ -766,7 +781,7 @@ export function StartScreen(p: ScreenSharedProps) {
               <span
                 title="Active"
                 aria-label="Active"
-                style={{ width: 8, height: 8, borderRadius: "50%", background: SoftPalette.OnlineDot, flexShrink: 0 }}
+                style={{ width: 8, height: 8, borderRadius: "50%", background: theme.onlineDot, flexShrink: 0 }}
               />
             )}
           </button>
@@ -787,7 +802,7 @@ export function StartScreen(p: ScreenSharedProps) {
 
         {isMultiMode && peers.length > 0 && (
           <div className="ns-batch-bar" style={{ background: theme.primaryContainer }}>
-            <div style={{ fontSize: 13, fontWeight: 700, color: theme.onPrimaryContainer }}>
+            <div style={{ fontSize: 13, fontWeight: 500, color: theme.onPrimaryContainer }}>
               Multiple Devices Mode: {p.selectedMultiPeerIds.length} peer(s) selected
             </div>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -828,7 +843,7 @@ export function StartScreen(p: ScreenSharedProps) {
 
         {isWebLinkMode && (
           <div className="ns-batch-bar" style={{ background: theme.primaryContainer }}>
-            <div style={{ fontSize: 13, fontWeight: 700, color: theme.onPrimaryContainer }}>
+            <div style={{ fontSize: 13, fontWeight: 500, color: theme.onPrimaryContainer }}>
               Web Link Mode Active — publish files to a zero-install browser link & QR
             </div>
             <button
@@ -844,51 +859,51 @@ export function StartScreen(p: ScreenSharedProps) {
 
         <div className="ns-grid-home-radar">
           {/* Orbital radar */}
-          <div className="ns-radar-canvas" style={{ background: theme.bgCardAlt }}>
-            <div
-              style={{
-                position: "absolute",
-                width: 250,
-                height: 250,
-                borderRadius: "50%",
-                border: `1.5px solid ${theme.accentSolid}`,
-                animation: "nsRadarPulse 3.2s cubic-bezier(0.2, 0.7, 0.4, 1) infinite",
-                pointerEvents: "none",
-              }}
-            />
-            {[240, 172, 104].map((d, i) => (
+          <div
+            className="ns-radar-canvas"
+            style={
+              {
+                background: theme.bgCardAlt,
+                "--ns-ring": theme.isDark ? "rgba(255, 255, 255, 0.2)" : "rgba(20, 20, 18, 0.16)",
+              } as React.CSSProperties
+            }
+          >
+            {[292, 198, 106].map((d, i) => (
               <div
                 key={d}
+                className="ns-radar-ring"
                 style={{
-                  position: "absolute",
                   width: d,
                   height: d,
-                  borderRadius: "50%",
-                  background: theme.isDark
-                    ? `rgba(164, 157, 255, ${0.035 + i * 0.015})`
-                    : `rgba(84, 72, 224, ${0.03 + i * 0.012})`,
+                  background: i === 0 ? (theme.isDark ? "rgba(29, 29, 27, 0.6)" : "rgba(255, 254, 251, 0.6)") : undefined,
                   pointerEvents: "none",
                 }}
               />
             ))}
+            <div className="ns-radar-sweep" style={{ width: 292, height: 292, pointerEvents: "none" }} />
+            <div className="ns-radar-pulse" style={{ width: 292, height: 292, pointerEvents: "none" }} />
             <div
               title={snapshot.local_profile.display_name}
               style={{
-                width: 52,
-                height: 52,
-                borderRadius: "50%",
-                background: theme.accentSolid,
-                color: theme.onAccent,
                 display: "grid",
-                placeItems: "center",
-                fontWeight: 800,
-                fontSize: 12,
-                letterSpacing: 0.4,
+                justifyItems: "center",
+                gap: 8,
                 zIndex: 2,
-                boxShadow: theme.isDark ? "0 4px 14px rgba(0, 0, 0, 0.5)" : "0 4px 14px rgba(84, 72, 224, 0.35)",
+                // The label hangs under the dot, so the dot itself stays on the radar's center.
+                height: 14,
+                alignContent: "start",
               }}
             >
-              YOU
+              <span
+                style={{
+                  width: 14,
+                  height: 14,
+                  borderRadius: "50%",
+                  background: theme.accentSolid,
+                  boxShadow: `0 0 0 6px ${theme.isDark ? "rgba(224, 140, 130, 0.22)" : "rgba(163, 66, 63, 0.2)"}`,
+                }}
+              />
+              <span style={microLabel(theme.textMuted)}>You</span>
             </div>
             {radarPeers.map((peer, idx) => {
               const pos = radarPositions[idx];
@@ -921,34 +936,30 @@ export function StartScreen(p: ScreenSharedProps) {
                     opacity: isBlocked ? 0.45 : 1,
                   }}
                 >
-                  <span
-                    style={{
-                      borderRadius: "50%",
-                      display: "block",
-                      boxShadow: isSelected
-                        ? `0 0 0 3px ${theme.bgCardAlt}, 0 0 0 5px ${theme.accentSolid}`
-                        : `0 0 0 3px ${theme.bgCardAlt}`,
-                      transition: "box-shadow 200ms cubic-bezier(0.2, 0, 0, 1)",
-                    }}
-                  >
+                  <span style={{ borderRadius: "50%", display: "block" }}>
                     <DeviceAvatar
                       platform={peer.profile.platform}
                       seed={peer.profile.display_name}
                       theme={theme}
-                      size={42}
+                      size={46}
                       selected={isSelected}
+                      plain
                     />
                   </span>
                   <span
                     style={{
-                      display: "block",
-                      maxWidth: 112,
-                      fontSize: 11.5,
-                      fontWeight: 700,
-                      color: isSelected ? theme.accentText : theme.textPrimary,
+                      ...microLabel(isSelected ? theme.accentText : theme.textPrimary),
+                      // Up to two centered lines, so a long device name is not cut after a few letters.
+                      display: "-webkit-box",
+                      WebkitBoxOrient: "vertical",
+                      WebkitLineClamp: 2,
+                      maxWidth: 124,
+                      padding: "0 4px",
+                      borderRadius: 4,
+                      background: theme.bgCardAlt,
                       overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
+                      textAlign: "center",
+                      overflowWrap: "anywhere",
                     }}
                   >
                     {peer.profile.display_name}
@@ -962,7 +973,7 @@ export function StartScreen(p: ScreenSharedProps) {
                   position: "absolute",
                   bottom: 16,
                   fontSize: 12.5,
-                  fontWeight: 600,
+                  fontWeight: 500,
                   color: theme.textMuted,
                 }}
               >
@@ -986,7 +997,7 @@ export function StartScreen(p: ScreenSharedProps) {
                   padding: "18px 20px",
                   color: theme.textMuted,
                   fontSize: 13,
-                  fontWeight: 500,
+                  fontWeight: 400,
                   lineHeight: 1.55,
                 }}
               >
@@ -1058,7 +1069,7 @@ export function StartScreen(p: ScreenSharedProps) {
                           <span
                             style={{
                               fontSize: 14,
-                              fontWeight: 700,
+                              fontWeight: 500,
                               display: "flex",
                               alignItems: "center",
                               gap: 8,
@@ -1076,7 +1087,7 @@ export function StartScreen(p: ScreenSharedProps) {
                             style={{
                               display: "block",
                               fontSize: 12.5,
-                              fontWeight: 500,
+                              fontWeight: 400,
                               color: isSelected ? "inherit" : theme.textMuted,
                               opacity: isSelected ? 0.8 : 1,
                               overflow: "hidden",
@@ -1219,7 +1230,7 @@ export function StartScreen(p: ScreenSharedProps) {
                 borderRadius: UI.radiusPanel,
                 background: theme.bgCardAlt,
                 fontSize: 13,
-                fontWeight: 500,
+                fontWeight: 400,
                 color: theme.textMuted,
                 lineHeight: 1.55,
               }}
@@ -1253,7 +1264,7 @@ export function StartScreen(p: ScreenSharedProps) {
                           <span
                             style={{
                               fontSize: 14,
-                              fontWeight: 700,
+                              fontWeight: 500,
                               overflow: "hidden",
                               textOverflow: "ellipsis",
                               whiteSpace: "nowrap",
@@ -1273,7 +1284,7 @@ export function StartScreen(p: ScreenSharedProps) {
                         <div
                           style={{
                             fontSize: 12.5,
-                            fontWeight: 500,
+                            fontWeight: 400,
                             color: theme.textMuted,
                             marginTop: 2,
                             display: "flex",
@@ -1288,11 +1299,11 @@ export function StartScreen(p: ScreenSharedProps) {
                               width: 7,
                               height: 7,
                               borderRadius: "50%",
-                              background: entry.isOnline ? SoftPalette.OnlineDot : theme.outline,
+                              background: entry.isOnline ? theme.onlineDot : theme.outline,
                               flexShrink: 0,
                             }}
                           />
-                          <span style={{ color: entry.isOnline ? theme.okText : theme.textMuted, fontWeight: 600 }}>
+                          <span style={{ color: entry.isOnline ? theme.okText : theme.textMuted, fontWeight: 500 }}>
                             {entry.statusLabel}
                           </span>
                           <span>·</span>
@@ -1413,7 +1424,7 @@ export function StartScreen(p: ScreenSharedProps) {
             </button>
           </SectionHeader>
           {snapshot.history.length === 0 ? (
-            <div style={{ fontSize: 13, fontWeight: 500, color: theme.textMuted, lineHeight: 1.55 }}>
+            <div style={{ fontSize: 13, fontWeight: 400, color: theme.textMuted, lineHeight: 1.55 }}>
               No transfers recorded yet. Sent or received items appear here with status & quick actions.
             </div>
           ) : (
@@ -1455,7 +1466,7 @@ export function StartScreen(p: ScreenSharedProps) {
                       <div
                         style={{
                           fontSize: 13.5,
-                          fontWeight: 700,
+                          fontWeight: 500,
                           overflow: "hidden",
                           textOverflow: "ellipsis",
                           whiteSpace: "nowrap",
@@ -1466,7 +1477,7 @@ export function StartScreen(p: ScreenSharedProps) {
                       <div
                         style={{
                           fontSize: 12.5,
-                          fontWeight: 500,
+                          fontWeight: 400,
                           color: theme.textMuted,
                           overflow: "hidden",
                           textOverflow: "ellipsis",
@@ -1476,7 +1487,7 @@ export function StartScreen(p: ScreenSharedProps) {
                         {visual.label} · {h.peer_display_name} · {formatBytes(h.total_bytes)}
                       </div>
                     </div>
-                    <span style={{ fontSize: 12, fontWeight: 600, color: theme.textMuted, flexShrink: 0 }}>
+                    <span style={{ fontSize: 12, fontWeight: 500, color: theme.textMuted, flexShrink: 0 }}>
                       {formatDateTime(h.timestamp_unix_ms).slice(11)}
                     </span>
                   </div>
@@ -1634,7 +1645,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
             minWidth: 0,
             flex: "1 1 240px",
             fontSize: 13,
-            fontWeight: 600,
+            fontWeight: 500,
             color: theme.textMuted,
           }}
         >
@@ -1665,7 +1676,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
             borderRadius: UI.radiusPanel,
             padding: "12px 16px",
             fontSize: 13,
-            fontWeight: 600,
+            fontWeight: 500,
           }}
         >
           Could not scan downloads folder: {p.filesLoadError}
@@ -1675,28 +1686,59 @@ export function BrowseScreen(p: ScreenSharedProps) {
       {/* Storage, Safe Vault and Trash */}
       <div className="ns-files-overview">
         <div className="ns-glass-card ns-card" style={{ ...cardStyle(theme), display: "grid", gap: 12, alignContent: "space-between" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <span className="ns-section-title">Downloads Storage</span>
-            <span style={{ fontSize: 13, fontWeight: 700, color: theme.accentText }}>
-              {p.storageReport
-                ? `${formatBytes(p.storageReport.used_bytes)} / ${formatBytes(p.storageReport.total_bytes)}`
-                : "Calculating..."}
-            </span>
+            <StatusChip theme={theme}>{p.storageReport ? `${Math.round(usedPct)}% used` : "Calculating..."}</StatusChip>
           </div>
-          <div style={{ height: 10, borderRadius: UI.radiusButton, background: theme.bgPill, overflow: "hidden" }}>
-            <div
-              style={{
-                width: "100%",
-                height: "100%",
-                background: theme.accentSolid,
-                borderRadius: UI.radiusButton,
-                transformOrigin: "left center",
-                transform: `scaleX(${usedPct / 100})`,
-                transition: "transform 420ms cubic-bezier(0.2, 0, 0, 1)",
-              }}
-            />
-          </div>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12.5, fontWeight: 500, color: theme.textMuted }}>
+          {(() => {
+            const report = p.storageReport;
+            const [usedValue, usedUnit = ""] = report ? formatBytes(report.used_bytes).split(" ") : ["–", ""];
+            const total = report && report.total_bytes > 0 ? report.total_bytes : 0;
+            const share = (bytes: number) => (total > 0 ? Math.max(0, Math.min(100, (bytes / total) * 100)) : 0);
+            const downloads = report ? share(report.downloads_bytes) : 0;
+            const temp = report ? share(report.part_files_bytes ?? 0) : 0;
+            const other = Math.max(0, usedPct - downloads - temp);
+            const segments = [
+              { key: "other", label: "Other files", pct: other, color: theme.isDark ? "#F6F4EE" : "#4A4843" },
+              { key: "downloads", label: "Downloads", pct: downloads, color: theme.accentSolid },
+              { key: "temp", label: "Temp", pct: temp, color: SoftAmber },
+            ];
+            return (
+              <>
+                <div style={{ display: "flex", alignItems: "baseline", flexWrap: "wrap", columnGap: 12 }}>
+                  <span className="ns-figure" style={{ fontSize: 56 }}>
+                    {usedValue}
+                    <span style={{ fontSize: 16, letterSpacing: 0, color: theme.textMuted, marginInlineStart: 6 }}>{usedUnit}</span>
+                  </span>
+                  {report && (
+                    <span style={{ fontSize: 13.5, color: theme.textMuted }}>of {formatBytes(report.total_bytes)}</span>
+                  )}
+                </div>
+                <div
+                  role="img"
+                  aria-label={report ? `${Math.round(usedPct)} percent of the disk is used` : "Disk usage is being calculated"}
+                  style={{ display: "flex", height: 8, borderRadius: UI.radiusButton, background: theme.track, overflow: "hidden" }}
+                >
+                  {segments.map((seg) =>
+                    seg.pct > 0 ? (
+                      <span key={seg.key} style={{ flex: `0 0 ${seg.pct}%`, minWidth: 3, background: seg.color }} />
+                    ) : null,
+                  )}
+                </div>
+                <div style={{ ...microLabel(theme.textMuted), display: "flex", flexWrap: "wrap", columnGap: 14, rowGap: 4 }}>
+                  {segments
+                    .filter((seg) => seg.key !== "temp" || seg.pct > 0)
+                    .map((seg) => (
+                      <span key={seg.key} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        <span style={{ width: 7, height: 7, borderRadius: 2, background: seg.color }} />
+                        {seg.label}
+                      </span>
+                    ))}
+                </div>
+              </>
+            );
+          })()}
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12.5, fontWeight: 400, color: theme.textMuted }}>
             <span>
               {p.storageReport
                 ? `${formatBytes(p.storageReport.free_bytes)} free • Downloads: ${formatBytes(p.storageReport.downloads_bytes)}${
@@ -1743,7 +1785,8 @@ export function BrowseScreen(p: ScreenSharedProps) {
             onClick={tile.onClick}
             style={{
               background: theme.bgCard,
-              border: 0,
+              border: `1px solid ${theme.borderSubtle}`,
+              boxShadow: theme.shadowCard,
               padding: 20,
               color: theme.textPrimary,
               textAlign: "start",
@@ -1756,22 +1799,14 @@ export function BrowseScreen(p: ScreenSharedProps) {
           >
             <span
               aria-hidden="true"
-              style={{
-                width: 44,
-                height: 44,
-                borderRadius: "50%",
-                background: mixHex(theme.bgCard, tile.tone.accent, theme.isDark ? 0.22 : 0.13),
-                color: tile.tone.accent,
-                display: "grid",
-                placeItems: "center",
-                flexShrink: 0,
-              }}
+              className="ns-icon-box"
+              style={iconBoxStyle(theme, tile.tone.accent)}
             >
               {tile.icon}
             </span>
             <span style={{ minWidth: 0, flex: 1 }}>
-              <span style={{ display: "block", fontSize: 14.5, fontWeight: 700 }}>{tile.title}</span>
-              <span style={{ display: "block", fontSize: 12.5, fontWeight: 500, color: theme.textMuted, marginTop: 3, lineHeight: 1.4 }}>
+              <span style={{ display: "block", fontSize: 15, fontWeight: 500, letterSpacing: "-0.015em" }}>{tile.title}</span>
+              <span style={{ display: "block", fontSize: 12.5, fontWeight: 400, color: theme.textMuted, marginTop: 3, lineHeight: 1.4 }}>
                 {tile.subtitle}
               </span>
             </span>
@@ -1787,8 +1822,8 @@ export function BrowseScreen(p: ScreenSharedProps) {
           aria-pressed={p.selectedCategory === "All"}
           onClick={() => p.setSelectedCategory("All")}
           style={{
-            background: p.selectedCategory === "All" ? theme.primaryContainer : theme.bgCard,
-            color: p.selectedCategory === "All" ? theme.onPrimaryContainer : theme.textPrimary,
+            background: p.selectedCategory === "All" ? theme.inverse : theme.bgCard,
+            color: p.selectedCategory === "All" ? theme.onInverse : theme.textPrimary,
           }}
         >
           <span>{p.selectedCategory === "All" ? "All files" : `Show All (${p.downloads.length})`}</span>
@@ -1804,15 +1839,15 @@ export function BrowseScreen(p: ScreenSharedProps) {
               title={`${cat.name}: ${cat.subtitle}`}
               onClick={() => p.setSelectedCategory(active ? "All" : cat.name)}
               style={{
-                background: active ? theme.primaryContainer : theme.bgCard,
-                color: active ? theme.onPrimaryContainer : theme.textPrimary,
+                background: active ? theme.inverse : theme.bgCard,
+                color: active ? theme.onInverse : theme.textPrimary,
               }}
             >
-              <span aria-hidden="true" style={{ color: active ? theme.onPrimaryContainer : cat.tone.accent, display: "inline-flex" }}>
+              <span aria-hidden="true" style={{ color: active ? theme.onInverse : cat.tone.accent, display: "inline-flex" }}>
                 {cat.icon}
               </span>
               <span>{cat.name}</span>
-              <span style={{ opacity: 0.7, fontWeight: 600 }}>
+              <span style={{ opacity: 0.7, fontWeight: 500 }}>
                 {(counts[cat.name] ?? 0) === 1 ? "1 file" : `${counts[cat.name] ?? 0} files`}
               </span>
             </button>
@@ -1843,7 +1878,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
               {allVisibleSelected ? "Deselect All" : "Select All"}
             </button>
           )}
-          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: theme.textMuted, fontWeight: 600 }}>
+          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: theme.textMuted, fontWeight: 500 }}>
             <span>Sort:</span>
             <select
               className="ns-select ns-input"
@@ -1858,7 +1893,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
                 color: theme.textPrimary,
                 padding: "0 10px",
                 fontSize: 13,
-                fontWeight: 600,
+                fontWeight: 500,
               }}
             >
               <option value="date_desc">Date (Newest)</option>
@@ -1874,7 +1909,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
         {/* Contextual multi-select action bar */}
         {selectedPaths.length > 0 && (
           <div className="ns-batch-bar ns-reveal" style={{ background: theme.primaryContainer }}>
-            <div style={{ fontSize: 13, fontWeight: 700, color: theme.onPrimaryContainer }}>
+            <div style={{ fontSize: 13, fontWeight: 500, color: theme.onPrimaryContainer }}>
               {selectedPaths.length} selected ({formatBytes(selectedTotalBytes)})
             </div>
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -1952,7 +1987,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
               background: theme.bgCardAlt,
               textAlign: "center",
               fontSize: 13.5,
-              fontWeight: 500,
+              fontWeight: 400,
               color: theme.textMuted,
             }}
           >
@@ -1977,7 +2012,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
                   gap: 10,
                   flexWrap: "wrap",
                   fontSize: 13,
-                  fontWeight: 600,
+                  fontWeight: 500,
                 }}
               >
                 <span>
@@ -2044,12 +2079,12 @@ export function BrowseScreen(p: ScreenSharedProps) {
                         <img
                           src={thumbUrl}
                           alt={file.name}
-                          width={40}
-                          height={40}
+                          width={42}
+                          height={42}
                           style={{
-                            width: 40,
-                            height: 40,
-                            borderRadius: 10,
+                            width: 42,
+                            height: 42,
+                            borderRadius: 13,
                             objectFit: "cover",
                             flexShrink: 0,
                           }}
@@ -2058,16 +2093,16 @@ export function BrowseScreen(p: ScreenSharedProps) {
                         <div
                           aria-hidden="true"
                           style={{
-                            width: 40,
-                            height: 40,
-                            borderRadius: 10,
-                            background: mixHex(theme.bgCard, badgeTone.startsWith("#") ? badgeTone : theme.accentSolid, theme.isDark ? 0.2 : 0.12),
-                            color: badgeTone,
+                            ...iconBoxStyle(theme, badgeTone.startsWith("#") ? badgeTone : theme.accentSolid),
+                            width: 42,
+                            height: 42,
+                            borderRadius: 13,
                             display: "grid",
                             placeItems: "center",
-                            fontSize: 10.5,
-                            fontWeight: 800,
-                            letterSpacing: 0.2,
+                            fontFamily: "var(--ns-mono)",
+                            fontSize: 10,
+                            fontWeight: 500,
+                            letterSpacing: "0.04em",
                             flexShrink: 0,
                           }}
                         >
@@ -2078,7 +2113,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
                         <div
                           style={{
                             fontSize: 13.5,
-                            fontWeight: 700,
+                            fontWeight: 500,
                             overflow: "hidden",
                             textOverflow: "ellipsis",
                             whiteSpace: "nowrap",
@@ -2087,8 +2122,8 @@ export function BrowseScreen(p: ScreenSharedProps) {
                         >
                           {file.name}
                         </div>
-                        <div style={{ fontSize: 12.5, fontWeight: 500, color: checked ? "inherit" : theme.textMuted, opacity: checked ? 0.8 : 1 }}>
-                          {normCat} • {formatBytes(file.size_bytes)} • {dateLabel}
+                        <div style={{ ...microLabel(checked ? "inherit" : theme.textMuted), opacity: checked ? 0.8 : 1, marginTop: 3 }}>
+                          {normCat} · {formatBytes(file.size_bytes)} · {dateLabel}
                         </div>
                       </div>
                     </div>
@@ -2147,7 +2182,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
             </div>
             {filtered.length > pageLimit && (
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
-                <span style={{ fontSize: 12.5, fontWeight: 500, color: theme.textMuted }}>
+                <span style={{ fontSize: 12.5, fontWeight: 400, color: theme.textMuted }}>
                   Showing {pageLimit} of {filtered.length} matching files
                 </span>
                 <button
@@ -2207,7 +2242,7 @@ export const ActiveTransferItemRow = React.memo(function ActiveTransferItemRow({
         <div
           style={{
             fontSize: 13,
-            fontWeight: 700,
+            fontWeight: 500,
             overflow: "hidden",
             textOverflow: "ellipsis",
             whiteSpace: "nowrap",
@@ -2220,7 +2255,7 @@ export const ActiveTransferItemRow = React.memo(function ActiveTransferItemRow({
         <span
           style={{
             fontSize: 11.5,
-            fontWeight: 700,
+            fontWeight: 500,
             lineHeight: "20px",
             padding: "0 8px",
             borderRadius: UI.radiusChip,
@@ -2270,11 +2305,11 @@ export const ActiveTransferItemRow = React.memo(function ActiveTransferItemRow({
           }}
         />
       </div>
-      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, fontWeight: 500, color: theme.textMuted }}>
+      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, fontWeight: 400, color: theme.textMuted }}>
         <span>
           {formatBytes(item.bytes_transferred)} / {formatBytes(item.total_bytes)}
         </span>
-        <span style={{ fontWeight: 700, color: theme.textPrimary }}>{pct}%</span>
+        <span style={{ fontWeight: 500, color: theme.textPrimary }}>{pct}%</span>
       </div>
     </div>
   );
@@ -2314,10 +2349,10 @@ export const SecondaryTransferCard = React.memo(function SecondaryTransferCard({
     >
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
         <div style={{ minWidth: 0 }}>
-          <div style={{ fontSize: 13.5, fontWeight: 700 }}>
+          <div style={{ fontSize: 13.5, fontWeight: 500 }}>
             {t.direction} {t.files_completed}/{t.total_files} • {t.peer_display_name} ({speedText})
           </div>
-          <div style={{ fontSize: 12.5, fontWeight: 500, color: theme.textMuted }}>
+          <div style={{ fontSize: 12.5, fontWeight: 400, color: theme.textMuted }}>
             {statusLabel} • {Math.round(pct)}% • {formatBytes(t.bytes_transferred)} / {formatBytes(t.total_bytes)}
           </div>
         </div>
@@ -2402,7 +2437,7 @@ export const SecondaryTransferCard = React.memo(function SecondaryTransferCard({
                 display: "flex",
                 justifyContent: "space-between",
                 fontSize: 12,
-                fontWeight: 500,
+                fontWeight: 400,
                 color: theme.textMuted,
                 gap: 8,
               }}
@@ -2536,36 +2571,86 @@ export function TransferScreen(p: ScreenSharedProps) {
                   : primaryTransfer.status === "Completed"
                   ? 100
                   : 0;
-              return (
-                <CircularTransferRing
-                  percent={pct}
-                  size={164}
-                  label={formatTransferSpeed(primaryTransfer.smoothed_bytes_per_sec)}
-                  sublabel={primaryTransfer.direction}
-                  dark={theme.isDark}
-                />
-              );
+              const stateWord =
+                typeof primaryTransfer.status === "string"
+                  ? primaryTransfer.status.replace(/([a-z])([A-Z])/g, "$1 $2")
+                  : "Failed";
+              return <TransferDial percent={pct} size={236} caption={stateWord} theme={theme} />;
             })()}
 
-            <div style={{ display: "flex", flexDirection: "column", gap: 8, minWidth: 0 }}>
-              <div style={{ fontSize: 22, fontWeight: 800, letterSpacing: -0.5, lineHeight: 1.2 }}>
-                {primaryTransfer.direction} {primaryTransfer.files_completed}/{primaryTransfer.total_files}{" "}
-                file(s) • {primaryTransfer.peer_display_name}
-              </div>
-              <div style={{ fontSize: 14, fontWeight: 500, color: theme.textMuted }}>
-                {formatBytes(primaryTransfer.bytes_transferred)} / {formatBytes(primaryTransfer.total_bytes)} •{" "}
-                {formatEta(
-                  primaryTransfer.estimated_remaining_secs,
-                  typeof primaryTransfer.status === "string" &&
-                    primaryTransfer.status.toLowerCase().includes("paused"),
-                )}
-              </div>
-              <div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 14, minWidth: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                <span style={microLabel(theme.textMuted)}>
+                  {primaryTransfer.direction} {primaryTransfer.files_completed}/{primaryTransfer.total_files} file(s)
+                </span>
                 <StatusChip theme={theme} tone="accent">
                   {primaryTransfer.transport_status_text}
                 </StatusChip>
               </div>
-              <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+              <div
+                style={{
+                  fontSize: 34,
+                  fontWeight: 500,
+                  letterSpacing: "-0.04em",
+                  lineHeight: 1.05,
+                  overflowWrap: "anywhere",
+                }}
+              >
+                {primaryTransfer.peer_display_name}
+              </div>
+              {(() => {
+                const [speedValue, speedUnit = ""] = formatTransferSpeed(primaryTransfer.smoothed_bytes_per_sec).split(" ");
+                const eta = formatEta(
+                  primaryTransfer.estimated_remaining_secs,
+                  typeof primaryTransfer.status === "string" &&
+                    primaryTransfer.status.toLowerCase().includes("paused"),
+                );
+                const etaIsTime = eta.endsWith(" remaining");
+                const stats: [string, string][] = [
+                  [speedValue, speedUnit],
+                  [etaIsTime ? eta.slice(0, -" remaining".length) : eta.replace(/\.+$/, ""), etaIsTime ? "Left" : "Time left"],
+                  [formatBytes(primaryTransfer.bytes_transferred), `of ${formatBytes(primaryTransfer.total_bytes)}`],
+                ];
+                return (
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+                      border: `1px solid ${theme.borderSubtle}`,
+                      borderRadius: 22,
+                      background: theme.bgCard,
+                      boxShadow: theme.shadowCard,
+                      maxWidth: 520,
+                    }}
+                  >
+                    {stats.map(([value, label], i) => (
+                      <div
+                        key={label}
+                        style={{
+                          padding: "14px 12px 14px 16px",
+                          minWidth: 0,
+                          borderInlineStart: i === 0 ? "none" : `1px solid ${theme.borderSubtle}`,
+                        }}
+                      >
+                        <div
+                          style={{
+                            fontSize: 21,
+                            fontWeight: 500,
+                            letterSpacing: "-0.035em",
+                            lineHeight: 1.15,
+                            marginBottom: 4,
+                            overflowWrap: "anywhere",
+                          }}
+                        >
+                          {value}
+                        </div>
+                        <div style={microLabel(theme.textMuted)}>{label}</div>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 {(() => {
                   const isFailed = typeof primaryTransfer.status !== "string";
                   const isCancelled =
@@ -2629,7 +2714,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                       )}
                       <button
                         className="ns-pressable"
-                        style={btnStyle(theme, "neutral")}
+                        style={{ ...btnStyle(theme, "primary"), minHeight: 46, minWidth: 132, padding: "0 24px", fontSize: 14.5 }}
                         onClick={() =>
                           p.onDispatch({
                             command: "control_transfer",
@@ -2642,7 +2727,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                       </button>
                       <button
                         className="ns-pressable"
-                        style={btnStyle(theme, "danger")}
+                        style={{ ...btnStyle(theme, "neutral"), minHeight: 46, minWidth: 132, padding: "0 24px", fontSize: 14.5 }}
                         onClick={() =>
                           p.onDispatch({
                             command: "control_transfer",
@@ -2711,8 +2796,8 @@ export function TransferScreen(p: ScreenSharedProps) {
           }}
         >
           <div style={{ position: "relative", zIndex: 1 }}>
-            <div style={{ fontSize: 20, fontWeight: 800, letterSpacing: -0.4 }}>Ready for High-Speed LAN Transfer</div>
-            <div style={{ fontSize: 14, fontWeight: 500, color: theme.textMuted, marginTop: 6 }}>
+            <div style={{ fontSize: 20, fontWeight: 600, letterSpacing: -0.4 }}>Ready for High-Speed LAN Transfer</div>
+            <div style={{ fontSize: 14, fontWeight: 400, color: theme.textMuted, marginTop: 6 }}>
               No active transfers right now. Drop files anywhere on the window or stage below.
             </div>
           </div>
@@ -2791,7 +2876,7 @@ export function TransferScreen(p: ScreenSharedProps) {
           </div>
 
           {snapshot.staged_send_items.length === 0 ? (
-            <div style={{ fontSize: 13, fontWeight: 500, color: theme.textMuted, lineHeight: 1.55 }}>
+            <div style={{ fontSize: 13, fontWeight: 400, color: theme.textMuted, lineHeight: 1.55 }}>
               Drag and drop files or folders onto NexSend, or click + Files above.
             </div>
           ) : (
@@ -2809,7 +2894,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                 >
                   <span
                     style={{
-                      fontWeight: 600,
+                      fontWeight: 500,
                       minWidth: 0,
                       overflow: "hidden",
                       textOverflow: "ellipsis",
@@ -2819,7 +2904,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                     {item.relative_path}
                   </span>
                   <div style={{ display: "flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
-                    <span style={{ color: theme.textMuted, fontSize: 12.5, fontWeight: 600 }}>{formatBytes(item.size_bytes)}</span>
+                    <span style={{ color: theme.textMuted, fontSize: 12.5, fontWeight: 500 }}>{formatBytes(item.size_bytes)}</span>
                     <button
                       className="ns-pressable ns-icon-btn"
                       aria-label={`Remove ${item.relative_path} from queue`}
@@ -2884,7 +2969,7 @@ export function TransferScreen(p: ScreenSharedProps) {
               </div>
             </div>
             {snapshot.nearby_devices.length === 0 ? (
-              <div style={{ fontSize: 13, fontWeight: 500, color: theme.textMuted, lineHeight: 1.55 }}>
+              <div style={{ fontSize: 13, fontWeight: 400, color: theme.textMuted, lineHeight: 1.55 }}>
                 No devices found yet. Use + IP / Code, or Scan in the top bar.
               </div>
             ) : (
@@ -2907,10 +2992,10 @@ export function TransferScreen(p: ScreenSharedProps) {
                       }
                       style={{
                         height: 44,
-                        padding: "0 14px 0 6px",
+                        padding: "0 16px 0 6px",
                         borderRadius: 999,
-                        background: chosen ? theme.primaryContainer : theme.bgCardAlt,
-                        color: chosen ? theme.onPrimaryContainer : theme.textPrimary,
+                        background: chosen ? theme.inverse : theme.bgCard,
+                        color: chosen ? theme.onInverse : theme.textPrimary,
                         cursor: isBlocked ? "not-allowed" : "pointer",
                         opacity: isBlocked ? 0.5 : 1,
                       }}
@@ -2980,7 +3065,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                   border: "none",
                   background: "transparent",
                   color: theme.accentText,
-                  fontWeight: 600,
+                  fontWeight: 500,
                   fontSize: 12,
                   cursor: "pointer",
                   padding: 0,
@@ -3002,7 +3087,7 @@ export function TransferScreen(p: ScreenSharedProps) {
             <h2 className="ns-section-title" style={{ margin: 0 }}>
               Transfer History ({filteredHistory.length})
             </h2>
-            <div style={{ fontSize: 12.5, fontWeight: 500, color: theme.textMuted, marginTop: 2 }}>
+            <div style={{ fontSize: 12.5, fontWeight: 400, color: theme.textMuted, marginTop: 2 }}>
               Completed, failed, and cancelled transfers with per-file access & true retry
             </div>
           </div>
@@ -3064,8 +3149,8 @@ export function TransferScreen(p: ScreenSharedProps) {
                   className="ns-pressable ns-filter-chip"
                   style={{
                     height: 34,
-                    background: activeMode ? theme.primaryContainer : theme.bgCardAlt,
-                    color: activeMode ? theme.onPrimaryContainer : theme.textPrimary,
+                    background: activeMode ? theme.inverse : theme.bgCard,
+                    color: activeMode ? theme.onInverse : theme.textPrimary,
                   }}
                   onClick={() => setHistoryFilter(mode)}
                 >
@@ -3092,7 +3177,7 @@ export function TransferScreen(p: ScreenSharedProps) {
               color: theme.textPrimary,
               padding: "0 16px",
               fontSize: 13,
-              fontWeight: 500,
+              fontWeight: 400,
             }}
           />
         </div>
@@ -3105,7 +3190,7 @@ export function TransferScreen(p: ScreenSharedProps) {
               background: theme.bgCardAlt,
               textAlign: "center",
               fontSize: 13.5,
-              fontWeight: 500,
+              fontWeight: 400,
               color: theme.textMuted,
             }}
           >
@@ -3171,7 +3256,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                       <div style={{ minWidth: 0, flex: 1 }}>
                         <div
                           style={{
-                            fontWeight: 700,
+                            fontWeight: 500,
                             fontSize: 13.5,
                             overflow: "hidden",
                             textOverflow: "ellipsis",
@@ -3180,7 +3265,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                         >
                           {h.direction} • {h.file_names.join(", ") || "Transfer"}
                         </div>
-                        <div style={{ color: theme.textMuted, fontWeight: 500, marginTop: 2 }}>
+                        <div style={{ color: theme.textMuted, fontWeight: 400, marginTop: 2 }}>
                           {visual.label}
                           {visual.detail ? ` (${visual.detail})` : ""} • Peer: {h.peer_display_name} •{" "}
                           {formatDateTime(h.timestamp_unix_ms)} • {formatBytes(h.total_bytes)}
@@ -3288,7 +3373,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                           >
                             <span
                               style={{
-                                fontWeight: 600,
+                                fontWeight: 500,
                                 minWidth: 0,
                                 overflow: "hidden",
                                 textOverflow: "ellipsis",
@@ -3454,9 +3539,9 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                       : "Live • Direct URL QR"
                     : "Stopped"}
                 </StatusChip>
-                <span style={{ fontSize: 12.5, fontWeight: 700, opacity: 0.78 }}>Web Share Link</span>
+                <span style={{ fontSize: 12.5, fontWeight: 500, opacity: 0.78 }}>Web Share Link</span>
               </div>
-              <h2 style={{ fontSize: 28, fontWeight: 800, letterSpacing: -0.8, lineHeight: 1.12, margin: 0 }}>
+              <h2 style={{ fontSize: 28, fontWeight: 600, letterSpacing: -0.8, lineHeight: 1.12, margin: 0 }}>
                 {locStrings["connect.title"] ?? "Share with a browser"}
               </h2>
             </div>
@@ -3490,7 +3575,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
               background: theme.isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(255, 255, 255, 0.66)",
               fontFamily: "var(--ns-mono)",
               fontSize: 13,
-              fontWeight: 600,
+              fontWeight: 500,
               minWidth: 0,
             }}
           >
@@ -3517,10 +3602,10 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
               }}
             >
               <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 12, fontWeight: 700, opacity: 0.78 }}>
+                <div style={{ fontSize: 12, fontWeight: 500, opacity: 0.78 }}>
                   Expiring Capability Link
                 </div>
-                <div style={{ fontSize: 12.5, fontWeight: 600, fontFamily: "var(--ns-mono)", wordBreak: "break-all" }}>
+                <div style={{ fontSize: 12.5, fontWeight: 500, fontFamily: "var(--ns-mono)", wordBreak: "break-all" }}>
                   {b.share_url_with_slug}
                 </div>
               </div>
@@ -3534,12 +3619,12 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
               </button>
             </div>
           )}
-          <div style={{ fontSize: 13.5, fontWeight: 500, lineHeight: 1.5, opacity: 0.86 }}>
+          <div style={{ fontSize: 13.5, fontWeight: 400, lineHeight: 1.5, opacity: 0.86 }}>
             Scan this QR with any phone camera or browser to open the Web Share portal (use Pair QR in header for native pairing). Exposed items:{" "}
             <b>{b.shared_items.length}</b>
           </div>
           {b.link_expired && (
-            <div style={{ fontSize: 13, color: theme.dangerText, fontWeight: 700 }}>
+            <div style={{ fontSize: 13, color: theme.dangerText, fontWeight: 500 }}>
               Current Web Share link expired or one-time download consumed. Change expiry or toggle server to refresh.
             </div>
           )}
@@ -3578,7 +3663,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                     justifyContent: "space-between",
                     alignItems: "center",
                     fontSize: 13,
-                    fontWeight: 600,
+                    fontWeight: 500,
                     background: theme.isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(255, 255, 255, 0.66)",
                     padding: "4px 6px 4px 16px",
                     gap: 8,
@@ -3612,7 +3697,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
         {(p.showAdvanced || snapshot.active_room) && (
         <div className="ns-glass-card ns-card" style={cardStyle(theme)}>
           <h2 className="ns-section-title" style={{ margin: "0 0 2px" }}>Local LAN Group Room</h2>
-          <div style={{ fontSize: 12.5, fontWeight: 500, color: theme.textMuted, marginBottom: 14 }}>
+          <div style={{ fontSize: 12.5, fontWeight: 400, color: theme.textMuted, marginBottom: 14 }}>
             Send real staged files directly to discovered room members or share quick room notes.
           </div>
           {snapshot.active_room ? (
@@ -3650,7 +3735,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                         borderRadius: UI.radiusChip,
                         padding: "8px 12px",
                         fontSize: 12.5,
-                        fontWeight: 500,
+                        fontWeight: 400,
                         display: "flex",
                         justifyContent: "space-between",
                         gap: 8,
@@ -3683,7 +3768,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                     padding: "0 14px",
                     minHeight: 40,
                     fontSize: 13.5,
-                    fontWeight: 500,
+                    fontWeight: 400,
                   }}
                   placeholder="Send chat note to room..."
                   value={dropTitle}
@@ -3728,7 +3813,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                   padding: "0 14px",
                   minHeight: 40,
                   fontSize: 13.5,
-                  fontWeight: 500,
+                  fontWeight: 400,
                 }}
                 placeholder="Room code (4+ chars, or blank)"
                 value={roomInput}
@@ -3746,7 +3831,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
           <h2 className="ns-section-title" style={{ margin: "0 0 14px" }}>Web Access & Link Security</h2>
           <div className="ns-list">
             <div className="ns-row" style={{ justifyContent: "space-between", fontSize: 13.5 }}>
-              <label htmlFor="ns-web-expiry" style={{ fontWeight: 600 }}>Expiry</label>
+              <label htmlFor="ns-web-expiry" style={{ fontWeight: 500 }}>Expiry</label>
               <select
                 id="ns-web-expiry"
                 value={normalizedExpiry}
@@ -3771,7 +3856,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                   padding: "0 14px",
                   minHeight: 40,
                   fontSize: 13.5,
-                  fontWeight: 500,
+                  fontWeight: 400,
                 }}
               >
                 <option value="unlimited">Unlimited</option>
@@ -3858,7 +3943,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                       padding: "0 14px",
                       minHeight: 40,
                       fontSize: 13.5,
-                      fontWeight: 500,
+                      fontWeight: 400,
                     }}
                   />
                   <button
@@ -3878,7 +3963,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                   </button>
                 </form>
                 {isPinDirty && (
-                  <div style={{ fontSize: 12.5, color: theme.accentText, fontWeight: 600 }}>
+                  <div style={{ fontSize: 12.5, color: theme.accentText, fontWeight: 500 }}>
                     Unsaved PIN edits — click Apply PIN to update Web Share protection.
                   </div>
                 )}
@@ -3962,11 +4047,11 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
     color: theme.textPrimary,
     padding: "0 14px",
     fontSize: 13.5,
-    fontWeight: 500,
+    fontWeight: 400,
     minWidth: 0,
   };
-  const rowTitle: React.CSSProperties = { fontSize: 13.5, fontWeight: 600, color: theme.textPrimary };
-  const rowHint: React.CSSProperties = { fontSize: 12.5, fontWeight: 500, color: theme.textMuted, marginTop: 2 };
+  const rowTitle: React.CSSProperties = { fontSize: 13.5, fontWeight: 500, color: theme.textPrimary };
+  const rowHint: React.CSSProperties = { fontSize: 12.5, fontWeight: 400, color: theme.textMuted, marginTop: 2 };
 
   /** A set of choices where exactly one is on: joined buttons, the chosen one filled. */
   const segmented = <T extends string>(
@@ -3974,22 +4059,21 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
     current: T,
     onPick: (value: T) => void,
   ) => (
-    <div className="ns-segmented" style={{ borderColor: theme.outline }}>
+    <div
+      className="ns-segmented"
+      style={
+        {
+          "--ns-seg-n": options.length,
+          "--ns-seg-i": Math.max(0, options.findIndex(([value]) => value === current)),
+        } as React.CSSProperties
+      }
+    >
+      <span className="ns-segmented-thumb" aria-hidden="true" />
       {options.map(([value, label]) => {
         const active = current === value;
         return (
-          <button
-            key={value}
-            aria-pressed={active}
-            className="ns-pressable"
-            style={{
-              background: active ? theme.primaryContainer : "transparent",
-              color: active ? theme.onPrimaryContainer : theme.textPrimary,
-              borderColor: theme.outline,
-            }}
-            onClick={() => onPick(value)}
-          >
-            {active && <LucideCheck size={14} />}
+          <button key={value} aria-pressed={active} onClick={() => onPick(value)}>
+            {active && <LucideCheck size={13} />}
             {label}
           </button>
         );
@@ -4064,7 +4148,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                       locale_code: e.target.value,
                     })
                   }
-                  style={{ ...fieldStyle, fontWeight: 600 }}
+                  style={{ ...fieldStyle, fontWeight: 500 }}
                 >
                   {SUPPORTED_UI_LOCALES.map((loc) => (
                     <option key={loc.code} value={loc.code}>
@@ -4196,7 +4280,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                         <div
                           style={{
                             ...rowTitle,
-                            fontWeight: 700,
+                            fontWeight: 500,
                             overflow: "hidden",
                             textOverflow: "ellipsis",
                             whiteSpace: "nowrap",
@@ -4391,7 +4475,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                     <span style={{ ...rowHint, marginTop: 0 }}>Leave blank or 0 for Unlimited</span>
                   </div>
                   <div className="ns-split-2col">
-                    <label style={{ display: "grid", gap: 6, fontSize: 12.5, color: theme.textMuted, fontWeight: 600 }}>
+                    <label style={{ display: "grid", gap: 6, fontSize: 12.5, color: theme.textMuted, fontWeight: 500 }}>
                       <span>Max Upload (MB/s)</span>
                       <input
                         type="number"
@@ -4405,7 +4489,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                         style={fieldStyle}
                       />
                     </label>
-                    <label style={{ display: "grid", gap: 6, fontSize: 12.5, color: theme.textMuted, fontWeight: 600 }}>
+                    <label style={{ display: "grid", gap: 6, fontSize: 12.5, color: theme.textMuted, fontWeight: 500 }}>
                       <span>Max Download (MB/s)</span>
                       <input
                         type="number"
@@ -4653,7 +4737,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                   }}
                   style={{ padding: "14px 16px", display: "grid", gap: 12 }}
                 >
-                  <label style={{ display: "grid", gap: 6, fontSize: 12.5, color: theme.textMuted, fontWeight: 600 }}>
+                  <label style={{ display: "grid", gap: 6, fontSize: 12.5, color: theme.textMuted, fontWeight: 500 }}>
                     <span>Relay Server Endpoint (e.g. 127.0.0.1:53325 or custom self-hosted relay)</span>
                     <input
                       className="ns-input"
@@ -4694,13 +4778,13 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
         <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
           <NexSendLogoMark size={44} />
           <div>
-            <div style={{ fontSize: 16, fontWeight: 800, letterSpacing: -0.3 }}>NexSend</div>
-            <div style={{ fontSize: 12.5, fontWeight: 500, color: theme.textMuted, marginTop: 2 }}>
+            <div style={{ fontSize: 16, fontWeight: 600, letterSpacing: -0.3 }}>NexSend</div>
+            <div style={{ fontSize: 12.5, fontWeight: 400, color: theme.textMuted, marginTop: 2 }}>
               Version 0.1.0 • Encrypted Cross-Platform LAN & Web Share
             </div>
           </div>
         </div>
-        <div style={{ fontSize: 12, color: theme.textMuted, fontWeight: 600 }}>
+        <div style={{ fontSize: 12, color: theme.textMuted, fontWeight: 500 }}>
           ChaCha20-Poly1305 • Ed25519 Identity • Local Discovery
         </div>
       </div>

@@ -1,38 +1,51 @@
 /* NexSend Desktop: type, surfaces, layout and motion. */
 
-/* The brand typeface, shared with the Android app. One variable file covers every weight. */
+/* The interface typeface and its monospaced companion, shared with the Android app. Each is one
+   variable file that covers every weight. Licensed under the SIL Open Font License 1.1. */
 @font-face {
-  font-family: "Plus Jakarta Sans";
-  src: url("../assets/fonts/jakarta.ttf") format("truetype");
-  font-weight: 200 800;
+  font-family: "Geist";
+  src: url("../assets/fonts/Geist-Variable.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: block;
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  src: url("../assets/fonts/GeistMono-Variable.ttf") format("truetype");
+  font-weight: 100 900;
   font-style: normal;
   font-display: block;
 }
 
 :root {
-  /* Standard easing for state changes; "enter" decelerates into place, "spring" overshoots a little. */
-  --ns-ease: cubic-bezier(0.2, 0, 0, 1);
-  --ns-ease-enter: cubic-bezier(0.05, 0.7, 0.1, 1);
-  --ns-ease-overshoot: cubic-bezier(0.34, 1.36, 0.64, 1);
+  /* One curve for everything that moves: quick to leave, long to settle. "overshoot" is for
+     small parts that should land with a little spring (switch thumbs, check marks). */
+  --ns-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ns-ease-enter: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ns-ease-overshoot: cubic-bezier(0.3, 1.5, 0.5, 1);
+  --ns-ease-check: cubic-bezier(0.3, 1.7, 0.5, 1);
   /* Older names, kept so existing rules and inline styles keep working. */
   --ns-ease-drawer: var(--ns-ease);
   --ns-ease-spring: var(--ns-ease);
   --ns-ease-soft: var(--ns-ease);
   /* Bundled, so nothing is downloaded; the platform font covers scripts the typeface lacks. */
-  --ns-font: "Plus Jakarta Sans", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system,
+  --ns-font: "Geist", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system,
     BlinkMacSystemFont, "Helvetica Neue", "Noto Sans", sans-serif;
-  --ns-mono: "Cascadia Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --ns-radius-card: 20px;
-  --ns-radius-panel: 14px;
-  --ns-radius-control: 12px;
-  --ns-accent: #5448e0;
-  --ns-focus: #5448e0;
+  --ns-mono: "Geist Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --ns-radius-card: 26px;
+  --ns-radius-panel: 18px;
+  --ns-radius-control: 14px;
+  --ns-accent: #a3423f;
+  --ns-focus: #a3423f;
 }
 
 .ns-app-root {
   font-family: var(--ns-font);
   font-size: 13.5px;
+  font-weight: 400;
   line-height: 1.45;
+  letter-spacing: -0.005em;
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
@@ -41,6 +54,17 @@
   overflow-x: hidden;
   scrollbar-width: thin;
   scrollbar-color: var(--ns-scroll, rgba(120, 116, 110, 0.4)) transparent;
+}
+
+/* A faint wash of the accent in the top corner of the window: the only decoration on the page.
+   It is fixed, so scrolling never repaints it. */
+.ns-app-root::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: var(--ns-wall, none);
 }
 
 .ns-app-root button,
@@ -55,12 +79,84 @@
   cursor: not-allowed;
 }
 
-input[type="checkbox"],
 input[type="radio"] {
   accent-color: var(--ns-focus);
   width: 18px;
   height: 18px;
   flex-shrink: 0;
+}
+
+/* A check box is a round mark: it fills with the accent and its tick lands with a small
+   overshoot. It stays a native input, so the keyboard and screen readers treat it as one. */
+.ns-app-root input[type="checkbox"]:not(.ns-switch-input) {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1.5px solid var(--ns-outline);
+  background: var(--ns-card);
+  cursor: pointer;
+  transition: background-color 300ms var(--ns-ease), border-color 300ms var(--ns-ease);
+}
+
+.ns-app-root input[type="checkbox"]:not(.ns-switch-input)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--ns-on-accent);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6.5 12.5 3.7 3.7L17.5 8.5'/%3E%3C/svg%3E")
+    center / 15px 15px no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6.5 12.5 3.7 3.7L17.5 8.5'/%3E%3C/svg%3E")
+    center / 15px 15px no-repeat;
+  transform: scale(0);
+  transition: transform 350ms var(--ns-ease-check);
+}
+
+.ns-app-root input[type="checkbox"]:not(.ns-switch-input):checked {
+  background: var(--ns-accent);
+  border-color: var(--ns-accent);
+}
+
+.ns-app-root input[type="checkbox"]:not(.ns-switch-input):checked::after {
+  transform: none;
+}
+
+.ns-app-root input[type="checkbox"]:not(.ns-switch-input):disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ---------- Type roles ---------- */
+
+/* The small label of the interface: section names, state pills, captions under figures. */
+.ns-micro {
+  font-family: var(--ns-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  line-height: 1.35;
+}
+
+/* Facts in a row (sizes, dates, addresses): monospaced, in the case they were written in. */
+.ns-fact {
+  font-family: var(--ns-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  line-height: 1.45;
+}
+
+/* A headline figure: large, light and tightly set. */
+.ns-figure {
+  font-weight: 500;
+  letter-spacing: -0.05em;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 
 /* ---------- Shell ---------- */
@@ -69,7 +165,7 @@ input[type="radio"] {
   position: relative;
   z-index: 1;
   display: grid;
-  grid-template-columns: 244px minmax(0, 1fr);
+  grid-template-columns: 236px minmax(0, 1fr);
   min-height: 100vh;
 }
 
@@ -79,8 +175,8 @@ input[type="radio"] {
   height: 100vh;
   display: flex;
   flex-direction: column;
-  padding: 18px 14px 14px;
-  gap: 18px;
+  padding: 20px 14px 16px 18px;
+  gap: 20px;
   z-index: 25;
   overflow-y: auto;
 }
@@ -92,52 +188,94 @@ input[type="radio"] {
   min-height: 100vh;
 }
 
+/* The header holds two things that scroll differently: the tool row stays at the top of the
+   window and the page title scrolls away with the page. `display: contents` lets each be laid
+   out against the workspace while both stay inside the one header landmark. */
 .ns-topbar {
+  display: contents;
+}
+
+.ns-toolbar {
   position: sticky;
   top: 0;
   z-index: 20;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
-  min-height: 72px;
-  padding: 14px 28px 12px 12px;
+  gap: 16px;
+  min-height: 68px;
+  padding: 14px 32px 14px 14px;
+  background: var(--ns-page);
+}
+
+/* The same wash the page carries, so the tool row never shows as a band over it. */
+.ns-toolbar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: var(--ns-wall, none);
+  background-size: 100vw 100vh;
+  background-position: right top;
+  background-repeat: no-repeat;
+}
+
+.ns-toolbar > * {
+  position: relative;
+}
+
+.ns-page-head {
+  width: min(1240px, 100%);
+  margin: 0 auto;
+  padding: 14px 32px 22px 14px;
 }
 
 .ns-main {
   flex: 1;
   width: min(1240px, 100%);
   margin: 0 auto;
-  padding: 8px 28px 48px 12px;
+  padding: 0 32px 56px 14px;
 }
 
-/* Page title in the top bar: the one heading of a screen. */
+/* Page title: the one heading of a screen. Large, light and tightly set. */
 .ns-page-title {
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  line-height: 1.2;
-  white-space: nowrap;
+  font-size: clamp(38px, 4.2vw, 54px);
+  font-weight: 500;
+  letter-spacing: -0.048em;
+  line-height: 1;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
 }
 
-/* A section heading that sits on the canvas, above the surfaces it names. */
+/* The heading of a section: a small monospaced label above the content it names. */
 .ns-section-title {
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-  line-height: 1.3;
+  font-family: var(--ns-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  line-height: 1.35;
+  color: var(--ns-muted);
+}
+
+.ns-section-label {
+  font-family: var(--ns-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  line-height: 1.35;
+  color: var(--ns-muted);
 }
 
 /* ---------- Grouped lists ---------- */
 
-/* Rows of one group are separate surfaces two pixels apart; the group, not each row, carries
-   the large corner radius. On the canvas rows are the card color; inside a card they take the
-   quieter alternate fill. */
-/* A switch row alone is a quiet tile; inside a list it takes the list's row color. */
+/* A list is one surface; its rows are told apart by an inset hairline. On the page the list is a
+   card of its own; inside a card it is a quieter inset panel. */
 .ns-switch-row {
   border-radius: var(--ns-radius-panel);
   background: var(--ns-card-alt);
-  transition: background-color 160ms var(--ns-ease);
+  transition: background-color 200ms var(--ns-ease);
 }
 
 .ns-switch-row:hover {
@@ -146,78 +284,111 @@ input[type="radio"] {
 
 .ns-list {
   display: grid;
-  gap: 2px;
+  gap: 0;
+  border-radius: 22px;
+  border: 1px solid var(--ns-border);
+  background: var(--ns-card);
+  box-shadow: var(--ns-shadow);
+  overflow: hidden;
+}
+
+.ns-card .ns-list {
+  border-radius: var(--ns-radius-panel);
+  border-color: transparent;
+  background: var(--ns-card-alt);
+  box-shadow: none;
 }
 
 .ns-list > * {
-  border-radius: 5px;
-  background: var(--ns-card);
+  position: relative;
+  border-radius: 0;
+  background: transparent;
   border: 0 !important;
   box-shadow: none !important;
 }
 
-.ns-card .ns-list > * {
-  background: var(--ns-card-alt);
-}
-
-.ns-list > *:first-child {
-  border-start-start-radius: var(--ns-radius-panel);
-  border-start-end-radius: var(--ns-radius-panel);
-}
-
-.ns-list > *:last-child {
-  border-end-start-radius: var(--ns-radius-panel);
-  border-end-end-radius: var(--ns-radius-panel);
+.ns-list > * + *::before {
+  content: "";
+  position: absolute;
+  inset-inline: 16px 0;
+  top: 0;
+  border-top: 1px solid var(--ns-border);
+  pointer-events: none;
 }
 
 .ns-row {
   display: flex;
   align-items: center;
   gap: 14px;
-  min-height: 56px;
-  padding: 10px 16px;
+  min-height: 58px;
+  padding: 11px 16px;
   min-width: 0;
 }
 
 .ns-row-hover {
-  transition: background-color 160ms var(--ns-ease);
+  transition: background-color 200ms var(--ns-ease);
 }
 
 .ns-row-hover:hover {
   background-image: linear-gradient(var(--ns-hover), var(--ns-hover));
 }
 
-/* One-of-many choice: joined buttons, the chosen one filled. */
+/* One-of-many choice: a track with a thumb that slides under the chosen option. */
 .ns-segmented {
-  display: inline-flex;
-  flex-wrap: wrap;
-  border: 1px solid;
-  border-radius: 19px;
-  overflow: hidden;
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: repeat(var(--ns-seg-n, 3), minmax(0, 1fr));
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--ns-fill);
+  box-shadow: inset 0 0 0 1px var(--ns-border);
   max-width: 100%;
 }
 
+.ns-segmented-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  inset-inline-start: 3px;
+  width: calc((100% - 6px) / var(--ns-seg-n, 3));
+  border-radius: 999px;
+  background: var(--ns-card);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14), inset 0 0 0 1px var(--ns-border);
+  transform: translateX(calc(var(--ns-seg-i, 0) * 100%));
+  transition: transform 420ms var(--ns-ease);
+  pointer-events: none;
+}
+
+[dir="rtl"] .ns-segmented-thumb {
+  transform: translateX(calc(var(--ns-seg-i, 0) * -100%));
+}
+
 .ns-segmented > button {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 36px;
-  padding: 0 16px;
+  min-height: 32px;
+  padding: 0 14px;
   border: 0;
-  border-inline-start: 1px solid;
+  background: transparent;
   font: inherit;
-  font-size: 13px;
-  font-weight: 700;
+  font-size: 12.5px;
+  font-weight: 500;
   white-space: nowrap;
-  flex: 1 0 auto;
   cursor: pointer;
-  border-radius: 0;
-  transition: background-color 200ms var(--ns-ease), color 200ms var(--ns-ease);
+  border-radius: 999px;
+  color: var(--ns-muted);
+  transition: color 300ms var(--ns-ease);
 }
 
-.ns-segmented > button:first-child {
-  border-inline-start: 0;
+.ns-segmented > button[aria-pressed="true"] {
+  color: var(--ns-text);
+}
+
+.ns-segmented > button::after {
+  display: none;
 }
 
 /* ---------- Surfaces ---------- */
@@ -227,6 +398,12 @@ input[type="radio"] {
   border-radius: var(--ns-radius-card);
 }
 
+.ns-glass-card,
+.ns-card {
+  border: 1px solid var(--ns-border);
+  box-shadow: var(--ns-shadow);
+}
+
 .ns-glass-hero {
   background: var(--ns-card);
   color: var(--ns-text);
@@ -234,11 +411,14 @@ input[type="radio"] {
   overflow: hidden;
 }
 
-.ns-section-label {
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.01em;
-  color: var(--ns-accent-text);
+/* An icon in a rounded box, tinted with the icon's own color. */
+.ns-icon-box {
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
+  display: grid;
+  place-items: center;
+  flex: none;
 }
 
 /* ---------- Controls ---------- */
@@ -247,8 +427,8 @@ input[type="radio"] {
    so one rule serves filled, tonal and outlined controls in both themes. */
 .ns-pressable {
   position: relative;
-  transition: background-color 160ms var(--ns-ease), border-color 160ms var(--ns-ease),
-    box-shadow 200ms var(--ns-ease), transform 160ms var(--ns-ease);
+  transition: background-color 200ms var(--ns-ease), border-color 200ms var(--ns-ease),
+    transform 300ms var(--ns-ease);
 }
 
 .ns-pressable::after {
@@ -259,32 +439,32 @@ input[type="radio"] {
   background: currentColor;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 160ms var(--ns-ease);
+  transition: opacity 200ms var(--ns-ease);
 }
 
 .ns-pressable:hover:not(:disabled)::after {
-  opacity: 0.08;
+  opacity: 0.07;
 }
 
 .ns-pressable:active:not(:disabled)::after {
-  opacity: 0.14;
+  opacity: 0.12;
 }
 
 .ns-pressable:active:not(:disabled) {
-  transform: scale(0.97);
+  transform: scale(0.96);
+  transition-duration: 90ms;
 }
 
 .ns-icon-btn:hover:not(:disabled) {
   background-color: var(--ns-hover) !important;
 }
 
-.ns-switch-thumb {
-  transition: transform 220ms var(--ns-ease-overshoot), scale 160ms var(--ns-ease);
+.ns-switch-track {
+  transition: background-color 300ms var(--ns-ease);
 }
 
-label:active .ns-switch-thumb {
-  transform-origin: center;
-  scale: 1.12;
+.ns-switch-thumb {
+  transition: transform 400ms var(--ns-ease-overshoot);
 }
 
 .ns-pressable:focus-visible,
@@ -315,17 +495,17 @@ a:focus-visible,
   align-items: center;
   gap: 12px;
   width: 100%;
-  min-height: 44px;
-  padding: 8px 16px;
+  min-height: 42px;
+  padding: 8px 14px;
   border: 0;
   border-radius: 999px;
   background: transparent;
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
   text-align: start;
-  transition: background-color 200ms var(--ns-ease), color 200ms var(--ns-ease),
-    transform 160ms var(--ns-ease);
+  transition: background-color 350ms var(--ns-ease), color 300ms var(--ns-ease),
+    transform 300ms var(--ns-ease);
 }
 
 .ns-nav-btn:hover {
@@ -333,40 +513,69 @@ a:focus-visible,
 }
 
 .ns-nav-btn:active {
-  transform: scale(0.98);
+  transform: scale(0.97);
+  transition-duration: 90ms;
 }
 
 .ns-nav-btn.is-active {
   background: var(--ns-nav-active);
   color: var(--ns-nav-active-fg) !important;
-  font-weight: 700;
+  box-shadow: inset 0 0 0 1px var(--ns-border);
 }
 
 .ns-input {
-  transition: border-color 120ms var(--ns-ease), box-shadow 120ms var(--ns-ease);
+  transition: border-color 200ms var(--ns-ease), box-shadow 200ms var(--ns-ease);
   font-family: inherit;
 }
 
 .ns-input::placeholder {
   color: var(--ns-muted);
-  opacity: 0.85;
+  opacity: 1;
 }
 
 .ns-input:focus {
   border-color: var(--ns-focus) !important;
-  box-shadow: 0 0 0 3px var(--ns-focus-ring, rgba(84, 72, 224, 0.16));
+  box-shadow: 0 0 0 3px var(--ns-focus-ring, rgba(163, 66, 63, 0.16));
   outline: none;
 }
 
 .ns-select {
   color-scheme: light dark;
-  background-color: var(--ns-select-bg, #ffffff);
-  color: var(--ns-select-fg, #1b1a18);
+  background-color: var(--ns-select-bg, #fffefb);
+  color: var(--ns-select-fg, #141412);
 }
 
 .ns-select option {
-  background-color: var(--ns-select-bg, #ffffff);
-  color: var(--ns-select-fg, #1b1a18);
+  background-color: var(--ns-select-bg, #fffefb);
+  color: var(--ns-select-fg, #141412);
+}
+
+/* A round check mark for something that can be chosen: the tick lands with a small overshoot. */
+.ns-check {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1.5px solid var(--ns-outline);
+  background: var(--ns-card);
+  color: var(--ns-on-accent);
+  display: grid;
+  place-items: center;
+  flex: none;
+  transition: background-color 300ms var(--ns-ease), border-color 300ms var(--ns-ease);
+}
+
+.ns-check > svg {
+  transform: scale(0);
+  transition: transform 350ms var(--ns-ease-check);
+}
+
+.ns-check.is-on {
+  background: var(--ns-accent);
+  border-color: var(--ns-accent);
+}
+
+.ns-check.is-on > svg {
+  transform: none;
 }
 
 /* ---------- Layout grids ---------- */
@@ -374,13 +583,13 @@ a:focus-visible,
 .ns-grid-home {
   display: grid;
   grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr);
-  gap: 20px;
+  gap: 16px;
   align-items: start;
 }
 
 .ns-grid-home-radar {
   display: grid;
-  grid-template-columns: minmax(240px, 0.9fr) minmax(260px, 1.1fr);
+  grid-template-columns: minmax(280px, 0.9fr) minmax(260px, 1.1fr);
   gap: 16px;
   align-items: start;
 }
@@ -388,7 +597,7 @@ a:focus-visible,
 .ns-grid-2col {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
-  gap: 20px;
+  gap: 16px;
   align-items: start;
 }
 
@@ -396,7 +605,7 @@ a:focus-visible,
 .ns-grid-settings {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
-  column-gap: 20px;
+  column-gap: 16px;
   row-gap: 28px;
   align-items: start;
 }
@@ -404,7 +613,7 @@ a:focus-visible,
 .ns-hero-layout {
   display: grid;
   grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr);
-  gap: 20px;
+  gap: 16px;
   align-items: stretch;
 }
 
@@ -426,7 +635,7 @@ a:focus-visible,
   z-index: 1;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  gap: 24px;
+  gap: 36px;
   align-items: center;
 }
 
@@ -443,36 +652,73 @@ a:focus-visible,
   gap: 16px;
 }
 
-/* A filter that is on or off: a rounded rectangle, set apart from pill-shaped buttons. */
+/* A filter that is on or off: a pill, inverted when it is on. */
 .ns-filter-chip {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 38px;
+  height: 34px;
   padding: 0 14px;
-  border: 0;
-  border-radius: 12px;
+  border: 1px solid var(--ns-border);
+  border-radius: 999px;
   font-size: 13px;
-  font-weight: 700;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+  box-shadow: var(--ns-shadow);
 }
+
+.ns-filter-chip[aria-pressed="true"] {
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* ---------- Radar ---------- */
 
 .ns-radar-canvas {
   position: relative;
-  height: 300px;
-  min-height: 300px;
+  height: 320px;
+  min-height: 320px;
   border-radius: var(--ns-radius-card);
   overflow: hidden;
   display: grid;
   place-items: center;
 }
 
+.ns-radar-ring {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  border-radius: 50%;
+  border: 1px solid var(--ns-ring, var(--ns-border));
+}
+
+/* The sweep is a conic gradient on its own layer; only its rotation changes. */
+.ns-radar-sweep {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  border-radius: 50%;
+  background: conic-gradient(from 0deg, transparent 0 70%, var(--ns-sweep) 100%);
+  animation: nsRadarSpin 3.6s linear infinite;
+  will-change: transform;
+}
+
+.ns-radar-pulse {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  border-radius: 50%;
+  border: 1px solid var(--ns-accent);
+  animation: nsRadarPulse 2.8s ease-out infinite;
+  will-change: transform, opacity;
+}
+
 /* A device on the radar: its avatar with its name underneath. */
 .ns-radar-node {
   display: grid;
   justify-items: center;
-  gap: 5px;
+  gap: 6px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -481,7 +727,8 @@ a:focus-visible,
 }
 
 .ns-radar-node > span:first-child {
-  transition: transform 220ms var(--ns-ease-overshoot);
+  transition: transform 350ms var(--ns-ease);
+  animation: nsNodePop 600ms var(--ns-ease) backwards;
 }
 
 .ns-radar-node:hover > span:first-child {
@@ -489,7 +736,46 @@ a:focus-visible,
 }
 
 .ns-radar-node:active > span:first-child {
-  transform: scale(0.96);
+  transform: scale(0.94);
+}
+
+/* ---------- Transfer dial ---------- */
+
+.ns-dial line {
+  stroke: var(--ns-track);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  transition: stroke 350ms var(--ns-ease);
+}
+
+.ns-dial line.is-on {
+  stroke: var(--ns-text);
+}
+
+.ns-dial line.is-head {
+  stroke: var(--ns-accent);
+}
+
+/* A thin progress bar. The fill is scaled, not resized, so it animates on the compositor. */
+.ns-progress {
+  height: 4px;
+  border-radius: 4px;
+  background: var(--ns-track);
+  overflow: hidden;
+}
+
+.ns-progress > i {
+  display: block;
+  height: 100%;
+  width: 100%;
+  border-radius: 4px;
+  background: var(--ns-text);
+  transform-origin: left center;
+  transition: transform 500ms linear;
+}
+
+[dir="rtl"] .ns-progress > i {
+  transform-origin: right center;
 }
 
 .ns-batch-bar {
@@ -498,8 +784,8 @@ a:focus-visible,
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  padding: 10px 10px 10px 16px;
-  border-radius: var(--ns-radius-panel);
+  padding: 8px 8px 8px 20px;
+  border-radius: 999px;
 }
 
 .ns-transfer-item-card {
@@ -524,37 +810,38 @@ a:focus-visible,
 
 .ns-code-slot {
   width: 38px;
-  height: 46px;
-  border-radius: var(--ns-radius-control);
+  height: 48px;
+  border-radius: 12px;
   display: grid;
   place-items: center;
   font-family: var(--ns-mono);
   font-variant-numeric: tabular-nums;
-  font-size: 19px;
-  font-weight: 600;
+  font-size: 20px;
+  font-weight: 500;
   border: 1px solid var(--ns-border);
+  background: var(--ns-card);
+  color: var(--ns-text);
+  box-shadow: var(--ns-shadow);
 }
 
 .ns-peer-row {
   padding: 10px 10px 10px 14px;
-  transition: background-color 200ms var(--ns-ease), box-shadow 200ms var(--ns-ease);
+  transition: background-color 300ms var(--ns-ease);
 }
 
 .ns-bento-tile {
   position: relative;
   overflow: hidden;
   border-radius: var(--ns-radius-card);
-  transition: background-color 180ms var(--ns-ease), box-shadow 220ms var(--ns-ease),
-    transform 220ms var(--ns-ease);
+  transition: transform 300ms var(--ns-ease);
 }
 
 .ns-bento-tile:hover {
-  box-shadow: var(--ns-shadow-lift);
   transform: translateY(-2px);
 }
 
 .ns-bento-tile:active {
-  transform: translateY(0) scale(0.985);
+  transform: translateY(0) scale(0.97);
 }
 
 /* ---------- Narrow window navigation ---------- */
@@ -567,20 +854,60 @@ a:focus-visible,
   right: 12px;
   margin: 0 auto;
   width: fit-content;
-  bottom: 12px;
+  bottom: 14px;
   z-index: 40;
   max-width: calc(100vw - 24px);
   overflow-x: auto;
   scrollbar-width: none;
-  padding: 5px;
+  padding: 6px;
   border-radius: 999px;
   gap: 2px;
   border: 1px solid var(--ns-border);
-  box-shadow: var(--ns-shadow-overlay, 0 12px 32px rgba(27, 26, 24, 0.16));
+  box-shadow: 0 22px 44px -20px rgba(0, 0, 0, 0.42), 0 2px 6px rgba(0, 0, 0, 0.07);
 }
 
 .ns-compact-dock::-webkit-scrollbar {
   display: none;
+}
+
+/* A dock item shows its label only while it is the current screen. */
+.ns-dock-btn {
+  height: 44px;
+  min-width: 44px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ns-muted);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color 350ms var(--ns-ease), color 300ms var(--ns-ease);
+}
+
+.ns-dock-btn > span {
+  max-width: 0;
+  overflow: hidden;
+  opacity: 0;
+  white-space: nowrap;
+  transition: max-width 450ms var(--ns-ease), opacity 300ms var(--ns-ease),
+    margin 450ms var(--ns-ease);
+}
+
+.ns-dock-btn.is-active {
+  background: var(--ns-fill);
+  color: var(--ns-text);
+  box-shadow: inset 0 0 0 1px var(--ns-border);
+}
+
+.ns-dock-btn.is-active > span {
+  max-width: 180px;
+  opacity: 1;
+  margin-inline-start: 8px;
 }
 
 .ns-compact-brand {
@@ -609,15 +936,23 @@ a:focus-visible,
 
 @media (max-width: 920px) {
   .ns-shell {
-    grid-template-columns: 208px minmax(0, 1fr);
+    grid-template-columns: 204px minmax(0, 1fr);
   }
 
-  .ns-topbar {
-    padding: 12px 18px 10px 8px;
+  .ns-sidebar {
+    padding-inline: 12px 10px;
+  }
+
+  .ns-toolbar {
+    padding: 12px 20px 12px 10px;
+  }
+
+  .ns-page-head {
+    padding: 10px 20px 18px 10px;
   }
 
   .ns-main {
-    padding: 8px 18px 36px 8px;
+    padding: 0 20px 40px 10px;
   }
 
   .ns-transfer-spotlight {
@@ -653,17 +988,17 @@ a:focus-visible,
     display: flex;
   }
 
-  .ns-topbar {
+  .ns-toolbar {
     flex-wrap: wrap;
-    padding: 12px 16px 10px;
+    padding: 12px 16px;
+  }
+
+  .ns-page-head {
+    padding: 8px 16px 16px;
   }
 
   .ns-main {
-    padding: 6px 16px 96px;
-  }
-
-  .ns-page-title {
-    font-size: 19px;
+    padding: 0 16px 104px;
   }
 
   .ns-grid-home-radar {
@@ -686,7 +1021,7 @@ a:focus-visible,
 @keyframes nsViewEnter {
   from {
     opacity: 0;
-    transform: translate3d(0, 10px, 0);
+    transform: translate3d(0, 14px, 0);
   }
 
   to {
@@ -698,7 +1033,7 @@ a:focus-visible,
 @keyframes nsModalPop {
   from {
     opacity: 0;
-    transform: translate3d(0, 10px, 0) scale(0.96);
+    transform: translate3d(0, 14px, 0) scale(0.97);
   }
 
   to {
@@ -717,10 +1052,11 @@ a:focus-visible,
   }
 }
 
+/* The toast drops in from above the window. */
 @keyframes nsToastIn {
   from {
     opacity: 0;
-    transform: translate3d(0, 12px, 0) scale(0.96);
+    transform: translate3d(0, -72px, 0);
   }
 
   to {
@@ -730,53 +1066,71 @@ a:focus-visible,
 }
 
 @keyframes nsRadarPulse {
-  0% {
-    transform: scale(0.22);
-    opacity: 0.5;
+  from {
+    transform: scale(0.05);
+    opacity: 1;
   }
 
-  100% {
+  to {
     transform: scale(1);
     opacity: 0;
   }
 }
 
-/* A screen's sections arrive one after another, 35ms apart. */
+@keyframes nsRadarSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes nsNodePop {
+  from {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+}
+
+/* The page title rises first, then a screen's sections arrive one after another, 40ms apart. */
+.ns-title-enter {
+  animation: nsViewEnter 600ms var(--ns-ease) backwards;
+}
+
 .ns-view-enter > * > * {
-  animation: nsViewEnter 320ms var(--ns-ease-enter) backwards;
+  animation: nsViewEnter 600ms var(--ns-ease) backwards;
+  animation-delay: 40ms;
 }
 
 .ns-view-enter > * > *:nth-child(2) {
-  animation-delay: 35ms;
+  animation-delay: 80ms;
 }
 
 .ns-view-enter > * > *:nth-child(3) {
-  animation-delay: 70ms;
+  animation-delay: 120ms;
 }
 
 .ns-view-enter > * > *:nth-child(4) {
-  animation-delay: 105ms;
+  animation-delay: 160ms;
 }
 
 .ns-view-enter > * > *:nth-child(n + 5) {
-  animation-delay: 140ms;
+  animation-delay: 200ms;
 }
 
 .ns-modal-pop {
-  animation: nsModalPop 240ms var(--ns-ease-enter) backwards;
+  animation: nsModalPop 450ms var(--ns-ease) backwards;
 }
 
 .ns-fade-in {
-  animation: nsFadeIn 200ms var(--ns-ease) backwards;
+  animation: nsFadeIn 220ms var(--ns-ease) backwards;
 }
 
 .ns-toast-in {
-  animation: nsToastIn 260ms var(--ns-ease-overshoot) backwards;
+  animation: nsToastIn 550ms var(--ns-ease) backwards;
 }
 
 /* Content revealed by a disclosure ("Advanced", expanded rows). */
 .ns-reveal {
-  animation: nsViewEnter 260ms var(--ns-ease-enter) backwards;
+  animation: nsViewEnter 450ms var(--ns-ease) backwards;
 }
 
 /* ---------- Scrollbars ---------- */
@@ -814,6 +1168,11 @@ a:focus-visible,
     transition-duration: 1ms !important;
     scroll-behavior: auto !important;
   }
+
+  .ns-radar-sweep,
+  .ns-radar-pulse {
+    display: none;
+  }
 }
 
 [data-reduce-motion="true"] *,
@@ -821,4 +1180,9 @@ a:focus-visible,
 [data-reduce-motion="true"] *::after {
   animation: none !important;
   transition-duration: 1ms !important;
+}
+
+[data-reduce-motion="true"] .ns-radar-sweep,
+[data-reduce-motion="true"] .ns-radar-pulse {
+  display: none;
 }
