@@ -38,7 +38,6 @@ import {
   resolveDesktopTheme,
 } from "../theme";
 import {
-  SUPPORTED_UI_LOCALES,
   buildIncomingTransferResponseCommand,
   buildPairedDevicesList,
   bytesPerSecToMbpsInput,
@@ -763,8 +762,7 @@ test("CrossPlatformScreen renders share_url_with_slug Copy Expiring Capability L
   assert.doesNotMatch(html, /wormhole/i);
 });
 
-test("UtilitiesScreen renders Clipboard Sync, LocalSend v2 (:53317) toggle, Relay config, and 9-locale Language selector", () => {
-  assert.equal(SUPPORTED_UI_LOCALES.length, 9);
+test("UtilitiesScreen renders Clipboard Sync, LocalSend v2 (:53317) toggle and Relay config, and offers no language choice", () => {
   const base = makeMockSnapshot();
   const props = makeScreenProps({
     settings: {
@@ -773,15 +771,6 @@ test("UtilitiesScreen renders Clipboard Sync, LocalSend v2 (:53317) toggle, Rela
       enable_localsend_compat: true,
       enable_internet_relay_opt_in: true,
       relay_server_url: "127.0.0.1:53325",
-      locale_code: "ar",
-    },
-    localized_bundle: {
-      locale_code: "ar",
-      is_rtl: true,
-      strings: {
-        "nav.settings": "الإعدادات",
-        "settings.language": "اللغة",
-      },
     },
   });
 
@@ -791,40 +780,21 @@ test("UtilitiesScreen renders Clipboard Sync, LocalSend v2 (:53317) toggle, Rela
   assert.match(html, /LocalSend v2 Compatibility \(:53317\)/);
   assert.match(html, /Enable E2EE Internet Relay \(Opt-In\)/);
   assert.match(html, /aria-label="Relay server URL"[^>]*value="127\.0\.0\.1:53325"/);
-  assert.match(html, /aria-label="Language"/);
-  assert.match(html, /English \(en\)/);
-  assert.match(html, /Español \(es\)/);
-  assert.match(html, /বাংলা \(bn\)/);
-  assert.match(html, /العربية \(ar\)/);
-  assert.match(html, /हिन्दी \(hi\)/);
-  assert.match(html, /日本語 \(ja\)/);
-  assert.match(html, /中文 \(zh\)/);
+  // English is the only language, so Settings has no language selector.
+  assert.doesNotMatch(html, /aria-label="Language"/);
+  assert.doesNotMatch(html, /Español|العربية|বাংলা|हिन्दी|日本語|中文/);
 });
 
-test("NexSendDesktopApp sets dir=rtl on .ns-shell and binds localized_bundle strings when is_rtl is true", () => {
-  const rtlSnapshot = makeMockSnapshot({
-    localized_bundle: {
-      locale_code: "ar",
-      is_rtl: true,
-      strings: {
-        "app.tagline": "مشاركة ملفات سريعة ومشفرة",
-        "nav.nearby": "الأجهزة القريبة",
-        "nav.files": "الملفات",
-        "nav.transfers": "التحويلات والسجل",
-        "nav.browser_share": "مشاركة المتصفح",
-        "nav.settings": "الإعدادات",
-      },
-    },
+test("NexSendDesktopApp lays out left to right even when a snapshot claims a right-to-left language", () => {
+  const html = renderToStaticMarkup(<NexSendDesktopApp initialSnapshot={makeMockSnapshot()} />);
+  assert.match(html, /dir="ltr"[^>]*class="ns-shell"|class="ns-shell"[^>]*dir="ltr"/);
+
+  const staleSnapshot = makeMockSnapshot({
+    localized_bundle: { locale_code: "ar", is_rtl: true, strings: {} },
   });
-
-  const html = renderToStaticMarkup(<NexSendDesktopApp initialSnapshot={rtlSnapshot} />);
-  assert.match(html, /dir="rtl"[^>]*class="ns-shell"|class="ns-shell"[^>]*dir="rtl"/);
-  assert.match(html, /الأجهزة القريبة/);
-  assert.match(html, /مشاركة ملفات سريعة ومشفرة/);
-
-  const ltrSnapshot = makeMockSnapshot();
-  const ltrHtml = renderToStaticMarkup(<NexSendDesktopApp initialSnapshot={ltrSnapshot} />);
-  assert.match(ltrHtml, /dir="ltr"[^>]*class="ns-shell"|class="ns-shell"[^>]*dir="ltr"/);
+  const staleHtml = renderToStaticMarkup(<NexSendDesktopApp initialSnapshot={staleSnapshot} />);
+  assert.match(staleHtml, /dir="ltr"[^>]*class="ns-shell"|class="ns-shell"[^>]*dir="ltr"/);
+  assert.doesNotMatch(staleHtml, /dir="rtl"/);
 });
 
 test("Desktop theme has one accent on paper surfaces, readable in light, dark and AMOLED, and has no decorative backdrop DOM", () => {

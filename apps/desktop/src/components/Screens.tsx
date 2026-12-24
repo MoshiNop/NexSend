@@ -60,7 +60,6 @@ import {
 import {
   BrowseSortMode,
   HistoryFilterMode,
-  SUPPORTED_UI_LOCALES,
   buildPairedDevicesList,
   bytesPerSecToMbpsInput,
   computeRadarPeerPositions,
@@ -4020,7 +4019,6 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
   const saveRules = snapshot.settings.save_rules;
   const q = p.searchQuery.trim().toLowerCase();
   const locStrings = snapshot.localized_bundle?.strings ?? {};
-  const activeLocale = snapshot.localized_bundle?.locale_code || snapshot.settings.locale_code || "en";
   const relayDirty = relayUrlInput.trim() !== (snapshot.settings.relay_server_url ?? "").trim();
   const nearbyById = new Map(
     snapshot.nearby_devices.map((d) => [d.profile.device_id, d]),
@@ -4135,31 +4133,6 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
           {group(
             locStrings["settings.theme"] ?? "Appearance",
             <>
-              {/* Multi-Language UI & RTL Selector */}
-              <div className="ns-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
-                <div>
-                  <div style={rowTitle}>{locStrings["settings.language"] ?? "Language"}</div>
-                  <div style={rowHint}>UI locale & automatic RTL layout direction</div>
-                </div>
-                <select
-                  className="ns-select ns-input"
-                  aria-label="Language"
-                  value={activeLocale}
-                  onChange={(e) =>
-                    void p.onDispatch({
-                      command: "set_locale",
-                      locale_code: e.target.value,
-                    })
-                  }
-                  style={{ ...fieldStyle, fontWeight: 500 }}
-                >
-                  {SUPPORTED_UI_LOCALES.map((loc) => (
-                    <option key={loc.code} value={loc.code}>
-                      {loc.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
               <div className="ns-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
                 <div style={rowTitle}>Theme</div>
                 {segmented(

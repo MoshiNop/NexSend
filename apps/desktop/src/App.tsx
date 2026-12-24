@@ -1218,7 +1218,6 @@ export function NexSendDesktopApp({
   }
 
   const locStrings = snapshot.localized_bundle?.strings ?? {};
-  const isRtl = Boolean(snapshot.localized_bundle?.is_rtl);
   const navItems: { id: TabId; label: string; badge?: number }[] = [
     { id: "start", label: locStrings["nav.nearby"] ?? "Home", badge: snapshot.nearby_devices.length || undefined },
     { id: "browse", label: locStrings["nav.files"] ?? "Files", badge: downloads.length || undefined },
@@ -1323,7 +1322,7 @@ export function NexSendDesktopApp({
 
   return (
     <div
-      dir={isRtl ? "rtl" : "ltr"}
+      dir="ltr"
       data-reduce-motion={reduceMotion ? "true" : "false"}
       data-dark={theme.isDark ? "true" : "false"}
       data-amoled={theme.isAmoled ? "true" : "false"}
@@ -1336,7 +1335,7 @@ export function NexSendDesktopApp({
     >
       <div
         ref={shellRef}
-        dir={isRtl ? "rtl" : "ltr"}
+        dir="ltr"
         className="ns-shell"
         aria-hidden={anyModalOpen ? "true" : undefined}
       >

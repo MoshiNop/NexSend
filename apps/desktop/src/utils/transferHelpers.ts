@@ -505,15 +505,3 @@ export function buildPairedDevicesList(
 
   return entries;
 }
-
-export const SUPPORTED_UI_LOCALES: readonly { code: string; label: string }[] = [
-  { code: "en", label: "English (en)" },
-  { code: "es", label: "Español (es)" },
-  { code: "fr", label: "Français (fr)" },
-  { code: "de", label: "Deutsch (de)" },
-  { code: "bn", label: "বাংলা (bn)" },
-  { code: "ar", label: "العربية (ar)" },
-  { code: "hi", label: "हिन्दी (hi)" },
-  { code: "ja", label: "日本語 (ja)" },
-  { code: "zh", label: "中文 (zh)" },
-];

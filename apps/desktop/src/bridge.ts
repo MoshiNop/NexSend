@@ -442,7 +442,6 @@ export type CoreCommand =
   | { command: "set_transfer_options"; speed_boost_enabled: boolean; auto_close_when_done: boolean }
   | { command: "set_security_options"; encrypt_files_before_send: boolean; secure_share_aes256: boolean }
   | { command: "set_large_file_link_options"; expiry: string; password_enabled: boolean; password: string }
-  | { command: "set_locale"; locale_code: string }
   | { command: "update_network_config"; multicast_address: string; discovery_port: number; transfer_port: number; browser_share_port: number; ignore_vpn: boolean; encryption_enabled: boolean }
   | { command: "set_server_running"; running: boolean }
   | { command: "regenerate_identity" }

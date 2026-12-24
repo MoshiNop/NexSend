@@ -359,10 +359,6 @@ input[type="radio"] {
   pointer-events: none;
 }
 
-[dir="rtl"] .ns-segmented-thumb {
-  transform: translateX(calc(var(--ns-seg-i, 0) * -100%));
-}
-
 .ns-segmented > button {
   position: relative;
   display: inline-flex;
@@ -772,10 +768,6 @@ a:focus-visible,
   background: var(--ns-text);
   transform-origin: left center;
   transition: transform 500ms linear;
-}
-
-[dir="rtl"] .ns-progress > i {
-  transform-origin: right center;
 }
 
 .ns-batch-bar {
