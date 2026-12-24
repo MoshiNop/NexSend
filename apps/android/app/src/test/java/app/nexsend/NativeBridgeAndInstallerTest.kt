@@ -385,34 +385,6 @@ class NativeBridgeAndInstallerTest {
     }
 
     @Test
-    fun multiLanguageCatalogAndRtlLocaleDetectionWorkAcrossAllNineLocales() {
-        val codes = NexSendAndroidBridge.SUPPORTED_LOCALES.map { it.first }
-        assertEquals(listOf("en", "es", "fr", "de", "bn", "ar", "hi", "ja", "zh"), codes)
-
-        assertTrue(NexSendAndroidBridge.isRtlLocale("ar"))
-        assertTrue(NexSendAndroidBridge.isRtlLocale("ar-SA"))
-        assertTrue(NexSendAndroidBridge.isRtlLocale("AR_EG"))
-        for (ltr in listOf("en", "es", "fr", "de", "bn", "hi", "ja", "zh")) {
-            assertFalse("Expected $ltr to be LTR", NexSendAndroidBridge.isRtlLocale(ltr))
-        }
-
-        assertEquals(
-            """{"command":"set_locale","locale_code":"ar"}""",
-            NexSendAndroidBridge.buildSetLocaleCommandJson("ar-SA")
-        )
-        assertEquals(
-            """{"command":"set_locale","locale_code":"bn"}""",
-            NexSendAndroidBridge.buildSetLocaleCommandJson("bn")
-        )
-        assertEquals(
-            """{"command":"set_locale","locale_code":"en"}""",
-            NexSendAndroidBridge.buildSetLocaleCommandJson("unknown-xx")
-        )
-        assertEquals("الرئيسية", NexSendAndroidBridge.localizedNavLabel("HOME", "ar"))
-        assertEquals("সেটিংস", NexSendAndroidBridge.localizedNavLabel("SETTINGS", "bn"))
-    }
-
-    @Test
     fun compatibilityCommandBuildersAndNullSafeJsonStringSanitizerWorkAccurately() {
         assertEquals(
             """{"command":"set_localsend_compat","enabled":true,"pin":"4242"}""",

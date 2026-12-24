@@ -513,7 +513,6 @@ object ScreenGalleryFixtures {
         timerRemainingSecs = 272,
         quickSaveMode = "Favorites",
         conflictResolutionPolicy = "Rename",
-        localeCode = "en",
         privacyNoHistoryMode = false,
         maxUploadBytesPerSec = 5 * MB,
         maxDownloadBytesPerSec = 20 * MB,

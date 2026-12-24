@@ -1,10 +1,6 @@
-@file:OptIn(ExperimentalLayoutApi::class)
-
 package app.nexsend.ui.screens
 
 import app.nexsend.ui.soft.softMonogram
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import app.nexsend.ui.soft.softSeedTone
 import app.nexsend.ui.soft.softPlatformIcon
 import app.nexsend.ui.soft.SoftFileRow
@@ -498,35 +494,6 @@ fun SettingsScreen(
                     },
                 )
 
-                SoftSettingDivider()
-                Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Language", style = SoftType.itemTitle, color = s.ink)
-                        if (state.isRtl || NexSendAndroidBridge.isRtlLocale(state.localeCode)) {
-                            SoftPill(text = "RTL", tone = SoftPillTone.SoftOrange)
-                        }
-                    }
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        NexSendAndroidBridge.SUPPORTED_LOCALES.forEach { (code, nativeLabel) ->
-                            SoftChip(
-                                label = nativeLabel,
-                                selected = state.localeCode.equals(code, ignoreCase = true),
-                                onClick = { bridge.setLocale(code) },
-                            )
-                        }
-                    }
-                }
             }
         }
 

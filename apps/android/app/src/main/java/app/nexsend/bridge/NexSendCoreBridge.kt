@@ -501,9 +501,6 @@ data class AndroidUiState(
     val conflictResolutionPolicy: String = "Rename",
     val sendMode: String = "SingleRecipient",
     val themeMode: String = "System",
-    val localeCode: String = "en",
-    val isRtl: Boolean = false,
-    val localizedStrings: Map<String, String> = emptyMap(),
     val saveToGallery: Boolean = true,
     val autoFinishTransfers: Boolean = true,
     val privacyNoHistoryMode: Boolean = false,
@@ -5620,26 +5617,6 @@ class NexSendAndroidBridge(
                     (hist + extras).sortedByDescending { it.timestampMs }
                 }
 
-                val localizedObj = root.optJSONObject("localized_bundle")
-                val rustLocale = normalizeLocaleCode(
-                    localizedObj?.optString("locale_code")
-                        ?.takeIf { it.isNotBlank() }
-                        ?: settings?.optString("locale_code", "en").orEmpty()
-                )
-                val prefLocale = syncPrefs.getString(KEY_LOCALE_OVERRIDE, null)?.let { normalizeLocaleCode(it) }
-                val effectiveLocale = if (rustLocale != "en") rustLocale else (prefLocale ?: rustLocale)
-                val parsedStrings = mutableMapOf<String, String>()
-                val stringsObj = localizedObj?.optJSONObject("strings")
-                if (stringsObj != null) {
-                    val sKeys = stringsObj.keys()
-                    while (sKeys.hasNext()) {
-                        val k = sKeys.next()
-                        parsedStrings[k] = stringsObj.optString(k)
-                    }
-                }
-                val effectiveRtl = isRtlLocale(effectiveLocale) ||
-                    (effectiveLocale == rustLocale && localizedObj?.optBoolean("is_rtl", false) == true)
-
                 val serverRunningNow = root.optBoolean("server_running", true)
                 val enableBluetooth = settings?.optBoolean("enable_bluetooth", true) ?: true
                 val resolvedDeviceId = profile?.optString("device_id") ?: _uiState.value.deviceId
@@ -5772,9 +5749,6 @@ class NexSendAndroidBridge(
                         conflictResolutionPolicy = settings?.optString("conflict_resolution_policy", "Rename") ?: "Rename",
                         sendMode = settings?.optString("send_mode", "SingleRecipient") ?: "SingleRecipient",
                         themeMode = settings?.optString("theme", "System") ?: "System",
-                        localeCode = effectiveLocale,
-                        isRtl = effectiveRtl,
-                        localizedStrings = parsedStrings,
                         browserShareRunning = browser?.optString("status", "Running") == "Running",
                         browserShareUrl = browser?.optString("url", "http://$mainIp:$webPort") ?: "http://$mainIp:$webPort",
                         browserShareSlugUrl = browser?.optString("share_url_with_slug", "").orEmpty(),
@@ -6113,7 +6087,7 @@ class NexSendAndroidBridge(
     }
 
     // =========================================================================
-    // LocalSend v2 + PairDrop Interop, Multi-Language & 5 GHz Wi-Fi Direct
+    // LocalSend v2 + PairDrop Interop & 5 GHz Wi-Fi Direct
     // =========================================================================
     fun setLocalSendCompatEnabled(enabled: Boolean, pin: String? = null, clearPin: Boolean = false) {
         syncPrefs.edit().putBoolean(KEY_LOCALSEND_COMPAT_MIRROR, enabled).apply()
@@ -6192,20 +6166,6 @@ class NexSendAndroidBridge(
 
     fun scanCompatPeers() {
         dispatchCommand("""{"command":"scan_compat_peers"}""", "Scanning LocalSend & PairDrop peers...")
-    }
-
-    fun setLocale(localeCode: String) {
-        val normalized = normalizeLocaleCode(localeCode)
-        val label = SUPPORTED_LOCALES.firstOrNull { it.first == normalized }?.second ?: normalized
-        syncPrefs.edit().putString(KEY_LOCALE_OVERRIDE, normalized).apply()
-        _uiState.update {
-            it.copy(
-                localeCode = normalized,
-                isRtl = isRtlLocale(normalized)
-            )
-        }
-        val cmdJson = buildSetLocaleCommandJson(normalized)
-        dispatchCommand(cmdJson, "Language set to $label")
     }
 
     fun setBluetoothDiscoveryEnabled(enabled: Boolean) {
@@ -6560,7 +6520,6 @@ class NexSendAndroidBridge(
         private const val NET_CACHE_TTL_MS = 3_000L
         private const val KEY_CUSTOM_TREE_URI = "custom_download_tree_uri"
         private const val KEY_CUSTOM_TREE_LABEL = "custom_download_tree_label"
-        private const val KEY_LOCALE_OVERRIDE = "locale_code_override"
         private const val KEY_RELAY_OPT_IN_MIRROR = "relay_opt_in_mirror"
         private const val KEY_RELAY_URL_MIRROR = "relay_server_url_mirror"
         private const val KEY_CLIPBOARD_SYNC_MIRROR = "clipboard_sync_mirror"
@@ -6576,125 +6535,6 @@ class NexSendAndroidBridge(
         const val DIRECT_SHARE_SHORTCUT_PREFIX = "peer_"
         const val EXTRA_DIRECT_SHARE_PEER_ID = "nexsend_direct_share_peer_id"
         const val CLIPBOARD_EXTRA_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE"
-
-        val SUPPORTED_LOCALES: List<Pair<String, String>> = listOf(
-            "en" to "English",
-            "es" to "Español",
-            "fr" to "Français",
-            "de" to "Deutsch",
-            "bn" to "বাংলা",
-            "ar" to "العربية",
-            "hi" to "हिन्दी",
-            "ja" to "日本語",
-            "zh" to "中文"
-        )
-
-        fun normalizeLocaleCode(raw: String): String {
-            val base = raw.trim().lowercase(Locale.US)
-                .substringBefore('-')
-                .substringBefore('_')
-            return if (SUPPORTED_LOCALES.any { it.first == base }) base else "en"
-        }
-
-        fun isRtlLocale(localeCode: String): Boolean {
-            val base = localeCode.trim().lowercase(Locale.US)
-                .substringBefore('-')
-                .substringBefore('_')
-            return base == "ar"
-        }
-
-        fun localizedNavLabel(
-            tabKey: String,
-            localeCode: String,
-            bundleStrings: Map<String, String> = emptyMap()
-        ): String {
-            val norm = normalizeLocaleCode(localeCode)
-            val bundleKey = when (tabKey.uppercase(Locale.US)) {
-                "HOME" -> "nav.nearby"
-                "FILES" -> "nav.files"
-                "TRANSFER" -> "nav.transfers"
-                "CONNECT" -> "nav.browser_share"
-                "SETTINGS" -> "nav.settings"
-                else -> ""
-            }
-            if (norm != "en") {
-                bundleStrings[bundleKey]?.takeIf { it.isNotBlank() }?.let { return it }
-            }
-            return when (norm) {
-                "es" -> when (tabKey.uppercase(Locale.US)) {
-                    "HOME" -> "Inicio"
-                    "FILES" -> "Archivos"
-                    "TRANSFER" -> "Transferir"
-                    "CONNECT" -> "Conectar"
-                    "SETTINGS" -> "Ajustes"
-                    else -> tabKey
-                }
-                "fr" -> when (tabKey.uppercase(Locale.US)) {
-                    "HOME" -> "Accueil"
-                    "FILES" -> "Fichiers"
-                    "TRANSFER" -> "Transfert"
-                    "CONNECT" -> "Connecter"
-                    "SETTINGS" -> "Réglages"
-                    else -> tabKey
-                }
-                "de" -> when (tabKey.uppercase(Locale.US)) {
-                    "HOME" -> "Start"
-                    "FILES" -> "Dateien"
-                    "TRANSFER" -> "Transfer"
-                    "CONNECT" -> "Verbinden"
-                    "SETTINGS" -> "Optionen"
-                    else -> tabKey
-                }
-                "bn" -> when (tabKey.uppercase(Locale.US)) {
-                    "HOME" -> "হোম"
-                    "FILES" -> "ফাইল"
-                    "TRANSFER" -> "ট্রান্সফার"
-                    "CONNECT" -> "সংযোগ"
-                    "SETTINGS" -> "সেটিংস"
-                    else -> tabKey
-                }
-                "ar" -> when (tabKey.uppercase(Locale.US)) {
-                    "HOME" -> "الرئيسية"
-                    "FILES" -> "الملفات"
-                    "TRANSFER" -> "النقل"
-                    "CONNECT" -> "اتصال"
-                    "SETTINGS" -> "الإعدادات"
-                    else -> tabKey
-                }
-                "hi" -> when (tabKey.uppercase(Locale.US)) {
-                    "HOME" -> "होम"
-                    "FILES" -> "फ़ाइलें"
-                    "TRANSFER" -> "ट्रांसफ़र"
-                    "CONNECT" -> "कनेक्ट"
-                    "SETTINGS" -> "सेटिंग्स"
-                    else -> tabKey
-                }
-                "ja" -> when (tabKey.uppercase(Locale.US)) {
-                    "HOME" -> "ホーム"
-                    "FILES" -> "ファイル"
-                    "TRANSFER" -> "転送"
-                    "CONNECT" -> "接続"
-                    "SETTINGS" -> "設定"
-                    else -> tabKey
-                }
-                "zh" -> when (tabKey.uppercase(Locale.US)) {
-                    "HOME" -> "首页"
-                    "FILES" -> "文件"
-                    "TRANSFER" -> "传输"
-                    "CONNECT" -> "连接"
-                    "SETTINGS" -> "设置"
-                    else -> tabKey
-                }
-                else -> when (tabKey.uppercase(Locale.US)) {
-                    "HOME" -> "Home"
-                    "FILES" -> "Files"
-                    "TRANSFER" -> "Transfer"
-                    "CONNECT" -> "Connect"
-                    "SETTINGS" -> "Settings"
-                    else -> tabKey
-                }
-            }
-        }
 
         fun sha256Hex(text: String): String {
             val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
@@ -6748,12 +6588,6 @@ class NexSendAndroidBridge(
         fun buildPushClipboardToMyDevicesCommandJson(textContent: String): String = buildString {
             append("""{"command":"push_clipboard_to_my_devices","text_content":""")
             append(escapeJsonString(textContent))
-            append('}')
-        }
-
-        fun buildSetLocaleCommandJson(localeCode: String): String = buildString {
-            append("""{"command":"set_locale","locale_code":""")
-            append(escapeJsonString(normalizeLocaleCode(localeCode)))
             append('}')
         }
 

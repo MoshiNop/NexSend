@@ -152,7 +152,6 @@ fun NexSendComposeRoot(
     onStopServiceAndExit: () -> Unit
 ) {
     val context = LocalContext.current
-    val isRtl = remember(state.localeCode) { NexSendAndroidBridge.isRtlLocale(state.localeCode) }
 
     var lastMainTabName by rememberSaveable { mutableStateOf(FiveScreenTab.HOME.name) }
     LaunchedEffect(currentTab) {
@@ -216,16 +215,17 @@ fun NexSendComposeRoot(
         systemDark = isSystemInDarkTheme(),
     ) {
         CompositionLocalProvider(
-            LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+            // The interface is English only, so it reads left to right whatever the system language.
+            LocalLayoutDirection provides LayoutDirection.Ltr
         ) {
             val s = soft
             val isSubScreen = currentTab == FiveScreenTab.SETTINGS || currentTab == FiveScreenTab.NETWORK
             val transferBadgeCount = state.activeTransfers.size + state.stagedItems.size
 
-            val homeLabel = NexSendAndroidBridge.localizedNavLabel("HOME", state.localeCode, state.localizedStrings)
-            val filesLabel = NexSendAndroidBridge.localizedNavLabel("FILES", state.localeCode, state.localizedStrings)
-            val transferLabel = NexSendAndroidBridge.localizedNavLabel("TRANSFER", state.localeCode, state.localizedStrings)
-            val connectLabel = NexSendAndroidBridge.localizedNavLabel("CONNECT", state.localeCode, state.localizedStrings)
+            val homeLabel = "Home"
+            val filesLabel = "Files"
+            val transferLabel = "Transfer"
+            val connectLabel = "Connect"
             val badgeText = if (transferBadgeCount > 0) {
                 if (transferBadgeCount > 99) "99+" else transferBadgeCount.toString()
             } else null
