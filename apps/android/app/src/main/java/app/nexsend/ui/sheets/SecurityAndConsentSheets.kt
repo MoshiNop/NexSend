@@ -1,5 +1,6 @@
 package app.nexsend.ui.sheets
 
+import app.nexsend.ui.soft.SoftLabel
 import app.nexsend.ui.soft.SoftButtonRow
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -276,11 +277,7 @@ fun IncomingTransferConsentDialog(
                 contentPadding = PaddingValues(14.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Verify security code (SAS)",
-                        style = SoftType.groupLabel,
-                        color = soft.ink2,
-                    )
+                    SoftLabel("Verify security code (SAS)")
                     if (!effectiveSasDigits.isNullOrBlank()) {
                         SoftCodeBoxes(code = effectiveSasDigits)
                     }
@@ -406,7 +403,7 @@ fun SasPairingVerificationDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text("One-time SAS code", style = SoftType.groupLabel, color = soft.ink2)
+                SoftLabel("One-time SAS code")
                 if (prompt.sasDigits.isNotBlank()) {
                     SoftCodeBoxes(code = prompt.sasDigits, modifier = Modifier.fillMaxWidth())
                 }

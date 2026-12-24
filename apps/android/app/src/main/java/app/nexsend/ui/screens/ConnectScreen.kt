@@ -1,5 +1,9 @@
 package app.nexsend.ui.screens
 
+import app.nexsend.ui.soft.SoftLabel
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.IntrinsicSize
+import app.nexsend.ui.soft.SoftScreenTitle
 import app.nexsend.ui.soft.SoftAnimatedItem
 import androidx.compose.foundation.layout.heightIn
 import app.nexsend.ui.soft.SoftButtonRow
@@ -198,7 +202,13 @@ fun ConnectScreen(
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // 1. Lavender Web Share Card (matches NexSend Soft reference)
+        item(key = "title") {
+            SoftRiseIn(index = 0) {
+                SoftScreenTitle(title = "Connect")
+            }
+        }
+
+        // 1. Web Share card
         item(key = "webSharePortal") {
             val savedPin = state.browserSharePin.ifBlank { state.largeFileLinkPassword }
             val hasUnsavedPin = state.largeFileLinkPasswordEnabled && pinInput.trim() != savedPin
@@ -249,7 +259,7 @@ fun ConnectScreen(
                                 )
                             }
                             Text(
-                                text = portalStatus,
+                                text = portalStatus.uppercase(),
                                 style = SoftType.pill,
                                 color = if (portalLive) s.onAccent else s.onAccentSoft,
                                 maxLines = 1,
@@ -281,7 +291,7 @@ fun ConnectScreen(
                             style = SoftType.body.copy(
                                 fontSize = 14.sp,
                                 lineHeight = 19.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.Medium,
                                 lineBreak = LineBreak.Simple,
                             ),
                             color = s.ink,
@@ -350,7 +360,7 @@ fun ConnectScreen(
                         Spacer(Modifier.height(8.dp))
                         Text(
                             text = "Link expired or one-time download consumed. Update expiry in security options to refresh.",
-                            style = SoftType.meta.copy(fontWeight = FontWeight.Bold),
+                            style = SoftType.meta.copy(fontWeight = FontWeight.Medium),
                             color = soft.bad,
                         )
                     }
@@ -444,7 +454,7 @@ fun ConnectScreen(
                         ) {
                             Text(
                                 text = if (showWebSecurity) "Less" else "Options",
-                                style = SoftType.body.copy(fontWeight = FontWeight.Bold),
+                                style = SoftType.body.copy(fontWeight = FontWeight.Medium),
                                 color = s.accentText,
                                 modifier = Modifier.weight(1f),
                             )
@@ -468,7 +478,7 @@ fun ConnectScreen(
                                 .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text("Link expiry", style = SoftType.pill.copy(fontSize = 13.sp), color = s.ink2)
+                            SoftLabel("Link expiry")
                             FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -499,7 +509,7 @@ fun ConnectScreen(
                                 Column(Modifier.weight(1f)) {
                                     Text(
                                         "Approve first browser open",
-                                        style = SoftType.body.copy(fontWeight = FontWeight.Bold),
+                                        style = SoftType.body.copy(fontWeight = FontWeight.Medium),
                                         color = soft.ink,
                                     )
                                     Text(
@@ -627,8 +637,10 @@ fun ConnectScreen(
                 p.deviceId != state.deviceId && state.roomMembers.any { m -> m.deviceId == p.deviceId }
             }
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 SoftPastelTile(
                     title = "Hotspot",
@@ -637,8 +649,8 @@ fun ConnectScreen(
                         state.hotspotActive -> state.hotspotSsid.ifBlank { "Active" }
                         else -> "Direct Wi-Fi"
                     },
-                    backgroundColor = soft.butter,
-                    height = 136.dp,
+                    backgroundColor = if (state.hotspotActive) soft.accentSoft else soft.card,
+                    height = 128.dp,
                     onClick = {
                         if (state.hotspotActive) {
                             showHotspotDetails = !showHotspotDetails
@@ -646,15 +658,19 @@ fun ConnectScreen(
                             startOrStopHotspot()
                         }
                     },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
                 )
                 SoftPastelTile(
                     title = "Room",
                     subtitle = state.activeRoomCode?.let { "#$it · $otherRoomPeersCount peer(s)" } ?: "Group broadcast",
-                    backgroundColor = soft.mint,
-                    height = 136.dp,
+                    backgroundColor = if (state.activeRoomCode != null) soft.accentSoft else soft.card,
+                    height = 128.dp,
                     onClick = onOpenGroupSheet,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
                 )
             }
         }
@@ -723,7 +739,7 @@ fun ConnectScreen(
                                 Text("Passphrase", style = SoftType.meta.copy(fontSize = 12.sp), color = s.ink2)
                                 Text(
                                     text = state.hotspotPass,
-                                    style = SoftType.body.copy(fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace),
+                                    style = SoftType.body.copy(fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace),
                                     color = s.ink,
                                 )
                             }

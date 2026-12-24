@@ -1,5 +1,6 @@
 package app.nexsend.ui.sheets
 
+import app.nexsend.ui.soft.SoftLabel
 import app.nexsend.ui.soft.SoftButtonRow
 import android.Manifest
 import android.content.Context
@@ -324,11 +325,7 @@ fun CameraQrScannerSheet(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Or enter pairing code or IP",
-                    style = SoftType.groupLabel,
-                    color = s.ink2,
-                )
+                SoftLabel("Or enter pairing code or IP")
                 SoftTextField(
                     value = manualCode,
                     onValueChange = {

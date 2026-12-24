@@ -2,6 +2,7 @@
 
 package app.nexsend.ui.sheets
 
+import app.nexsend.ui.soft.SoftLabel
 import app.nexsend.ui.soft.SoftCheckMark
 import app.nexsend.ui.soft.SoftFileIconBox
 import app.nexsend.ui.soft.SoftButtonRow
@@ -187,7 +188,7 @@ fun SendPickerSheet(
         )
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Quick text note", style = SoftType.groupLabel, color = s.ink2)
+            SoftLabel("Quick text note")
             SoftTextField(
                 value = noteText,
                 onValueChange = { noteText = it },
@@ -302,7 +303,7 @@ fun ReceiveRadarSheet(
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Who can find this device", style = SoftType.groupLabel, color = s.ink2)
+            SoftLabel("Who can find this device")
             SoftSegmentedControl(
                 options = listOf("Off", "Favorites", "Everyone"),
                 selectedIndex = visIndex,
@@ -1158,7 +1159,7 @@ fun PhoneCloneSheet(
 
         if (state.nearbyPeers.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Target device", style = SoftType.groupLabel, color = s.ink2)
+                SoftLabel("Target device")
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

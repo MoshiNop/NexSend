@@ -201,7 +201,7 @@ fun NetworkScreen(
                 Text("Speed limits", style = SoftType.sectionTitle, color = s.ink)
                 Spacer(Modifier.height(12.dp))
 
-                Text("Upload cap", style = SoftType.meta.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold), color = s.ink2)
+                Text("Upload cap", style = SoftType.meta.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium), color = s.ink2)
                 Spacer(Modifier.height(8.dp))
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
@@ -219,7 +219,7 @@ fun NetworkScreen(
 
                 Spacer(Modifier.height(16.dp))
 
-                Text("Download cap", style = SoftType.meta.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold), color = s.ink2)
+                Text("Download cap", style = SoftType.meta.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium), color = s.ink2)
                 Spacer(Modifier.height(8.dp))
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
@@ -559,7 +559,7 @@ fun NetworkScreen(
                     ) {
                         Text(
                             text = if (healthy) "Network health checks passed" else "Attention needed on one or more network checks",
-                            style = SoftType.pill,
+                            style = SoftType.meta.copy(fontWeight = FontWeight.Medium),
                             color = if (healthy) s.ok else s.bad,
                         )
                     }
@@ -585,7 +585,7 @@ fun NetworkScreen(
                                 ) {
                                     Text(
                                         text = finding.title,
-                                        style = SoftType.body.copy(fontWeight = FontWeight.Bold),
+                                        style = SoftType.body.copy(fontWeight = FontWeight.Medium),
                                         color = s.ink,
                                         modifier = Modifier.weight(1f),
                                     )
@@ -634,12 +634,12 @@ private fun PortPastelTile(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        SoftFitText(label, style = SoftType.micro, color = soft.ink2)
+        SoftFitText(label.uppercase(), style = SoftType.micro, color = soft.ink2)
         SoftFitText(
             text = port,
             style = SoftType.sectionTitle.copy(fontSize = 18.sp, fontFeatureSettings = "tnum"),
             color = soft.ink,
         )
-        SoftFitText(proto, style = SoftType.micro, color = soft.ink2)
+        SoftFitText(proto.uppercase(), style = SoftType.micro, color = soft.ink2)
     }
 }

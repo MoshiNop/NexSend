@@ -22,37 +22,33 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.ExperimentalTextApi
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import app.nexsend.R
 
 /**
  * NexSend color language, shared with the desktop app:
- * - One primary color, iris (#5448E0), taken from the violet of the NexSend mark. It fills the
- *   main action, marks the selected item and tints the canvas very slightly.
- * - Flat surfaces on a faintly tinted canvas (#F3F1FA light, #121117 dark, #000000 AMOLED).
- *   Depth comes from tone, not from shadows or outlines.
- * - Seven quiet tones (lavender, butter, mint, peach, blush, pink, sky). Each is the card color
- *   with a little of its hue mixed in, so tiles follow the theme instead of staying pastel in
- *   the dark, and each has an ink of the same hue for the icon drawn on it.
+ * - Warm paper. The canvas is an off-white paper tone (#EFECE5 light, #0B0B0A dark, #000000
+ *   AMOLED) and cards are a lighter sheet on it, each with a hairline edge.
+ * - One accent, claret (#A3423F, #E08C82 on dark). It fills the main action and marks the part
+ *   of a figure that matters; most of the screen stays ink on paper.
+ * - A black block (`inverse`) for the selected chip, the toast and other brief overlays.
+ * - Seven quiet tones for icons. Each is the card with a little of its hue mixed in, and each
+ *   has an ink of the same hue for the icon drawn on it. The fields keep their older names;
+ *   the hues are stone, ochre, pine, claret, charcoal, rose and azure.
  */
 object SoftPalette {
-    val Iris = Color(0xFF5448E0)
-    val IrisDeep = Color(0xFF463BC9)
-    val IrisBright = Color(0xFF6459EA)
-    val OnlineDot = Color(0xFF2FB27A)
+    val Claret = Color(0xFFA3423F)
+    val ClaretBright = Color(0xFFE08C82)
+    val OnlineDot = Color(0xFF3E8E69)
 }
 
 @Immutable
@@ -61,22 +57,26 @@ data class SoftColors(
     val isAmoled: Boolean,
     val canvas: Color,
     val card: Color,
-    /** A quiet fill one step from the card: tracks, wells, unselected chips. */
+    /** A quiet fill one step from the card: tracks, wells, the segmented control. */
     val muted: Color,
-    /** Separates; never outlines a control. */
+    /** A stronger fill for the track of a switch or a progress bar. */
+    val track: Color,
+    /** The hairline: the edge of a card and the rule between rows. Translucent. */
     val line: Color,
-    /** Border of an outlined control. */
+    /** The edge of a small control such as a pill or a check mark. Translucent. */
     val outline: Color,
     val ink: Color,
     val ink2: Color,
     val ink3: Color,
-    /** The primary color as a fill. */
+    /** The accent as a fill. */
     val accent: Color,
     val onAccent: Color,
-    /** The primary container: hero panels and the selected state. */
+    /** The accent container: the card with a little accent mixed in. */
     val accentSoft: Color,
     val onAccentSoft: Color,
-    /** The primary color as text or an icon on a surface. */
+    /** The edge of an accent container. */
+    val accentLine: Color,
+    /** The accent as text or an icon on a surface. */
     val accentText: Color,
     val ok: Color,
     val okSoft: Color,
@@ -84,7 +84,7 @@ data class SoftColors(
     val badSoft: Color,
     val warn: Color,
     val warnSoft: Color,
-    /** A surface that contrasts with the canvas: toasts and other brief overlays. */
+    /** The black block: the selected chip, toasts and other brief overlays. */
     val inverse: Color,
     val onInverse: Color,
     val lavender: Color,
@@ -116,23 +116,23 @@ private class ToneInks(
 )
 
 private val LightToneInks = ToneInks(
-    lavender = Color(0xFF5A52C4),
-    butter = Color(0xFF8F6400),
-    mint = Color(0xFF1D7450),
-    peach = Color(0xFFC2410C),
-    blush = Color(0xFF4A5FC1),
-    pink = Color(0xFFB0306F),
-    sky = Color(0xFF2563A8),
+    lavender = Color(0xFF5F5C54), // stone
+    butter = Color(0xFF96701F), // ochre
+    mint = Color(0xFF2F6B52), // pine
+    peach = Color(0xFFA3423F), // claret
+    blush = Color(0xFF3A3835), // charcoal
+    pink = Color(0xFFA4566A), // rose
+    sky = Color(0xFF2C5F8F), // azure
 )
 
 private val DarkToneInks = ToneInks(
-    lavender = Color(0xFFA9A3F5),
-    butter = Color(0xFFE2B953),
-    mint = Color(0xFF6FCFA2),
-    peach = Color(0xFFFF9A63),
-    blush = Color(0xFF9DB0FF),
-    pink = Color(0xFFEC8FBF),
-    sky = Color(0xFF7FB4EE),
+    lavender = Color(0xFFB4B1A9),
+    butter = Color(0xFFE2B869),
+    mint = Color(0xFF7CC7A2),
+    peach = Color(0xFFE08C82),
+    blush = Color(0xFFC9C6BE),
+    pink = Color(0xFFE3A3AE),
+    sky = Color(0xFF7FB2E3),
 )
 
 private fun softColors(
@@ -141,39 +141,42 @@ private fun softColors(
     canvas: Color,
     card: Color,
     muted: Color,
-    line: Color,
-    outline: Color,
-    accentSoft: Color,
+    ink2: Color,
+    ink3: Color,
     glowAlpha: Float,
 ): SoftColors {
     val inks = if (isDark) DarkToneInks else LightToneInks
-    // How much of the hue goes into a tile. Dark surfaces need more to read as colored.
-    val tint = if (isDark) 0.20f else 0.13f
-    fun tone(ink: Color) = lerp(card, ink, tint)
+    val ink = if (isDark) Color(0xFFF6F4EE) else Color(0xFF141412)
+    val accent = if (isDark) SoftPalette.ClaretBright else SoftPalette.Claret
+    // How much of the hue goes into a tile.
+    val tint = if (isDark) 0.16f else 0.17f
+    fun tone(hue: Color) = lerp(card, hue, tint)
     return SoftColors(
         isDark = isDark,
         isAmoled = isAmoled,
         canvas = canvas,
         card = card,
         muted = muted,
-        line = line,
-        outline = outline,
-        ink = if (isDark) Color(0xFFECEAF3) else Color(0xFF1B1A22),
-        ink2 = if (isDark) Color(0xFFA9A6BA) else Color(0xFF5F5C74),
-        ink3 = if (isDark) Color(0xFF8A879C) else Color(0xFF75728A),
-        accent = if (isDark) SoftPalette.IrisBright else SoftPalette.Iris,
-        onAccent = Color.White,
-        accentSoft = accentSoft,
-        onAccentSoft = if (isDark) Color(0xFFE5E1FF) else Color(0xFF1D1470),
-        accentText = if (isDark) Color(0xFFB5AFFF) else SoftPalette.IrisDeep,
-        ok = if (isDark) Color(0xFF6CE9B2) else Color(0xFF17603F),
-        okSoft = lerp(card, if (isDark) Color(0xFF2FB27A) else Color(0xFF1D7450), if (isDark) 0.20f else 0.12f),
-        bad = if (isDark) Color(0xFFFDA29B) else Color(0xFFB42318),
-        badSoft = lerp(card, if (isDark) Color(0xFFF04438) else Color(0xFFC8281C), if (isDark) 0.20f else 0.10f),
-        warn = if (isDark) Color(0xFFE2B953) else Color(0xFF8F6400),
-        warnSoft = lerp(card, if (isDark) Color(0xFFE2B953) else Color(0xFFB57F00), if (isDark) 0.20f else 0.14f),
-        inverse = if (isDark) Color(0xFFECEAF3) else Color(0xFF2F2E3A),
-        onInverse = if (isDark) Color(0xFF1B1A22) else Color(0xFFF3F1FA),
+        track = lerp(canvas, ink, if (isDark) 0.22f else 0.17f),
+        line = ink.copy(alpha = if (isDark) 0.15f else 0.12f),
+        outline = ink.copy(alpha = if (isDark) 0.26f else 0.24f),
+        ink = ink,
+        ink2 = ink2,
+        ink3 = ink3,
+        accent = accent,
+        onAccent = if (isDark) Color(0xFF0E0E0C) else Color.White,
+        accentSoft = lerp(card, accent, if (isDark) 0.14f else 0.10f),
+        onAccentSoft = ink,
+        accentLine = accent.copy(alpha = if (isDark) 0.34f else 0.30f),
+        accentText = accent,
+        ok = if (isDark) Color(0xFF4FD895) else Color(0xFF2C7152),
+        okSoft = lerp(card, if (isDark) Color(0xFF4FD895) else Color(0xFF2C7152), if (isDark) 0.16f else 0.12f),
+        bad = if (isDark) Color(0xFFFFA198) else Color(0xFFB3261E),
+        badSoft = lerp(card, if (isDark) Color(0xFFFFA198) else Color(0xFFB3261E), if (isDark) 0.16f else 0.10f),
+        warn = if (isDark) Color(0xFFE2B869) else Color(0xFF84601C),
+        warnSoft = lerp(card, if (isDark) Color(0xFFE2B869) else Color(0xFF84601C), if (isDark) 0.16f else 0.14f),
+        inverse = if (isDark) Color(0xFFF6F4EE) else Color(0xFF0E0E0C),
+        onInverse = if (isDark) Color(0xFF0E0E0C) else Color(0xFFF3F1EC),
         lavender = tone(inks.lavender),
         lavenderInk = inks.lavender,
         butter = tone(inks.butter),
@@ -195,214 +198,238 @@ private fun softColors(
 val LightSoftColors = softColors(
     isDark = false,
     isAmoled = false,
-    canvas = Color(0xFFF3F1FA),
-    card = Color(0xFFFFFFFF),
-    muted = Color(0xFFEAE7F6),
-    line = Color(0xFFE3E0EE),
-    outline = Color(0xFFCBC7DB),
-    accentSoft = Color(0xFFE5E1FF),
-    glowAlpha = 0.30f,
+    canvas = Color(0xFFEFECE5),
+    card = Color(0xFFFFFEFB),
+    muted = Color(0xFFE3DFD6),
+    ink2 = Color(0xFF5F5C55),
+    ink3 = Color(0xFF75726A),
+    glowAlpha = 0.09f,
 )
 
 val DarkSoftColors = softColors(
     isDark = true,
     isAmoled = false,
-    canvas = Color(0xFF121117),
-    card = Color(0xFF1D1C25),
-    muted = Color(0xFF302F3B),
-    line = Color(0xFF31303D),
-    outline = Color(0xFF4B495A),
-    accentSoft = Color(0xFF322C7E),
-    glowAlpha = 0.14f,
+    canvas = Color(0xFF0B0B0A),
+    card = Color(0xFF1D1D1B),
+    muted = Color(0xFF30302C),
+    ink2 = Color(0xFFB4B1A9),
+    ink3 = Color(0xFF8E8B83),
+    glowAlpha = 0.15f,
 )
 
 val AmoledSoftColors = softColors(
     isDark = true,
     isAmoled = true,
     canvas = Color(0xFF000000),
-    card = Color(0xFF111017),
-    muted = Color(0xFF24232E),
-    line = Color(0xFF26252F),
-    outline = Color(0xFF3D3B4B),
-    accentSoft = Color(0xFF27226A),
-    glowAlpha = 0.10f,
+    card = Color(0xFF171717),
+    muted = Color(0xFF2A2A2A),
+    ink2 = Color(0xFFB4B4B4),
+    ink3 = Color(0xFF8E8E8E),
+    glowAlpha = 0.12f,
 )
 
+// Geist and Geist Mono are variable fonts (SIL Open Font License 1.1). Each weight used by the
+// app is named here so the family resolves it from the weight axis.
 @OptIn(ExperimentalTextApi::class)
-private fun variableJakarta(weight: FontWeight, style: FontStyle = FontStyle.Normal): Font =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        Font(
-            resId = if (style == FontStyle.Italic) R.font.jakarta_italic else R.font.jakarta,
-            weight = weight,
-            style = style,
-            variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)),
-        )
-    } else {
-        Font(
-            resId = if (style == FontStyle.Italic) R.font.jakarta_italic else R.font.jakarta,
-            weight = weight,
-            style = style,
-        )
-    }
+private fun variableFont(resId: Int, weight: FontWeight): Font =
+    Font(
+        resId = resId,
+        weight = weight,
+        variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)),
+    )
 
-val Jakarta = FontFamily(
-    variableJakarta(FontWeight.Normal),
-    variableJakarta(FontWeight.Medium),
-    variableJakarta(FontWeight.SemiBold),
-    variableJakarta(FontWeight.Bold),
-    variableJakarta(FontWeight.ExtraBold),
-    variableJakarta(FontWeight.Normal, FontStyle.Italic),
-    variableJakarta(FontWeight.SemiBold, FontStyle.Italic),
+val Geist = FontFamily(
+    variableFont(R.font.geist, FontWeight.Light),
+    variableFont(R.font.geist, FontWeight.Normal),
+    variableFont(R.font.geist, FontWeight.Medium),
+    variableFont(R.font.geist, FontWeight.SemiBold),
+    variableFont(R.font.geist, FontWeight.Bold),
+)
+
+val GeistMono = FontFamily(
+    variableFont(R.font.geist_mono, FontWeight.Normal),
+    variableFont(R.font.geist_mono, FontWeight.Medium),
+    variableFont(R.font.geist_mono, FontWeight.SemiBold),
 )
 
 object SoftType {
+    /** The line that opens the home screen. */
+    val display = TextStyle(
+        fontFamily = Geist,
+        fontWeight = FontWeight.Medium,
+        fontSize = 54.sp,
+        lineHeight = 54.sp,
+        letterSpacing = (-0.05).em,
+    )
+    /** The title of a screen. */
+    val screenTitle = TextStyle(
+        fontFamily = Geist,
+        fontWeight = FontWeight.Medium,
+        fontSize = 40.sp,
+        lineHeight = 42.sp,
+        letterSpacing = (-0.045).em,
+    )
     val headline = TextStyle(
-        fontFamily = Jakarta,
-        fontWeight = FontWeight.Normal,
+        fontFamily = Geist,
+        fontWeight = FontWeight.Medium,
         fontSize = 34.sp,
-        lineHeight = 37.5.sp,
-        letterSpacing = (-0.85).sp,
+        lineHeight = 37.sp,
+        letterSpacing = (-0.04).em,
+    )
+    /** The figure in the middle of the transfer dial. */
+    val dialNumber = TextStyle(
+        fontFamily = Geist,
+        fontWeight = FontWeight.Light,
+        fontSize = 84.sp,
+        lineHeight = 84.sp,
+        letterSpacing = (-0.065).em,
+        fontFeatureSettings = "tnum",
     )
     val heroNumber = TextStyle(
-        fontFamily = Jakarta,
-        fontWeight = FontWeight.ExtraBold,
-        fontSize = 56.sp,
-        lineHeight = 58.sp,
-        letterSpacing = (-2.2).sp,
+        fontFamily = Geist,
+        fontWeight = FontWeight.Medium,
+        fontSize = 52.sp,
+        lineHeight = 54.sp,
+        letterSpacing = (-0.05).em,
         fontFeatureSettings = "tnum",
     )
     val heroNumberUnit = TextStyle(
-        fontFamily = Jakarta,
-        fontWeight = FontWeight.Bold,
-        fontSize = 24.sp,
-        lineHeight = 28.sp,
+        fontFamily = Geist,
+        fontWeight = FontWeight.Medium,
+        fontSize = 16.sp,
+        lineHeight = 20.sp,
+        fontFeatureSettings = "tnum",
+    )
+    /** The figure on a tile. */
+    val tileNumber = TextStyle(
+        fontFamily = Geist,
+        fontWeight = FontWeight.Medium,
+        fontSize = 42.sp,
+        lineHeight = 44.sp,
+        letterSpacing = (-0.05).em,
+        fontFeatureSettings = "tnum",
+    )
+    /** A figure in a row of statistics. */
+    val statNumber = TextStyle(
+        fontFamily = Geist,
+        fontWeight = FontWeight.Medium,
+        fontSize = 22.sp,
+        lineHeight = 26.sp,
+        letterSpacing = (-0.035).em,
         fontFeatureSettings = "tnum",
     )
     val sheetTitle = TextStyle(
-        fontFamily = Jakarta,
-        fontWeight = FontWeight.Bold,
-        fontSize = 24.sp,
-        lineHeight = 28.sp,
-        letterSpacing = (-0.5).sp,
+        fontFamily = Geist,
+        fontWeight = FontWeight.Medium,
+        fontSize = 30.sp,
+        lineHeight = 33.sp,
+        letterSpacing = (-0.04).em,
     )
     val tileTitle = TextStyle(
-        fontFamily = Jakarta,
-        fontWeight = FontWeight.Bold,
-        fontSize = 19.sp,
-        lineHeight = 23.sp,
-        letterSpacing = (-0.38).sp,
+        fontFamily = Geist,
+        fontWeight = FontWeight.Medium,
+        fontSize = 20.sp,
+        lineHeight = 24.sp,
+        letterSpacing = (-0.02).em,
     )
     val sectionTitle = TextStyle(
-        fontFamily = Jakarta,
-        fontWeight = FontWeight.Bold,
+        fontFamily = Geist,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 17.sp,
-        lineHeight = 21.sp,
-        letterSpacing = (-0.2).sp,
+        lineHeight = 22.sp,
+        letterSpacing = (-0.02).em,
     )
     val itemTitle = TextStyle(
-        fontFamily = Jakarta,
-        fontWeight = FontWeight.Bold,
-        fontSize = 15.sp,
+        fontFamily = Geist,
+        fontWeight = FontWeight.Medium,
+        fontSize = 14.5.sp,
         lineHeight = 20.sp,
+        letterSpacing = (-0.015).em,
     )
     val body = TextStyle(
-        fontFamily = Jakarta,
-        fontWeight = FontWeight.Medium,
+        fontFamily = Geist,
+        fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 20.sp,
     )
     val button = TextStyle(
-        fontFamily = Jakarta,
-        fontWeight = FontWeight.Bold,
-        fontSize = 14.sp,
-        lineHeight = 18.sp,
+        fontFamily = Geist,
+        fontWeight = FontWeight.Medium,
+        fontSize = 14.5.sp,
+        lineHeight = 19.sp,
     )
     val buttonLarge = TextStyle(
-        fontFamily = Jakarta,
-        fontWeight = FontWeight.Bold,
-        fontSize = 16.sp,
+        fontFamily = Geist,
+        fontWeight = FontWeight.Medium,
+        fontSize = 15.sp,
         lineHeight = 20.sp,
     )
     val chip = TextStyle(
-        fontFamily = Jakarta,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 14.sp,
-        lineHeight = 18.sp,
-    )
-    val eyebrow = TextStyle(
-        fontFamily = Jakarta,
+        fontFamily = Geist,
         fontWeight = FontWeight.Medium,
-        fontSize = 14.sp,
-        lineHeight = 18.sp,
-    )
-    val groupLabel = TextStyle(
-        fontFamily = Jakarta,
-        fontWeight = FontWeight.Bold,
         fontSize = 13.sp,
         lineHeight = 17.sp,
-        letterSpacing = 0.25.sp,
     )
-    val meta = TextStyle(
-        fontFamily = Jakarta,
+    val eyebrow = TextStyle(
+        fontFamily = Geist,
         fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
+        fontSize = 14.sp,
+        lineHeight = 18.sp,
+    )
+    /**
+     * The small capital label: section headings, pill text, captions under a figure, row
+     * details. Written in capitals by the caller, except for data whose case matters.
+     */
+    val label = TextStyle(
+        fontFamily = GeistMono,
+        fontWeight = FontWeight.Medium,
+        fontSize = 10.5.sp,
+        lineHeight = 15.sp,
+        letterSpacing = 0.09.em,
+        fontFeatureSettings = "tnum",
+    )
+    val groupLabel = label
+    val meta = TextStyle(
+        fontFamily = Geist,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.5.sp,
+        lineHeight = 17.sp,
     )
     val pill = TextStyle(
-        fontFamily = Jakarta,
-        fontWeight = FontWeight.Bold,
-        fontSize = 12.sp,
+        fontFamily = GeistMono,
+        fontWeight = FontWeight.Medium,
+        fontSize = 10.5.sp,
         lineHeight = 14.sp,
+        letterSpacing = 0.09.em,
         fontFeatureSettings = "tnum",
     )
     val tab = TextStyle(
-        fontFamily = Jakarta,
+        fontFamily = Geist,
         fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        lineHeight = 14.sp,
+        fontSize = 13.5.sp,
+        lineHeight = 17.sp,
     )
     val micro = TextStyle(
-        fontFamily = Jakarta,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 11.sp,
+        fontFamily = GeistMono,
+        fontWeight = FontWeight.Medium,
+        fontSize = 10.5.sp,
         lineHeight = 14.sp,
+        letterSpacing = 0.06.em,
     )
     val codeDigit = TextStyle(
-        fontFamily = Jakarta,
-        fontWeight = FontWeight.ExtraBold,
+        fontFamily = Geist,
+        fontWeight = FontWeight.Medium,
         fontSize = 26.sp,
         lineHeight = 30.sp,
         fontFeatureSettings = "tnum",
     )
     val mono = TextStyle(
-        fontFamily = FontFamily.Monospace,
-        fontWeight = FontWeight.Medium,
+        fontFamily = GeistMono,
+        fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 17.sp,
     )
 }
-
-/**
- * Builds the signature NexSend Soft mixed-weight headline (Regular 400 + ExtraBold 800).
- */
-fun softHeadline(regularPart: String, boldPart: String, trailingPart: String = ""): AnnotatedString =
-    buildAnnotatedString {
-        if (regularPart.isNotEmpty()) {
-            withStyle(SpanStyle(fontWeight = FontWeight.Normal)) {
-                append(regularPart)
-            }
-        }
-        if (boldPart.isNotEmpty()) {
-            withStyle(SpanStyle(fontWeight = FontWeight.ExtraBold)) {
-                append(boldPart)
-            }
-        }
-        if (trailingPart.isNotEmpty()) {
-            withStyle(SpanStyle(fontWeight = FontWeight.Normal)) {
-                append(trailingPart)
-            }
-        }
-    }
 
 val NexSendTypography = Typography(
     displaySmall = SoftType.headline,
@@ -414,15 +441,15 @@ val NexSendTypography = Typography(
     bodyMedium = SoftType.body,
     bodySmall = SoftType.meta,
     labelLarge = SoftType.button,
-    labelMedium = SoftType.pill,
-    labelSmall = SoftType.micro,
+    labelMedium = SoftType.chip,
+    labelSmall = SoftType.label,
 )
 
 private val SoftShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(24.dp),
+    small = RoundedCornerShape(13.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(26.dp),
     extraLarge = RoundedCornerShape(28.dp),
 )
 
@@ -564,7 +591,7 @@ private fun softMaterialColorScheme(palette: SoftColors): ColorScheme {
         surfaceContainer = palette.card,
         surfaceContainerHigh = palette.muted,
         surfaceContainerHighest = palette.muted,
-        outline = palette.outline,
+        outline = palette.ink3,
         outlineVariant = palette.line,
         error = palette.bad,
         onError = if (palette.isDark) palette.canvas else Color.White,

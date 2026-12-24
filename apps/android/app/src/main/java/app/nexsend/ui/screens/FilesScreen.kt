@@ -1,5 +1,9 @@
 package app.nexsend.ui.screens
 
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.IntrinsicSize
+import app.nexsend.ui.soft.SoftTextWithPill
+import app.nexsend.ui.soft.SoftScreenTitle
 import app.nexsend.ui.soft.SoftAnimatedItem
 import androidx.compose.foundation.layout.heightIn
 import android.Manifest
@@ -255,32 +259,52 @@ fun FilesScreen(
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // 1. Storage Card with Diagonal-Hatched Vertical Bars
-        item(key = "storageCard") {
+        item(key = "title") {
             SoftRiseIn(index = 0) {
-                SoftCard(
-                    shape = RoundedCornerShape(28.dp),
-                    contentPadding = PaddingValues(18.dp),
-                ) {
+                SoftScreenTitle(title = "Files")
+            }
+        }
+
+        // 1. Storage: the figure, one thin bar split by kind, and its legend.
+        item(key = "storageCard") {
+            SoftRiseIn(index = 1) {
+                SoftCard(contentPadding = PaddingValues(18.dp)) {
+                    SoftTextWithPill(
+                        label = "Used on device",
+                        pill = "${state.storageFreeGb} GB free",
+                    )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.Bottom,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Used on device", style = SoftType.sectionTitle, color = s.ink)
-                            Text(
-                                text = "${state.storageFreeGb} GB free of ${state.storageTotalGb} GB",
-                                style = SoftType.meta,
-                                color = s.ink2,
-                            )
-                        }
                         Text(
-                            text = "${state.storageUsedGb} GB",
-                            style = SoftType.sectionTitle.copy(color = s.accentText),
+                            text = state.storageUsedGb.toString(),
+                            style = SoftType.heroNumber,
+                            color = s.ink,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.alignByBaseline(),
+                        )
+                        Text(
+                            text = "GB",
+                            style = SoftType.heroNumberUnit,
+                            color = s.ink3,
+                            modifier = Modifier
+                                .alignByBaseline()
+                                .padding(start = 6.dp),
+                        )
+                        Text(
+                            text = "of ${state.storageTotalGb} GB",
+                            style = SoftType.meta.copy(fontSize = 13.5.sp),
+                            color = s.ink2,
+                            maxLines = 2,
+                            modifier = Modifier
+                                .alignByBaseline()
+                                .padding(start = 12.dp),
                         )
                     }
-                    Spacer(Modifier.height(14.dp))
                     SoftStorageBars(
                         items = storageBars,
                         onBarClick = { barLabel ->
@@ -345,10 +369,10 @@ fun FilesScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    SoftQuickTile("Photos", LucideIcons.Image, soft.pink, onPickPhotos, Modifier.weight(1f))
-                    SoftQuickTile("Videos", LucideIcons.Film, soft.sky, onPickVideos, Modifier.weight(1f))
-                    SoftQuickTile("Audio", LucideIcons.Headphones, soft.butter, onPickAudio, Modifier.weight(1f))
-                    SoftQuickTile("Docs", LucideIcons.FileText, soft.lavender, onPickDocuments, Modifier.weight(1f))
+                    SoftQuickTile("Photos", LucideIcons.Image, soft.peach, onPickPhotos, Modifier.weight(1f), soft.peachInk)
+                    SoftQuickTile("Videos", LucideIcons.Film, soft.blush, onPickVideos, Modifier.weight(1f), soft.blushInk)
+                    SoftQuickTile("Audio", LucideIcons.Headphones, soft.pink, onPickAudio, Modifier.weight(1f), soft.pinkInk)
+                    SoftQuickTile("Docs", LucideIcons.FileText, soft.butter, onPickDocuments, Modifier.weight(1f), soft.butterInk)
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -357,14 +381,16 @@ fun FilesScreen(
                     SoftQuickTile(
                         label = "Apps (${state.installedApps.size})",
                         icon = LucideIcons.LayoutGrid,
-                        iconBg = soft.mint,
+                        iconBg = soft.lavender,
+                        iconTint = soft.lavenderInk,
                         onClick = onOpenApps,
                         modifier = Modifier.weight(1f),
                     )
                     SoftQuickTile(
                         label = "Archives",
                         icon = LucideIcons.FileArchive,
-                        iconBg = soft.peach,
+                        iconBg = soft.sky,
+                        iconTint = soft.skyInk,
                         onClick = onPickArchives,
                         modifier = Modifier.weight(1f),
                     )
@@ -375,27 +401,34 @@ fun FilesScreen(
         // 6. Safe Vault & Trash Pastel Tiles
         item(key = "vaultAndTrash") {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 SoftPastelTile(
                     title = "Safe Vault",
-                    subtitle = if (state.vaultUnlocked) "Unlocked · ${state.vaultItems.size} file(s)" else "PIN locked · ${state.vaultItems.size}",
-                    backgroundColor = soft.lavender,
-                    height = 122.dp,
+                    value = state.vaultItems.size.toString(),
+                    subtitle = (if (state.vaultItems.size == 1) "file" else "files") +
+                        " · " + (if (state.vaultUnlocked) "Unlocked" else "PIN locked"),
+                    backgroundColor = soft.card,
+                    height = 132.dp,
                     onClick = onOpenSafeVault,
                     modifier = Modifier
                         .weight(1f)
+                        .fillMaxHeight()
                         .testTag("files_vault_tile"),
                 )
                 SoftPastelTile(
                     title = "Trash",
-                    subtitle = "${state.trashItems.size} recoverable",
-                    backgroundColor = soft.blush,
-                    height = 122.dp,
+                    value = state.trashItems.size.toString(),
+                    subtitle = "recoverable",
+                    backgroundColor = soft.card,
+                    height = 132.dp,
                     onClick = onOpenTrash,
                     modifier = Modifier
                         .weight(1f)
+                        .fillMaxHeight()
                         .testTag("files_trash_tile"),
                 )
             }

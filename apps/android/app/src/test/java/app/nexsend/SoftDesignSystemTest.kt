@@ -9,7 +9,6 @@ import app.nexsend.ui.theme.SoftWindowWidthClass
 import app.nexsend.ui.theme.resolveIsDarkTheme
 import app.nexsend.ui.theme.resolveSoftColors
 import app.nexsend.ui.theme.resolveSoftWindowLayout
-import app.nexsend.ui.theme.softHeadline
 import app.nexsend.ui.viewmodel.FiveScreenTab
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,25 +18,27 @@ import org.junit.Test
 class SoftDesignSystemTest {
 
     @Test
-    fun paletteSharesTheDesktopIrisTokens() {
-        assertEquals(0xFF5448E0, argb(SoftPalette.Iris))
-        assertEquals(0xFF463BC9, argb(SoftPalette.IrisDeep))
-        assertEquals(0xFF6459EA, argb(SoftPalette.IrisBright))
-        assertEquals(argb(SoftPalette.Iris), argb(LightSoftColors.accent))
-        assertEquals(argb(SoftPalette.IrisBright), argb(DarkSoftColors.accent))
-        assertEquals(0xFFE5E1FF, argb(LightSoftColors.accentSoft))
-        assertEquals(0xFF322C7E, argb(DarkSoftColors.accentSoft))
+    fun paletteSharesTheDesktopClaretTokens() {
+        assertEquals(0xFFA3423F, argb(SoftPalette.Claret))
+        assertEquals(0xFFE08C82, argb(SoftPalette.ClaretBright))
+        assertEquals(argb(SoftPalette.Claret), argb(LightSoftColors.accent))
+        assertEquals(argb(SoftPalette.ClaretBright), argb(DarkSoftColors.accent))
+        assertEquals(argb(SoftPalette.ClaretBright), argb(AmoledSoftColors.accent))
+        // The black block inverts with the theme.
+        assertEquals(0xFF0E0E0C, argb(LightSoftColors.inverse))
+        assertEquals(0xFFF6F4EE, argb(DarkSoftColors.inverse))
     }
 
     @Test
-    fun themesResolveTintedLightDarkAndAmoledCanvases() {
-        assertEquals(0xFFF3F1FA, argb(LightSoftColors.canvas))
-        assertEquals(0xFFFFFFFF, argb(LightSoftColors.card))
+    fun themesResolvePaperLightDarkAndAmoledCanvases() {
+        assertEquals(0xFFEFECE5, argb(LightSoftColors.canvas))
+        assertEquals(0xFFFFFEFB, argb(LightSoftColors.card))
+        assertEquals(0xFFE3DFD6, argb(LightSoftColors.muted))
         assertFalse(LightSoftColors.isDark)
         assertFalse(LightSoftColors.isAmoled)
 
-        assertEquals(0xFF121117, argb(DarkSoftColors.canvas))
-        assertEquals(0xFF1D1C25, argb(DarkSoftColors.card))
+        assertEquals(0xFF0B0B0A, argb(DarkSoftColors.canvas))
+        assertEquals(0xFF1D1D1B, argb(DarkSoftColors.card))
         assertTrue(DarkSoftColors.isDark)
         assertFalse(DarkSoftColors.isAmoled)
 
@@ -88,13 +89,6 @@ class SoftDesignSystemTest {
                 assertTrue("$name icon on a tile", contrast(ink, bg) >= 3.0)
             }
         }
-    }
-
-    @Test
-    fun mixedWeightHeadlinePreservesFullText() {
-        val annotated = softHeadline("Send ", "nearby", " fast")
-        assertEquals("Send nearby fast", annotated.text)
-        assertTrue(annotated.spanStyles.size >= 3)
     }
 
     @Test

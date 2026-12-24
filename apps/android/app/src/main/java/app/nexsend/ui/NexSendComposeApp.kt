@@ -1,5 +1,11 @@
 package app.nexsend.ui
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawBehind
+import app.nexsend.ui.soft.SoftEase
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.core.LinearOutSlowInEasing
@@ -29,7 +35,6 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
@@ -273,19 +278,21 @@ fun NexSendComposeRoot(
                 val contentFrameMaxWidth = windowLayout.maxContentWidth + windowLayout.horizontalMargin * 2
 
                 CompositionLocalProvider(LocalSoftWindowLayout provides windowLayout) {
-                // Subtle warm peach ambient glow at top of canvas (matches NexSend Soft reference)
+                // A faint wash of the accent in the top corner of the paper. Drawn once.
+                val washColor = s.accent.copy(alpha = s.glowAlpha)
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(260.dp)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    soft.peach.copy(alpha = s.glowAlpha),
-                                    Color.Transparent,
-                                )
+                        .fillMaxSize()
+                        .drawBehind {
+                            val origin = Offset(size.width * 0.88f, 0f)
+                            drawRect(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(washColor, Color.Transparent),
+                                    center = origin,
+                                    radius = size.width * 0.78f,
+                                ),
                             )
-                        )
+                        },
                 )
 
                 Row(modifier = Modifier.fillMaxSize()) {
@@ -342,6 +349,13 @@ fun NexSendComposeRoot(
                                 ) {
                                     SoftHeader(
                                         alias = state.alias,
+                                        status = when {
+                                            state.visibilityMode.equals("Everyone", ignoreCase = true) -> "visible nearby"
+                                            state.visibilityMode.equals("ContactsOnly", ignoreCase = true) -> "contacts only"
+                                            else -> "hidden"
+                                        },
+                                        live = state.visibilityMode.equals("Everyone", ignoreCase = true) ||
+                                            state.visibilityMode.equals("ContactsOnly", ignoreCase = true),
                                         onOpenSearch = { showSearchSheet = true },
                                         onOpenSettings = { onSelectTab(FiveScreenTab.SETTINGS) },
                                         modifier = Modifier
@@ -641,25 +655,37 @@ fun NexSendComposeRoot(
                     }
                 }
 
-                // Floating Soft Toast Banner
-                state.statusToast?.takeIf { it.isNotBlank() }?.let { msg ->
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                            .padding(
-                                top = if (isSubScreen) 14.dp else 62.dp,
-                                start = windowLayout.horizontalMargin,
-                                end = windowLayout.horizontalMargin,
-                            )
-                            .widthIn(max = 520.dp)
-                            .zIndex(20f),
-                    ) {
-                        SoftToastBanner(
-                            message = msg,
-                            onDismiss = { bridge.clearToast() },
+                // The toast: a black pill that drops in from the top and lifts away again.
+                val toastMessage = state.statusToast?.takeIf { it.isNotBlank() }
+                var shownToast by remember { mutableStateOf("") }
+                if (toastMessage != null) shownToast = toastMessage
+                AnimatedVisibility(
+                    visible = toastMessage != null,
+                    enter = if (LocalSoftMotion.current.reduced) {
+                        fadeIn(tween(1))
+                    } else {
+                        slideInVertically(tween(550, easing = SoftEase)) { -it * 2 } + fadeIn(tween(180))
+                    },
+                    exit = if (LocalSoftMotion.current.reduced) {
+                        fadeOut(tween(1))
+                    } else {
+                        slideOutVertically(tween(320, easing = SoftEase)) { -it * 2 } + fadeOut(tween(220))
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                        .padding(
+                            top = if (isSubScreen) 14.dp else 62.dp,
+                            start = windowLayout.horizontalMargin,
+                            end = windowLayout.horizontalMargin,
                         )
-                    }
+                        .widthIn(max = 520.dp)
+                        .zIndex(20f),
+                ) {
+                    SoftToastBanner(
+                        message = shownToast,
+                        onDismiss = { bridge.clearToast() },
+                    )
                 }
 
                 // Secondary Sheets

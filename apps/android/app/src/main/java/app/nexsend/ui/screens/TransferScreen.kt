@@ -1,5 +1,7 @@
 package app.nexsend.ui.screens
 
+import app.nexsend.ui.soft.SoftLabel
+import app.nexsend.ui.soft.SoftScreenTitle
 import app.nexsend.ui.soft.SoftAnimatedItem
 import app.nexsend.ui.soft.SoftButtonRow
 import androidx.compose.foundation.background
@@ -103,6 +105,12 @@ fun TransferScreen(
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        item(key = "title") {
+            SoftRiseIn(index = 0) {
+                SoftScreenTitle(title = "Transfer")
+            }
+        }
+
         // 1. Segmented Switcher
         item(key = "header") {
             SoftRiseIn(index = 0) {
@@ -184,10 +192,8 @@ fun TransferScreen(
 
                             if (primaryActive.items.isNotEmpty()) {
                                 SoftCard(contentPadding = PaddingValues(14.dp)) {
-                                    Text(
+                                    SoftLabel(
                                         text = "Files in transfer (${primaryActive.items.size})",
-                                        style = SoftType.groupLabel,
-                                        color = s.ink2,
                                         modifier = Modifier.padding(bottom = 8.dp),
                                     )
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -742,7 +748,7 @@ private fun SoftTransferItemProgressRow(
         ) {
             Text(
                 text = item.relativePath,
-                style = SoftType.body.copy(fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.Bold),
+                style = SoftType.body.copy(fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium),
                 color = s.ink,
                 maxLines = 4,
                 overflow = TextOverflow.Ellipsis,
@@ -775,13 +781,13 @@ private fun SoftTransferItemProgressRow(
         ) {
             Text(
                 text = "${NexSendAndroidBridge.formatShortSize(item.bytesTransferred)} / ${NexSendAndroidBridge.formatShortSize(item.totalBytes)}",
-                style = SoftType.meta.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
+                style = SoftType.label,
                 color = s.ink2,
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = "${item.statusLabel} · $pctInt%",
-                style = SoftType.pill.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
+                text = "${item.statusLabel} · $pctInt%".uppercase(),
+                style = SoftType.label,
                 color = statusColor,
                 textAlign = TextAlign.End,
             )

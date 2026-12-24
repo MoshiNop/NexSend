@@ -1,5 +1,8 @@
 package app.nexsend.ui.screens
 
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.IntrinsicSize
+import app.nexsend.ui.soft.SoftScreenTitle
 import app.nexsend.ui.soft.SoftAnimatedItem
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -54,10 +57,8 @@ import app.nexsend.ui.soft.SoftPastelTile
 import app.nexsend.ui.soft.SoftPill
 import app.nexsend.ui.soft.SoftPillTone
 import app.nexsend.ui.soft.SoftQuickTile
-import app.nexsend.ui.soft.SoftReceiveIllustration
 import app.nexsend.ui.soft.SoftRiseIn
 import app.nexsend.ui.soft.SoftSectionHeader
-import app.nexsend.ui.soft.SoftSendIllustration
 import app.nexsend.ui.theme.SoftType
 import app.nexsend.ui.theme.soft
 
@@ -119,46 +120,48 @@ fun HomeScreen(
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // 1. Two-Column Pastel Hero Tiles (Send Lavender + Receive Butter)
-        item(key = "heroTiles") {
+        item(key = "title") {
             SoftRiseIn(index = 0) {
+                SoftScreenTitle(title = "Share", muted = "anything.", large = true)
+            }
+        }
+
+        // 1. The two tiles that open the screen: what is ready to send, and who is nearby.
+        item(key = "heroTiles") {
+            SoftRiseIn(index = 1) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     SoftPastelTile(
                         title = "Send",
-                        subtitle = if (state.stagedItems.isNotEmpty()) {
-                            "${state.stagedItems.size} staged item(s)"
-                        } else {
-                            "Pick files to drop"
+                        value = state.stagedItems.size.toString(),
+                        subtitle = when (state.stagedItems.size) {
+                            0 -> "Pick files to drop"
+                            1 -> "item staged"
+                            else -> "items staged"
                         },
-                        backgroundColor = soft.accentSoft,
+                        backgroundColor = soft.card,
                         onClick = onClickSend,
                         modifier = Modifier
                             .weight(1f)
+                            .fillMaxHeight()
                             .testTag("home_send_tile"),
-                        illustration = {
-                            SoftSendIllustration(
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(end = 6.dp, bottom = 6.dp),
-                            )
-                        },
                     )
                     SoftPastelTile(
                         title = "Receive",
-                        subtitle = if (timerText != null) "$visibilityShort · $timerText" else visibilityShort,
-                        backgroundColor = soft.mint,
+                        value = sortedNearbyPeers.size.toString(),
+                        subtitle = (if (sortedNearbyPeers.size == 1) "device nearby" else "devices nearby") +
+                            " · " + (if (timerText != null) "$visibilityShort · $timerText" else visibilityShort),
+                        backgroundColor = soft.accentSoft,
+                        arrow = LucideIcons.ArrowDownLeft,
                         onClick = onClickReceive,
                         modifier = Modifier
                             .weight(1f)
+                            .fillMaxHeight()
                             .testTag("home_receive_tile"),
-                        illustration = {
-                            SoftReceiveIllustration(
-                                modifier = Modifier.align(Alignment.BottomEnd),
-                            )
-                        },
                     )
                 }
             }
@@ -347,6 +350,7 @@ fun HomeScreen(
                             label = "Scan QR",
                             icon = LucideIcons.QrCode,
                             iconBg = soft.mint,
+                            iconTint = soft.mintInk,
                             onClick = onScanQr,
                             modifier = Modifier
                                 .weight(1f)
@@ -356,6 +360,7 @@ fun HomeScreen(
                             label = "Web Share",
                             icon = LucideIcons.Globe,
                             iconBg = soft.lavender,
+                            iconTint = soft.lavenderInk,
                             onClick = onWebLink,
                             modifier = Modifier
                                 .weight(1f)
@@ -365,6 +370,7 @@ fun HomeScreen(
                             label = "Hotspot",
                             icon = LucideIcons.Wifi,
                             iconBg = soft.butter,
+                            iconTint = soft.butterInk,
                             onClick = onWifiDirect,
                             modifier = Modifier
                                 .weight(1f)
@@ -374,6 +380,7 @@ fun HomeScreen(
                             label = "Code / IP",
                             icon = LucideIcons.Key,
                             iconBg = soft.peach,
+                            iconTint = soft.peachInk,
                             onClick = onAddManualPeer,
                             modifier = Modifier
                                 .weight(1f)

@@ -2,6 +2,7 @@
 
 package app.nexsend.ui.sheets
 
+import app.nexsend.ui.soft.SoftLabel
 import app.nexsend.ui.soft.softMonogram
 import app.nexsend.ui.soft.SoftButtonRow
 import androidx.compose.foundation.layout.FlowRow
@@ -87,7 +88,7 @@ fun LanConfigSheet(
         subtitle = "Edit listening sockets, multicast group, or add a direct LAN/VPN peer.",
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Device name", style = SoftType.groupLabel, color = s.ink2)
+            SoftLabel("Device name")
             SoftTextField(
                 value = alias,
                 onValueChange = { alias = it.take(40) },
@@ -207,7 +208,7 @@ fun LanConfigSheet(
         HorizontalDivider(color = s.line)
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Add manual peer (Direct LAN / VPN)", style = SoftType.groupLabel, color = s.ink2)
+            SoftLabel("Add manual peer (Direct LAN / VPN)")
             SoftTextField(
                 value = manualEndpoint,
                 onValueChange = {
@@ -284,7 +285,7 @@ fun GroupRoomSheet(
                             Text("Active room code", style = SoftType.meta, color = soft.ink2)
                             Text(
                                 text = activeRoom,
-                                style = SoftType.mono.copy(fontSize = 24.sp, fontWeight = FontWeight.ExtraBold),
+                                style = SoftType.mono.copy(fontSize = 24.sp, fontWeight = FontWeight.SemiBold),
                                 color = soft.ink,
                             )
                         }
@@ -329,7 +330,7 @@ fun GroupRoomSheet(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Drop message to room", style = SoftType.groupLabel, color = s.ink2)
+                SoftLabel("Drop message to room")
                 SoftTextField(
                     value = dropNote,
                     onValueChange = { dropNote = it },
@@ -356,7 +357,7 @@ fun GroupRoomSheet(
 
             if (state.roomDroppedItems.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Room activity", style = SoftType.groupLabel, color = s.ink2)
+                    SoftLabel("Room activity")
                     state.roomDroppedItems.forEach { dropped ->
                         SoftCard(
                             backgroundColor = s.card,
@@ -392,7 +393,7 @@ fun GroupRoomSheet(
             )
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Or join existing room", style = SoftType.groupLabel, color = s.ink2)
+                SoftLabel("Or join existing room")
                 SoftTextField(
                     value = roomCodeInput,
                     onValueChange = { roomCodeInput = it.uppercase().take(12) },
@@ -1028,7 +1029,7 @@ fun PairDropSettingsDialog(
             contentPadding = PaddingValues(14.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Signaling Server", style = SoftType.groupLabel, color = s.ink2)
+                SoftLabel("Signaling Server")
                 SoftTextField(
                     value = serverUrlDraft,
                     onValueChange = { serverUrlDraft = it.take(128) },
@@ -1069,7 +1070,7 @@ fun PairDropSettingsDialog(
             contentPadding = PaddingValues(14.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("6-Digit Pair Key", style = SoftType.groupLabel, color = s.ink2)
+                SoftLabel("6-Digit Pair Key")
                 val activePairKey = state.pairDropActivePairKey
                 if (!activePairKey.isNullOrBlank()) {
                     // The code keeps its full width; its actions drop to the next line when the
@@ -1141,7 +1142,7 @@ fun PairDropSettingsDialog(
             contentPadding = PaddingValues(14.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Temporary Public Room", style = SoftType.groupLabel, color = s.ink2)
+                SoftLabel("Temporary Public Room")
                 val activeRoomId = state.pairDropPublicRoomId
                 if (!activeRoomId.isNullOrBlank()) {
                     // The code keeps its full width; its actions drop to the next line when the

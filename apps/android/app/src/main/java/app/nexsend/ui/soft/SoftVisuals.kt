@@ -1,10 +1,27 @@
 package app.nexsend.ui.soft
 
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.sizeIn
+import kotlinx.coroutines.delay
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.Layout
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -18,7 +35,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -39,7 +55,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -56,26 +71,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -118,8 +127,8 @@ fun softSeedTone(seed: String): Pair<Color, Color> {
 }
 
 /**
- * A round avatar: an icon on a tinted disc. Devices pass their platform icon; a person or this
- * device passes a monogram instead.
+ * A round avatar: an icon on a tinted disc with a faint ring. Devices pass their platform
+ * icon; a person or this device passes a monogram instead.
  */
 @Composable
 fun SoftAvatar(
@@ -133,19 +142,18 @@ fun SoftAvatar(
     Box(
         modifier = modifier
             .size(size)
-            .clip(CircleShape)
-            .background(backgroundColor, CircleShape),
+            .softSurface(backgroundColor, CircleShape, iconTint.copy(alpha = 0.22f)),
         contentAlignment = Alignment.Center,
     ) {
         if (monogram != null) {
             Text(
                 text = monogram,
-                style = SoftType.itemTitle.copy(fontSize = (size.value * 0.42f).sp, lineHeight = (size.value * 0.5f).sp),
+                style = SoftType.itemTitle.copy(fontSize = (size.value * 0.40f).sp, lineHeight = (size.value * 0.5f).sp),
                 color = iconTint,
                 maxLines = 1,
             )
         } else {
-            Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(size * 0.48f))
+            Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(size * 0.46f))
         }
     }
 }
@@ -155,8 +163,8 @@ fun softMonogram(name: String): String =
     name.trim().firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "N"
 
 /**
- * Top app header: the NexSend mark and name at the start, search and this device's avatar
- * (which opens Settings) at the end.
+ * The line that opens every main screen: this device and how visible it is, in small capitals
+ * with a live dot, then search and settings as round buttons.
  */
 @Composable
 fun SoftHeader(
@@ -164,68 +172,36 @@ fun SoftHeader(
     onOpenSearch: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    status: String? = null,
+    live: Boolean = true,
 ) {
-    val s = soft
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(56.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    SoftStatusBar(
+        status = if (status.isNullOrBlank()) alias else "$alias · $status",
+        live = live,
+        modifier = modifier.defaultMinSize(minHeight = 56.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(11.dp))
-                .background(s.accent, RoundedCornerShape(11.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = LucideIcons.Send,
-                contentDescription = null,
-                tint = s.onAccent,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-        Text(
-            text = "NexSend",
-            style = SoftType.tileTitle.copy(fontWeight = FontWeight.ExtraBold, fontSize = 20.sp),
-            color = s.ink,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.weight(1f),
-        )
         SoftCircleButton(
             icon = LucideIcons.Search,
             contentDescription = "Search files and nearby devices",
             onClick = onOpenSearch,
-            size = 44.dp,
+            size = 42.dp,
+            iconSize = 18.dp,
             modifier = Modifier.testTag("header_search_button"),
         )
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .softPressable(onClick = onOpenSettings)
-                .testTag("header_settings_avatar")
-                .semantics {
-                    role = Role.Button
-                    contentDescription = "Settings and device profile for $alias"
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            SoftAvatar(
-                backgroundColor = s.accentSoft,
-                iconTint = s.onAccentSoft,
-                monogram = softMonogram(alias),
-                size = 44.dp,
-            )
-        }
+        SoftCircleButton(
+            icon = LucideIcons.SlidersHorizontal,
+            contentDescription = "Settings and device profile for $alias",
+            onClick = onOpenSettings,
+            size = 42.dp,
+            iconSize = 18.dp,
+            modifier = Modifier.testTag("header_settings_avatar"),
+        )
     }
 }
 
 /**
- * Sub-screen top bar used on Settings and Network screens.
+ * The top of a pushed screen (Settings, Network): a back button, an optional action, and the
+ * screen's title set large beneath them.
  */
 @Composable
 fun SoftSubScreenTopBar(
@@ -236,39 +212,33 @@ fun SoftSubScreenTopBar(
     trailingContentDescription: String? = null,
     onTrailingClick: (() -> Unit)? = null,
 ) {
-    val s = soft
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(56.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        SoftCircleButton(
-            icon = LucideIcons.ChevronLeft,
-            contentDescription = "Back",
-            onClick = onBack,
-            size = 44.dp,
-            modifier = Modifier.testTag("subscreen_back_button"),
-        )
-        Text(
-            text = title,
-            style = SoftType.sheetTitle.copy(fontSize = 22.sp, fontWeight = FontWeight.ExtraBold),
-            color = s.ink,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
             modifier = Modifier
-                .weight(1f)
-                .semantics { heading() },
-        )
-        if (trailingIcon != null && onTrailingClick != null) {
+                .fillMaxWidth()
+                .height(56.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             SoftCircleButton(
-                icon = trailingIcon,
-                contentDescription = trailingContentDescription ?: "More options",
-                onClick = onTrailingClick,
-                size = 44.dp,
+                icon = LucideIcons.ChevronLeft,
+                contentDescription = "Back",
+                onClick = onBack,
+                size = 42.dp,
+                iconSize = 18.dp,
+                modifier = Modifier.testTag("subscreen_back_button"),
             )
+            if (trailingIcon != null && onTrailingClick != null) {
+                SoftCircleButton(
+                    icon = trailingIcon,
+                    contentDescription = trailingContentDescription ?: "More options",
+                    onClick = onTrailingClick,
+                    size = 42.dp,
+                    iconSize = 18.dp,
+                )
+            }
         }
+        SoftScreenTitle(title = title)
     }
 }
 
@@ -280,8 +250,9 @@ data class SoftNavTabItem(
 )
 
 /**
- * Material 3 navigation bar: four destinations with a pill indicator behind the chosen icon, and
- * the Send action as a floating button in the middle.
+ * The dock: a floating pill with the four destinations and the Send action in the middle. The
+ * chosen destination opens to show its name; on a screen too narrow for that, the dock keeps
+ * to icons.
  */
 @Composable
 fun SoftBottomBar(
@@ -294,155 +265,239 @@ fun SoftBottomBar(
     modifier: Modifier = Modifier,
 ) {
     val s = soft
-    Box(
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val tabs = leftTabs + rightTabs
+    val labelWidths = remember(tabs.map { it.label }, density.density, density.fontScale) {
+        tabs.associate { tab ->
+            val px = measurer.measure(tab.label, SoftType.tab, maxLines = 1, softWrap = false).size.width
+            tab.id to with(density) { px.toDp() + 1.dp }
+        }
+    }
+    val slot = 48.dp
+    val gap = 2.dp
+    val pad = 6.dp
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .background(s.card)
             .navigationBarsPadding()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-            .padding(horizontal = 8.dp),
+            .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
+        val closed = slot * (tabs.size + 1) + gap * tabs.size + pad * 2
+        val widest = labelWidths.values.maxOrNull() ?: 0.dp
+        // An open destination is its label and the room around it wider than a closed one.
+        val showLabels = maxWidth >= closed + widest + SoftDockLabelRoom
         Row(
             modifier = Modifier
-                .widthIn(max = 520.dp)
-                .fillMaxWidth()
-                .height(76.dp),
+                .shadow(
+                    elevation = 14.dp,
+                    shape = CircleShape,
+                    ambientColor = Color.Black.copy(alpha = 0.30f),
+                    spotColor = Color.Black.copy(alpha = 0.30f),
+                )
+                .softSurface(s.card, CircleShape, s.ink.copy(alpha = 0.14f))
+                .padding(pad),
+            horizontalArrangement = Arrangement.spacedBy(gap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             leftTabs.forEach { tab ->
-                SoftNavTabButton(
+                SoftDockTab(
                     tab = tab,
                     selected = tab.id == selectedTabId,
+                    labelWidth = if (showLabels) labelWidths[tab.id] ?: 0.dp else 0.dp,
                     onClick = { onSelectTab(tab.id) },
-                    modifier = Modifier.weight(1f),
                 )
             }
-
             Box(
-                modifier = Modifier.width(72.dp),
+                modifier = Modifier
+                    .size(slot)
+                    .clip(CircleShape)
+                    .background(s.accent, CircleShape)
+                    .softPressable(pressedScale = 0.92f, onClick = onSendFabClick)
+                    .testTag("bottom_send_fab")
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = "$sendLabel files"
+                    },
                 contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(56.dp)
-                        .shadow(
-                            elevation = 6.dp,
-                            shape = RoundedCornerShape(18.dp),
-                            ambientColor = s.accent.copy(alpha = 0.40f),
-                            spotColor = s.accent.copy(alpha = 0.40f),
-                        )
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(s.accent, RoundedCornerShape(18.dp))
-                        .softPressable(pressedScale = 0.93f, onClick = onSendFabClick)
-                        .testTag("bottom_send_fab")
-                        .semantics {
-                            role = Role.Button
-                            contentDescription = "$sendLabel files"
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = LucideIcons.Plus,
-                        contentDescription = null,
-                        tint = s.onAccent,
-                        modifier = Modifier.size(26.dp),
-                    )
-                }
+                Icon(
+                    imageVector = LucideIcons.Plus,
+                    contentDescription = null,
+                    tint = s.onAccent,
+                    modifier = Modifier.size(22.dp),
+                )
             }
-
             rightTabs.forEach { tab ->
-                SoftNavTabButton(
+                SoftDockTab(
                     tab = tab,
                     selected = tab.id == selectedTabId,
+                    labelWidth = if (showLabels) labelWidths[tab.id] ?: 0.dp else 0.dp,
                     onClick = { onSelectTab(tab.id) },
-                    modifier = Modifier.weight(1f),
                 )
             }
         }
     }
 }
 
+/** What an open destination adds around its label: the gap after the icon and wider padding. */
+private val SoftDockLabelRoom = 14.dp
+
+/** The small count on a destination's icon. */
 @Composable
-private fun SoftNavTabButton(
+private fun SoftNavBadge(text: String, modifier: Modifier = Modifier) {
+    val s = soft
+    Box(
+        modifier = modifier
+            .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
+            .background(s.accent, CircleShape)
+            .padding(horizontal = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = SoftType.micro.copy(fontSize = 9.sp, lineHeight = 11.sp, letterSpacing = 0.sp),
+            color = s.onAccent,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun SoftDockTab(
     tab: SoftNavTabItem,
     selected: Boolean,
+    labelWidth: Dp,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val s = soft
     val reduced = LocalSoftMotion.current.reduced
-    // The indicator grows out from the icon when its destination is chosen.
-    val indicator by animateFloatAsState(
+    // The chosen destination opens to its label; the others close to their icon.
+    val open by animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
-        animationSpec = if (reduced) snap() else spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.8f),
-        label = "nav_indicator",
+        animationSpec = if (reduced) snap() else spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.86f),
+        label = "dock_open",
     )
-    val iconTint by animateColorAsState(
-        targetValue = if (selected) s.onAccentSoft else s.ink2,
-        animationSpec = tween(200),
-        label = "nav_icon",
+    val fg by animateColorAsState(
+        targetValue = if (selected) s.ink else s.ink.copy(alpha = 0.55f),
+        animationSpec = tween(240),
+        label = "dock_fg",
     )
-    Column(
-        modifier = modifier
-            .defaultMinSize(minHeight = 64.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .softPressable(onClick = onClick, role = Role.Tab, pressedScale = 0.96f)
+    Row(
+        modifier = Modifier
+            .height(48.dp)
+            .defaultMinSize(minWidth = 48.dp)
+            .clip(CircleShape)
+            .drawBehind {
+                if (open > 0f) {
+                    val radius = CornerRadius(size.height / 2f)
+                    drawRoundRect(color = s.muted, alpha = open, cornerRadius = radius)
+                    drawRoundRect(
+                        color = s.line.copy(alpha = s.line.alpha * open),
+                        cornerRadius = radius,
+                        style = Stroke(width = 1.dp.toPx()),
+                    )
+                }
+            }
+            .softPressable(onClick = onClick, role = Role.Tab, pressedScale = 0.94f)
             .testTag("nav_tab_${tab.id.lowercase()}")
             .semantics(mergeDescendants = true) {
                 role = Role.Tab
                 this.selected = selected
                 contentDescription = if (tab.badge != null) "${tab.label}, ${tab.badge}" else tab.label
             }
-            .padding(vertical = 6.dp),
+            .padding(horizontal = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Box(contentAlignment = Alignment.TopEnd) {
+            Icon(
+                imageVector = tab.icon,
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.size(22.dp),
+            )
+            if (tab.badge != null) {
+                SoftNavBadge(tab.badge, modifier = Modifier.offset(x = 8.dp, y = (-7).dp))
+            }
+        }
+        if (labelWidth > 0.dp && (selected || open > 0.01f)) {
+            // The label's slot grows with `open`; the label itself is laid out once at full
+            // width and revealed, so its letters never reflow while the slot moves.
+            Box(
+                modifier = Modifier
+                    .clipToBounds()
+                    .layout { measurable, _ ->
+                        val full = measurable.measure(Constraints())
+                        val width = (full.width * open.coerceIn(0f, 1f)).toInt()
+                        layout(width, full.height) { full.placeRelative(0, 0) }
+                    },
+            ) {
+                Text(
+                    text = tab.label,
+                    style = SoftType.tab,
+                    color = fg,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier
+                        .padding(start = if (tab.badge != null) 12.dp else 8.dp, end = 3.dp)
+                        .graphicsLayer { alpha = open.coerceIn(0f, 1f) },
+                )
+            }
+        }
+    }
+}
+
+/** A destination on the tablet rail: its icon in a round well, its name beneath. */
+@Composable
+private fun SoftRailTab(
+    tab: SoftNavTabItem,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val s = soft
+    val well by animateColorAsState(
+        targetValue = if (selected) s.muted else s.muted.copy(alpha = 0f),
+        animationSpec = tween(240),
+        label = "rail_well",
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) s.ink else s.ink.copy(alpha = 0.55f),
+        animationSpec = tween(240),
+        label = "rail_fg",
+    )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .softPressable(onClick = onClick, role = Role.Tab, pressedScale = 0.95f)
+            .testTag("nav_tab_${tab.id.lowercase()}")
+            .semantics(mergeDescendants = true) {
+                role = Role.Tab
+                this.selected = selected
+                contentDescription = if (tab.badge != null) "${tab.label}, ${tab.badge}" else tab.label
+            }
+            .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Box(contentAlignment = Alignment.TopEnd) {
             Box(
-                modifier = Modifier.size(width = 64.dp, height = 32.dp),
+                modifier = Modifier
+                    .size(46.dp)
+                    .background(well, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .graphicsLayer {
-                            alpha = indicator
-                            scaleX = 0.5f + 0.5f * indicator
-                        }
-                        .clip(CircleShape)
-                        .background(s.accentSoft, CircleShape),
-                )
-                Icon(
-                    imageVector = tab.icon,
-                    contentDescription = null,
-                    tint = iconTint,
-                    modifier = Modifier.size(22.dp),
-                )
+                Icon(tab.icon, contentDescription = null, tint = fg, modifier = Modifier.size(22.dp))
             }
-            if (tab.badge != null) {
-                Box(
-                    modifier = Modifier
-                        .offset(x = (-6).dp, y = (-2).dp)
-                        .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
-                        .clip(CircleShape)
-                        .background(s.accent, CircleShape)
-                        .padding(horizontal = 5.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = tab.badge,
-                        style = SoftType.micro.copy(fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.Bold),
-                        color = s.onAccent,
-                        maxLines = 1,
-                    )
-                }
-            }
+            if (tab.badge != null) SoftNavBadge(tab.badge)
         }
         SoftFitText(
             text = tab.label,
-            style = SoftType.tab.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold),
-            color = if (selected) s.ink else s.ink2,
+            style = SoftType.tab.copy(fontSize = 11.5.sp, lineHeight = 14.sp),
+            color = fg,
         )
     }
 }
@@ -470,8 +525,7 @@ fun SoftNavRail(
         val compactHeight = maxHeight < 460.dp
         val railColumnModifier = Modifier
             .fillMaxSize()
-            .clip(RoundedCornerShape(24.dp))
-            .background(s.card, RoundedCornerShape(24.dp))
+            .softSurface(s.card, RoundedCornerShape(28.dp), s.line)
             .then(if (compactHeight) Modifier.verticalScroll(rememberScrollState()) else Modifier)
             .padding(vertical = if (compactHeight) 10.dp else 16.dp, horizontal = 8.dp)
 
@@ -482,32 +536,21 @@ fun SoftNavRail(
         ) {
             Box(
                 modifier = Modifier
-                    .size(if (compactHeight) 34.dp else 38.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(s.accentSoft, RoundedCornerShape(11.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(LucideIcons.Send, contentDescription = "NexSend", tint = s.onAccentSoft, modifier = Modifier.size(18.dp))
-            }
-
-            Box(
-                modifier = Modifier
-                    .size(if (compactHeight) 48.dp else 56.dp)
-                    .shadow(6.dp, RoundedCornerShape(18.dp), ambientColor = s.accent.copy(alpha = 0.40f))
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(s.accent, RoundedCornerShape(18.dp))
-                    .softPressable(onClick = onSendFabClick)
+                    .size(if (compactHeight) 46.dp else 52.dp)
+                    .clip(CircleShape)
+                    .background(s.accent, CircleShape)
+                    .softPressable(pressedScale = 0.92f, onClick = onSendFabClick)
                     .semantics {
                         role = Role.Button
                         contentDescription = "Send files"
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(LucideIcons.Plus, contentDescription = null, tint = s.onAccent, modifier = Modifier.size(24.dp))
+                Icon(LucideIcons.Plus, contentDescription = null, tint = s.onAccent, modifier = Modifier.size(22.dp))
             }
 
             tabs.forEach { tab ->
-                SoftNavTabButton(
+                SoftRailTab(
                     tab = tab,
                     selected = tab.id == selectedTabId,
                     onClick = { onSelectTab(tab.id) },
@@ -520,31 +563,21 @@ fun SoftNavRail(
                 Spacer(Modifier.height(4.dp))
             }
 
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .softPressable(onClick = onOpenSettings)
-                    .semantics {
-                        role = Role.Button
-                        contentDescription = "Settings for $alias"
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                SoftAvatar(
-                    backgroundColor = s.accentSoft,
-                    iconTint = s.onAccentSoft,
-                    monogram = softMonogram(alias),
-                    size = 44.dp,
-                )
-            }
+            SoftCircleButton(
+                icon = LucideIcons.SlidersHorizontal,
+                contentDescription = "Settings for $alias",
+                onClick = onOpenSettings,
+                size = 44.dp,
+                iconSize = 18.dp,
+            )
         }
     }
 }
 
 /**
- * A feature tile (Send, Receive, Hotspot, Room): a tinted surface with a title, a line of
- * status and an optional drawing. The tint follows the theme.
+ * A feature tile (Send, Receive, Hotspot, Room, Vault, Trash): its name in small capitals with
+ * an arrow at the top, and at the bottom a figure with a line of status beneath it. A tile on
+ * the accent container shows its figure in the accent.
  */
 @Composable
 fun SoftPastelTile(
@@ -553,183 +586,65 @@ fun SoftPastelTile(
     backgroundColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    height: Dp = 168.dp,
-    illustration: (@Composable BoxScope.() -> Unit)? = null,
+    height: Dp = 150.dp,
+    value: String? = null,
+    arrow: ImageVector = LucideIcons.ArrowUpRight,
 ) {
     val s = soft
     val shape = RoundedCornerShape(28.dp)
-    Box(
+    val onAccent = backgroundColor == s.accentSoft
+    Column(
         modifier = modifier
             .defaultMinSize(minHeight = height)
-            .clip(shape)
-            .background(backgroundColor, shape)
-            .softPressable(onClick = onClick),
+            .softSurface(backgroundColor, shape, if (onAccent) s.accentLine else s.line)
+            .softPressable(pressedScale = 0.96f, onClick = onClick)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        if (illustration != null) {
-            illustration()
-        }
-        Column(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(start = 18.dp, top = 18.dp, end = 18.dp, bottom = 64.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = title,
-                style = SoftType.tileTitle.copy(fontWeight = FontWeight.ExtraBold),
-                color = s.ink,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = subtitle,
-                style = SoftType.meta.copy(fontSize = 13.sp, lineHeight = 17.sp),
-                color = s.ink2,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 3.dp),
-            )
-        }
-
-        if (illustration == null) {
+            SoftLabel(text = title, modifier = Modifier.weight(1f), maxLines = 2)
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(14.dp)
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(s.card.copy(alpha = if (s.isDark) 0.55f else 0.78f), CircleShape),
+                    .size(34.dp)
+                    .background(if (onAccent) s.accent.copy(alpha = 0.14f) else s.muted, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = LucideIcons.ArrowUpRight,
+                    imageVector = arrow,
                     contentDescription = null,
-                    tint = s.ink,
-                    modifier = Modifier.size(18.dp),
+                    tint = if (onAccent) s.accentText else s.ink,
+                    modifier = Modifier.size(16.dp),
                 )
             }
         }
+        Column(modifier = Modifier.padding(top = 14.dp)) {
+            if (value != null) {
+                SoftFitText(
+                    text = value,
+                    style = SoftType.tileNumber,
+                    color = if (onAccent) s.accentText else s.ink,
+                    minScale = 0.6f,
+                    textAlign = TextAlign.Start,
+                )
+            }
+            Text(
+                text = subtitle,
+                style = if (value != null) SoftType.meta else SoftType.itemTitle,
+                color = if (value != null) s.ink2 else s.ink,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = if (value != null) 2.dp else 0.dp),
+            )
+        }
     }
 }
 
 /**
- * Drawing for the Send tile: two stacked sheets and a paper plane in the primary color.
- */
-@Composable
-fun SoftSendIllustration(modifier: Modifier = Modifier) {
-    val s = soft
-    val sheet = s.card
-    val sheetBack = s.card.copy(alpha = if (s.isDark) 0.40f else 0.55f)
-    val rule = s.lavenderInk.copy(alpha = 0.28f)
-    val plane = s.accent
-    val fold = s.onAccent.copy(alpha = 0.55f)
-    Canvas(modifier = modifier.size(width = 150.dp, height = 96.dp)) {
-        val sx = size.width / 165f
-        val sy = size.height / 104f
-
-        rotate(degrees = -12f, pivot = Offset(26f * sx, 30f * sy)) {
-            drawRoundRect(
-                color = sheetBack,
-                topLeft = Offset(26f * sx, 30f * sy),
-                size = Size(56f * sx, 68f * sy),
-                cornerRadius = CornerRadius(12f * sx, 12f * sy),
-            )
-        }
-        rotate(degrees = 5f, pivot = Offset(52f * sx, 22f * sy)) {
-            drawRoundRect(
-                color = sheet,
-                topLeft = Offset(52f * sx, 22f * sy),
-                size = Size(56f * sx, 68f * sy),
-                cornerRadius = CornerRadius(12f * sx, 12f * sy),
-            )
-            drawRoundRect(
-                color = rule,
-                topLeft = Offset(63f * sx, 36f * sy),
-                size = Size(34f * sx, 6f * sy),
-                cornerRadius = CornerRadius(3f * sx, 3f * sy),
-            )
-            drawRoundRect(
-                color = rule,
-                topLeft = Offset(63f * sx, 48f * sy),
-                size = Size(22f * sx, 6f * sy),
-                cornerRadius = CornerRadius(3f * sx, 3f * sy),
-            )
-        }
-        val planePath = Path().apply {
-            moveTo(92f * sx, 56f * sy)
-            lineTo(140f * sx, 26f * sy)
-            lineTo(122f * sx, 84f * sy)
-            lineTo(110f * sx, 64f * sy)
-            close()
-        }
-        drawPath(planePath, color = plane)
-        drawLine(
-            color = fold,
-            start = Offset(110f * sx, 64f * sy),
-            end = Offset(140f * sx, 26f * sy),
-            strokeWidth = 2.5f * sx,
-            cap = StrokeCap.Round,
-        )
-    }
-}
-
-/**
- * Drawing for the Receive tile: rings that breathe around a download mark.
- */
-@Composable
-fun SoftReceiveIllustration(modifier: Modifier = Modifier) {
-    val s = soft
-    val reduced = LocalSoftMotion.current.reduced
-    val transition = rememberInfiniteTransition(label = "recv_breathe")
-    val pulse by transition.animateFloat(
-        initialValue = 0.94f,
-        targetValue = 1.07f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "recv_scale",
-    )
-    val ring = s.mintInk
-    val disc = s.mintInk
-    val mark = if (s.isDark) s.canvas else Color.White
-
-    Canvas(modifier = modifier.size(width = 150.dp, height = 100.dp)) {
-        val factor = if (reduced) 1f else pulse
-        val sx = size.width / 165f
-        val sy = size.height / 110f
-        val center = Offset(64f * sx, 82f * sy)
-
-        listOf(22f, 42f, 62f).forEachIndexed { i, r ->
-            drawCircle(
-                color = ring.copy(alpha = 0.26f - i * 0.07f),
-                radius = r * sx * factor,
-                center = center,
-                style = Stroke(width = 2f * sx),
-            )
-        }
-        drawCircle(color = disc, radius = 20f * sx, center = center)
-        drawLine(
-            color = mark,
-            start = Offset(64f * sx, 74f * sy),
-            end = Offset(64f * sx, 88f * sy),
-            strokeWidth = 3f * sx,
-            cap = StrokeCap.Round,
-        )
-        val arrow = Path().apply {
-            moveTo(58f * sx, 82f * sy)
-            lineTo(64f * sx, 88f * sy)
-            lineTo(70f * sx, 82f * sy)
-        }
-        drawPath(
-            path = arrow,
-            color = mark,
-            style = Stroke(width = 3f * sx, cap = StrokeCap.Round, join = StrokeJoin.Round),
-        )
-    }
-}
-
-/**
- * A small action tile: an icon on a tinted disc with its label beneath.
+ * A small action tile: an icon on the tone of its kind, with its label beneath.
  */
 @Composable
 fun SoftQuickTile(
@@ -738,36 +653,23 @@ fun SoftQuickTile(
     iconBg: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    iconTint: Color = soft.ink,
 ) {
     val s = soft
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(s.card, RoundedCornerShape(20.dp))
-            .softPressable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .softSurface(s.card, RoundedCornerShape(18.dp), s.line)
+            .softPressable(pressedScale = 0.95f, onClick = onClick)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(iconBg, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = s.ink,
-                modifier = Modifier.size(21.dp),
-            )
-        }
+        SoftIconBox(icon = icon, background = iconBg, tint = iconTint, size = 36.dp)
         SoftFitText(
             text = label,
-            style = SoftType.pill.copy(fontSize = 12.5.sp, lineHeight = 16.sp),
+            style = SoftType.chip,
             color = s.ink,
             minScale = 0.86f,
+            textAlign = TextAlign.Start,
             fallbackLines = 2,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -839,24 +741,33 @@ fun SoftFileRow(
      * instead of `trailing` for more than one control, so the title keeps the row's width.
      */
     actions: (@Composable () -> Unit)? = null,
+    /**
+     * The details are set in small capitals. Turn this off when they hold data whose case
+     * matters, such as a package name, a path or an address.
+     */
+    metaCaps: Boolean = true,
 ) {
     val s = soft
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(22.dp)
     val bg by animateColorAsState(
         targetValue = if (selected) s.accentSoft else s.card,
-        animationSpec = tween(200),
+        animationSpec = tween(220),
         label = "row_bg",
+    )
+    val edge by animateColorAsState(
+        targetValue = if (selected) s.accentLine else s.line,
+        animationSpec = tween(220),
+        label = "row_edge",
     )
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 68.dp)
-            .clip(shape)
-            .background(bg, shape)
-            .let { if (onClick != null) it.softPressable(pressedScale = 0.99f, onClick = onClick) else it }
+            .defaultMinSize(minHeight = 66.dp)
+            .softSurface(bg, shape, edge)
+            .let { if (onClick != null) it.softPressable(pressedScale = 0.985f, onClick = onClick) else it }
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = if (actions != null) Alignment.Top else Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(13.dp),
     ) {
         leading()
         // With actions, `trailing` shares only the title's line: the actions beneath keep the
@@ -870,18 +781,16 @@ fun SoftFileRow(
                     Text(
                         text = title,
                         style = SoftType.itemTitle,
-                        color = if (selected) s.onAccentSoft else s.ink,
+                        color = s.ink,
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (meta.isNotBlank()) {
-                        Text(
+                        SoftLabel(
                             text = meta,
-                            style = SoftType.meta.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
-                            color = s.ink2,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 2.dp),
+                            caps = metaCaps,
+                            maxLines = 4,
+                            modifier = Modifier.padding(top = 3.dp),
                         )
                     }
                 }
@@ -906,7 +815,7 @@ fun SoftFileRow(
 fun SoftFileIconBox(
     categoryOrName: String,
     modifier: Modifier = Modifier,
-    size: Dp = 44.dp,
+    size: Dp = 42.dp,
 ) {
     val s = soft
     val lower = categoryOrName.lowercase()
@@ -918,7 +827,6 @@ fun SoftFileIconBox(
     val isArchive = lower.contains("archive") || lower.endsWith(".zip") || lower.endsWith(".rar") || lower.endsWith(".7z")
     val isText = lower.endsWith(".txt") || lower.contains("note")
 
-    val shape = RoundedCornerShape(14.dp)
     val icon = when {
         isImage -> LucideIcons.Image
         isVideo -> LucideIcons.Film
@@ -928,24 +836,16 @@ fun SoftFileIconBox(
         else -> LucideIcons.FileText
     }
     val (bg, fg) = when {
-        isImage -> s.pink to s.pinkInk
-        isVideo -> s.sky to s.skyInk
-        isAudio -> s.butter to s.butterInk
-        isApp -> s.mint to s.mintInk
-        isArchive -> s.peach to s.peachInk
-        isText -> s.blush to s.blushInk
-        else -> s.lavender to s.lavenderInk
+        isImage -> s.peach to s.peachInk
+        isVideo -> s.blush to s.blushInk
+        isAudio -> s.pink to s.pinkInk
+        isApp -> s.lavender to s.lavenderInk
+        isArchive -> s.sky to s.skyInk
+        isText -> s.mint to s.mintInk
+        else -> s.butter to s.butterInk
     }
 
-    Box(
-        modifier = modifier
-            .size(size)
-            .clip(shape)
-            .background(bg, shape),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(size * 0.48f))
-    }
+    SoftIconBox(icon = icon, background = bg, tint = fg, modifier = modifier, size = size)
 }
 
 data class SoftStorageBarItem(
@@ -956,8 +856,8 @@ data class SoftStorageBarItem(
 )
 
 /**
- * Storage use as one bar split by kind, with a legend beneath. Each legend entry is a button
- * that filters the list to that kind.
+ * Storage use as one thin bar split by kind, with a legend beneath. Each legend entry is a
+ * button that filters the list to that kind.
  */
 @Composable
 fun SoftStorageBars(
@@ -967,37 +867,47 @@ fun SoftStorageBars(
 ) {
     val s = soft
     val reduced = LocalSoftMotion.current.reduced
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    // The bar fills from the start once, by scaling: the segments keep their proportions.
+    val grown by animateFloatAsState(
+        targetValue = 1f,
+        animationSpec = if (reduced) snap() else tween(durationMillis = 700, easing = SoftEase),
+        label = "storage_bar",
+    )
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(14.dp)
+                .height(8.dp)
                 .clip(CircleShape)
-                .background(s.muted, CircleShape),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                .background(s.track, CircleShape),
         ) {
-            items.forEach { item ->
-                val target = item.percent.coerceIn(0, 100) / 100f
-                val grown by animateFloatAsState(
-                    targetValue = target,
-                    animationSpec = if (reduced) snap() else tween(durationMillis = 700, easing = FastOutSlowInEasing),
-                    label = "storage_segment",
-                )
-                if (grown > 0.004f) {
-                    Box(
-                        modifier = Modifier
-                            .weight(grown)
-                            .fillMaxHeight()
-                            .background(item.fillColor),
-                    )
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = grown
+                        transformOrigin = TransformOrigin(if (rtl) 1f else 0f, 0.5f)
+                    },
+            ) {
+                items.forEach { item ->
+                    val share = item.percent.coerceIn(0, 100) / 100f
+                    if (share > 0.004f) {
+                        Box(
+                            modifier = Modifier
+                                .weight(share)
+                                .fillMaxHeight()
+                                .background(item.fillColor),
+                        )
+                    }
                 }
-            }
-            val rest = 1f - items.sumOf { it.percent.coerceIn(0, 100) } / 100f
-            if (rest > 0.004f) {
-                Spacer(Modifier.weight(rest))
+                val rest = 1f - items.sumOf { it.percent.coerceIn(0, 100) } / 100f
+                if (rest > 0.004f) {
+                    Spacer(Modifier.weight(rest))
+                }
             }
         }
         items.chunked(2).forEach { pair ->
@@ -1009,24 +919,22 @@ fun SoftStorageBars(
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .defaultMinSize(minHeight = 44.dp)
+                            .defaultMinSize(minHeight = 40.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(s.canvas, RoundedCornerShape(12.dp))
-                            .softPressable(pressedScale = 0.98f, onClick = { onBarClick(item.label) })
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .softPressable(pressedScale = 0.97f, onClick = { onBarClick(item.label) })
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(10.dp)
-                                .clip(CircleShape)
-                                .background(item.fillColor, CircleShape),
+                                .size(7.dp)
+                                .background(item.fillColor, RoundedCornerShape(2.dp)),
                         )
                         SoftFitText(
-                            text = item.label,
-                            style = SoftType.body.copy(fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.SemiBold),
-                            color = s.ink,
+                            text = item.label.uppercase(),
+                            style = SoftType.label,
+                            color = s.ink2,
                             minScale = 0.8f,
                             textAlign = TextAlign.Start,
                             fallbackLines = 2,
@@ -1034,8 +942,8 @@ fun SoftStorageBars(
                         )
                         Text(
                             text = "${item.percent.coerceIn(0, 100)}%",
-                            style = SoftType.pill,
-                            color = s.ink2,
+                            style = SoftType.label,
+                            color = s.ink,
                             maxLines = 1,
                             softWrap = false,
                         )
@@ -1047,9 +955,93 @@ fun SoftStorageBars(
     }
 }
 
+/** The easing every entrance and slide shares: quick to leave, long to settle. */
+val SoftEase = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f)
+
 /**
- * The transfer in focus: who it is with, how far it is, how fast, and the two actions that
- * apply to it. Drawn on the primary container so it leads the screen.
+ * Progress as a dial: seventy-two ticks that light up in turn, the leading one in the accent,
+ * around the figure. Only the drawing changes as progress moves; nothing is laid out again.
+ */
+@Composable
+fun SoftProgressDial(
+    progress: Float,
+    modifier: Modifier = Modifier,
+    live: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    val s = soft
+    val reduced = LocalSoftMotion.current.reduced
+    val clamped = progress.coerceIn(0f, 1f)
+    val shown by animateFloatAsState(
+        targetValue = clamped,
+        animationSpec = if (reduced) snap() else tween(durationMillis = 520, easing = SoftEase),
+        label = "dial_progress",
+    )
+    val off = s.track
+    val on = s.ink
+    val head = s.accent
+    Box(
+        modifier = modifier
+            .sizeIn(maxWidth = 280.dp, maxHeight = 280.dp)
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .semantics(mergeDescendants = true) {
+                progressBarRangeInfo = ProgressBarRangeInfo(clamped, 0f..1f)
+            }
+            .drawBehind {
+                val ticks = 72
+                val lit = (shown * ticks + 0.5f).toInt()
+                val radius = size.minDimension / 2f
+                val inner = radius * (128f / 150f)
+                val outer = radius * (146f / 150f)
+                val stroke = 2.2.dp.toPx()
+                for (i in 0 until ticks) {
+                    val angle = (i.toDouble() / ticks) * 2.0 * Math.PI - Math.PI / 2.0
+                    val cos = Math.cos(angle).toFloat()
+                    val sin = Math.sin(angle).toFloat()
+                    val color = when {
+                        i == lit - 1 && shown < 1f && live -> head
+                        i < lit -> on
+                        else -> off
+                    }
+                    drawLine(
+                        color = color,
+                        start = Offset(center.x + cos * inner, center.y + sin * inner),
+                        end = Offset(center.x + cos * outer, center.y + sin * outer),
+                        strokeWidth = stroke,
+                        cap = StrokeCap.Round,
+                    )
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        content()
+    }
+}
+
+/** One figure with its caption, for a row of statistics. */
+@Composable
+private fun SoftStatCell(value: String, caption: String, modifier: Modifier = Modifier) {
+    val s = soft
+    Column(
+        modifier = modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        SoftFitText(
+            text = value,
+            style = SoftType.statNumber,
+            color = s.ink,
+            minScale = 0.62f,
+            textAlign = TextAlign.Start,
+            fallbackLines = 2,
+        )
+        SoftLabel(text = caption, maxLines = 2)
+    }
+}
+
+/**
+ * The transfer in focus: who it is with, the dial showing how far it is, how fast and how
+ * long, and the two actions that apply to it.
  */
 @Composable
 fun SoftTransferHeroCard(
@@ -1064,146 +1056,91 @@ fun SoftTransferHeroCard(
     onCancelOrRetry: () -> Unit,
     cancelLabel: String = "Cancel",
     modifier: Modifier = Modifier,
+    stateLabel: String = if (isPaused) "Paused" else "Progress",
 ) {
     val s = soft
-    val reduced = LocalSoftMotion.current.reduced
     val clamped = percent.coerceIn(0, 100)
-    val progress by animateFloatAsState(
-        targetValue = clamped / 100f,
-        animationSpec = if (reduced) snap() else tween(durationMillis = 420, easing = FastOutSlowInEasing),
-        label = "hero_progress",
-    )
-    val shape = RoundedCornerShape(28.dp)
-    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(s.accentSoft, shape)
-            .padding(20.dp),
+        modifier = modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(s.card.copy(alpha = if (s.isDark) 0.40f else 0.72f), CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = LucideIcons.Send,
-                    contentDescription = null,
-                    tint = s.onAccentSoft,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = SoftType.itemTitle.copy(fontSize = 16.sp, lineHeight = 21.sp),
-                    color = s.onAccentSoft,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = subtitle,
-                    style = SoftType.meta.copy(fontSize = 13.sp, lineHeight = 17.sp),
-                    color = s.onAccentSoft.copy(alpha = 0.74f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.Bottom,
+                .padding(horizontal = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(
-                    text = clamped.toString(),
-                    style = SoftType.heroNumber,
-                    color = s.onAccentSoft,
-                    maxLines = 1,
-                    softWrap = false,
-                )
-                Text(
-                    text = "%",
-                    style = SoftType.heroNumberUnit,
-                    color = s.onAccentSoft.copy(alpha = 0.74f),
-                    modifier = Modifier.padding(start = 3.dp, bottom = 7.dp),
-                )
-            }
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(bottom = 8.dp),
-                horizontalAlignment = Alignment.End,
-            ) {
-                Text(
-                    text = speedText,
-                    style = SoftType.sectionTitle.copy(fontSize = 18.sp, fontFeatureSettings = "tnum"),
-                    color = s.onAccentSoft,
-                    textAlign = TextAlign.End,
-                    maxLines = 2,
-                )
-                Text(
-                    text = etaText,
-                    style = SoftType.meta.copy(fontSize = 13.sp, lineHeight = 17.sp),
-                    color = s.onAccentSoft.copy(alpha = 0.74f),
-                    textAlign = TextAlign.End,
-                    maxLines = 2,
-                )
-            }
-        }
-
-        // The bar grows by scaling, so progress never forces a new layout pass.
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 12.dp)
-                .height(10.dp)
-                .clip(CircleShape)
-                .background(s.onAccentSoft.copy(alpha = 0.14f), CircleShape),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = progress
-                        transformOrigin = TransformOrigin(if (rtl) 1f else 0f, 0.5f)
-                    }
-                    .background(s.accent, CircleShape),
+            Text(
+                text = title,
+                style = SoftType.tileTitle,
+                color = s.ink,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
             )
+            SoftLabel(text = subtitle, maxLines = 3)
         }
 
-        Spacer(Modifier.height(18.dp))
+        SoftProgressDial(
+            progress = clamped / 100f,
+            live = !isTerminal && !isPaused,
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(verticalAlignment = Alignment.Top) {
+                    Text(
+                        text = clamped.toString(),
+                        style = SoftType.dialNumber,
+                        color = s.ink,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Text(
+                        text = "%",
+                        style = SoftType.heroNumberUnit.copy(fontSize = 20.sp, lineHeight = 24.sp),
+                        color = s.ink3,
+                        modifier = Modifier.padding(start = 3.dp, top = 12.dp),
+                    )
+                }
+                SoftLabel(text = stateLabel, maxLines = 1)
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .softSurface(s.card, RoundedCornerShape(26.dp), s.line),
+        ) {
+            SoftStatCell(value = speedText, caption = "Speed", modifier = Modifier.weight(1f))
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(1.dp)
+                    .background(s.line),
+            )
+            SoftStatCell(value = etaText, caption = "Time", modifier = Modifier.weight(1f))
+        }
 
         SoftButtonRow(
             modifier = Modifier.fillMaxWidth(),
             spacing = 10.dp,
         ) {
+            SoftButton(
+                label = cancelLabel,
+                variant = SoftButtonVariant.Soft,
+                large = true,
+                onClick = onCancelOrRetry,
+            )
             if (!isTerminal) {
                 SoftButton(
                     label = if (isPaused) "Resume" else "Pause",
                     leadingIcon = if (isPaused) LucideIcons.Play else LucideIcons.Pause,
-                    variant = SoftButtonVariant.OnPastelInk,
+                    variant = SoftButtonVariant.Primary,
+                    large = true,
                     onClick = onPauseOrResume,
                 )
             }
-            SoftButton(
-                label = cancelLabel,
-                variant = SoftButtonVariant.OnPastelWhite,
-                onClick = onCancelOrRetry,
-            )
         }
     }
 }
@@ -1222,8 +1159,9 @@ fun softRadarSlot(index: Int, count: Int): Pair<Float, Float> {
 }
 
 /**
- * Nearby devices as a radar: this device in the middle, the others around it. With nobody in
- * range it shows a quiet scanning state instead.
+ * Nearby devices as a radar: this device is the dot in the middle and the others sit around
+ * it. While the app is looking, a sweep turns and a ring travels outwards. The sweep and the
+ * ring move by rotation and scale only, so they cost no layout and no redraw of the radar.
  */
 @Composable
 fun SoftNearbyArea(
@@ -1236,25 +1174,20 @@ fun SoftNearbyArea(
     val s = soft
     val shape = RoundedCornerShape(28.dp)
     val reduced = LocalSoftMotion.current.reduced
-    val ringColor = s.accent
-    val transition = rememberInfiniteTransition(label = "soft_radar_ping")
-    val ping by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(2800, easing = LinearEasing)),
-        label = "ring",
-    )
+    val searching = isScanning || peers.isEmpty()
     val visiblePeers = peers.take(6)
     val selectedPeer = visiblePeers.firstOrNull { it.deviceId == selectedPeerId }
     val areaHeight = if (peers.isEmpty()) 220.dp else 304.dp
     // Labels hang below their discs, so the radar sits a little above the middle of its area.
     val lift = if (peers.isEmpty()) 0.dp else 14.dp
+    val ringColor = s.ink.copy(alpha = if (s.isDark) 0.20f else 0.16f)
+    val wellColor = s.canvas.copy(alpha = 0.55f)
+    val accent = s.accent
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(s.card, shape),
+            .softSurface(s.card, shape, s.line),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         BoxWithConstraints(
@@ -1266,70 +1199,119 @@ fun SoftNearbyArea(
             val nodeWidth = if (visiblePeers.size <= 4) 104.dp else 84.dp
             val radiusX = ((maxWidth - nodeWidth) / 2 - 6.dp).coerceIn(60.dp, 150.dp)
             val radiusY = 96.dp
+            val outer = minOf(maxWidth, areaHeight - lift * 2) * 0.48f
 
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val center = Offset(size.width / 2f, size.height / 2f - lift.toPx())
-                val outer = minOf(size.width, size.height - 2 * lift.toPx()) * 0.48f
-                listOf(0.38f, 0.69f, 1f).forEach { f ->
-                    drawCircle(color = ringColor.copy(alpha = 0.05f), radius = outer * f, center = center)
+                val r = outer.toPx()
+                drawCircle(color = wellColor, radius = r * 0.36f, center = center)
+                listOf(0.36f, 0.68f, 1f).forEach { f ->
                     drawCircle(
-                        color = ringColor.copy(alpha = 0.10f),
-                        radius = outer * f,
+                        color = ringColor,
+                        radius = r * f,
                         center = center,
                         style = Stroke(width = 1.dp.toPx()),
                     )
                 }
-                // One ring travels outwards while the app is looking for devices.
-                if (isScanning || peers.isEmpty()) {
-                    val f = if (reduced) 0.69f else ping
-                    drawCircle(
-                        color = ringColor.copy(alpha = (1f - f) * 0.42f),
-                        radius = outer * f,
-                        center = center,
-                        style = Stroke(width = 2.dp.toPx()),
-                    )
-                }
             }
 
+            if (searching && !reduced) {
+                val transition = rememberInfiniteTransition(label = "soft_radar")
+                val turn by transition.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 360f,
+                    animationSpec = infiniteRepeatable(tween(3600, easing = LinearEasing)),
+                    label = "sweep",
+                )
+                val ping by transition.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(tween(2800, easing = LinearOutSlowInEasing)),
+                    label = "ping",
+                )
+                // The sweep: a fading wedge that turns about the middle.
+                Canvas(
+                    modifier = Modifier
+                        .offset(y = -lift)
+                        .size(outer * 2)
+                        .graphicsLayer { rotationZ = turn },
+                ) {
+                    drawCircle(
+                        brush = Brush.sweepGradient(
+                            0f to Color.Transparent,
+                            0.70f to Color.Transparent,
+                            1f to accent.copy(alpha = 0.24f),
+                        ),
+                    )
+                }
+                // The ping: one ring that grows from the middle and fades.
+                Box(
+                    modifier = Modifier
+                        .offset(y = -lift)
+                        .size(outer * 2)
+                        .graphicsLayer {
+                            val scale = 0.05f + 0.95f * ping
+                            scaleX = scale
+                            scaleY = scale
+                            alpha = 1f - ping
+                        }
+                        .border(1.dp, accent, CircleShape),
+                )
+            }
+
+            // This device.
             Box(
                 modifier = Modifier
                     .offset(y = -lift)
-                    .size(56.dp)
-                    .clip(CircleShape)
-                    .background(s.accent, CircleShape),
+                    .size(26.dp)
+                    .background(accent.copy(alpha = 0.20f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                if (peers.isEmpty()) {
-                    Icon(LucideIcons.Wifi, contentDescription = null, tint = s.onAccent, modifier = Modifier.size(24.dp))
-                } else {
-                    Text(
-                        text = "You",
-                        style = SoftType.pill.copy(fontSize = 13.sp),
-                        color = s.onAccent,
-                        maxLines = 1,
-                    )
-                }
+                Box(
+                    modifier = Modifier
+                        .size(14.dp)
+                        .background(accent, CircleShape),
+                )
             }
 
             visiblePeers.forEachIndexed { idx, peer ->
                 val (fx, fy) = softRadarSlot(idx, visiblePeers.size)
                 val isSelected = peer.deviceId == selectedPeerId
-                val (toneBg, toneInk) = softSeedTone(peer.displayName)
+                val (_, toneInk) = softSeedTone(peer.displayName)
                 val discBg by animateColorAsState(
-                    targetValue = if (isSelected) s.accent else toneBg,
-                    animationSpec = tween(220),
+                    targetValue = if (isSelected) s.accent else s.card,
+                    animationSpec = tween(260),
                     label = "radar_disc",
+                )
+                val discEdge by animateColorAsState(
+                    targetValue = if (isSelected) s.accent else s.outline,
+                    animationSpec = tween(260),
+                    label = "radar_edge",
                 )
                 val grow by animateFloatAsState(
                     targetValue = if (isSelected) 1.1f else 1f,
                     animationSpec = if (reduced) snap() else spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.7f),
                     label = "radar_lift",
                 )
+                // Each device pops in when it is found, a beat after the one before it.
+                val arrive = remember(peer.deviceId) { Animatable(if (reduced) 1f else 0f) }
+                LaunchedEffect(peer.deviceId) {
+                    if (arrive.value < 1f) {
+                        delay(idx * 70L)
+                        arrive.animateTo(1f, tween(durationMillis = 600, easing = SoftEase))
+                    }
+                }
                 Column(
                     modifier = Modifier
                         // The label hangs below the disc, so the disc itself sits on the ring.
                         .offset(x = radiusX * fx, y = radiusY * fy + 15.dp - lift)
                         .width(nodeWidth)
+                        .graphicsLayer {
+                            val a = arrive.value
+                            alpha = a
+                            scaleX = 0.4f + 0.6f * a
+                            scaleY = 0.4f + 0.6f * a
+                        }
                         .clip(RoundedCornerShape(16.dp))
                         .softPressable(onClick = { onPeerTap(peer) })
                         .semantics(mergeDescendants = true) {
@@ -1339,7 +1321,7 @@ fun SoftNearbyArea(
                         }
                         .padding(vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Box(
                         modifier = Modifier
@@ -1347,36 +1329,33 @@ fun SoftNearbyArea(
                                 scaleX = grow
                                 scaleY = grow
                             }
-                            .size(46.dp)
-                            .border(2.dp, s.card, CircleShape)
-                            .clip(CircleShape)
-                            .background(discBg, CircleShape),
+                            .size(48.dp)
+                            .softSurface(discBg, CircleShape, discEdge),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = softPlatformIcon(peer.platform),
                             contentDescription = null,
                             tint = if (isSelected) s.onAccent else toneInk,
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                     Text(
-                        text = peer.displayName,
-                        style = SoftType.micro.copy(
-                            fontSize = 11.5.sp,
-                            lineHeight = 14.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                        ),
+                        text = peer.displayName.uppercase(),
+                        style = SoftType.micro.copy(letterSpacing = 0.02.em),
                         color = if (isSelected) s.accentText else s.ink,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .background(s.card, RoundedCornerShape(4.dp))
+                            .padding(horizontal = 4.dp),
                     )
                 }
             }
         }
 
-        Text(
+        SoftLabel(
             text = when {
                 peers.isEmpty() && isScanning -> "Looking for devices on your Wi-Fi..."
                 peers.isEmpty() -> "Listening for nearby devices..."
@@ -1384,9 +1363,8 @@ fun SoftNearbyArea(
                 peers.size > visiblePeers.size -> "Tap a device to send · +${peers.size - visiblePeers.size} more below"
                 else -> "Tap a device to send"
             },
-            style = SoftType.meta.copy(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold),
-            color = s.ink2,
             textAlign = TextAlign.Center,
+            maxLines = 4,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = 18.dp, end = 18.dp, bottom = 16.dp),
@@ -1422,7 +1400,7 @@ fun SoftTimelineStep(
                         .offset(y = 26.dp),
                 ) {
                     drawLine(
-                        color = s.ink3,
+                        color = s.outline,
                         start = Offset(size.width / 2f, 0f),
                         end = Offset(size.width / 2f, size.height),
                         strokeWidth = 2.dp.toPx(),
@@ -1435,7 +1413,7 @@ fun SoftTimelineStep(
                     .size(20.dp)
                     .clip(CircleShape)
                     .background(if (done) s.accent else s.canvas, CircleShape)
-                    .then(if (!done) Modifier.border(2.dp, s.ink3, CircleShape) else Modifier),
+                    .then(if (!done) Modifier.border(1.5.dp, s.ink.copy(alpha = 0.36f), CircleShape) else Modifier),
                 contentAlignment = Alignment.Center,
             ) {
                 if (done) {
