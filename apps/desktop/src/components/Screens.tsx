@@ -3465,7 +3465,6 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
   const [showPin, setShowPin] = useState(false);
   const pinInputRef = useRef<HTMLInputElement | null>(null);
   const b = snapshot.browser_share;
-  const locStrings = snapshot.localized_bundle?.strings ?? {};
 
   useEffect(() => {
     if (snapshot.active_room?.room_code) {
@@ -3549,7 +3548,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                 <span style={{ fontSize: 12.5, fontWeight: 500, opacity: 0.78 }}>Web Share Link</span>
               </div>
               <h2 style={{ fontSize: 30, fontWeight: 500, letterSpacing: "-0.04em", lineHeight: 1.08, margin: 0 }}>
-                {locStrings["connect.title"] ?? "Share with a browser"}
+                Share with a browser
               </h2>
             </div>
             <button
@@ -4030,7 +4029,6 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
 
   const saveRules = snapshot.settings.save_rules;
   const q = p.searchQuery.trim().toLowerCase();
-  const locStrings = snapshot.localized_bundle?.strings ?? {};
   const relayDirty = relayUrlInput.trim() !== (snapshot.settings.relay_server_url ?? "").trim();
   const nearbyById = new Map(
     snapshot.nearby_devices.map((d) => [d.profile.device_id, d]),
@@ -4143,7 +4141,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
       <div className="ns-grid-settings">
         <div style={{ display: "flex", flexDirection: "column", gap: 28, minWidth: 0 }}>
           {group(
-            locStrings["settings.theme"] ?? "Appearance",
+            "Appearance",
             <>
               <div className="ns-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
                 <div style={rowTitle}>Mode</div>

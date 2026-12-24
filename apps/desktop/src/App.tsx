@@ -1224,20 +1224,21 @@ export function NexSendDesktopApp({
     );
   }
 
-  const locStrings = snapshot.localized_bundle?.strings ?? {};
+  // Labels are written here, not read from the core's string catalog: the app is English only,
+  // and the catalog words these differently ("Nearby Devices", "Browser Share", "Send").
   const navItems: { id: TabId; label: string; badge?: number }[] = [
-    { id: "start", label: locStrings["nav.nearby"] ?? "Home", badge: snapshot.nearby_devices.length || undefined },
-    { id: "browse", label: locStrings["nav.files"] ?? "Files", badge: downloads.length || undefined },
+    { id: "start", label: "Home", badge: snapshot.nearby_devices.length || undefined },
+    { id: "browse", label: "Files", badge: downloads.length || undefined },
     {
       id: "transfer",
-      label: locStrings["nav.transfers"] ?? "Transfers & History",
+      label: "Transfers & History",
       badge:
         snapshot.active_transfers.length > 0
           ? snapshot.active_transfers.length
           : snapshot.staged_send_items.length || undefined,
     },
-    { id: "connect", label: locStrings["nav.browser_share"] ?? "Connect" },
-    { id: "utilities", label: locStrings["nav.settings"] ?? "Settings" },
+    { id: "connect", label: "Connect" },
+    { id: "utilities", label: "Settings" },
   ];
 
   const renderNavIcon = (id: TabId, active: boolean) => {
@@ -1378,7 +1379,7 @@ export function NexSendDesktopApp({
             }}
           >
             <LucidePlus size={19} color={theme.onAccent} />
-            <span>{locStrings["action.send"] ?? "Send Files"}</span>
+            <span>Send Files</span>
           </button>
 
           <nav aria-label="Primary navigation" style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 2 }}>
@@ -1508,7 +1509,6 @@ export function NexSendDesktopApp({
                   }}
                 />
                 <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-                  {locStrings["app.tagline"] ? `${locStrings["app.tagline"]} · ` : ""}
                   {snapshot.active_transfers.length > 0
                     ? `${snapshot.active_transfers.length} active transfer${snapshot.active_transfers.length === 1 ? "" : "s"}`
                     : snapshot.browser_share.status === "Running"

@@ -799,6 +799,38 @@ test("NexSendDesktopApp lays out left to right even when a snapshot claims a rig
   assert.doesNotMatch(staleHtml, /dir="rtl"/);
 });
 
+test("Labels stay as designed when the core sends its own string catalog", () => {
+  // The running app always receives the core's catalog; a snapshot without one hid this.
+  const withCatalog = makeMockSnapshot({
+    localized_bundle: {
+      locale_code: "en",
+      is_rtl: false,
+      strings: {
+        "app.tagline": "Fast, private, encrypted file sharing",
+        "nav.nearby": "Nearby Devices",
+        "nav.files": "Files",
+        "nav.browser_share": "Browser Share",
+        "nav.transfers": "Transfers & History",
+        "nav.settings": "Settings",
+        "action.send": "Send",
+        "connect.title": "Connect & Share",
+        "settings.theme": "Appearance",
+      },
+    },
+  });
+  const html = renderToStaticMarkup(<NexSendDesktopApp initialSnapshot={withCatalog} />);
+  const plain = renderToStaticMarkup(<NexSendDesktopApp initialSnapshot={makeMockSnapshot()} />);
+  assert.equal(html, plain);
+  assert.match(html, />Home</);
+  assert.match(html, />Connect</);
+  assert.match(html, />Send Files</);
+  assert.doesNotMatch(html, /Nearby Devices|Browser Share|Fast, private, encrypted file sharing/);
+
+  const connect = renderToStaticMarkup(<CrossPlatformScreen {...makeScreenProps({ localized_bundle: withCatalog.localized_bundle })} />);
+  assert.match(connect, /Share with a browser/);
+  assert.doesNotMatch(connect, /Connect &amp; Share/);
+});
+
 test("Desktop theme has one accent on paper surfaces, readable in light, dark and AMOLED, and has no decorative backdrop DOM", () => {
   assert.equal(SoftPalette.Claret, "#A3423F");
   assert.equal(SoftPalette.ClaretBright, "#E08C82");
