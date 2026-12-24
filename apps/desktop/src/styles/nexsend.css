@@ -799,7 +799,7 @@ a:focus-visible,
   margin: auto;
   border-radius: 50%;
   background: conic-gradient(from 0deg, transparent 0 70%, var(--ns-sweep) 100%);
-  animation: nsRadarSpin 3.6s linear infinite;
+  animation: nsRadarSpin 8s linear infinite;
   will-change: transform;
 }
 
