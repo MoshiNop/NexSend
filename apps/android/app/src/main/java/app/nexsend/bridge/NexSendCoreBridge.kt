@@ -87,6 +87,20 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
+/** The visibility modes the core accepts in `set_visibility_mode`. */
+val CORE_VISIBILITY_MODES: List<String> = listOf("Everyone", "ContactsOnly", "Hidden")
+
+/** Keys of the map [NexSendAndroidBridge.queryLocalMediaCategoryCounts] returns. */
+object MigrationCountKeys {
+    const val CONTACTS = "Contacts"
+    const val PHOTOS = "Photos"
+    const val VIDEOS = "Videos"
+    const val AUDIO = "Audio"
+    const val DOCUMENTS = "Documents"
+    const val APPS = "Apps"
+    const val VAULT = "Vault"
+}
+
 object NexSendNative {
     const val EXPECTED_FFI_ABI_VERSION: Int = 3
 
@@ -3472,13 +3486,13 @@ class NexSendAndroidBridge(
             0
         }
         mapOf(
-            "Contacts" to contactsCount,
-            "Photos" to countCollection(MediaStore.Images.Media.EXTERNAL_CONTENT_URI),
-            "Videos" to countCollection(MediaStore.Video.Media.EXTERNAL_CONTENT_URI),
-            "Audio" to countCollection(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI),
-            "Documents" to countCollection(docUri, docSel, docArgs),
-            "Apps" to _uiState.value.installedApps.size,
-            "Vault" to _uiState.value.vaultItems.size
+            MigrationCountKeys.CONTACTS to contactsCount,
+            MigrationCountKeys.PHOTOS to countCollection(MediaStore.Images.Media.EXTERNAL_CONTENT_URI),
+            MigrationCountKeys.VIDEOS to countCollection(MediaStore.Video.Media.EXTERNAL_CONTENT_URI),
+            MigrationCountKeys.AUDIO to countCollection(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI),
+            MigrationCountKeys.DOCUMENTS to countCollection(docUri, docSel, docArgs),
+            MigrationCountKeys.APPS to _uiState.value.installedApps.size,
+            MigrationCountKeys.VAULT to _uiState.value.vaultItems.size
         )
     }
 

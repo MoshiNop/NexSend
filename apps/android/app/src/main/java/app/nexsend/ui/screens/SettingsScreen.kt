@@ -1,5 +1,6 @@
 package app.nexsend.ui.screens
 
+import app.nexsend.bridge.CORE_VISIBILITY_MODES
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
@@ -109,7 +110,7 @@ fun SettingsScreen(
         }
     }
 
-    val visibilityValues = listOf("Everyone", "ContactsOnly", "Hidden")
+    val visibilityValues = CORE_VISIBILITY_MODES
     val visibilityLabels = listOf("Everyone", "Contacts", "Hidden")
     val selectedVisIdx = visibilityValues.indexOfFirst { it.equals(state.visibilityMode, ignoreCase = true) }
         .takeIf { it >= 0 } ?: 0

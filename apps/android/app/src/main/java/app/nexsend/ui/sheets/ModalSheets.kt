@@ -2,6 +2,7 @@
 
 package app.nexsend.ui.sheets
 
+import app.nexsend.bridge.MigrationCountKeys
 import app.nexsend.ui.soft.softSurface
 import app.nexsend.ui.soft.SoftIconBox
 import app.nexsend.ui.soft.SoftLabel
@@ -252,6 +253,13 @@ private fun SoftSendOptionTile(
     }
 }
 
+/**
+ * The choices under "Who can find this device", as the core names them and as the sheet words
+ * them. The middle one is the core's `ContactsOnly`: Settings calls it "Contacts" too.
+ */
+internal val ReceiveSheetVisibilityModes: List<String> = listOf("Hidden", "ContactsOnly", "Everyone")
+internal val ReceiveSheetVisibilityLabels: List<String> = listOf("Off", "Contacts", "Everyone")
+
 @Composable
 fun ReceiveRadarSheet(
     state: AndroidUiState,
@@ -259,7 +267,7 @@ fun ReceiveRadarSheet(
     onDismiss: () -> Unit,
 ) {
     val s = soft
-    val visModes = listOf("Hidden", "Favorites", "Everyone")
+    val visModes = ReceiveSheetVisibilityModes
     val visIndex = visModes.indexOfFirst { it.equals(state.visibilityMode, ignoreCase = true) }.coerceAtLeast(0)
 
     SoftSheetContainer(
@@ -298,7 +306,7 @@ fun ReceiveRadarSheet(
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SoftLabel("Who can find this device")
             SoftSegmentedControl(
-                options = listOf("Off", "Favorites", "Everyone"),
+                options = ReceiveSheetVisibilityLabels,
                 selectedIndex = visIndex,
                 onSelect = { idx ->
                     val target = visModes[idx]
@@ -307,7 +315,7 @@ fun ReceiveRadarSheet(
                             .put("command", "set_visibility_mode")
                             .put("mode", target)
                             .toString(),
-                        "Visibility set to $target"
+                        "Visibility set to ${ReceiveSheetVisibilityLabels[idx]}"
                     )
                 },
                 onCanvas = true,
@@ -1173,7 +1181,7 @@ fun PhoneCloneSheet(
                 iconBg = soft.peach,
                 iconTint = soft.peachInk,
                 title = "Contacts (.vcf)",
-                count = counts["contacts"],
+                count = counts[MigrationCountKeys.CONTACTS],
                 checked = includeContacts,
                 onToggle = { want ->
                     if (want && !hasContactsPerm) {
@@ -1195,7 +1203,7 @@ fun PhoneCloneSheet(
                 iconBg = soft.lavender,
                 iconTint = soft.lavenderInk,
                 title = "Photos",
-                count = counts["photos"],
+                count = counts[MigrationCountKeys.PHOTOS],
                 checked = includePhotos,
                 onToggle = { includePhotos = it },
             )
@@ -1205,7 +1213,7 @@ fun PhoneCloneSheet(
                 iconBg = soft.butter,
                 iconTint = soft.butterInk,
                 title = "Videos",
-                count = counts["videos"],
+                count = counts[MigrationCountKeys.VIDEOS],
                 checked = includeVideos,
                 onToggle = { includeVideos = it },
             )
@@ -1215,7 +1223,7 @@ fun PhoneCloneSheet(
                 iconBg = soft.mint,
                 iconTint = soft.ok,
                 title = "Audio & Music",
-                count = counts["audio"],
+                count = counts[MigrationCountKeys.AUDIO],
                 checked = includeAudio,
                 onToggle = { includeAudio = it },
             )
@@ -1225,7 +1233,7 @@ fun PhoneCloneSheet(
                 iconBg = soft.blush,
                 iconTint = soft.blushInk,
                 title = "Documents & Downloads",
-                count = counts["docs"],
+                count = counts[MigrationCountKeys.DOCUMENTS],
                 checked = includeDocs,
                 onToggle = { includeDocs = it },
             )

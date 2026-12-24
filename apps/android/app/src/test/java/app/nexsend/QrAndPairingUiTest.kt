@@ -1,5 +1,8 @@
 package app.nexsend
 
+import app.nexsend.ui.sheets.ReceiveSheetVisibilityLabels
+import app.nexsend.ui.sheets.ReceiveSheetVisibilityModes
+import app.nexsend.bridge.CORE_VISIBILITY_MODES
 import app.nexsend.bridge.AndroidUiState
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.ui.components.QrEncoderIso18004
@@ -12,6 +15,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QrAndPairingUiTest {
+
+    @Test
+    fun receiveSheetVisibilityChoicesAreModesTheCoreAccepts() {
+        // The sheet once sent "Favorites", which the core rejects, so the middle choice did nothing.
+        assertEquals(listOf("Everyone", "ContactsOnly", "Hidden"), CORE_VISIBILITY_MODES)
+        assertEquals(ReceiveSheetVisibilityModes.size, ReceiveSheetVisibilityLabels.size)
+        assertEquals(CORE_VISIBILITY_MODES.toSet(), ReceiveSheetVisibilityModes.toSet())
+        assertEquals("Contacts", ReceiveSheetVisibilityLabels[ReceiveSheetVisibilityModes.indexOf("ContactsOnly")])
+    }
 
     @Test
     fun directWebLinkUrlEncodesValidQrMatrix() {
