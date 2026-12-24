@@ -276,7 +276,7 @@ export const UI_SKINS: readonly SkinSpec[] = [
 /** The accents offered in Settings: the color on light surfaces and its lighter form for dark ones. */
 export const UI_ACCENTS: readonly { id: UiAccent; label: string; light: string; dark: string }[] = [
   { id: "claret", label: "Claret", light: SoftPalette.Claret, dark: SoftPalette.ClaretBright },
-  { id: "ochre", label: "Ochre", light: "#8A6420", dark: "#E2B869" },
+  { id: "ochre", label: "Ochre", light: "#85601E", dark: "#E2B869" },
   { id: "pine", label: "Pine", light: "#2F6B52", dark: "#7CC7A2" },
   { id: "azure", label: "Azure", light: "#2C5F8F", dark: "#7FB2E3" },
   { id: "iris", label: "Iris", light: "#4F4FB0", dark: "#A3A4F2" },
