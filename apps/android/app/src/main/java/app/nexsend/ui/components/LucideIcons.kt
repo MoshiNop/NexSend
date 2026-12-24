@@ -436,6 +436,10 @@ object LucideIcons {
         lucide("ArrowUpRight", "M7 17 17 7", "M8 7h9v9")
     }
 
+    val ArrowDownLeft: ImageVector by lazy {
+        lucide("ArrowDownLeft", "M17 7 7 17", "M16 17H7V8")
+    }
+
     val Key: ImageVector by lazy {
         lucide("Key", circleD(8f, 15f, 4f), "m11 12 9-9", "M16 7l3 3")
     }
