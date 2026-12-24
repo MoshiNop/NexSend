@@ -2127,15 +2127,15 @@ mod tests {
             None,
         );
 
-        // Multi-language locale normalization & RTL bundle checks
+        // English is the only language: a stored Arabic preference resolves to English, left to right
         let bundle = core.localized_bundle(None);
-        assert_eq!(bundle.locale_code, "ar");
-        assert!(bundle.is_rtl);
+        assert_eq!(bundle.locale_code, "en");
+        assert!(!bundle.is_rtl);
         assert!(bundle.strings.contains_key("nav.nearby"));
         let override_bundle = core.localized_bundle(Some("es-MX"));
-        assert_eq!(override_bundle.locale_code, "es");
+        assert_eq!(override_bundle.locale_code, "en");
         assert!(!override_bundle.is_rtl);
-        assert_eq!(crate::settings::supported_locales().len(), 9);
+        assert_eq!(crate::settings::supported_locales().len(), 1);
 
         // Register 4 peers so TransferQueueScheduler (max_concurrent_fast_transports = 3) queues the 4th
         let mut peer_ids = Vec::new();
@@ -3347,32 +3347,43 @@ mod tests {
     }
 
     #[test]
-    fn set_locale_updates_snapshot_bundle_and_rtl() {
+    fn english_is_the_only_language_and_set_locale_is_not_a_command() {
+        // Settings written by a build that offered Arabic load as English.
         let core = NexSendCore::new(
-            AppSettings::default(),
+            AppSettings {
+                locale_code: "ar-EG".to_string(),
+                ..Default::default()
+            },
             DeviceFormFactor::Desktop,
             DevicePlatform::Linux,
             "127.0.0.1",
             None,
         );
-        let en = core.state_snapshot(1_000);
-        assert_eq!(en.localized_bundle.locale_code, "en");
-        assert!(!en.localized_bundle.is_rtl);
+        let snap = core.state_snapshot(1_000);
+        assert_eq!(snap.settings.locale_code, "en");
+        assert_eq!(snap.localized_bundle.locale_code, "en");
+        assert!(!snap.localized_bundle.is_rtl);
+        assert_eq!(
+            snap.localized_bundle.strings.get("nav.settings").map(String::as_str),
+            Some("Settings")
+        );
 
-        core.dispatch(
-            CoreCommand::SetLocale {
-                locale_code: "ar-EG".to_string(),
-            },
-            1_100,
-        )
-        .unwrap();
-        let after = core.state_snapshot(1_150);
-        assert_eq!(after.settings.locale_code, "ar");
-        assert_eq!(after.localized_bundle.locale_code, "ar");
-        assert!(after.localized_bundle.is_rtl);
-        assert!(after.localized_bundle.strings.contains_key("nav.nearby"));
-        assert!(after.localized_bundle.strings.contains_key("nav.files"));
-        assert!(!after.localized_bundle.strings.get("nav.settings").unwrap().is_empty());
+        let locales = crate::i18n::supported_locales();
+        assert_eq!(locales.len(), 1);
+        assert_eq!(locales[0].code, "en");
+        assert!(!locales[0].is_rtl);
+        for tag in ["ar", "es-MX", "bn_BD", "zh-CN", "", "xx"] {
+            assert_eq!(crate::i18n::normalize_locale(tag), "en");
+            let bundle = crate::i18n::get_localized_bundle(tag);
+            assert_eq!(bundle.locale_code, "en");
+            assert!(!bundle.is_rtl);
+            assert_eq!(bundle.strings.get("action.send").map(String::as_str), Some("Send"));
+        }
+
+        // The language command is gone from the boundary.
+        let parsed: Result<CoreCommand, _> =
+            serde_json::from_str(r#"{"command":"set_locale","locale_code":"ar"}"#);
+        assert!(parsed.is_err());
     }
 
     #[test]
@@ -8896,7 +8907,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_multi_locale_catalog_rtl_persistence_and_web_share_capability_slug() {
+    async fn test_english_locale_persistence_and_web_share_capability_slug() {
         use crate::net_web_share::{serve_http_stream, BrowserShareHttpServer};
         use crate::web_share::BrowserShareStatus;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -8912,52 +8923,21 @@ mod tests {
         tokio::fs::create_dir_all(&state_dir).await.unwrap();
         tokio::fs::create_dir_all(&dl_dir).await.unwrap();
 
-        // 1. Verify all 9 locales and RTL Arabic + persistence across save_to_dir / load_or_init
+        // 1. English is the only locale, and it survives save_to_dir / load_or_init
         let locales = crate::i18n::supported_locales();
         let codes: Vec<&str> = locales.iter().map(|l| l.code.as_str()).collect();
-        assert_eq!(
-            codes,
-            vec!["en", "es", "fr", "de", "bn", "ar", "hi", "ja", "zh"]
-        );
+        assert_eq!(codes, vec!["en"]);
 
         let core = NexSendCore::new(
-            AppSettings::default(),
+            AppSettings {
+                locale_code: "ar".to_string(),
+                ..Default::default()
+            },
             DeviceFormFactor::Desktop,
             DevicePlatform::Windows,
             "192.168.1.44",
             None,
         );
-        for (req_code, expected_canon, expected_rtl) in [
-            ("ar-SA", "ar", true),
-            ("es-ES", "es", false),
-            ("bn-BD", "bn", false),
-            ("ja-JP", "ja", false),
-            ("zh-CN", "zh", false),
-        ] {
-            core.dispatch(
-                CoreCommand::SetLocale {
-                    locale_code: req_code.to_string(),
-                },
-                1_000,
-            )
-            .unwrap();
-            let snap = core.state_snapshot(1_010);
-            assert_eq!(snap.settings.locale_code, expected_canon);
-            assert_eq!(snap.localized_bundle.locale_code, expected_canon);
-            assert_eq!(snap.localized_bundle.is_rtl, expected_rtl);
-            assert_ne!(
-                snap.localized_bundle.strings.get("nav.nearby"),
-                crate::i18n::get_localized_bundle("en").strings.get("nav.nearby")
-            );
-        }
-
-        core.dispatch(
-            CoreCommand::SetLocale {
-                locale_code: "ar".to_string(),
-            },
-            1_050,
-        )
-        .unwrap();
         core.save_to_dir(&state_dir).unwrap();
 
         let reloaded = NexSendCore::load_or_init(
@@ -8970,8 +8950,9 @@ mod tests {
         )
         .unwrap();
         let reloaded_snap = reloaded.state_snapshot(1_100);
-        assert_eq!(reloaded_snap.settings.locale_code, "ar");
-        assert!(reloaded_snap.localized_bundle.is_rtl);
+        assert_eq!(reloaded_snap.settings.locale_code, "en");
+        assert_eq!(reloaded_snap.localized_bundle.locale_code, "en");
+        assert!(!reloaded_snap.localized_bundle.is_rtl);
 
         // 2. Verify Web Share `/s/<slug>` capability URL, session cookie, Stop/Start slug rotation, and `410 Gone`
         reloaded

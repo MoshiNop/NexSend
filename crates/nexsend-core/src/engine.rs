@@ -1315,14 +1315,6 @@ impl NexSendCore {
                 });
             }
 
-            CoreCommand::SetLocale { locale_code } => {
-                guard.settings.locale_code =
-                    crate::i18n::normalize_locale(&locale_code).to_string();
-                events.push(CoreEvent::SettingsUpdated {
-                    settings: guard.settings.clone(),
-                });
-            }
-
             CoreCommand::SendTextSnippet {
                 target_device_ids,
                 text_content,

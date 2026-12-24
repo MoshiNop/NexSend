@@ -4365,7 +4365,7 @@ mod tests {
         assert_eq!(updated.relay_server_url, "127.0.0.1:53325");
         assert!(updated.enable_localsend_compat);
 
-        // 4. Offline queue, folder delta, locale & compatibility JSON contracts validate cleanly
+        // 4. Offline queue, folder delta & compatibility JSON contracts validate cleanly
         for cmd in [
             serde_json::json!({
                 "command": "sync_folder_delta",
@@ -4376,10 +4376,6 @@ mod tests {
                 "command": "queue_for_offline_peer",
                 "target_device_id": peer_id,
                 "paths": staged_paths,
-            }),
-            serde_json::json!({
-                "command": "set_locale",
-                "locale_code": "ar",
             }),
             serde_json::json!({
                 "command": "set_localsend_compat",

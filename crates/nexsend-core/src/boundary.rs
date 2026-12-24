@@ -240,9 +240,6 @@ pub enum CoreCommand {
         password: String,
     },
 
-    /// Sets the active UI language locale code (`"en"`, `"es"`, `"fr"`, `"de"`, `"bn"`, `"ar"`, `"hi"`, `"ja"`, `"zh"`).
-    SetLocale { locale_code: String },
-
     /// Enables or disables opt-in real-time E2EE clipboard synchronization (`TrustLevel::MyDevice` only).
     SetClipboardSyncEnabled { enabled: bool },
 
