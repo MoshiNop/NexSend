@@ -57,7 +57,7 @@ import {
   LucideTabletSmartphone,
   LucideRotateCw,
 } from "./components/LucideIcons";
-import { UI, formatBytes, resolveDesktopTheme } from "./theme";
+import { UI, formatBytes, normalizeUiSkin, resolveDesktopTheme, withAlpha } from "./theme";
 import { useProgressQuietSnapshot } from "./utils/snapshotStability";
 import { selectActiveDesktopModal } from "./utils/transferHelpers";
 
@@ -997,7 +997,11 @@ export function NexSendDesktopApp({
   );
 
   void systemDarkSeq;
-  const theme = resolveDesktopTheme(snapshot?.settings.theme ?? "System");
+  const theme = resolveDesktopTheme(
+    snapshot?.settings.theme ?? "System",
+    snapshot?.settings.ui_skin,
+    snapshot?.settings.ui_accent,
+  );
 
   useEffect(() => {
     document.body.style.background = theme.bgPage;
@@ -1005,15 +1009,18 @@ export function NexSendDesktopApp({
     document.documentElement.style.colorScheme = theme.isDark ? "dark" : "light";
   }, [theme.bgPage, theme.textPrimary, theme.isDark]);
 
+  // Kept for the next launch, so the window paints in the chosen colors before the app loads.
   const themePref = snapshot?.settings.theme;
+  const themeSkin = snapshot ? normalizeUiSkin(snapshot.settings.ui_skin) : undefined;
   useEffect(() => {
     if (!themePref) return;
     try {
       window.localStorage.setItem("nexsend.themePref", themePref);
+      if (themeSkin) window.localStorage.setItem("nexsend.themeSkin", themeSkin);
     } catch {
       // Ignore storage errors
     }
-  }, [themePref]);
+  }, [themePref, themeSkin]);
 
   const timerActive = (snapshot?.visibility_timer_remaining_secs ?? 0) > 0;
   useEffect(() => {
@@ -1153,9 +1160,9 @@ export function NexSendDesktopApp({
     "--ns-scroll-hover": theme.isDark ? "rgba(246, 244, 238, 0.38)" : "rgba(20, 20, 18, 0.38)",
     // The faint accent wash in the top corner of the window, and the radar's sweep.
     "--ns-wall": theme.isDark
-      ? "radial-gradient(80% 30% at 85% 0%, rgba(224, 140, 130, 0.15), transparent 70%)"
-      : "radial-gradient(70% 30% at 88% 0%, rgba(163, 66, 63, 0.09), transparent 70%)",
-    "--ns-sweep": theme.isDark ? "rgba(224, 140, 130, 0.24)" : "rgba(163, 66, 63, 0.22)",
+      ? `radial-gradient(80% 30% at 85% 0%, ${withAlpha(theme.accentSolid, 0.15)}, transparent 70%)`
+      : `radial-gradient(70% 30% at 88% 0%, ${withAlpha(theme.accentSolid, 0.09)}, transparent 70%)`,
+    "--ns-sweep": withAlpha(theme.accentSolid, theme.isDark ? 0.24 : 0.22),
   } as React.CSSProperties;
 
   if (!snapshot) {

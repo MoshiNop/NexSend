@@ -547,6 +547,109 @@ a:focus-visible,
 }
 
 /* A round check mark for something that can be chosen: the tick lands with a small overshoot. */
+/* Appearance pickers: a small preview of each surface palette, and a row of accent dots. */
+.ns-skins {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ns-skin {
+  display: block;
+  padding: 6px 6px 9px;
+  border-radius: 16px;
+  border: 1.5px solid var(--ns-border);
+  background: transparent;
+  color: var(--ns-muted);
+  cursor: pointer;
+  text-align: center;
+  transition: border-color 250ms var(--ns-ease), transform 250ms var(--ns-ease), color 250ms var(--ns-ease);
+}
+
+.ns-skin:hover {
+  border-color: var(--ns-outline);
+}
+
+.ns-skin:active,
+.ns-accent-dot:active {
+  transform: scale(0.94);
+}
+
+.ns-skin.is-on {
+  border-color: var(--ns-accent);
+  color: var(--ns-text);
+}
+
+.ns-skin > i {
+  position: relative;
+  display: block;
+  height: 52px;
+  border-radius: 11px;
+  border: 1px solid rgba(128, 128, 128, 0.2);
+}
+
+.ns-skin > i > b {
+  position: absolute;
+  inset: 8px 7px auto 7px;
+  height: 21px;
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px rgba(128, 128, 128, 0.18);
+}
+
+.ns-skin > i > u {
+  position: absolute;
+  left: 7px;
+  bottom: 8px;
+  width: 24px;
+  height: 5px;
+  border-radius: 9px;
+}
+
+.ns-skin > span {
+  display: block;
+  margin-top: 8px;
+  font-family: var(--ns-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.ns-accents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.ns-accent-dot {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 0;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  background: var(--ns-dot);
+  cursor: pointer;
+  box-shadow: 0 0 0 0 transparent;
+  transition: box-shadow 250ms var(--ns-ease), transform 250ms var(--ns-ease);
+}
+
+.ns-accent-dot > svg {
+  opacity: 0;
+  transform: scale(0.5);
+  transition: opacity 200ms var(--ns-ease), transform 300ms var(--ns-ease);
+}
+
+.ns-accent-dot.is-on {
+  box-shadow: 0 0 0 2px var(--ns-card), 0 0 0 4px var(--ns-dot);
+}
+
+.ns-accent-dot.is-on > svg {
+  opacity: 1;
+  transform: scale(1);
+}
+
 .ns-check {
   width: 24px;
   height: 24px;

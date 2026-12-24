@@ -35,6 +35,8 @@ import {
   formatDateTime,
   formatEta,
   formatTransferSpeed,
+  UI_ACCENTS,
+  UI_SKINS,
   resolveDesktopTheme,
 } from "../theme";
 import {
@@ -815,6 +817,17 @@ test("Desktop theme has one accent on paper surfaces, readable in light, dark an
   assert.equal(light.isDark, false);
   assert.equal(dark.isDark, true);
   assert.equal(amoled.isAmoled, true);
+  // The older pure-black mode is the dark Snow palette, and a theme keeps its identity.
+  assert.equal(amoled, resolveDesktopTheme("Dark", "snow", "claret"));
+  assert.equal(light, resolveDesktopTheme("Light", "paper", "claret"));
+  // An unknown palette or accent, or the system-colors accent a desktop has no source for, is the default.
+  assert.equal(resolveDesktopTheme("Light", "neon", "dynamic"), light);
+  assert.equal(resolveDesktopTheme("Light", "MIST", " Azure ").bgPage, "#E9ECF0");
+  assert.equal(resolveDesktopTheme("Light", "mist", "azure").accentSolid, "#2C5F8F");
+  assert.equal(resolveDesktopTheme("Dark", "sage", "iris").accentSolid, "#A3A4F2");
+  assert.equal(resolveDesktopTheme("Dark", "sage", "iris").bgCard, "#1A1F1A");
+  assert.deepEqual(UI_SKINS.map((skin) => skin.id), ["paper", "mist", "sage", "snow"]);
+  assert.deepEqual(UI_ACCENTS.map((accent) => accent.id), ["claret", "ochre", "pine", "azure", "iris", "mulberry"]);
 
   // WCAG contrast of text on its surface.
   const luminance = (hex: string) => {
@@ -828,12 +841,22 @@ test("Desktop theme has one accent on paper surfaces, readable in light, dark an
     const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
     return (hi + 0.05) / (lo + 0.05);
   };
-  for (const theme of [light, dark, amoled]) {
-    assert.ok(contrast(theme.textPrimary, theme.bgCard) >= 7, "primary text on card");
-    assert.ok(contrast(theme.textMuted, theme.bgCard) >= 4.5, "muted text on card");
-    assert.ok(contrast(theme.textMuted, theme.bgPage) >= 4.5, "muted text on page");
-    assert.ok(contrast(theme.accentText, theme.bgCard) >= 4.5, "accent text on card");
-    assert.ok(contrast(theme.onAccent, theme.accentSolid) >= 4.5, "label on the primary button");
+  // Every mode, surface palette and accent the user can pick.
+  const everyTheme = (["Light", "Dark"] as const).flatMap((mode) =>
+    UI_SKINS.flatMap((skin) =>
+      UI_ACCENTS.map((accent) => [`${mode}/${skin.id}/${accent.id}`, resolveDesktopTheme(mode, skin.id, accent.id)] as const),
+    ),
+  );
+  assert.equal(everyTheme.length, 2 * 4 * 6);
+  assert.equal(new Set(everyTheme.map(([, theme]) => theme)).size, everyTheme.length);
+  for (const [name, theme] of everyTheme) {
+    assert.ok(contrast(theme.textPrimary, theme.bgCard) >= 7, `primary text on card (${name})`);
+    assert.ok(contrast(theme.textMuted, theme.bgCard) >= 4.5, `muted text on card (${name})`);
+    assert.ok(contrast(theme.textMuted, theme.bgPage) >= 4.5, `muted text on page (${name})`);
+    assert.ok(contrast(theme.accentText, theme.bgCard) >= 4.5, `accent text on card (${name})`);
+    assert.ok(contrast(theme.accentText, theme.primaryContainer) >= 4.5, `accent text on the accent surface (${name})`);
+    assert.ok(contrast(theme.textPrimary, theme.primaryContainer) >= 7, `text on the accent surface (${name})`);
+    assert.ok(contrast(theme.onAccent, theme.accentSolid) >= 4.5, `label on the primary button (${name})`);
     // A tile is the card surface with a little of its accent mixed in: it follows the theme
     // instead of staying pastel in the dark, and stays close enough to the card to read as one.
     for (const tone of Object.values(theme.tones)) {
@@ -1184,13 +1207,63 @@ test("Settings are grouped lists, and a one-of-many choice marks the chosen opti
     assert.match(html, new RegExp(`<h2 class="ns-section-label"[^>]*>${heading}</h2>`));
   }
   const theme = makeMockSnapshot().settings.theme;
-  assert.match(html, new RegExp(`<button aria-pressed="true"[^>]*><svg.*?</svg>${theme}</button>`));
+  const modeLabel = theme === "System" ? "Auto" : theme;
+  assert.match(html, new RegExp(`<button aria-pressed="true"[^>]*><svg.*?</svg>${modeLabel}</button>`));
   assert.equal((html.match(/class="ns-segmented"/g) ?? []).length, 2);
   // Exactly one option of each choice is on.
   for (const group of html.split('class="ns-segmented"').slice(1)) {
     const options = group.slice(0, group.indexOf("</div>"));
     assert.equal((options.match(/aria-pressed="true"/g) ?? []).length, 1);
   }
+});
+
+test("Appearance offers a mode, four surface palettes and six accents, and marks the chosen ones", () => {
+  const base = makeMockSnapshot();
+  const html = renderToStaticMarkup(
+    <UtilitiesScreen
+      {...makeScreenProps({ settings: { ...base.settings, theme: "Dark", ui_skin: "sage", ui_accent: "azure" } })}
+    />,
+  );
+  for (const mode of ["Light", "Dark", "Auto"]) {
+    assert.match(html, new RegExp(`<button aria-pressed="(true|false)"[^>]*>(<svg.*?</svg>)?${mode}</button>`));
+  }
+  assert.match(html, /<button aria-pressed="true"[^>]*><svg.*?<\/svg>Dark<\/button>/);
+
+  const skins = html.slice(html.indexOf('class="ns-skins"'), html.indexOf('class="ns-accents"'));
+  assert.equal((skins.match(/<button/g) ?? []).length, 4);
+  assert.equal((skins.match(/aria-pressed="true"/g) ?? []).length, 1);
+  assert.match(skins, /class="ns-skin is-on" aria-pressed="true" aria-label="Sage theme"/);
+  for (const name of ["Paper", "Mist", "Sage", "Snow"]) {
+    assert.match(skins, new RegExp(`aria-label="${name} theme"`));
+  }
+
+  const accents = html.slice(html.indexOf('class="ns-accents"'));
+  const accentRow = accents.slice(0, accents.indexOf("</div>"));
+  assert.equal((accentRow.match(/<button/g) ?? []).length, 6);
+  assert.equal((accentRow.match(/aria-pressed="true"/g) ?? []).length, 1);
+  assert.match(accentRow, /class="ns-accent-dot is-on" aria-pressed="true" aria-label="Azure accent"/);
+  for (const name of ["Claret", "Ochre", "Pine", "Azure", "Iris", "Mulberry"]) {
+    assert.match(accentRow, new RegExp(`aria-label="${name} accent"`));
+  }
+
+  // Settings from before these choices existed show the defaults.
+  const legacy = renderToStaticMarkup(<UtilitiesScreen {...makeScreenProps()} />);
+  assert.match(legacy, /class="ns-skin is-on" aria-pressed="true" aria-label="Paper theme"/);
+  assert.match(legacy, /class="ns-accent-dot is-on" aria-pressed="true" aria-label="Claret accent"/);
+});
+
+test("The shell paints in the chosen palette and accent", () => {
+  const base = makeMockSnapshot();
+  const html = renderToStaticMarkup(
+    <NexSendDesktopApp
+      initialSnapshot={makeMockSnapshot({
+        settings: { ...base.settings, theme: "Light", ui_skin: "mist", ui_accent: "pine" },
+      })}
+    />,
+  );
+  assert.match(html, /--ns-page:#E9ECF0/);
+  assert.match(html, /--ns-accent:#2F6B52/);
+  assert.doesNotMatch(html, /163, 66, 63/);
 });
 
 test("Devices are drawn as platform icons on a tinted disc, never as emoji", () => {

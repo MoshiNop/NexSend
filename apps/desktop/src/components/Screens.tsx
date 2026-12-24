@@ -17,7 +17,12 @@ import {
   DesktopTheme,
   UI,
   iconBoxStyle,
+  UI_ACCENTS,
+  UI_SKINS,
   microLabel,
+  normalizeUiAccent,
+  normalizeUiSkin,
+  withAlpha,
   mixHex,
   monoFact,
   formatBytes,
@@ -573,7 +578,7 @@ export function StartScreen(p: ScreenSharedProps) {
                   display: "grid",
                   placeItems: "center",
                   flexShrink: 0,
-                  background: theme.isDark ? "rgba(224, 140, 130, 0.16)" : "rgba(163, 66, 63, 0.14)",
+                  background: withAlpha(theme.accentSolid, theme.isDark ? 0.16 : 0.14),
                   color: theme.accentText,
                 }}
               >
@@ -915,7 +920,7 @@ export function StartScreen(p: ScreenSharedProps) {
                   height: 14,
                   borderRadius: "50%",
                   background: theme.accentSolid,
-                  boxShadow: `0 0 0 6px ${theme.isDark ? "rgba(224, 140, 130, 0.22)" : "rgba(163, 66, 63, 0.2)"}`,
+                  boxShadow: `0 0 0 6px ${withAlpha(theme.accentSolid, theme.isDark ? 0.22 : 0.2)}`,
                 }}
               />
               <span style={microLabel(theme.textMuted)}>You</span>
@@ -3980,7 +3985,14 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
 
 export function UtilitiesScreen(p: ScreenSharedProps) {
   const { theme, snapshot } = p;
-  const themes: ThemePreference[] = ["System", "Light", "Dark", "Amoled"];
+  // Mode, surface palette and accent: the three appearance choices.
+  const modes: readonly (readonly [ThemePreference, string])[] = [
+    ["Light", "Light"],
+    ["Dark", "Dark"],
+    ["System", "Auto"],
+  ];
+  const activeSkin = normalizeUiSkin(snapshot.settings.ui_skin);
+  const activeAccent = normalizeUiAccent(snapshot.settings.ui_accent);
   const [confirmRegenId, setConfirmRegenId] = useState(false);
   const [confirmBlockPeerId, setConfirmBlockPeerId] = useState<string | null>(null);
   const [uploadLimitMbps, setUploadLimitMbps] = useState(() =>
@@ -4134,12 +4146,72 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
             locStrings["settings.theme"] ?? "Appearance",
             <>
               <div className="ns-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
-                <div style={rowTitle}>Theme</div>
-                {segmented(
-                  themes.map((t) => [t, t] as const),
-                  snapshot.settings.theme,
-                  (t) => void p.onDispatch({ command: "set_theme_preference", theme: t }),
+                <div style={rowTitle}>Mode</div>
+                {segmented(modes, snapshot.settings.theme, (t) =>
+                  void p.onDispatch({ command: "set_theme_preference", theme: t }),
                 )}
+              </div>
+              <div className="ns-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 12 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+                  <div style={rowTitle}>Theme</div>
+                  <span style={microLabel(theme.textMuted)}>
+                    {UI_SKINS.find((skin) => skin.id === activeSkin)?.label}
+                  </span>
+                </div>
+                <div className="ns-skins" role="group" aria-label="Theme">
+                  {UI_SKINS.map((skin) => {
+                    const surface = theme.isDark ? skin.dark : skin.light;
+                    const active = skin.id === activeSkin;
+                    return (
+                      <button
+                        key={skin.id}
+                        type="button"
+                        className={active ? "ns-skin is-on" : "ns-skin"}
+                        aria-pressed={active}
+                        aria-label={`${skin.label} theme`}
+                        onClick={() => void p.onDispatch({ command: "set_appearance", skin: skin.id })}
+                      >
+                        <i style={{ background: surface.canvas }} aria-hidden="true">
+                          <b style={{ background: surface.card }} />
+                          <u style={{ background: theme.accentSolid }} />
+                        </i>
+                        <span>{skin.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="ns-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 12 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+                  <div style={rowTitle}>Accent</div>
+                  <span style={microLabel(theme.textMuted)}>
+                    {UI_ACCENTS.find((accent) => accent.id === activeAccent)?.label}
+                  </span>
+                </div>
+                <div className="ns-accents" role="group" aria-label="Accent">
+                  {UI_ACCENTS.map((accent) => {
+                    const active = accent.id === activeAccent;
+                    return (
+                      <button
+                        key={accent.id}
+                        type="button"
+                        className={active ? "ns-accent-dot is-on" : "ns-accent-dot"}
+                        aria-pressed={active}
+                        aria-label={`${accent.label} accent`}
+                        title={accent.label}
+                        style={
+                          {
+                            "--ns-dot": theme.isDark ? accent.dark : accent.light,
+                            color: theme.onAccent,
+                          } as React.CSSProperties
+                        }
+                        onClick={() => void p.onDispatch({ command: "set_appearance", accent: accent.id })}
+                      >
+                        <LucideCheck size={16} />
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
               <SwitchToggle
                 theme={theme}

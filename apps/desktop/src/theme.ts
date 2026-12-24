@@ -216,8 +216,7 @@ function tintedTones(surface: string, fg: string, tint: number, accents: ToneAcc
 
 /* Category colors: the accent for images, then graphite, rose, ochre, stone, slate and pine.
    The light values are the darker cut of each, so an icon stays readable on its own tint. */
-const LIGHT_TONE_ACCENTS: ToneAccents = {
-  blue: SoftPalette.Claret,
+const LIGHT_TONE_ACCENTS: Omit<ToneAccents, "blue"> = {
   lavender: "#3A3835",
   ice: "#9C5262",
   honey: "#8A6420",
@@ -226,8 +225,7 @@ const LIGHT_TONE_ACCENTS: ToneAccents = {
   sage: "#2E7253",
 };
 
-const DARK_TONE_ACCENTS: ToneAccents = {
-  blue: SoftPalette.ClaretBright,
+const DARK_TONE_ACCENTS: Omit<ToneAccents, "blue"> = {
   lavender: "#C9C6BE",
   ice: "#E3A3AE",
   honey: "#E2B869",
@@ -236,145 +234,175 @@ const DARK_TONE_ACCENTS: ToneAccents = {
   sage: "#7CC7A2",
 };
 
-const LIGHT_THEME: DesktopTheme = {
-  isDark: false,
-  isAmoled: false,
-  bgPage: SoftPalette.CanvasLight,
-  bgCard: SoftPalette.SurfaceLight,
-  bgCardAlt: "#F7F5F0",
-  bgPill: SoftPalette.FillLight,
-  glassBg: SoftPalette.CanvasLight,
-  glassFrost: SoftPalette.SurfaceLight,
-  glassRim: SoftPalette.HairlineLight,
-  borderSubtle: SoftPalette.HairlineLight,
-  textPrimary: SoftPalette.InkLight,
-  textMuted: "#6B6860",
-  brandBlue: SoftPalette.Claret,
-  brandBlueEnd: SoftPalette.ClaretDeep,
-  brandBlueSoft: "rgba(163, 66, 63, 0.12)",
-  accentText: SoftPalette.Claret,
-  sandBeige: "#F7F5F0",
-  tilePhotos: "#F9F1EE",
-  tilePhotosFg: SoftPalette.InkLight,
-  tileVideos: "#F1F0ED",
-  tileVideosFg: SoftPalette.InkLight,
-  tileAudio: "#F8F2F0",
-  tileAudioFg: SoftPalette.InkLight,
-  tileDocs: "#F7F3EC",
-  tileDocsFg: SoftPalette.InkLight,
-  tileApps: "#F5F3F0",
-  tileAppsFg: SoftPalette.InkLight,
-  tileArchived: "#F3F3F1",
-  tileArchivedFg: SoftPalette.InkLight,
-  tileTextDark: SoftPalette.InkLight,
-  accentSolid: SoftPalette.Claret,
-  accentSolidHover: SoftPalette.ClaretDeep,
-  onAccent: "#FFFFFF",
-  bgChrome: SoftPalette.CanvasLight,
-  bgHover: "rgba(20, 20, 18, 0.05)",
-  primaryContainer: "#F6EBE8",
-  onPrimaryContainer: SoftPalette.InkLight,
-  primaryEdge: "#E3C6C3",
-  outline: "rgba(20, 20, 18, 0.22)",
-  track: "#CAC7C1",
-  block: SoftPalette.Block,
-  onBlock: SoftPalette.OnBlock,
-  inverse: SoftPalette.Block,
-  onInverse: SoftPalette.OnBlock,
-  onlineDot: SoftPalette.OnlineDot,
-  warnBg: "rgba(224, 162, 58, 0.18)",
-  warnText: "#7A5410",
-  shadowOverlay: "0 28px 64px -24px rgba(0, 0, 0, 0.38), 0 2px 8px rgba(0, 0, 0, 0.08)",
-  dangerBg: "rgba(179, 38, 30, 0.08)",
-  dangerText: "#B3261E",
-  okBg: "rgba(62, 142, 105, 0.13)",
-  okText: "#2E7253",
-  shadowCard: "0 1px 2px rgba(0, 0, 0, 0.05), 0 10px 26px -18px rgba(0, 0, 0, 0.24)",
-  tones: tintedTones(SoftPalette.SurfaceLight, SoftPalette.InkLight, 0.07, LIGHT_TONE_ACCENTS),
-};
+/** A surface palette: page, card, fill and quiet text, for light and for dark. */
+export interface SkinSpec {
+  id: UiSkin;
+  label: string;
+  light: { canvas: string; card: string; fill: string; mute: string };
+  dark: { canvas: string; card: string; fill: string; mute: string };
+}
 
-const DARK_THEME: DesktopTheme = {
-  isDark: true,
-  isAmoled: false,
-  bgPage: SoftPalette.CanvasDark,
-  bgCard: SoftPalette.SurfaceDark,
-  bgCardAlt: "#262623",
-  bgPill: SoftPalette.FillDark,
-  glassBg: SoftPalette.CanvasDark,
-  glassFrost: SoftPalette.SurfaceDark,
-  glassRim: SoftPalette.HairlineDark,
-  borderSubtle: SoftPalette.HairlineDark,
-  textPrimary: SoftPalette.InkDark,
-  textMuted: "#A3A098",
-  brandBlue: SoftPalette.ClaretBright,
-  brandBlueEnd: "#E9A096",
-  brandBlueSoft: "rgba(224, 140, 130, 0.18)",
-  accentText: SoftPalette.ClaretBright,
-  sandBeige: "#262623",
-  tilePhotos: "#302825",
-  tilePhotosFg: SoftPalette.InkDark,
-  tileVideos: "#2E2E2B",
-  tileVideosFg: SoftPalette.InkDark,
-  tileAudio: "#312A2A",
-  tileAudioFg: SoftPalette.InkDark,
-  tileDocs: "#312C23",
-  tileDocsFg: SoftPalette.InkDark,
-  tileApps: "#2B2B28",
-  tileAppsFg: SoftPalette.InkDark,
-  tileArchived: "#2A2C2C",
-  tileArchivedFg: SoftPalette.InkDark,
-  tileTextDark: SoftPalette.InkDark,
-  accentSolid: SoftPalette.ClaretBright,
-  accentSolidHover: "#E9A096",
-  onAccent: SoftPalette.Block,
-  bgChrome: SoftPalette.CanvasDark,
-  bgHover: "rgba(255, 255, 255, 0.07)",
-  primaryContainer: "#382D29",
-  onPrimaryContainer: SoftPalette.InkDark,
-  primaryEdge: "#5F433E",
-  outline: "rgba(255, 255, 255, 0.24)",
-  track: "#3C3C38",
-  block: SoftPalette.SurfaceDark,
-  onBlock: SoftPalette.InkDark,
-  inverse: SoftPalette.InkDark,
-  onInverse: SoftPalette.Block,
-  onlineDot: SoftPalette.OnlineDotDark,
-  warnBg: "rgba(226, 184, 105, 0.16)",
-  warnText: "#E2B869",
-  shadowOverlay: "0 28px 64px -20px rgba(0, 0, 0, 0.75), 0 2px 8px rgba(0, 0, 0, 0.4)",
-  dangerBg: "rgba(255, 138, 122, 0.14)",
-  dangerText: "#FF8A7A",
-  okBg: "rgba(79, 216, 149, 0.14)",
-  okText: "#4FD895",
-  shadowCard: "inset 0 1px 0 rgba(255, 255, 255, 0.04)",
-  tones: tintedTones(SoftPalette.SurfaceDark, SoftPalette.InkDark, 0.1, DARK_TONE_ACCENTS),
-};
+export type UiSkin = "paper" | "mist" | "sage" | "snow";
+export type UiAccent = "claret" | "ochre" | "pine" | "azure" | "iris" | "mulberry";
 
-const AMOLED_THEME: DesktopTheme = {
-  ...DARK_THEME,
-  isAmoled: true,
-  bgPage: SoftPalette.CanvasAmoled,
-  bgCard: SoftPalette.SurfaceAmoled,
-  bgCardAlt: "#202020",
-  bgPill: SoftPalette.FillAmoled,
-  glassBg: SoftPalette.CanvasAmoled,
-  glassFrost: SoftPalette.SurfaceAmoled,
-  sandBeige: "#202020",
-  primaryContainer: "#332726",
-  primaryEdge: "#553B38",
-  track: "#363636",
-  block: SoftPalette.SurfaceAmoled,
-  bgChrome: SoftPalette.CanvasAmoled,
-  tones: tintedTones(SoftPalette.SurfaceAmoled, SoftPalette.InkDark, 0.1, DARK_TONE_ACCENTS),
-};
+/** The surface palettes offered in Settings. The dark Snow palette is pure black. */
+export const UI_SKINS: readonly SkinSpec[] = [
+  {
+    id: "paper",
+    label: "Paper",
+    light: { canvas: SoftPalette.CanvasLight, card: SoftPalette.SurfaceLight, fill: SoftPalette.FillLight, mute: "#75726A" },
+    dark: { canvas: SoftPalette.CanvasDark, card: SoftPalette.SurfaceDark, fill: SoftPalette.FillDark, mute: "#A3A098" },
+  },
+  {
+    id: "mist",
+    label: "Mist",
+    light: { canvas: "#E9ECF0", card: "#FFFFFF", fill: "#DCE1E7", mute: "#6C737C" },
+    dark: { canvas: "#090B0E", card: "#1A1E24", fill: "#2D323A", mute: "#A0A7B1" },
+  },
+  {
+    id: "sage",
+    label: "Sage",
+    light: { canvas: "#E8ECE3", card: "#FDFEFB", fill: "#DAE0D3", mute: "#6E7467" },
+    dark: { canvas: "#090C09", card: "#1A1F1A", fill: "#2C332C", mute: "#A0A89B" },
+  },
+  {
+    id: "snow",
+    label: "Snow",
+    light: { canvas: "#EFEFEF", card: "#FFFFFF", fill: "#E2E2E2", mute: "#727272" },
+    dark: { canvas: SoftPalette.CanvasAmoled, card: SoftPalette.SurfaceAmoled, fill: SoftPalette.FillAmoled, mute: "#A6A6A6" },
+  },
+];
 
-export function resolveDesktopTheme(pref: ThemePreference): DesktopTheme {
-  if (pref === "Dark") return DARK_THEME;
-  if (pref === "Amoled") return AMOLED_THEME;
-  if (pref === "System" && typeof window !== "undefined") {
-    return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? DARK_THEME : LIGHT_THEME;
+/** The accents offered in Settings: the color on light surfaces and its lighter form for dark ones. */
+export const UI_ACCENTS: readonly { id: UiAccent; label: string; light: string; dark: string }[] = [
+  { id: "claret", label: "Claret", light: SoftPalette.Claret, dark: SoftPalette.ClaretBright },
+  { id: "ochre", label: "Ochre", light: "#8A6420", dark: "#E2B869" },
+  { id: "pine", label: "Pine", light: "#2F6B52", dark: "#7CC7A2" },
+  { id: "azure", label: "Azure", light: "#2C5F8F", dark: "#7FB2E3" },
+  { id: "iris", label: "Iris", light: "#4F4FB0", dark: "#A3A4F2" },
+  { id: "mulberry", label: "Mulberry", light: "#7E3F78", dark: "#CF94CB" },
+];
+
+/** The stored palette name as one of the offered palettes; anything else is the default. */
+export function normalizeUiSkin(raw: string | undefined | null): UiSkin {
+  const wanted = (raw ?? "").trim().toLowerCase();
+  return UI_SKINS.find((skin) => skin.id === wanted)?.id ?? "paper";
+}
+
+/** The stored accent name as one of the offered accents. `dynamic` (system colors) has no desktop source, so it is the default here. */
+export function normalizeUiAccent(raw: string | undefined | null): UiAccent {
+  const wanted = (raw ?? "").trim().toLowerCase();
+  return UI_ACCENTS.find((accent) => accent.id === wanted)?.id ?? "claret";
+}
+
+/** `#RRGGBB` as an `rgba()` color. */
+export function withAlpha(hex: string, alpha: number): string {
+  const channel = (i: number) => parseInt(hex.slice(i, i + 2), 16);
+  return `rgba(${channel(1)}, ${channel(3)}, ${channel(5)}, ${alpha})`;
+}
+
+function buildTheme(isDark: boolean, skinId: UiSkin, accentId: UiAccent): DesktopTheme {
+  const skin = UI_SKINS.find((s) => s.id === skinId) ?? UI_SKINS[0];
+  const accentSpec = UI_ACCENTS.find((a) => a.id === accentId) ?? UI_ACCENTS[0];
+  const surface = isDark ? skin.dark : skin.light;
+  const accent = isDark ? accentSpec.dark : accentSpec.light;
+  const ink = isDark ? SoftPalette.InkDark : SoftPalette.InkLight;
+  const hairline = isDark ? SoftPalette.HairlineDark : SoftPalette.HairlineLight;
+  // Quiet text is a step darker than the palette's own on light surfaces, so it stays readable on the page.
+  const muted = isDark ? surface.mute : mixHex(surface.mute, SoftPalette.InkLight, 0.1);
+  const cardAlt = isDark ? mixHex(surface.card, surface.fill, 0.5) : mixHex(surface.card, surface.canvas, 0.5);
+  const accentHover = isDark ? mixHex(accent, "#FFFFFF", 0.2) : mixHex(accent, "#000000", 0.14);
+  const toneAccents: ToneAccents = { blue: accent, ...(isDark ? DARK_TONE_ACCENTS : LIGHT_TONE_ACCENTS) };
+  const tint = isDark ? 0.1 : 0.07;
+  const tile = (hue: string) => mixHex(surface.card, hue, tint);
+
+  return {
+    isDark,
+    isAmoled: isDark && skin.id === "snow",
+    bgPage: surface.canvas,
+    bgCard: surface.card,
+    bgCardAlt: cardAlt,
+    bgPill: surface.fill,
+    glassBg: surface.canvas,
+    glassFrost: surface.card,
+    glassRim: hairline,
+    borderSubtle: hairline,
+    textPrimary: ink,
+    textMuted: muted,
+    brandBlue: accent,
+    brandBlueEnd: accentHover,
+    brandBlueSoft: withAlpha(accent, isDark ? 0.18 : 0.12),
+    accentText: accent,
+    sandBeige: cardAlt,
+    tilePhotos: tile(toneAccents.blue),
+    tilePhotosFg: ink,
+    tileVideos: tile(toneAccents.lavender),
+    tileVideosFg: ink,
+    tileAudio: tile(toneAccents.ice),
+    tileAudioFg: ink,
+    tileDocs: tile(toneAccents.honey),
+    tileDocsFg: ink,
+    tileApps: tile(toneAccents.peach),
+    tileAppsFg: ink,
+    tileArchived: tile(toneAccents.blush),
+    tileArchivedFg: ink,
+    tileTextDark: ink,
+    accentSolid: accent,
+    accentSolidHover: accentHover,
+    onAccent: isDark ? SoftPalette.Block : "#FFFFFF",
+    bgChrome: surface.canvas,
+    bgHover: isDark ? "rgba(255, 255, 255, 0.07)" : "rgba(20, 20, 18, 0.05)",
+    primaryContainer: mixHex(surface.card, accent, isDark ? 0.14 : 0.1),
+    onPrimaryContainer: ink,
+    primaryEdge: mixHex(surface.card, accent, isDark ? 0.34 : 0.3),
+    outline: isDark ? "rgba(255, 255, 255, 0.24)" : "rgba(20, 20, 18, 0.22)",
+    track: mixHex(surface.canvas, ink, isDark ? 0.22 : 0.17),
+    block: isDark ? surface.card : SoftPalette.Block,
+    onBlock: isDark ? SoftPalette.InkDark : SoftPalette.OnBlock,
+    inverse: isDark ? SoftPalette.InkDark : SoftPalette.Block,
+    onInverse: isDark ? SoftPalette.Block : SoftPalette.OnBlock,
+    onlineDot: isDark ? SoftPalette.OnlineDotDark : SoftPalette.OnlineDot,
+    warnBg: isDark ? "rgba(226, 184, 105, 0.16)" : "rgba(224, 162, 58, 0.18)",
+    warnText: isDark ? "#E2B869" : "#7A5410",
+    shadowOverlay: isDark
+      ? "0 28px 64px -20px rgba(0, 0, 0, 0.75), 0 2px 8px rgba(0, 0, 0, 0.4)"
+      : "0 28px 64px -24px rgba(0, 0, 0, 0.38), 0 2px 8px rgba(0, 0, 0, 0.08)",
+    dangerBg: isDark ? "rgba(255, 138, 122, 0.14)" : "rgba(179, 38, 30, 0.08)",
+    dangerText: isDark ? "#FF8A7A" : "#B3261E",
+    okBg: isDark ? "rgba(79, 216, 149, 0.14)" : "rgba(62, 142, 105, 0.13)",
+    okText: isDark ? "#4FD895" : "#2E7253",
+    shadowCard: isDark
+      ? "inset 0 1px 0 rgba(255, 255, 255, 0.04)"
+      : "0 1px 2px rgba(0, 0, 0, 0.05), 0 10px 26px -18px rgba(0, 0, 0, 0.24)",
+    tones: tintedTones(surface.card, ink, tint, toneAccents),
+  };
+}
+
+/* One object per combination, so a theme keeps its identity between renders. */
+const THEME_CACHE = new Map<string, DesktopTheme>();
+
+/** Whether `pref` resolves to a dark interface on this machine right now. */
+export function prefersDark(pref: ThemePreference): boolean {
+  if (pref === "Dark" || pref === "Amoled") return true;
+  if (pref === "Light") return false;
+  return typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-color-scheme: dark)").matches);
+}
+
+/**
+ * The colors for a mode, a surface palette and an accent. The older `Amoled` mode is dark with
+ * the Snow palette.
+ */
+export function resolveDesktopTheme(pref: ThemePreference, skin?: string | null, accent?: string | null): DesktopTheme {
+  const isDark = prefersDark(pref);
+  const skinId = pref === "Amoled" ? "snow" : normalizeUiSkin(skin);
+  const accentId = normalizeUiAccent(accent);
+  const key = `${isDark ? "d" : "l"}:${skinId}:${accentId}`;
+  let theme = THEME_CACHE.get(key);
+  if (!theme) {
+    theme = buildTheme(isDark, skinId, accentId);
+    THEME_CACHE.set(key, theme);
   }
-  return LIGHT_THEME;
+  return theme;
 }
 
 export function formatBytes(bytes: number): string {

@@ -267,6 +267,10 @@ export interface AppSettings {
   pairdrop_server_url?: string;
   locale_code?: string;
   theme: ThemePreference;
+  /** Surface palette: "paper", "mist", "sage" or "snow". */
+  ui_skin?: string;
+  /** Accent color: "claret", "ochre", "pine", "azure", "iris" or "mulberry". */
+  ui_accent?: string;
 }
 
 export interface LocalizedBundle {
@@ -411,6 +415,7 @@ export type CoreCommand =
   | { command: "connect_by_manual_code"; code: string }
   | { command: "send_items_to_devices"; target_device_ids: string[]; items: TransferItemManifest[]; text_preview: string | null }
   | { command: "set_theme_preference"; theme: ThemePreference }
+  | { command: "set_appearance"; skin?: string; accent?: string }
   | { command: "set_device_alias"; alias: string }
   | { command: "generate_random_alias" }
   | { command: "set_quick_save_mode"; mode: QuickSaveMode }
