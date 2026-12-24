@@ -138,6 +138,20 @@ export interface ScreenSharedProps {
 }
 
 /** A hairline card on the page. Give the element the `ns-card` class so lists inside it pick the nested fill. */
+/**
+ * Text that may run long (names, paths, lists of files): it wraps, breaking inside a word when it
+ * must, and only after `lines` full lines is the rest elided.
+ */
+function clampLines(lines: number): React.CSSProperties {
+  return {
+    display: "-webkit-box",
+    WebkitBoxOrient: "vertical",
+    WebkitLineClamp: lines,
+    overflow: "hidden",
+    overflowWrap: "anywhere",
+  };
+}
+
 /** Temporary and partial files in the storage bar. */
 const SoftAmber = "#E0A23A";
 
@@ -691,15 +705,17 @@ export function StartScreen(p: ScreenSharedProps) {
                 <span style={{ color: row.emphasis ? theme.accentText : theme.textMuted, display: "inline-flex" }}>
                   {row.icon}
                 </span>
-                <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: 500 }}>{row.label}</span>
+                {/* The label keeps its width; a long value wraps beside it instead of running over it. */}
+                <span style={{ flex: "1 0 auto", fontSize: 13.5, fontWeight: 500 }}>{row.label}</span>
                 <span
                   style={{
+                    flex: "0 1 auto",
+                    minWidth: 0,
+                    textAlign: "end",
                     fontSize: 13,
                     fontWeight: 500,
                     color: row.emphasis ? theme.accentText : theme.textMuted,
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
+                    ...clampLines(2),
                   }}
                 >
                   {row.value}
@@ -1076,7 +1092,7 @@ export function StartScreen(p: ScreenSharedProps) {
                               minWidth: 0,
                             }}
                           >
-                            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            <span style={clampLines(2)}>
                               {peer.profile.display_name}
                             </span>
                             {peer.protocol_kind && peer.protocol_kind !== "NexSend" && (
@@ -1090,9 +1106,7 @@ export function StartScreen(p: ScreenSharedProps) {
                               fontWeight: 400,
                               color: isSelected ? "inherit" : theme.textMuted,
                               opacity: isSelected ? 0.8 : 1,
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
+                              ...clampLines(2),
                             }}
                           >
                             {platformLabel(peer.profile.platform)}
@@ -1265,9 +1279,7 @@ export function StartScreen(p: ScreenSharedProps) {
                             style={{
                               fontSize: 14,
                               fontWeight: 500,
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
+                              ...clampLines(2),
                             }}
                           >
                             {entry.profile.display_name}
@@ -1467,9 +1479,7 @@ export function StartScreen(p: ScreenSharedProps) {
                         style={{
                           fontSize: 13.5,
                           fontWeight: 500,
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
+                          ...clampLines(2),
                         }}
                       >
                         {h.file_names.join(", ") || "Transfer"}
@@ -1479,9 +1489,7 @@ export function StartScreen(p: ScreenSharedProps) {
                           fontSize: 12.5,
                           fontWeight: 400,
                           color: theme.textMuted,
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
+                          ...clampLines(2),
                         }}
                       >
                         {visual.label} · {h.peer_display_name} · {formatBytes(h.total_bytes)}
@@ -1650,7 +1658,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
           }}
         >
           <LucideFolderOpen size={17} color={theme.textMuted} />
-          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          <span style={{ overflowWrap: "anywhere" }}>
             {p.snapshot.settings.save_rules.default_download_dir}
           </span>
         </div>
@@ -2114,9 +2122,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
                           style={{
                             fontSize: 13.5,
                             fontWeight: 500,
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
+                            ...clampLines(2),
                           }}
                           title={file.name}
                         >
@@ -2243,9 +2249,7 @@ export const ActiveTransferItemRow = React.memo(function ActiveTransferItemRow({
           style={{
             fontSize: 13,
             fontWeight: 500,
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            whiteSpace: "nowrap",
+            ...clampLines(2),
             minWidth: 0,
             flex: 1,
           }}
@@ -2287,7 +2291,7 @@ export const ActiveTransferItemRow = React.memo(function ActiveTransferItemRow({
           )}
       </div>
       {/* The bar is scaled, not resized, so a progress tick costs no layout. */}
-      <div style={{ height: 6, borderRadius: UI.radiusButton, background: theme.bgPill, overflow: "hidden" }}>
+      <div style={{ height: 4, borderRadius: UI.radiusButton, background: theme.track, overflow: "hidden" }}>
         <div
           style={{
             width: "100%",
@@ -2298,7 +2302,7 @@ export const ActiveTransferItemRow = React.memo(function ActiveTransferItemRow({
                 ? theme.dangerText
                 : item.status === "Completed"
                 ? theme.okText
-                : theme.accentSolid,
+                : theme.textPrimary,
             transformOrigin: "left center",
             transform: `scaleX(${pct / 100})`,
             transition: "transform 160ms linear",
@@ -2348,13 +2352,18 @@ export const SecondaryTransferCard = React.memo(function SecondaryTransferCard({
       }}
     >
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-        <div style={{ minWidth: 0 }}>
+        <div style={{ minWidth: 0, flex: "1 1 220px" }}>
           <div style={{ fontSize: 13.5, fontWeight: 500 }}>
             {t.direction} {t.files_completed}/{t.total_files} • {t.peer_display_name} ({speedText})
           </div>
           <div style={{ fontSize: 12.5, fontWeight: 400, color: theme.textMuted }}>
             {statusLabel} • {Math.round(pct)}% • {formatBytes(t.bytes_transferred)} / {formatBytes(t.total_bytes)}
           </div>
+          {!terminal && (
+            <div className="ns-progress" aria-hidden="true" style={{ marginTop: 8, maxWidth: 320 }}>
+              <i style={{ transform: `scaleX(${pct / 100})` }} />
+            </div>
+          )}
         </div>
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
           {isQueued && (
@@ -2442,7 +2451,7 @@ export const SecondaryTransferCard = React.memo(function SecondaryTransferCard({
                 gap: 8,
               }}
             >
-              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "60%" }}>
+              <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>
                 {item.relative_path}
               </span>
               <span>
@@ -2896,9 +2905,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                     style={{
                       fontWeight: 500,
                       minWidth: 0,
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
+                      ...clampLines(2),
                     }}
                   >
                     {item.relative_path}
@@ -3258,9 +3265,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                           style={{
                             fontWeight: 500,
                             fontSize: 13.5,
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
+                            ...clampLines(2),
                           }}
                         >
                           {h.direction} • {h.file_names.join(", ") || "Transfer"}
@@ -3375,9 +3380,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                               style={{
                                 fontWeight: 500,
                                 minWidth: 0,
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                whiteSpace: "nowrap",
+                                ...clampLines(2),
                                 flex: "1 1 180px",
                               }}
                               title={savedPath}
@@ -3541,7 +3544,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                 </StatusChip>
                 <span style={{ fontSize: 12.5, fontWeight: 500, opacity: 0.78 }}>Web Share Link</span>
               </div>
-              <h2 style={{ fontSize: 28, fontWeight: 600, letterSpacing: -0.8, lineHeight: 1.12, margin: 0 }}>
+              <h2 style={{ fontSize: 30, fontWeight: 500, letterSpacing: "-0.04em", lineHeight: 1.08, margin: 0 }}>
                 {locStrings["connect.title"] ?? "Share with a browser"}
               </h2>
             </div>
@@ -3669,7 +3672,7 @@ export function CrossPlatformScreen(p: ScreenSharedProps) {
                     gap: 8,
                   }}
                 >
-                  <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>
                     {item.display_name} ({formatBytes(item.size_bytes)})
                   </span>
                   <button
@@ -4281,9 +4284,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                           style={{
                             ...rowTitle,
                             fontWeight: 500,
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
+                            ...clampLines(2),
                           }}
                         >
                           {rec.profile.display_name} ({rec.trust_level})
