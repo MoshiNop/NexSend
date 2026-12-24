@@ -645,6 +645,9 @@ fun SoftPastelTile(
 
 /**
  * A small action tile: an icon on the tone of its kind, with its label beneath.
+ *
+ * On its own the label fits itself to the tile. In a [SoftQuickTileRow] the row passes one
+ * [labelScale] and [labelLines] for all its tiles, so they share a type size and a height.
  */
 @Composable
 fun SoftQuickTile(
@@ -654,31 +657,137 @@ fun SoftQuickTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     iconTint: Color = soft.ink,
+    labelScale: Float? = null,
+    labelLines: Int = 1,
 ) {
     val s = soft
     Column(
         modifier = modifier
             .softSurface(s.card, RoundedCornerShape(18.dp), s.line)
             .softPressable(pressedScale = 0.95f, onClick = onClick)
-            .padding(12.dp),
+            .padding(horizontal = QuickTilePadding, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         SoftIconBox(icon = icon, background = iconBg, tint = iconTint, size = 36.dp)
-        SoftFitText(
-            text = label,
-            style = SoftType.chip,
-            color = s.ink,
-            minScale = 0.86f,
-            textAlign = TextAlign.Start,
-            fallbackLines = 2,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        if (labelScale == null) {
+            SoftFitText(
+                text = label,
+                style = SoftType.chip,
+                color = s.ink,
+                minScale = 0.86f,
+                textAlign = TextAlign.Start,
+                fallbackLines = 2,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            val style = SoftType.chip
+            Text(
+                text = label,
+                style = style.copy(fontSize = style.fontSize * labelScale, lineHeight = style.lineHeight * labelScale),
+                color = s.ink,
+                maxLines = labelLines,
+                softWrap = labelLines > 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+private val QuickTilePadding = 8.dp
+
+/** The smallest a quick-tile label may be drawn on one line, as a share of its normal size. */
+private const val QUICK_TILE_MIN_SCALE = 0.84f
+
+/** The smallest it may be drawn on two lines, where the aim is to keep each word whole. */
+private const val QUICK_TILE_MIN_WRAPPED_SCALE = 0.7f
+
+/** One tile of a [SoftQuickTileRow]. */
+data class SoftQuickAction(
+    val label: String,
+    val icon: ImageVector,
+    val iconBg: Color,
+    val iconTint: Color,
+    val testTag: String?,
+    val onClick: () -> Unit,
+)
+
+/**
+ * The type size and line count that let every label of a row of tiles fit: [scale] is the share
+ * of the normal size, [lines] is 1 when the widest label fits on a line at [minScale] or more and
+ * 2 otherwise, in which case the scale is the one that keeps the widest single word on a line,
+ * down to [minWrappedScale], so a word is not broken in two.
+ */
+internal data class QuickTileLabelFit(val scale: Float, val lines: Int)
+
+internal fun quickTileLabelFit(
+    widestLabelPx: Float,
+    widestWordPx: Float,
+    availablePx: Float,
+    minScale: Float = QUICK_TILE_MIN_SCALE,
+    minWrappedScale: Float = QUICK_TILE_MIN_WRAPPED_SCALE,
+): QuickTileLabelFit {
+    if (availablePx <= 0f || widestLabelPx <= 0f) return QuickTileLabelFit(1f, 1)
+    val oneLine = availablePx / widestLabelPx
+    if (oneLine >= minScale) return QuickTileLabelFit(oneLine.coerceAtMost(1f), 1)
+    val perWord = if (widestWordPx <= 0f) 1f else availablePx / widestWordPx
+    return QuickTileLabelFit(perWord.coerceIn(minWrappedScale, 1f), 2)
+}
+
+/**
+ * A row of equal action tiles. The labels are measured together, so every tile uses the same
+ * type size and the same number of lines, and all tiles are as tall as the tallest.
+ */
+@Composable
+fun SoftQuickTileRow(
+    actions: List<SoftQuickAction>,
+    modifier: Modifier = Modifier,
+    spacing: Dp = 8.dp,
+) {
+    if (actions.isEmpty()) return
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val tileWidth = (maxWidth - spacing * (actions.size - 1)) / actions.size
+        val availablePx = with(density) { (tileWidth - QuickTilePadding * 2).toPx() }
+        val style = SoftType.chip
+        val fit = remember(actions.map { it.label }, availablePx, density.fontScale) {
+            fun width(text: String) =
+                measurer.measure(text = text, style = style, maxLines = 1, softWrap = false).size.width.toFloat()
+            quickTileLabelFit(
+                widestLabelPx = actions.maxOf { width(it.label) },
+                widestWordPx = actions.maxOf { action -> action.label.split(' ').maxOf { width(it) } },
+                availablePx = availablePx,
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(spacing),
+        ) {
+            actions.forEach { action ->
+                SoftQuickTile(
+                    label = action.label,
+                    icon = action.icon,
+                    iconBg = action.iconBg,
+                    iconTint = action.iconTint,
+                    onClick = action.onClick,
+                    labelScale = fit.scale,
+                    labelLines = fit.lines,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .then(if (action.testTag != null) Modifier.testTag(action.testTag) else Modifier),
+                )
+            }
+        }
     }
 }
 
 /**
  * Text with a control at its end. The control sits beside the text while it leaves the text
- * most of the width; on a narrow row or with large type it drops beneath instead, so the text
+ * most of the width and does not make it wrap; otherwise it drops beneath instead, so the text
  * is never squeezed into a sliver.
  */
 @Composable
@@ -700,9 +809,13 @@ private fun SoftTextWithTrailing(
         }
         val gap = 10.dp.roundToPx()
         val end = measurables[1].measure(loose)
-        val beside = end.width + gap <= constraints.maxWidth * 0.4f
+        val besideWidth = constraints.maxWidth - end.width - gap
+        // Beside only while that costs the text no extra line: a name that would wrap, or break
+        // inside a word, to make room keeps the full width and the control drops beneath it.
+        val beside = end.width + gap <= constraints.maxWidth * 0.4f &&
+            measurables[0].minIntrinsicHeight(besideWidth) <= measurables[0].minIntrinsicHeight(constraints.maxWidth)
         if (beside) {
-            val body = measurables[0].measure(loose.copy(maxWidth = constraints.maxWidth - end.width - gap))
+            val body = measurables[0].measure(loose.copy(maxWidth = besideWidth))
             val height = maxOf(body.height, end.height)
             layout(constraints.maxWidth, height) {
                 body.placeRelative(0, if (centerTrailing) (height - body.height) / 2 else 0)
@@ -1220,7 +1333,7 @@ fun SoftNearbyArea(
                 val turn by transition.animateFloat(
                     initialValue = 0f,
                     targetValue = 360f,
-                    animationSpec = infiniteRepeatable(tween(3600, easing = LinearEasing)),
+                    animationSpec = infiniteRepeatable(tween(8000, easing = LinearEasing)),
                     label = "sweep",
                 )
                 val ping by transition.animateFloat(

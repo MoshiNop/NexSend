@@ -1,5 +1,7 @@
 package app.nexsend.ui.screens
 
+import app.nexsend.ui.soft.SoftQuickTileRow
+import app.nexsend.ui.soft.SoftQuickAction
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.IntrinsicSize
 import app.nexsend.ui.soft.SoftTextWithPill
@@ -365,15 +367,14 @@ fun FilesScreen(
         item(key = "quickPickers") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SoftSectionHeader(title = "Pick & stage")
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SoftQuickTile("Photos", LucideIcons.Image, soft.peach, onPickPhotos, Modifier.weight(1f), soft.peachInk)
-                    SoftQuickTile("Videos", LucideIcons.Film, soft.blush, onPickVideos, Modifier.weight(1f), soft.blushInk)
-                    SoftQuickTile("Audio", LucideIcons.Headphones, soft.pink, onPickAudio, Modifier.weight(1f), soft.pinkInk)
-                    SoftQuickTile("Docs", LucideIcons.FileText, soft.butter, onPickDocuments, Modifier.weight(1f), soft.butterInk)
-                }
+                SoftQuickTileRow(
+                    actions = listOf(
+                        SoftQuickAction("Photos", LucideIcons.Image, soft.peach, soft.peachInk, null, onPickPhotos),
+                        SoftQuickAction("Videos", LucideIcons.Film, soft.blush, soft.blushInk, null, onPickVideos),
+                        SoftQuickAction("Audio", LucideIcons.Headphones, soft.pink, soft.pinkInk, null, onPickAudio),
+                        SoftQuickAction("Docs", LucideIcons.FileText, soft.butter, soft.butterInk, null, onPickDocuments),
+                    ),
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

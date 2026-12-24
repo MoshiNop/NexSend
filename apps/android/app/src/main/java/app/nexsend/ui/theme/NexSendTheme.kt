@@ -138,7 +138,8 @@ private val DarkToneInks = ToneInks(
 
 /**
  * A surface palette: the page, the card on it, the quiet fill, and the two quieter inks, for light
- * and for dark. The dark Snow palette is pure black.
+ * and for dark. The dark Snow palette is pure black. The wash is the palette's hue stated plainly;
+ * it colors only the palette's picture in Settings, so the four can be told apart at a glance.
  */
 enum class SoftSkin(
     val id: String,
@@ -153,30 +154,37 @@ enum class SoftSkin(
     internal val darkMuted: Color,
     internal val darkInk2: Color,
     internal val darkInk3: Color,
+    internal val lightWash: Color,
+    internal val darkWash: Color,
 ) {
     Paper(
         "paper", "Paper",
         Color(0xFFEFECE5), Color(0xFFFFFEFB), Color(0xFFE3DFD6), Color(0xFF5F5C55), Color(0xFF75726A),
         Color(0xFF0B0B0A), Color(0xFF1D1D1B), Color(0xFF30302C), Color(0xFFB4B1A9), Color(0xFF8E8B83),
+        Color(0xFFE2D2B0), Color(0xFF5A4A30),
     ),
     Mist(
         "mist", "Mist",
         Color(0xFFE9ECF0), Color(0xFFFFFFFF), Color(0xFFDCE1E7), Color(0xFF585D64), Color(0xFF6C737C),
         Color(0xFF090B0E), Color(0xFF1A1E24), Color(0xFF2D323A), Color(0xFFB1B6BD), Color(0xFF8B919A),
+        Color(0xFFB4C6DE), Color(0xFF2E4460),
     ),
     Sage(
         "sage", "Sage",
         Color(0xFFE8ECE3), Color(0xFFFDFEFB), Color(0xFFDAE0D3), Color(0xFF595E53), Color(0xFF6E7467),
         Color(0xFF090C09), Color(0xFF1A1F1A), Color(0xFF2C332C), Color(0xFFB1B7AC), Color(0xFF8B9286),
+        Color(0xFFB5CCA6), Color(0xFF33502F),
     ),
     Snow(
         "snow", "Snow",
         Color(0xFFEFEFEF), Color(0xFFFFFFFF), Color(0xFFE2E2E2), Color(0xFF5C5C5C), Color(0xFF727272),
         Color(0xFF000000), Color(0xFF171717), Color(0xFF2A2A2A), Color(0xFFB4B4B4), Color(0xFF8E8E8E),
+        Color(0xFFFFFFFF), Color(0xFF454545),
     );
 
     fun canvas(dark: Boolean): Color = if (dark) darkCanvas else lightCanvas
     fun card(dark: Boolean): Color = if (dark) darkCard else lightCard
+    fun wash(dark: Boolean): Color = if (dark) darkWash else lightWash
 
     companion object {
         /** The stored name as a palette; anything unknown is the default. */

@@ -1,5 +1,7 @@
 package app.nexsend.ui.screens
 
+import app.nexsend.ui.soft.SoftQuickTileRow
+import app.nexsend.ui.soft.SoftQuickAction
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.IntrinsicSize
 import app.nexsend.ui.soft.SoftScreenTitle
@@ -56,7 +58,6 @@ import app.nexsend.ui.soft.SoftNearbyArea
 import app.nexsend.ui.soft.SoftPastelTile
 import app.nexsend.ui.soft.SoftPill
 import app.nexsend.ui.soft.SoftPillTone
-import app.nexsend.ui.soft.SoftQuickTile
 import app.nexsend.ui.soft.SoftRiseIn
 import app.nexsend.ui.soft.SoftSectionHeader
 import app.nexsend.ui.theme.SoftType
@@ -342,51 +343,14 @@ fun HomeScreen(
             SoftRiseIn(index = 3) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SoftSectionHeader(title = "Quick connect")
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        SoftQuickTile(
-                            label = "Scan QR",
-                            icon = LucideIcons.QrCode,
-                            iconBg = soft.mint,
-                            iconTint = soft.mintInk,
-                            onClick = onScanQr,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("quick_scan_qr"),
-                        )
-                        SoftQuickTile(
-                            label = "Web Share",
-                            icon = LucideIcons.Globe,
-                            iconBg = soft.lavender,
-                            iconTint = soft.lavenderInk,
-                            onClick = onWebLink,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("quick_web_share"),
-                        )
-                        SoftQuickTile(
-                            label = "Hotspot",
-                            icon = LucideIcons.Wifi,
-                            iconBg = soft.butter,
-                            iconTint = soft.butterInk,
-                            onClick = onWifiDirect,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("quick_hotspot"),
-                        )
-                        SoftQuickTile(
-                            label = "Code / IP",
-                            icon = LucideIcons.Key,
-                            iconBg = soft.peach,
-                            iconTint = soft.peachInk,
-                            onClick = onAddManualPeer,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("quick_code_ip"),
-                        )
-                    }
+                    SoftQuickTileRow(
+                        actions = listOf(
+                            SoftQuickAction("Scan QR", LucideIcons.QrCode, soft.mint, soft.mintInk, "quick_scan_qr", onScanQr),
+                            SoftQuickAction("Web Share", LucideIcons.Globe, soft.lavender, soft.lavenderInk, "quick_web_share", onWebLink),
+                            SoftQuickAction("Hotspot", LucideIcons.Wifi, soft.butter, soft.butterInk, "quick_hotspot", onWifiDirect),
+                            SoftQuickAction("Code / IP", LucideIcons.Key, soft.peach, soft.peachInk, "quick_code_ip", onAddManualPeer),
+                        ),
+                    )
                 }
             }
         }

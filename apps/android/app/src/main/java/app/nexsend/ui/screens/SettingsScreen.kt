@@ -1,5 +1,6 @@
 package app.nexsend.ui.screens
 
+import androidx.compose.ui.graphics.Brush
 import app.nexsend.bridge.CORE_VISIBILITY_MODES
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.widthIn
@@ -609,7 +610,7 @@ fun SettingsScreen(
                     iconBg = soft.lavender,
                     iconTint = soft.lavenderInk,
                     title = "About NexSend",
-                    subtitle = "Version 0.1.0 · Encrypted LAN & Web Share",
+                    subtitle = "Encrypted LAN & Web Share",
                     onClick = onOpenInfo,
                     trailing = { SoftSettingValueChevron("v0.1.0") },
                 )
@@ -656,7 +657,10 @@ private fun SoftTextWithPillRow(title: String, value: String) {
     }
 }
 
-/** A small picture of a surface palette: its page, a card on it and a stroke of the accent. */
+/**
+ * A small picture of a surface palette: its page washed with the palette's own hue, a card on it
+ * and a stroke of the accent.
+ */
 @Composable
 private fun SoftSkinSwatch(
     skin: SoftSkin,
@@ -689,7 +693,12 @@ private fun SoftSkinSwatch(
                 .fillMaxWidth()
                 .height(48.dp)
                 .clip(RoundedCornerShape(11.dp))
-                .background(skin.canvas(s.isDark))
+                .background(
+                    Brush.linearGradient(
+                        0f to skin.wash(s.isDark),
+                        1f to skin.canvas(s.isDark),
+                    ),
+                )
                 .border(1.dp, s.line, RoundedCornerShape(11.dp)),
         ) {
             Box(

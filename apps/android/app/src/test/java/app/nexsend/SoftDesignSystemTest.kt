@@ -1,5 +1,7 @@
 package app.nexsend
 
+import app.nexsend.ui.soft.quickTileLabelFit
+import app.nexsend.ui.soft.QuickTileLabelFit
 import androidx.compose.ui.graphics.Color
 import app.nexsend.ui.theme.softColors
 import app.nexsend.ui.theme.SoftAccent
@@ -20,6 +22,42 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SoftDesignSystemTest {
+
+    @Test
+    fun quickTileLabelsShareOneSizeAndLineCount() {
+        // Every label fits: full size, one line.
+        assertEquals(QuickTileLabelFit(1f, 1), quickTileLabelFit(widestLabelPx = 90f, widestWordPx = 60f, availablePx = 100f))
+        // The widest label is a little too wide: all labels shrink together and stay on one line.
+        val shrunk = quickTileLabelFit(widestLabelPx = 100f, widestWordPx = 60f, availablePx = 90f)
+        assertEquals(1, shrunk.lines)
+        assertEquals(0.9f, shrunk.scale, 0.001f)
+        // Far too wide for one line: all labels take two lines at the size that fits the widest word.
+        assertEquals(QuickTileLabelFit(1f, 2), quickTileLabelFit(widestLabelPx = 100f, widestWordPx = 55f, availablePx = 60f))
+        val tight = quickTileLabelFit(widestLabelPx = 100f, widestWordPx = 66f, availablePx = 60f)
+        assertEquals(2, tight.lines)
+        assertEquals(60f / 66f, tight.scale, 0.001f)
+        // A long single word shrinks further before it would be broken in two, down to the floor.
+        assertEquals(0.8f, quickTileLabelFit(widestLabelPx = 100f, widestWordPx = 75f, availablePx = 60f).scale, 0.001f)
+        assertEquals(0.7f, quickTileLabelFit(widestLabelPx = 300f, widestWordPx = 200f, availablePx = 60f).scale, 0.001f)
+        assertEquals(QuickTileLabelFit(1f, 1), quickTileLabelFit(widestLabelPx = 0f, widestWordPx = 0f, availablePx = 60f))
+    }
+
+    @Test
+    fun everyPaletteHasItsOwnWashInLightAndInDark() {
+        for (dark in listOf(false, true)) {
+            val washes = SoftSkin.entries.map { argb(it.wash(dark)) }
+            assertEquals("washes in ${if (dark) "dark" else "light"}", SoftSkin.entries.size, washes.toSet().size)
+            // The three tinted palettes lean to their own channel: Paper warm, Mist blue, Sage green.
+            val paper = SoftSkin.Paper.wash(dark)
+            val mist = SoftSkin.Mist.wash(dark)
+            val sage = SoftSkin.Sage.wash(dark)
+            val snow = SoftSkin.Snow.wash(dark)
+            assertTrue("paper is warm", paper.red > paper.blue + 0.1f)
+            assertTrue("mist is blue", mist.blue > mist.red + 0.1f)
+            assertTrue("sage is green", sage.green > sage.red + 0.05f && sage.green > sage.blue + 0.1f)
+            assertTrue("snow is neutral", snow.red == snow.green && snow.green == snow.blue)
+        }
+    }
 
     @Test
     fun paletteSharesTheDesktopClaretTokens() {
