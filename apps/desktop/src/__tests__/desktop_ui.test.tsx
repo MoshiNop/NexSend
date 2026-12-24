@@ -907,6 +907,22 @@ test("Desktop theme has one accent on paper surfaces, readable in light, dark an
   assert.match(html, /viewBox="0 0 24 24"/);
 });
 
+test("Each palette's picture in Settings carries its own wash, in light and in dark", () => {
+  for (const mode of ["light", "dark"] as const) {
+    const washes = UI_SKINS.map((skin) => skin[mode].wash.toUpperCase());
+    assert.equal(new Set(washes).size, UI_SKINS.length, `${mode} washes are distinct`);
+  }
+  const html = renderToStaticMarkup(<UtilitiesScreen {...makeScreenProps()} />);
+  const dark = makeScreenProps().theme.isDark;
+  for (const skin of UI_SKINS) {
+    const surface = dark ? skin.dark : skin.light;
+    assert.ok(
+      html.includes(`linear-gradient(135deg, ${surface.wash} 0%, ${surface.canvas} 100%)`),
+      `${skin.label} swatch is washed with its own hue`,
+    );
+  }
+});
+
 test("UtilitiesScreen hides LocalSend PIN by default, moves PairDrop settings to dialog, and reveals incoming PIN when configured", () => {
   const base = makeMockSnapshot();
   const pdPeer: DiscoveredDevice = {

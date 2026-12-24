@@ -238,38 +238,42 @@ const DARK_TONE_ACCENTS: Omit<ToneAccents, "blue"> = {
 export interface SkinSpec {
   id: UiSkin;
   label: string;
-  light: { canvas: string; card: string; fill: string; mute: string };
-  dark: { canvas: string; card: string; fill: string; mute: string };
+  light: { canvas: string; card: string; fill: string; mute: string; wash: string };
+  dark: { canvas: string; card: string; fill: string; mute: string; wash: string };
 }
 
 export type UiSkin = "paper" | "mist" | "sage" | "snow";
 export type UiAccent = "claret" | "ochre" | "pine" | "azure" | "iris" | "mulberry";
 
-/** The surface palettes offered in Settings. The dark Snow palette is pure black. */
+/**
+ * The surface palettes offered in Settings. The dark Snow palette is pure black. `wash` is the
+ * palette's hue stated plainly; it colors only the palette's picture in Settings, so the four can
+ * be told apart at a glance.
+ */
 export const UI_SKINS: readonly SkinSpec[] = [
   {
     id: "paper",
     label: "Paper",
-    light: { canvas: SoftPalette.CanvasLight, card: SoftPalette.SurfaceLight, fill: SoftPalette.FillLight, mute: "#75726A" },
-    dark: { canvas: SoftPalette.CanvasDark, card: SoftPalette.SurfaceDark, fill: SoftPalette.FillDark, mute: "#A3A098" },
+    light: { canvas: SoftPalette.CanvasLight, card: SoftPalette.SurfaceLight, fill: SoftPalette.FillLight, mute: "#75726A", wash: "#E2D2B0" },
+    dark: { canvas: SoftPalette.CanvasDark, card: SoftPalette.SurfaceDark, fill: SoftPalette.FillDark, mute: "#A3A098", wash: "#5A4A30" },
   },
   {
     id: "mist",
     label: "Mist",
-    light: { canvas: "#E9ECF0", card: "#FFFFFF", fill: "#DCE1E7", mute: "#6C737C" },
-    dark: { canvas: "#090B0E", card: "#1A1E24", fill: "#2D323A", mute: "#A0A7B1" },
+    light: { canvas: "#E9ECF0", card: "#FFFFFF", fill: "#DCE1E7", mute: "#6C737C", wash: "#B4C6DE" },
+    dark: { canvas: "#090B0E", card: "#1A1E24", fill: "#2D323A", mute: "#A0A7B1", wash: "#2E4460" },
   },
   {
     id: "sage",
     label: "Sage",
-    light: { canvas: "#E8ECE3", card: "#FDFEFB", fill: "#DAE0D3", mute: "#6E7467" },
-    dark: { canvas: "#090C09", card: "#1A1F1A", fill: "#2C332C", mute: "#A0A89B" },
+    light: { canvas: "#E8ECE3", card: "#FDFEFB", fill: "#DAE0D3", mute: "#6E7467", wash: "#B5CCA6" },
+    dark: { canvas: "#090C09", card: "#1A1F1A", fill: "#2C332C", mute: "#A0A89B", wash: "#33502F" },
   },
   {
     id: "snow",
     label: "Snow",
-    light: { canvas: "#EFEFEF", card: "#FFFFFF", fill: "#E2E2E2", mute: "#727272" },
-    dark: { canvas: SoftPalette.CanvasAmoled, card: SoftPalette.SurfaceAmoled, fill: SoftPalette.FillAmoled, mute: "#A6A6A6" },
+    light: { canvas: "#EFEFEF", card: "#FFFFFF", fill: "#E2E2E2", mute: "#727272", wash: "#FFFFFF" },
+    dark: { canvas: SoftPalette.CanvasAmoled, card: SoftPalette.SurfaceAmoled, fill: SoftPalette.FillAmoled, mute: "#A6A6A6", wash: "#454545" },
   },
 ];
 

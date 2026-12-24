@@ -4169,7 +4169,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                         aria-label={`${skin.label} theme`}
                         onClick={() => void p.onDispatch({ command: "set_appearance", skin: skin.id })}
                       >
-                        <i style={{ background: surface.canvas }} aria-hidden="true">
+                        <i style={{ background: `linear-gradient(135deg, ${surface.wash} 0%, ${surface.canvas} 100%)` }} aria-hidden="true">
                           <b style={{ background: surface.card }} />
                           <u style={{ background: theme.accentSolid }} />
                         </i>
