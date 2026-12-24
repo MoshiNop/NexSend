@@ -739,11 +739,11 @@
     }
 
     function applyLocale(maxUploadBytes, localeCode, localizedBundle) {
-      currentLocale = (localizedBundle && localizedBundle.locale_code) || localeCode || 'en';
+      // NexSend is English only: the host sends its English text and the page reads left to right.
+      currentLocale = 'en';
       currentBundleStrings = (localizedBundle && localizedBundle.strings) || {};
-      const isRtl = Boolean(localizedBundle && localizedBundle.is_rtl);
-      document.documentElement.lang = currentLocale;
-      document.documentElement.dir = isRtl ? 'rtl' : 'ltr';
+      document.documentElement.lang = 'en';
+      document.documentElement.dir = 'ltr';
       if (maxUploadBytes && maxUploadBytes > 0) {
         currentMaxUploadGb = Math.max(1, Math.round(maxUploadBytes / (1024 * 1024 * 1024))) + ' GB';
       }
