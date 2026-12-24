@@ -706,6 +706,7 @@ fun TransferScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SoftTransferItemProgressRow(
     transferId: String,
@@ -773,23 +774,25 @@ private fun SoftTransferItemProgressRow(
             height = 6.dp,
             modifier = Modifier.padding(end = if (canPause) 6.dp else 0.dp),
         )
-        Row(
+        // Amount on the left, state on the right; the state drops to its own line
+        // when both do not fit, so neither is broken mid-figure.
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(end = if (canPause) 6.dp else 0.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
                 text = "${NexSendAndroidBridge.formatShortSize(item.bytesTransferred)} / ${NexSendAndroidBridge.formatShortSize(item.totalBytes)}",
                 style = SoftType.label,
                 color = s.ink2,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.padding(end = 8.dp),
             )
             Text(
                 text = "${item.statusLabel} · $pctInt%".uppercase(),
                 style = SoftType.label,
                 color = statusColor,
-                textAlign = TextAlign.End,
             )
         }
     }
