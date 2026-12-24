@@ -544,7 +544,7 @@ pub fn derive_vault_key_memory_hard_v3(
         while remaining > 0 {
             let chunk = remaining.min(raw_buf.len());
             xof.fill(&mut raw_buf[..chunk]);
-            for chunk8 in raw_buf[..chunk].chunks_exact(8) {
+            for chunk8 in raw_buf[..chunk].as_chunks::<8>().0 {
                 let mut arr = [0u8; 8];
                 arr.copy_from_slice(chunk8);
                 matrix[word_offset] = u64::from_le_bytes(arr);
@@ -1933,7 +1933,7 @@ pub fn dib_bytes_to_png(dib: &[u8]) -> Result<Vec<u8>, String> {
 
     // Windows GDI PrintScreen / legacy BitBlt leaves alpha = 0 across all pixels in 32-bpp BI_RGB DIBs
     if !any_nonzero_alpha {
-        for px in rgba.chunks_exact_mut(4) {
+        for px in rgba.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
     }
@@ -4117,7 +4117,7 @@ mod tests {
         dib[8..12].copy_from_slice(&2i32.to_le_bytes()); // height = 2
         dib[12..14].copy_from_slice(&1u16.to_le_bytes()); // planes = 1
         dib[14..16].copy_from_slice(&32u16.to_le_bytes()); // bitCount = 32
-        for px in dib[40..].chunks_exact_mut(4) {
+        for px in dib[40..].as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[0xFF, 0x80, 0x20, 0x00]); // B, G, R, A=0
         }
         let png = dib_bytes_to_png(&dib).unwrap();
