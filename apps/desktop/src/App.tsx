@@ -425,6 +425,10 @@ export function NexSendDesktopApp({
         });
         return;
       }
+      if (ev.event === "browser_transfer_progress") {
+        // Arrives several times per second and changes nothing in the snapshot.
+        return;
+      }
       if (ev.event === "visibility_timer_tick") {
         setSnapshot((prev) =>
           prev ? { ...prev, visibility_timer_remaining_secs: ev.remaining_seconds } : prev,

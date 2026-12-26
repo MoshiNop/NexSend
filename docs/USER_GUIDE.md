@@ -301,7 +301,7 @@ Two pages:
 
 Add the **NexSend** tile to Quick Settings to switch between *visible to everyone for 10 minutes* and *Hidden* without opening the app.
 
-While NexSend is running it shows an ongoing notification with **Stop**, and during a transfer **Pause** / **Resume** and **Cancel**. Incoming requests can be answered from the notification with **Accept** or **Decline**.
+While NexSend is running it shows an ongoing notification with **Stop**, and during a transfer **Pause** / **Resume** and **Cancel**. While files are moving it has a progress bar with the amount, the speed and the time left. Uploads and downloads through the web link show there too. Incoming requests can be answered from the notification with **Accept** or **Decline**.
 
 ### Permissions
 

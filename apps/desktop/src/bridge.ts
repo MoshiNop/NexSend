@@ -401,6 +401,21 @@ export type CoreEvent =
   | { event: "transfer_completed"; transfer_id: string; history_entry: HistoryEntry }
   | { event: "transfer_failed"; transfer_id: string; user_message: string }
   | { event: "browser_share_updated"; snapshot: BrowserShareSnapshot }
+  | {
+      event: "browser_transfer_progress";
+      progress: {
+        transfer_id: string;
+        visitor_label: string;
+        direction: "Sending" | "Receiving";
+        file_name: string;
+        file_index: number;
+        file_count: number;
+        bytes_transferred: number;
+        total_bytes: number;
+        bytes_per_sec: number;
+        finished: boolean;
+      };
+    }
   | { event: "browser_upload_approval_requested"; request: BrowserUploadRequest }
   | { event: "browser_visitor_approval_requested"; request: BrowserVisitorRequest }
   | { event: "incoming_text_received"; sender_name: string; text_content: string; saved_path: string | null; received_unix_ms: number }

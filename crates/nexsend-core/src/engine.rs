@@ -3344,6 +3344,11 @@ impl NexSendCore {
         guard.browser_share.release_download_reservation(reserved_ids);
     }
 
+    /// Sends an event that changes nothing in the core state.
+    pub(crate) fn emit_event(&self, event: CoreEvent) {
+        let _ = self.event_tx.send(event);
+    }
+
     /// Broadcasts `BrowserShareUpdated` using the current timestamp.
     pub fn notify_browser_share_updated(&self, now_unix_ms: u64) {
         let snap = {

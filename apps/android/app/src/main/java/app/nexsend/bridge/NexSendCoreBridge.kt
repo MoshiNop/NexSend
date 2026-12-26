@@ -304,6 +304,20 @@ data class ActiveTransferUiModel(
     val peerDeviceId: String = ""
 )
 
+/** A browser upload or download running through the web link. */
+data class BrowserTransferUiModel(
+    val transferId: String,
+    val visitorLabel: String,
+    val isReceiving: Boolean,
+    val fileName: String,
+    val fileIndex: Int = 1,
+    val fileCount: Int = 1,
+    val bytesTransferred: Long,
+    val totalBytes: Long,
+    val speedBytesPerSec: Long = 0L,
+    val isFinished: Boolean = false
+)
+
 data class HistoryUiModel(
     val transferId: String,
     val fileName: String,
@@ -660,6 +674,7 @@ data class AndroidUiState(
     val incomingPrompts: List<IncomingTransferPromptUiModel> = emptyList(),
     val incomingTextAlert: IncomingTextUiModel? = null,
     val browserUploadApprovals: List<BrowserUploadApprovalUiModel> = emptyList(),
+    val browserTransfers: List<BrowserTransferUiModel> = emptyList(),
     val browserVisitorApprovals: List<BrowserVisitorApprovalUiModel> = emptyList(),
     val vaultPinInitialized: Boolean = false,
     val vaultUnlocked: Boolean = false,
@@ -733,6 +748,9 @@ class NexSendAndroidBridge(
 
     @Volatile
     private var activeOutgoingTransferId: String? = null
+
+    /** Running transfers that already made sure the foreground service is up. */
+    private val serviceStartedFor: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     @Volatile
     private var pendingDirectSharePeerId: String? = null
@@ -1229,10 +1247,20 @@ class NexSendAndroidBridge(
                                     activeTransferRemainingText = statusText
                                 )
                             }
-                            if (!parsed.isTerminal) {
+                            if (parsed.isTerminal) {
+                                serviceStartedFor.remove(parsed.transferId)
+                            } else if (serviceStartedFor.add(parsed.transferId) ||
+                                !NexSendTransferService.isForeground
+                            ) {
+                                // Once per transfer. Every service start reposts the notification, and
+                                // Android drops updates from an app that posts too many per second.
                                 NexSendAppHolder.ensureServiceForState(context, _uiState.value)
                             }
                         }
+                    }
+
+                    "browser_transfer_progress" -> {
+                        obj.optJSONObject("progress")?.let { updateBrowserTransfer(it) }
                     }
 
                     "transfer_completed" -> {
@@ -5933,6 +5961,47 @@ class NexSendAndroidBridge(
         }
     }
 
+    private fun updateBrowserTransfer(progress: JSONObject) {
+        val id = progress.optString("transfer_id").ifBlank { return }
+        val parsed = BrowserTransferUiModel(
+            transferId = id,
+            visitorLabel = progress.optString("visitor_label").ifBlank { "Browser" },
+            isReceiving = progress.optString("direction") == "Receiving",
+            fileName = progress.optString("file_name", "File"),
+            fileIndex = progress.optInt("file_index", 1),
+            fileCount = progress.optInt("file_count", 1),
+            bytesTransferred = progress.optLong("bytes_transferred", 0L),
+            totalBytes = progress.optLong("total_bytes", 0L),
+            speedBytesPerSec = progress.optLong("bytes_per_sec", 0L),
+            isFinished = progress.optBoolean("finished", false)
+        )
+        _uiState.update { state ->
+            val previous = state.browserTransfers.firstOrNull { it.transferId == id }
+            // The next file of a batch starts without a measured speed; keep the last one meanwhile.
+            val entry = if (parsed.speedBytesPerSec == 0L && previous != null) {
+                parsed.copy(speedBytesPerSec = previous.speedBytesPerSec)
+            } else {
+                parsed
+            }
+            val others = state.browserTransfers.filterNot { it.transferId == id }
+            state.copy(browserTransfers = others + entry)
+        }
+        if (parsed.isFinished) {
+            scope.launch {
+                // A batch reports the end of each file. Wait for the next one before letting go.
+                delay(BROWSER_TRANSFER_LINGER_MS)
+                _uiState.update { state ->
+                    state.copy(
+                        browserTransfers = state.browserTransfers.filterNot {
+                            it.transferId == id && it.isFinished &&
+                                it.bytesTransferred == parsed.bytesTransferred
+                        }
+                    )
+                }
+            }
+        }
+    }
+
     private fun parseActiveTransferFromJson(tObj: JSONObject): ActiveTransferUiModel {
         val statusAny = tObj.opt("status")
         val statusStr = when (statusAny) {
@@ -6708,6 +6777,7 @@ class NexSendAndroidBridge(
             return path.startsWith("$root/")
         }
 
+        private const val BROWSER_TRANSFER_LINGER_MS = 1_500L
         private const val KEY_VAULT_FAILED_ATTEMPTS = "vault_failed_attempts"
         private const val KEY_VAULT_LOCKED_UNTIL_MS = "vault_locked_until_ms"
 

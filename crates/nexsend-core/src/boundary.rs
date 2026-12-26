@@ -3,6 +3,7 @@
 //! Commands flow in (`CoreCommand`), events flow out (`CoreEvent`), and OS-gated hardware
 //! capabilities are supplied through `PlatformHardwareAdapter`.
 
+use crate::browser_progress::BrowserTransferProgress;
 use crate::crypto::{TrustLevel, TrustRecord};
 use crate::diagnostics::{DiagnosticProbeInput, DiagnosticReport};
 use crate::discovery::{DiscoveredDevice, NetworkInterfaceInfo, VisibilityMode};
@@ -374,6 +375,9 @@ pub enum CoreEvent {
 
     /// Browser Sharing state, URL, QR code, or shared item list changed.
     BrowserShareUpdated { snapshot: BrowserShareSnapshot },
+
+    /// Live byte progress of a browser upload or download through the Web Share portal.
+    BrowserTransferProgress { progress: BrowserTransferProgress },
 
     /// A browser visitor requested to upload files to this device.
     BrowserUploadApprovalRequested { request: BrowserUploadRequest },

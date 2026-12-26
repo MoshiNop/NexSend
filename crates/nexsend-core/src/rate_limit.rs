@@ -22,6 +22,7 @@ struct BucketState {
 pub struct AsyncBandwidthLimiter {
     rate_bytes_per_sec: Arc<dyn Fn() -> u64 + Send + Sync>,
     state: Arc<Mutex<BucketState>>,
+    observer: Option<Arc<dyn Fn(u64) + Send + Sync>>,
 }
 
 impl AsyncBandwidthLimiter {
@@ -37,7 +38,17 @@ impl AsyncBandwidthLimiter {
                 last_refill: Instant::now(),
                 initialized: false,
             })),
+            observer: None,
         }
+    }
+
+    /// Calls `observer` with the size of every chunk passed to [`Self::consume`], capped or not.
+    pub fn with_observer<F>(mut self, observer: F) -> Self
+    where
+        F: Fn(u64) + Send + Sync + 'static,
+    {
+        self.observer = Some(Arc::new(observer));
+        self
     }
 
     /// Creates a limiter with a fixed byte-per-second ceiling (`0` = unlimited).
@@ -55,6 +66,9 @@ impl AsyncBandwidthLimiter {
     pub async fn consume(&self, bytes: u64) {
         if bytes == 0 {
             return;
+        }
+        if let Some(observer) = &self.observer {
+            observer(bytes);
         }
         let initial_rate = (self.rate_bytes_per_sec)();
         if initial_rate == 0 {

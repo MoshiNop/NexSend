@@ -5,6 +5,7 @@
 //! streaming browser uploads (`/api/v1/upload`), and instant text sharing (`/api/v1/text`).
 
 use crate::boundary::CoreEvent;
+use crate::browser_progress::{BatchPosition, BrowserTransferMeter, BrowserTransferProgress};
 use crate::crypto::{compute_blake3_hex, hmac_sha256};
 use crate::engine::NexSendCore;
 use crate::error::{CoreError, CoreResult};
@@ -12,7 +13,7 @@ use crate::folder_scanner::guess_mime_type;
 use crate::net_transport::{ensure_no_symlink_within_root, reserve_unique_destination_file};
 use crate::qr::QrMatrix;
 use crate::rate_limit::AsyncBandwidthLimiter;
-use crate::transfer::{sanitize_relative_path, TransferContentKind};
+use crate::transfer::{sanitize_relative_path, TransferContentKind, TransferDirection};
 use crate::web_share::{BrowserShareStatus, PublicBrowserSharedItem};
 use crate::zip_stream::{
     collect_zip_sources, estimate_zip_bytes, stream_store_zip64, AsyncChunkedAdapter,
@@ -966,8 +967,6 @@ async fn handle_http_connection(
                 }
             };
             let is_one_time = !reserved_ids.is_empty();
-            let core_lim = core.clone();
-            let upload_limiter = AsyncBandwidthLimiter::new(move || core_lim.max_upload_bytes_per_sec());
 
             if item.is_folder || Path::new(&item.local_path).is_dir() {
                 if !Path::new(&item.local_path).exists() {
@@ -990,6 +989,13 @@ async fn handle_http_connection(
                     item.display_name
                 ));
                 let disposition = build_content_disposition_attachment(&safe_zip_name);
+                let upload_limiter = metered_download_limiter(
+                    core,
+                    peer_addr,
+                    &item.display_name,
+                    0,
+                    zip_sources_len(&sources).await,
+                );
                 if let Err(e) = stop_when_share_closes(
                     core,
                     stream_zip64_chunked_response(
@@ -1015,6 +1021,19 @@ async fn handle_http_connection(
 
             let safe_disp_name = sanitize_content_disposition_filename(&item.display_name);
             let disposition = build_content_disposition_attachment(&safe_disp_name);
+            let file_len = fs::metadata(&item.local_path).await.map_or(0, |m| m.len());
+            // A resumed or partial download starts and ends inside the file.
+            let (first_byte, end_byte) = match parse_http_range_header(range_hdr, file_len) {
+                Ok(Some((start, end))) => (start, end + 1),
+                _ => (0, file_len),
+            };
+            let upload_limiter = metered_download_limiter(
+                core,
+                peer_addr,
+                &item.display_name,
+                first_byte,
+                end_byte,
+            );
             if let Err(e) = stop_when_share_closes(
                 core,
                 stream_disk_file_range_response(
@@ -1100,8 +1119,13 @@ async fn handle_http_connection(
                 collect_zip_sources(Path::new(&item.local_path), &item.display_name, &mut sources)
                     .await;
             }
-            let core_lim = core.clone();
-            let upload_limiter = AsyncBandwidthLimiter::new(move || core_lim.max_upload_bytes_per_sec());
+            let upload_limiter = metered_download_limiter(
+                core,
+                peer_addr,
+                "NexSend_Shared_Items.zip",
+                0,
+                zip_sources_len(&sources).await,
+            );
             if let Err(e) = stop_when_share_closes(
                 core,
                 stream_zip64_chunked_response(
@@ -1486,8 +1510,33 @@ async fn handle_http_connection(
             ));
             let mut part_guard = TempFileGuard::new(part_path.clone());
             let core_lim = core.clone();
+            let batch = req
+                .headers
+                .get("x-nexsend-batch")
+                .and_then(|h| BatchPosition::parse(h, req.content_length));
+            let meter = BrowserTransferMeter::start(
+                core,
+                BrowserTransferProgress {
+                    transfer_id: match batch {
+                        Some(b) => {
+                            format!("web-up-{}-{}-{}", peer_addr.ip(), b.count, b.bytes_total)
+                        }
+                        None => format!("web-up-{now}-{}", rand::random::<u32>()),
+                    },
+                    visitor_label: visitor_label.clone(),
+                    direction: TransferDirection::Receiving,
+                    file_name: safe_name.clone(),
+                    file_index: batch.map_or(1, |b| b.index),
+                    file_count: batch.map_or(1, |b| b.count),
+                    bytes_transferred: batch.map_or(0, |b| b.bytes_before),
+                    total_bytes: batch.map_or(req.content_length, |b| b.bytes_total),
+                    bytes_per_sec: 0,
+                    finished: false,
+                },
+            );
             let download_limiter =
-                AsyncBandwidthLimiter::new(move || core_lim.max_download_bytes_per_sec());
+                AsyncBandwidthLimiter::new(move || core_lim.max_download_bytes_per_sec())
+                    .with_observer(move |bytes| meter.add(bytes));
             let (written, digest) = stop_when_share_closes(
                 core,
                 stream_body_to_file(
@@ -1814,6 +1863,44 @@ async fn read_http_headers(stream: &mut TcpStream) -> CoreResult<ParsedHttpHeade
         is_chunked,
         initial_body,
     })
+}
+
+/// Upload-capped limiter for one browser download that also reports its progress to the host.
+/// The download counts as finished when the limiter is dropped.
+fn metered_download_limiter(
+    core: &NexSendCore,
+    peer_addr: SocketAddr,
+    file_name: &str,
+    first_byte: u64,
+    end_byte: u64,
+) -> AsyncBandwidthLimiter {
+    let meter = BrowserTransferMeter::start(
+        core,
+        BrowserTransferProgress {
+            transfer_id: format!("web-down-{}-{}", now_unix_ms(), rand::random::<u32>()),
+            visitor_label: format!("Browser ({})", peer_addr.ip()),
+            direction: TransferDirection::Sending,
+            file_name: file_name.to_string(),
+            file_index: 1,
+            file_count: 1,
+            bytes_transferred: first_byte,
+            total_bytes: end_byte,
+            bytes_per_sec: 0,
+            finished: false,
+        },
+    );
+    let core_lim = core.clone();
+    AsyncBandwidthLimiter::new(move || core_lim.max_upload_bytes_per_sec())
+        .with_observer(move |bytes| meter.add(bytes))
+}
+
+/// Combined size of the files that go into a ZIP download.
+async fn zip_sources_len(sources: &[(String, PathBuf)]) -> u64 {
+    let mut total = 0u64;
+    for (_, path) in sources {
+        total = total.saturating_add(fs::metadata(path).await.map_or(0, |m| m.len()));
+    }
+    total
 }
 
 async fn stream_body_to_file(
@@ -2885,6 +2972,8 @@ fn now_unix_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use crate::browser_progress::BrowserTransferProgress;
+    use crate::transfer::TransferDirection;
     use super::{
         build_content_disposition_attachment, now_unix_ms, serve_http_stream,
         BrowserShareHttpServer,
@@ -3186,6 +3275,85 @@ mod tests {
             let leftovers = wait_for_files(&root, |files| files.is_empty()).await;
             assert!(leftovers.is_empty(), "{status:?}: left behind {leftovers:?}");
             assert!(core.state_snapshot(now_unix_ms()).history.is_empty());
+
+            portal.abort();
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    /// Collects browser progress until a stream reports that it finished.
+    async fn progress_until_finished(
+        events: &mut tokio::sync::broadcast::Receiver<CoreEvent>,
+    ) -> Vec<BrowserTransferProgress> {
+        let mut seen = Vec::new();
+        loop {
+            let ev = tokio::time::timeout(REACTION_LIMIT, events.recv())
+                .await
+                .expect("the stream never reported its end")
+                .unwrap();
+            if let CoreEvent::BrowserTransferProgress { progress } = ev {
+                let finished = progress.finished;
+                seen.push(progress);
+                if finished {
+                    return seen;
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn upload_reports_progress_of_the_whole_batch() {
+        let root = temp_root("up-progress");
+        let core = running_core(open_portal_settings());
+        let (addr, portal) = spawn_portal(&core, &root).await;
+        let mut events = core.subscribe_events();
+
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream
+            .write_all(
+                b"POST /api/v1/upload HTTP/1.1\r\nHost: localhost\r\nX-NexSend-Filename: b.bin\r\nX-NexSend-Batch: 2/3/1000/5000\r\nContent-Length: 2000\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        stream.write_all(&[9u8; 2000]).await.unwrap();
+        let resp = read_until_closed(&mut stream).await.unwrap();
+        assert!(String::from_utf8_lossy(&resp).starts_with("HTTP/1.1 200"));
+
+        let seen = progress_until_finished(&mut events).await;
+        assert!(!seen[0].finished && seen[0].bytes_transferred > 1000);
+        let last = seen.last().unwrap();
+        assert_eq!(last.direction, TransferDirection::Receiving);
+        assert_eq!((last.file_index, last.file_count), (2, 3));
+        assert_eq!((last.bytes_transferred, last.total_bytes), (3000, 5000));
+        assert_eq!(last.file_name, "b.bin");
+        assert!(seen.iter().all(|p| p.transfer_id == last.transfer_id));
+
+        portal.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn cut_download_reports_progress_and_then_its_end() {
+        for as_folder in [false, true] {
+            let (core, addr, portal, root) =
+                start_download_then_close(Closing::Pause, as_folder, "1h").await;
+            let mut events = core.subscribe_events();
+            set_status(&core, BrowserShareStatus::Running);
+
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            stream
+                .write_all(b"GET /api/v1/download/item-1 HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .await
+                .unwrap();
+            let _ = read_response_head(&mut stream).await;
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            set_status(&core, BrowserShareStatus::Stopped);
+
+            let seen = progress_until_finished(&mut events).await;
+            let last = seen.last().unwrap();
+            assert_eq!(last.direction, TransferDirection::Sending);
+            assert_eq!(last.total_bytes, SLOW_DOWNLOAD_LEN as u64, "folder: {as_folder}");
+            assert!(last.bytes_transferred > 0 && last.bytes_transferred < last.total_bytes);
 
             portal.abort();
             let _ = std::fs::remove_dir_all(&root);

@@ -6,6 +6,7 @@
 //! Android, Windows, Linux, and the Browser Sharing web portal.
 
 pub mod boundary;
+pub mod browser_progress;
 pub mod compat_io;
 pub mod compression;
 pub mod crypto;

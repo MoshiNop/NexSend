@@ -20,9 +20,9 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import app.nexsend.R
-import app.nexsend.bridge.ActiveTransferUiModel
 import app.nexsend.bridge.AndroidUiState
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.NexSendAppHolder
@@ -34,6 +34,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -72,6 +73,17 @@ class NexSendTransferService : Service() {
         const val CHANNEL_ID = "nexsend_transfer_channel"
         const val REQUESTS_CHANNEL_ID = "nexsend_requests"
         const val NOTIFICATION_ID = 1001
+
+        /** Claret of the app icon; Android tints the small icon with it. */
+        private const val BRAND_COLOR = 0xFFA3423F.toInt()
+
+        /** Android drops updates above about five per second, so stay well below that. */
+        private const val PROGRESS_NOTIFY_INTERVAL_MS = 500L
+
+        /** Whether the service currently shows its notification. */
+        @Volatile
+        var isForeground: Boolean = false
+            private set
 
         private const val WAKE_LOCK_TIMEOUT_MS = 30L * 60L * 1000L
         private const val WAKE_LOCK_RENEW_INTERVAL_MS = 60_000L
@@ -120,7 +132,7 @@ class NexSendTransferService : Service() {
                 CoroutineScope(Dispatchers.IO).launch {
                     NexSendAppHolder.shutdown()
                 }
-                stopForeground(STOP_FOREGROUND_REMOVE)
+                leaveForeground()
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -255,6 +267,7 @@ class NexSendTransferService : Service() {
             }
             try {
                 startForeground(NOTIFICATION_ID, notification, fgsTypes)
+                isForeground = true
             } catch (se: SecurityException) {
                 NexSendDiagLog.warn("TransferService", "Fallback to DATA_SYNC foreground type", se)
                 safeCatching("TransferService", "startForeground DATA_SYNC fallback") {
@@ -263,6 +276,7 @@ class NexSendTransferService : Service() {
                         notification,
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
                     )
+                    isForeground = true
                 }
             } catch (notAllowed: IllegalStateException) {
                 // ForegroundServiceStartNotAllowedException (Android 12+): the system refused a
@@ -272,7 +286,13 @@ class NexSendTransferService : Service() {
             }
         } else {
             startForeground(NOTIFICATION_ID, notification)
+            isForeground = true
         }
+    }
+
+    private fun leaveForeground() {
+        isForeground = false
+        stopForeground(STOP_FOREGROUND_REMOVE)
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
@@ -291,11 +311,12 @@ class NexSendTransferService : Service() {
                 NexSendAppHolder.shutdown()
             }
         }
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        leaveForeground()
         stopSelf(startId)
     }
 
     override fun onDestroy() {
+        isForeground = false
         observerJob?.cancel()
         observedBridge = null
         cancelAllRequestNotifications()
@@ -316,9 +337,8 @@ class NexSendTransferService : Service() {
         }
     }
 
-    private fun updateForegroundAndLocks(bridge: NexSendAndroidBridge, state: AndroidUiState) {
+    private suspend fun updateForegroundAndLocks(bridge: NexSendAndroidBridge, state: AndroidUiState) {
         val activeNonTerminal = state.activeTransfers.filter { !it.isTerminal }
-        val primaryActive = activeNonTerminal.firstOrNull()
         val hasUnpausedTransfer = activeNonTerminal.any { !it.isPaused }
         val webServerAwake = state.browserShareRunning && state.browserShareHasApprovedVisitor
         val shouldHoldLocks = hasUnpausedTransfer || webServerAwake
@@ -329,26 +349,23 @@ class NexSendTransferService : Service() {
         // Demote & stop foreground service automatically when hidden, idle, and Web Share is off.
         if (bridge.isNativeInitialized && !NexSendAppHolder.shouldRunForeground(state)) {
             releaseTransferLocks()
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            leaveForeground()
             stopSelf()
             return
         }
 
-        val transferring = activeNonTerminal.isNotEmpty()
-        val pct = ((primaryActive?.percentComplete ?: if (transferring) state.activeTransferProgress else 0f) * 100f)
-            .toInt()
-            .coerceIn(0, 100)
-        val promptId = state.incomingPrompts.firstOrNull()?.transferId.orEmpty()
-        val visitorId = state.browserVisitorApprovals.firstOrNull()?.requestId.orEmpty()
-        val uploadId = state.browserUploadApprovals.firstOrNull()?.requestId.orEmpty()
-        val sig = "$transferring|$shouldHoldLocks|${state.browserShareRunning}|$pct|${primaryActive?.isPaused}|${state.alias}|${state.visibilityMode}|${state.browserShareUrl}|$promptId|$visitorId|$uploadId"
-        val now = System.currentTimeMillis()
-        if (sig != lastNotificationSignature && (!transferring || now - lastNotifyAtMs >= 400L || pct == 100)) {
-            lastNotificationSignature = sig
-            lastNotifyAtMs = now
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            nm?.notify(NOTIFICATION_ID, buildNotification(state, activeNonTerminal))
+        val progress = summarizeTransferProgress(state)
+        val sig = "$progress|$shouldHoldLocks|${state.browserShareRunning}|${state.alias}|${state.visibilityMode}|${state.browserShareUrl}"
+        if (sig == lastNotificationSignature) return
+        if (progress != null) {
+            // Wait instead of skipping, or the last change (a pause, for example) would never show.
+            // A newer state cancels this wait and takes over.
+            delay(lastNotifyAtMs + PROGRESS_NOTIFY_INTERVAL_MS - SystemClock.elapsedRealtime())
         }
+        lastNotificationSignature = sig
+        lastNotifyAtMs = SystemClock.elapsedRealtime()
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        nm?.notify(NOTIFICATION_ID, buildNotification(state, progress))
     }
 
     @Synchronized
@@ -531,7 +548,7 @@ class NexSendTransferService : Service() {
         }
         return Notification.Builder(this, REQUESTS_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_nexsend)
-            .setColor(0xFF1663FF.toInt())
+            .setColor(BRAND_COLOR)
             .apply { brandLargeIcon?.let { setLargeIcon(it) } }
             .setCategory(Notification.CATEGORY_CALL)
             .setAutoCancel(true)
@@ -578,7 +595,7 @@ class NexSendTransferService : Service() {
         )
         return Notification.Builder(this, REQUESTS_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_nexsend)
-            .setColor(0xFF1663FF.toInt())
+            .setColor(BRAND_COLOR)
             .apply { brandLargeIcon?.let { setLargeIcon(it) } }
             .setCategory(Notification.CATEGORY_MESSAGE)
             .setAutoCancel(true)
@@ -627,7 +644,7 @@ class NexSendTransferService : Service() {
         )
         return Notification.Builder(this, REQUESTS_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_nexsend)
-            .setColor(0xFF1663FF.toInt())
+            .setColor(BRAND_COLOR)
             .apply { brandLargeIcon?.let { setLargeIcon(it) } }
             .setCategory(Notification.CATEGORY_MESSAGE)
             .setAutoCancel(true)
@@ -707,16 +724,15 @@ class NexSendTransferService : Service() {
         NexSendAppHolder.getIfAlive()?.notifyOsNetworkChanged(summary)
     }
 
-    private fun buildNotification(
+    internal fun buildNotification(
         state: AndroidUiState,
-        activeNonTerminal: List<ActiveTransferUiModel> = state.activeTransfers.filter { !it.isTerminal }
+        progress: TransferProgressSummary? = summarizeTransferProgress(state)
     ): Notification {
-        val active = activeNonTerminal.firstOrNull()
-        val transferring = active != null
-
         val openIntent = Intent(this, NexSendActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (transferring) putExtra("nexsend_open_tab", "TRANSFER")
+            if (progress != null) {
+                putExtra("nexsend_open_tab", if (progress.canPauseAndCancel) "TRANSFER" else "CONNECT")
+            }
         }
         val openPending = PendingIntent.getActivity(
             this,
@@ -734,26 +750,23 @@ class NexSendTransferService : Service() {
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setColor(0xFF1663FF.toInt())
+            .setColor(BRAND_COLOR)
             .setSmallIcon(R.drawable.ic_stat_nexsend)
             .apply { brandLargeIcon?.let { setLargeIcon(it) } }
             .setContentIntent(openPending)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // Android 12+ may otherwise hold the notification back for ten seconds.
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
+        if (progress != null) {
+            builder
+                .setCategory(Notification.CATEGORY_PROGRESS)
+                .setContentTitle(progress.title)
+                .setContentText(progress.text)
+                .setProgress(100, progress.percent, progress.isIndeterminate)
+        }
 
-        if (active != null) {
-            val pct = (active.percentComplete * 100f).toInt().coerceIn(0, 100)
-            val paused = active.isPaused
-            val title = if (paused) {
-                "Transfer Paused ($pct%)"
-            } else {
-                "Transferring with ${active.peerName} ($pct%)"
-            }
-            val subText = buildString {
-                append(state.activeTransferRemainingText)
-                if (active.speedBytesPerSec > 0L && !paused) {
-                    append(" • ${NexSendAndroidBridge.formatTransferSpeed(active.speedBytesPerSec)}")
-                }
-            }
-
+        if (progress != null && progress.canPauseAndCancel) {
             val pausePending = PendingIntent.getService(
                 this,
                 2,
@@ -768,13 +781,10 @@ class NexSendTransferService : Service() {
             )
 
             builder
-                .setContentTitle(title)
-                .setContentText(subText)
-                .setProgress(100, pct, pct == 0 && !paused)
                 .addAction(
                     Notification.Action.Builder(
                         null,
-                        if (paused) "Resume" else "Pause",
+                        if (progress.isPaused) "Resume" else "Pause",
                         pausePending
                     ).build()
                 )
@@ -784,16 +794,19 @@ class NexSendTransferService : Service() {
                 .addAction(
                     Notification.Action.Builder(null, "Stop", stopPending).build()
                 )
-        } else if (state.browserShareRunning && state.browserShareHasApprovedVisitor) {
+        } else if (progress != null || (state.browserShareRunning && state.browserShareHasApprovedVisitor)) {
             val stopWebPending = PendingIntent.getService(
                 this,
                 6,
                 Intent(this, NexSendTransferService::class.java).apply { action = ACTION_STOP_WEB_SHARE },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
+            if (progress == null) {
+                builder
+                    .setContentTitle("Web Share Active • Device Kept Awake")
+                    .setContentText("Serving ${state.browserShareUrl} until you stop the server")
+            }
             builder
-                .setContentTitle("Web Share Active • Device Kept Awake")
-                .setContentText("Serving ${state.browserShareUrl} until you stop the server")
                 .addAction(
                     Notification.Action.Builder(null, "Stop Server", stopWebPending).build()
                 )

@@ -3319,6 +3319,43 @@ fn spawn_single_instance_listener(
     Some(lock_file)
 }
 
+/// Gives the window its own large icon, taken from this program file.
+///
+/// Tauri only sets the small one. Without the large one the taskbar falls back to the icon Windows
+/// cached for this path, which may still be the icon of an earlier version.
+#[cfg(windows)]
+fn set_taskbar_icon(window: &tauri::WebviewWindow) {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        LoadImageW, SendMessageW, ICON_BIG, IMAGE_ICON, LR_DEFAULTCOLOR, SM_CXICON, WM_SETICON,
+    };
+
+    /// Resource id under which `tauri-build` stores `icons/icon.ico`.
+    const PROGRAM_ICON_ID: usize = 32512;
+
+    let Ok(hwnd) = window.hwnd() else {
+        return;
+    };
+    let hwnd = hwnd.0 as windows_sys::Win32::Foundation::HWND;
+    // SAFETY: `hwnd` is the live main window, and the icon is loaded once and kept for the whole
+    // life of the process, as the window keeps using the handle.
+    unsafe {
+        let size = GetSystemMetricsForDpi(SM_CXICON, GetDpiForWindow(hwnd).max(96));
+        let icon = LoadImageW(
+            GetModuleHandleW(std::ptr::null()),
+            PROGRAM_ICON_ID as *const u16,
+            IMAGE_ICON,
+            size,
+            size,
+            LR_DEFAULTCOLOR,
+        );
+        if !icon.is_null() {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, icon as isize);
+        }
+    }
+}
+
 fn compute_tray_tooltip(snap: &CoreStateSnapshot) -> String {
     let pending_uploads = snap
         .browser_share
@@ -3474,6 +3511,11 @@ pub fn run() {
             let shell_bg = shell_setup.clone();
             let dl_dir = shell_bg.current_download_dir();
             let initial_paths = launch_send_paths.clone();
+
+            #[cfg(windows)]
+            if let Some(win) = app.get_webview_window("main") {
+                set_taskbar_icon(&win);
+            }
 
             if start_minimized {
                 if let Some(win) = app.get_webview_window("main") {
@@ -3703,7 +3745,11 @@ pub fn run() {
                             }
 
                             // Polite native OS notifications + tray tooltip (NEVER steal focus!)
-                            if !matches!(ev, CoreEvent::TransferProgressUpdated { .. }) {
+                            if !matches!(
+                                ev,
+                                CoreEvent::TransferProgressUpdated { .. }
+                                    | CoreEvent::BrowserTransferProgress { .. }
+                            ) {
                                 update_tray_tooltip(&handle, &shell_bg);
                             }
 
