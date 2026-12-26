@@ -5,34 +5,14 @@ import { LucideGlobe, LucideLaptop, LucideMonitor, LucideSmartphone } from "./Lu
 
 export function NexSendLogoMark({ size = 38 }: { size?: number }) {
   return (
-    <span
-      style={{
-        width: size,
-        height: size,
-        borderRadius: Math.round(size * 0.34),
-        background: "#1E1B1A",
-        display: "inline-grid",
-        placeItems: "center",
-        flexShrink: 0,
-        padding: Math.max(4, Math.round(size * 0.14)),
-        boxSizing: "border-box",
-      }}
-    >
-      <img
-        src={nexsendIconUrl}
-        width={Math.round(size * 0.72)}
-        height={Math.round(size * 0.72)}
-        alt="NexSend"
-        draggable={false}
-        style={{
-          width: "100%",
-          height: "100%",
-          objectFit: "contain",
-          display: "block",
-          userSelect: "none",
-        }}
-      />
-    </span>
+    <img
+      src={nexsendIconUrl}
+      width={size}
+      height={size}
+      alt="NexSend"
+      draggable={false}
+      style={{ width: size, height: size, display: "block", flexShrink: 0, userSelect: "none" }}
+    />
   );
 }
 

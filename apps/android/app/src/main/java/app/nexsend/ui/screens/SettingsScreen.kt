@@ -1,15 +1,11 @@
 package app.nexsend.ui.screens
 
-import app.nexsend.R
-import app.nexsend.ui.theme.AppIcon
 import app.nexsend.ui.art.DevicePicture
 import app.nexsend.ui.art.SceneColors
 import app.nexsend.ui.art.StillLandscape
 import app.nexsend.ui.art.rememberMotionStill
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.Image
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.TransformOrigin
 import app.nexsend.ui.art.rememberSceneryListState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -510,41 +506,6 @@ fun SettingsScreen(
                     }
                 }
 
-                SoftSettingDivider()
-                Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text("App icon", style = SoftType.itemTitle, color = s.ink)
-                    val context = LocalContext.current
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        AppIconChoice(
-                            label = "Original",
-                            background = R.drawable.ic_launcher_background,
-                            foreground = R.drawable.ic_launcher_foreground,
-                            selected = !AppIcon.folded,
-                            onClick = { AppIcon.setFolded(context, false) },
-                            modifier = Modifier.weight(1f),
-                        )
-                        AppIconChoice(
-                            label = "Folded",
-                            background = R.drawable.ic_folded_background,
-                            foreground = R.drawable.ic_folded_foreground,
-                            selected = AppIcon.folded,
-                            onClick = { AppIcon.setFolded(context, true) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    Text(
-                        text = "The icon on your home screen changes when you leave the app.",
-                        style = SoftType.meta,
-                        color = s.ink2,
-                    )
-                }
-
                 if (onToggleReduceMotion != null) {
                     SoftSettingDivider()
                     SoftSettingRow(
@@ -742,64 +703,6 @@ private fun SoftSkinSwatch(
         }
         SoftLabel(
             text = skin.label,
-            color = if (selected) s.ink else s.ink3,
-            maxLines = 1,
-            modifier = Modifier.clearAndSetSemantics { },
-        )
-    }
-}
-
-/** One of the two home screen icons, as a launcher shows it. */
-@Composable
-private fun AppIconChoice(
-    label: String,
-    background: Int,
-    foreground: Int,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val s = soft
-    val edge by animateColorAsState(
-        targetValue = if (selected) s.accent else s.line,
-        animationSpec = tween(250, easing = SoftEase),
-        label = "iconEdge",
-    )
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .border(1.5.dp, edge, RoundedCornerShape(16.dp))
-            .softPressable(onClick = onClick)
-            .semantics(mergeDescendants = true) {
-                contentDescription = "$label app icon"
-                role = Role.RadioButton
-                this.selected = selected
-            }
-            .padding(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(46.dp)
-                .clip(RoundedCornerShape(13.dp)),
-        ) {
-            // An icon's outer edge is cut off by the launcher; the same share is cut here.
-            for (layer in listOf(background, foreground)) {
-                Image(
-                    painter = painterResource(layer),
-                    contentDescription = null,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = 1.5f
-                            scaleY = 1.5f
-                        },
-                )
-            }
-        }
-        SoftLabel(
-            text = label,
             color = if (selected) s.ink else s.ink3,
             maxLines = 1,
             modifier = Modifier.clearAndSetSemantics { },
