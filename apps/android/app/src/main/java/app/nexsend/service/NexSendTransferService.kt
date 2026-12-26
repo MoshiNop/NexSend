@@ -1,5 +1,6 @@
 package app.nexsend.service
 
+import app.nexsend.ui.components.visibilitySummary
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
@@ -801,13 +802,13 @@ class NexSendTransferService : Service() {
                 )
         } else {
             val webLabel = if (state.browserShareRunning) {
-                "Web Share: ${state.browserShareUrl}"
+                "Web link: ${state.browserShareUrl}"
             } else {
-                "Web Share: Stopped"
+                "Web link off"
             }
             builder
-                .setContentTitle("NexSend Ready (${state.alias})")
-                .setContentText("$webLabel • Visibility: ${state.visibilityMode}")
+                .setContentTitle("NexSend is ready · ${state.alias}")
+                .setContentText("${visibilitySummary(state.visibilityMode, null)} · $webLabel")
                 .addAction(
                     Notification.Action.Builder(null, "Stop", stopPending).build()
                 )

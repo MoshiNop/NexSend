@@ -1,5 +1,11 @@
 package app.nexsend.ui
 
+import app.nexsend.ui.components.visibilityChoiceOf
+import app.nexsend.ui.components.VisibilityChoice
+import app.nexsend.ui.screens.CONNECT_WEB_LINK
+import app.nexsend.ui.screens.CONNECT_DEVICES
+import app.nexsend.ui.components.trustLabel
+import app.nexsend.ui.components.visibilitySummary
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.drawBehind
 import app.nexsend.ui.soft.SoftEase
@@ -118,7 +124,10 @@ import app.nexsend.ui.soft.softPressable
 import app.nexsend.ui.theme.LocalSoftMotion
 import app.nexsend.ui.theme.LocalSoftWindowLayout
 import app.nexsend.ui.theme.NexSendTheme
+import app.nexsend.bridge.HistoryUiModel
+import app.nexsend.ui.components.HistoryAction
 import app.nexsend.ui.theme.SoftMotionSettings
+import app.nexsend.ui.theme.SoftNearbyView
 import app.nexsend.ui.theme.SoftPalette
 import app.nexsend.ui.theme.SoftType
 import app.nexsend.ui.theme.resolveSoftWindowLayout
@@ -183,8 +192,37 @@ fun NexSendComposeRoot(
     var showProfileSheet by rememberSaveable { mutableStateOf(false) }
     var showSearchSheet by rememberSaveable { mutableStateOf(false) }
     var showInfoDialog by rememberSaveable { mutableStateOf(false) }
+    var connectSection by rememberSaveable { mutableIntStateOf(CONNECT_WEB_LINK) }
+
+    // A visitor or an upload waits for an answer: Connect opens on the web link.
+    val webRequests = state.browserVisitorApprovals.size + state.browserUploadApprovals.size
+    LaunchedEffect(webRequests) {
+        if (webRequests > 0) connectSection = CONNECT_WEB_LINK
+    }
+    val openConnect: (Int) -> Unit = { section ->
+        connectSection = section
+        onSelectTab(FiveScreenTab.CONNECT)
+    }
 
     val reduceMotion = SoftMotionSettings.reduceMotion
+
+    val openHistoryItem: (HistoryUiModel) -> Unit = { item ->
+        val path = item.savedPaths.firstOrNull()
+        if (!path.isNullOrBlank()) {
+            bridge.openFilePath(path, displayNameHint = item.fileName, transferIdHint = item.transferId)
+        } else {
+            onSelectTab(FiveScreenTab.TRANSFER)
+        }
+    }
+    val onHistoryAction: (HistoryUiModel, HistoryAction) -> Unit = { item, action ->
+        when (action) {
+            HistoryAction.Retry -> bridge.retryOutgoingTransfer(item.transferId)
+            HistoryAction.Open -> openHistoryItem(item)
+            HistoryAction.ShowInFolder -> bridge.showInFolder(item)
+            HistoryAction.Share -> bridge.shareHistoryItem(item)
+            HistoryAction.Remove -> bridge.removeHistoryItem(item.transferId)
+        }
+    }
 
     // Auto-dismiss transient toast banner
     LaunchedEffect(state.statusToast) {
@@ -351,13 +389,9 @@ fun NexSendComposeRoot(
                                 ) {
                                     SoftHeader(
                                         alias = state.alias,
-                                        status = when {
-                                            state.visibilityMode.equals("Everyone", ignoreCase = true) -> "visible nearby"
-                                            state.visibilityMode.equals("ContactsOnly", ignoreCase = true) -> "contacts only"
-                                            else -> "hidden"
-                                        },
-                                        live = state.visibilityMode.equals("Everyone", ignoreCase = true) ||
-                                            state.visibilityMode.equals("ContactsOnly", ignoreCase = true),
+                                        status = visibilitySummary(state.visibilityMode, state.timerRemainingSecs),
+                                        live = visibilityChoiceOf(state.visibilityMode, state.timerRemainingSecs) != VisibilityChoice.Hidden,
+                                        onOpenStatus = { showReceiveSheet = true },
                                         onOpenSearch = { showSearchSheet = true },
                                         onOpenSettings = { onSelectTab(FiveScreenTab.SETTINGS) },
                                         modifier = Modifier
@@ -378,7 +412,7 @@ fun NexSendComposeRoot(
                                         .padding(horizontal = windowLayout.horizontalMargin, vertical = 6.dp),
                                 ) {
                                     Text(
-                                        text = state.nativeLoadError ?: "Core Rust FFI library failed to load.",
+                                        text = state.nativeLoadError ?: "NexSend could not start its transfer engine on this phone.",
                                         style = SoftType.meta,
                                         color = soft.bad,
                                     )
@@ -455,33 +489,16 @@ fun NexSendComposeRoot(
                                                     qrSheetInitialTab = 0
                                                     showQrSheet = true
                                                 },
-                                                onWebLink = { onSelectTab(FiveScreenTab.CONNECT) },
+                                                onWebLink = { openConnect(CONNECT_WEB_LINK) },
                                                 onOpenTransfers = { onSelectTab(FiveScreenTab.TRANSFER) },
                                                 onCopyPairingCode = {
                                                     bridge.copyTextToClipboard("Pairing Code", state.browserShareCode)
                                                 },
-                                                onOpenHistoryItem = { item ->
-                                                    val path = item.savedPaths.firstOrNull()
-                                                    if (!path.isNullOrBlank()) {
-                                                        bridge.openFilePath(
-                                                            path,
-                                                            displayNameHint = item.fileName,
-                                                            transferIdHint = item.transferId,
-                                                        )
-                                                    } else {
-                                                        onSelectTab(FiveScreenTab.TRANSFER)
-                                                    }
-                                                },
-                                                onMarkAsMyDevice = { deviceId ->
-                                                    val currentTrust = state.nearbyPeers.firstOrNull { it.deviceId == deviceId }?.trustLevel
-                                                        ?: state.trustedDevices.firstOrNull { it.deviceId == deviceId }?.trustLevel
-                                                    val next = if (currentTrust.equals("MyDevice", ignoreCase = true)) {
-                                                        "Trusted"
-                                                    } else {
-                                                        "MyDevice"
-                                                    }
-                                                    bridge.setPeerTrust(deviceId, next)
-                                                },
+                                                onOpenHistoryItem = openHistoryItem,
+                                                onHistoryAction = onHistoryAction,
+                                                nearbyAsList = SoftNearbyView.asList,
+                                                onSetNearbyAsList = { SoftNearbyView.setAsList(context, it) },
+                                                onOpenDevices = { openConnect(CONNECT_DEVICES) },
                                                 onQueueForOfflinePeer = { deviceId, displayName ->
                                                     if (state.stagedItems.isNotEmpty()) {
                                                         bridge.queueForOfflinePeer(deviceId, displayName)
@@ -501,12 +518,6 @@ fun NexSendComposeRoot(
                                                 contentPadding = screenPadding,
                                                 searchQuery = searchQuery,
                                                 onSearchChange = onSearchQueryChange,
-                                                onPickPhotos = onPickPhotos,
-                                                onPickVideos = onPickVideos,
-                                                onPickAudio = onPickAudio,
-                                                onPickDocuments = onPickDocuments,
-                                                onOpenApps = { showAppsSheet = true },
-                                                onPickArchives = onPickArchives,
                                                 onOpenSafeVault = { showVaultSheet = true },
                                                 onOpenTrash = { showTrashSheet = true },
                                                 onStageRecentFile = { item ->
@@ -540,8 +551,9 @@ fun NexSendComposeRoot(
                                                     showQrSheet = true
                                                 },
                                                 onOpenManualPeer = { showManualPeerSheet = true },
-                                                onOpenWebShare = { onSelectTab(FiveScreenTab.CONNECT) },
+                                                onOpenWebShare = { openConnect(CONNECT_WEB_LINK) },
                                                 onSendToPeer = { peer -> bridge.sendStagedToPeer(peer) },
+                                                onHistoryAction = onHistoryAction,
                                                 onOpenHistoryItem = { item ->
                                                     val path = item.savedPaths.firstOrNull()
                                                     if (!path.isNullOrBlank()) {
@@ -560,6 +572,12 @@ fun NexSendComposeRoot(
                                                 state = state,
                                                 bridge = bridge,
                                                 contentPadding = screenPadding,
+                                                section = connectSection,
+                                                onSectionChange = { connectSection = it },
+                                                onScanQr = {
+                                                    qrSheetInitialTab = 0
+                                                    showQrSheet = true
+                                                },
                                                 onOpenQrSheet = {
                                                     qrSheetInitialTab = 1
                                                     showQrSheet = true
@@ -698,6 +716,10 @@ fun NexSendComposeRoot(
                         onPickFolder = onPickFolder,
                         onPickPhotos = onPickPhotos,
                         onPickVideos = onPickVideos,
+                        onPickAudio = onPickAudio,
+                        onPickDocuments = onPickDocuments,
+                        onPickApps = { showAppsSheet = true },
+                        onPickArchives = onPickArchives,
                         onPasteClipboard = onPasteClipboard,
                         onSendTextNote = { text ->
                             val pending = state.pendingTargetPeer
@@ -745,7 +767,7 @@ fun NexSendComposeRoot(
                                 -> if (state.stagedItems.isNotEmpty()) {
                                     onSelectTab(FiveScreenTab.TRANSFER)
                                 }
-                                QrPayloadActionKind.WEB_SHARE_BROWSER -> onSelectTab(FiveScreenTab.CONNECT)
+                                QrPayloadActionKind.WEB_SHARE_BROWSER -> openConnect(CONNECT_WEB_LINK)
                                 QrPayloadActionKind.WIFI_HOTSPOT,
                                 QrPayloadActionKind.UNSUPPORTED,
                                 -> Unit
@@ -990,12 +1012,12 @@ private fun SoftTabletCompanionPane(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(
-                text = "Quick Connect",
+                text = "Connect",
                 style = SoftType.sectionTitle,
                 color = s.ink,
             )
             Text(
-                text = "${state.alias} • ${state.localIps.firstOrNull() ?: "Offline"}:${state.transferPort}",
+                text = "Type this code on the other device, or scan its QR code.",
                 style = SoftType.meta,
                 color = s.ink2,
             )
@@ -1019,13 +1041,13 @@ private fun SoftTabletCompanionPane(
             HorizontalDivider(color = s.line)
 
             Text(
-                text = "Nearby Devices (${state.nearbyPeers.size})",
+                text = "Nearby devices",
                 style = SoftType.itemTitle,
                 color = s.ink,
             )
             if (state.nearbyPeers.isEmpty()) {
                 Text(
-                    text = "Listening for NexSend peers on this Wi-Fi…",
+                    text = "Looking for devices. Open NexSend on the other device, on the same Wi-Fi.",
                     style = SoftType.meta,
                     color = s.ink2,
                 )
@@ -1056,7 +1078,7 @@ private fun SoftTabletCompanionPane(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "${peer.platform} • ${peer.ipPort}",
+                                text = "${peer.platform} · ${trustLabel(peer.trustLevel)}",
                                 style = SoftType.meta,
                                 color = s.ink2,
                                 maxLines = 3,

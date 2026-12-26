@@ -1,7 +1,19 @@
 package app.nexsend
 
-import app.nexsend.ui.sheets.ReceiveSheetVisibilityLabels
-import app.nexsend.ui.sheets.ReceiveSheetVisibilityModes
+import app.nexsend.bridge.HistoryUiModel
+import app.nexsend.bridge.SendingQueueTracker
+import app.nexsend.ui.components.AcceptOptions
+import app.nexsend.ui.components.HistoryAction
+import app.nexsend.ui.components.TrustOptions
+import app.nexsend.ui.components.VisibilityChoice
+import app.nexsend.ui.components.acceptLabel
+import app.nexsend.ui.components.historyActionsFor
+import app.nexsend.ui.components.trustLabel
+import app.nexsend.ui.components.trustValue
+import app.nexsend.ui.components.visibilityChoiceOf
+import app.nexsend.ui.components.visibilityCommandJson
+import app.nexsend.ui.components.visibilityOptions
+import app.nexsend.ui.components.visibilitySummary
 import app.nexsend.bridge.CORE_VISIBILITY_MODES
 import app.nexsend.bridge.AndroidUiState
 import app.nexsend.bridge.NexSendAndroidBridge
@@ -17,12 +29,86 @@ import org.junit.Test
 class QrAndPairingUiTest {
 
     @Test
-    fun receiveSheetVisibilityChoicesAreModesTheCoreAccepts() {
+    fun sentFilesLeaveTheQueueAndFailedOnesComeBack() {
+        val queue = SendingQueueTracker()
+        queue.start("tx-1", listOf("a", "b"), nowMs = 0)
+        assertEquals(setOf("a", "b"), queue.fileIds())
+        assertEquals(setOf("a", "b"), queue.finish("tx-1", delivered = true))
+        assertTrue(queue.fileIds().isEmpty())
+
+        queue.start("tx-2", listOf("c"), nowMs = 0)
+        assertTrue(queue.finish("tx-2", delivered = false).isEmpty())
+        assertTrue(queue.fileIds().isEmpty())
+        assertTrue(queue.finish("tx-unknown", delivered = true).isEmpty())
+    }
+
+    @Test
+    fun theQueueCatchesUpWithTransfersWhoseEndWasMissed() {
+        val queue = SendingQueueTracker()
+        queue.start("done", listOf("a"), nowMs = 0)
+        queue.start("stopped", listOf("b"), nowMs = 0)
+        queue.start("running", listOf("c"), nowMs = 0)
+        queue.start("just-started", listOf("d"), nowMs = 100_000)
+        queue.start("lost", listOf("e"), nowMs = 0)
+        val delivered = queue.reconcile(
+            delivered = setOf("done"),
+            stopped = setOf("stopped"),
+            running = setOf("running"),
+            nowMs = 100_500,
+        )
+        assertEquals(setOf("a"), delivered)
+        assertEquals(setOf("c", "d"), queue.fileIds())
+    }
+
+    @Test
+    fun aPastTransferOffersOnlyWhatCanBeDoneWithIt() {
+        val received = HistoryUiModel(
+            transferId = "h1", fileName = "album.zip", peerName = "Pixel", direction = "Receiving",
+            totalBytes = 1, kind = "File", status = "Completed", timestampMs = 1, formattedTime = "",
+            savedPaths = listOf("/storage/emulated/0/Download/NexSend/album.zip"),
+        )
+        assertEquals(
+            listOf(HistoryAction.Open, HistoryAction.ShowInFolder, HistoryAction.Share, HistoryAction.Remove),
+            historyActionsFor(received, emptySet()),
+        )
+        val failed = received.copy(direction = "Sending", status = "Failed", savedPaths = emptyList())
+        assertEquals(listOf(HistoryAction.Retry, HistoryAction.Remove), historyActionsFor(failed, setOf("h1")))
+        assertEquals("Download/NexSend", NexSendAndroidBridge.publicFolderOf(received.savedPaths.first()))
+        assertNull(NexSendAndroidBridge.publicFolderOf("/data/user/0/app.nexsend/cache/staged_send/a.txt"))
+        assertEquals(
+            """{"command":"clear_known_devices","include_paired":true}""",
+            NexSendAndroidBridge.clearKnownDevicesCommandJson(true),
+        )
+    }
+
+    @Test
+    fun everyVisibilityChoiceSendsACommandTheCoreAccepts() {
         // The sheet once sent "Favorites", which the core rejects, so the middle choice did nothing.
         assertEquals(listOf("Everyone", "ContactsOnly", "Hidden"), CORE_VISIBILITY_MODES)
-        assertEquals(ReceiveSheetVisibilityModes.size, ReceiveSheetVisibilityLabels.size)
-        assertEquals(CORE_VISIBILITY_MODES.toSet(), ReceiveSheetVisibilityModes.toSet())
-        assertEquals("Contacts", ReceiveSheetVisibilityLabels[ReceiveSheetVisibilityModes.indexOf("ContactsOnly")])
+        assertEquals(CORE_VISIBILITY_MODES.toSet(), VisibilityChoice.entries.mapNotNull { it.coreMode }.toSet())
+        assertEquals(VisibilityChoice.entries.toSet(), visibilityOptions(null).map { it.value }.toSet())
+        assertTrue(visibilityCommandJson(VisibilityChoice.EveryoneTimed).contains("enable_everyone_for_ten_minutes"))
+        assertTrue(visibilityCommandJson(VisibilityChoice.PairedOnly).contains("ContactsOnly"))
+    }
+
+    @Test
+    fun aRunningTimerIsItsOwnChoiceAndShowsTheTimeLeft() {
+        assertEquals(VisibilityChoice.EveryoneTimed, visibilityChoiceOf("Everyone", 540))
+        assertEquals("Visible to everyone · 9:00", visibilitySummary("Everyone", 540))
+        assertEquals("9:00 left", visibilityOptions(540).first { it.value == VisibilityChoice.EveryoneTimed }.note)
+        // Without a timer, and after another choice, the timed entry is no longer the chosen one.
+        assertEquals(VisibilityChoice.Everyone, visibilityChoiceOf("Everyone", null))
+        assertEquals(VisibilityChoice.Everyone, visibilityChoiceOf("Everyone", 0))
+        assertEquals(VisibilityChoice.Hidden, visibilityChoiceOf("Hidden", null))
+    }
+
+    @Test
+    fun trustAndAcceptChoicesCoverEveryValueOfTheCore() {
+        assertEquals(setOf("MyDevice", "Trusted", "Unknown", "Blocked"), TrustOptions.map { it.value }.toSet())
+        assertEquals("Trusted", trustValue("Paired"))
+        assertEquals("Not paired", trustLabel("Unknown"))
+        assertEquals(setOf("Off", "Favorites", "On"), AcceptOptions.map { it.value }.toSet())
+        assertEquals("Ask every time", acceptLabel("Off"))
     }
 
     @Test

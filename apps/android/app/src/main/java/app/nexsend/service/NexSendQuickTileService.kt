@@ -115,7 +115,7 @@ class NexSendQuickTileService : TileService() {
                 if (currentlyEveryone) {
                     bridge.dispatchCommandSuspend(
                         """{"command":"set_visibility_mode","mode":"Hidden"}""",
-                        "Visibility set to Hidden"
+                        "Hidden from other devices"
                     )
                     mirrorVisibilityState(applicationContext, "Hidden", null, requestRefresh = false)
                     true
@@ -123,7 +123,7 @@ class NexSendQuickTileService : TileService() {
                     val started = NexSendAppHolder.startBackgroundService(applicationContext)
                     bridge.dispatchCommandSuspend(
                         """{"command":"enable_everyone_for_ten_minutes"}""",
-                        "Visible to Everyone for 10m"
+                        "Visible to everyone for 10 minutes"
                     )
                     mirrorVisibilityState(applicationContext, "Everyone", 600, requestRefresh = false)
                     started
@@ -169,7 +169,7 @@ class NexSendQuickTileService : TileService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = when {
                 isEveryone -> "Everyone"
-                isContactsOnly -> "Trusted Only"
+                isContactsOnly -> "Paired devices"
                 else -> "Hidden"
             }
         }

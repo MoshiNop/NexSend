@@ -164,8 +164,28 @@ class ScreenGalleryTest {
 
     private fun allSpecs(): List<Spec> = listOf(
         screen("home", FiveScreenTab.HOME),
+        Spec(
+            name = "home-list",
+            group = "screens",
+            overlay = false,
+            variants = listOf(Variant("rich", rich), Variant("empty", empty)),
+        ) { state, bridge, _ ->
+            val context = androidx.compose.ui.platform.LocalContext.current
+            androidx.compose.runtime.DisposableEffect(Unit) {
+                app.nexsend.ui.theme.SoftNearbyView.setAsList(context, true)
+                onDispose { app.nexsend.ui.theme.SoftNearbyView.setAsList(context, false) }
+            }
+            AppRoot(state, bridge, FiveScreenTab.HOME)
+        },
         screen("files", FiveScreenTab.FILES),
         screen("transfer", FiveScreenTab.TRANSFER),
+        // With nothing in progress the Transfer page shows the last transfers.
+        Spec(
+            name = "transfer-history",
+            group = "screens",
+            overlay = false,
+            variants = listOf(Variant("rich", rich.copy(activeTransfers = emptyList(), stagedItems = emptyList()))),
+        ) { state, bridge, _ -> AppRoot(state, bridge, FiveScreenTab.TRANSFER) },
         screen("connect", FiveScreenTab.CONNECT),
         screen("settings", FiveScreenTab.SETTINGS),
         screen("network", FiveScreenTab.NETWORK),
@@ -285,6 +305,14 @@ class ScreenGalleryTest {
             ),
         ) { state, bridge, _ ->
             PairDropSettingsDialog(state = state, bridge = bridge, onDismiss = {})
+        },
+        sheet("dialog-clear-devices", group = "dialogs") { state, _, _ ->
+            app.nexsend.ui.sheets.ClearDevicesSheet(
+                devices = state.trustedDevices.filter { it.trustLevel != "MyDevice" } +
+                    state.trustedDevices.first().copy(deviceId = "seen", trustLevel = "Unknown", isFavorite = false),
+                onClear = {},
+                onDismiss = {},
+            )
         },
         sheet("dialog-peer-trust", group = "dialogs") { state, _, _ ->
             val peer = state.nearbyPeers.first()

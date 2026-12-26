@@ -139,15 +139,15 @@ fun NetworkScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("Listening ports", style = SoftType.sectionTitle, color = s.ink)
+                            Text("Ports", style = SoftType.sectionTitle, color = s.ink)
                             Text(
-                                text = "Multicast ${state.multicastAddress}",
+                                text = "Allow these in a firewall, or change them if another app uses one",
                                 style = SoftType.meta,
                                 color = s.ink2,
                             )
                         }
                         SoftPill(
-                            text = if (state.diagnosticOverallHealthy == false) "Check" else "Healthy",
+                            text = if (state.diagnosticOverallHealthy == false) "Problem" else "Working",
                             tone = if (state.diagnosticOverallHealthy == false) SoftPillTone.Bad else SoftPillTone.Ok,
                         )
                     }
@@ -184,7 +184,7 @@ fun NetworkScreen(
                     Spacer(Modifier.height(14.dp))
 
                     SoftButton(
-                        label = "Edit Ports & Rebind",
+                        label = "Change ports",
                         variant = SoftButtonVariant.Ink,
                         onClick = onOpenLanConfig,
                         modifier = Modifier
@@ -201,7 +201,7 @@ fun NetworkScreen(
                 Text("Speed limits", style = SoftType.sectionTitle, color = s.ink)
                 Spacer(Modifier.height(12.dp))
 
-                Text("Upload cap", style = SoftType.meta.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium), color = s.ink2)
+                Text("Upload", style = SoftType.meta.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium), color = s.ink2)
                 Spacer(Modifier.height(8.dp))
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
@@ -219,7 +219,7 @@ fun NetworkScreen(
 
                 Spacer(Modifier.height(16.dp))
 
-                Text("Download cap", style = SoftType.meta.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium), color = s.ink2)
+                Text("Download", style = SoftType.meta.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium), color = s.ink2)
                 Spacer(Modifier.height(8.dp))
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
@@ -246,7 +246,7 @@ fun NetworkScreen(
                     iconBg = soft.peach,
                     iconTint = soft.peachInk,
                     title = "Speed boost",
-                    subtitle = "Adaptive socket buffers for high-throughput Wi-Fi",
+                    subtitle = "Faster on good Wi-Fi. Turn it off on a weak one.",
                     trailing = {
                         SoftSwitch(
                             checked = state.speedBoostEnabled,
@@ -280,7 +280,7 @@ fun NetworkScreen(
                     iconBg = soft.sky,
                     iconTint = soft.skyInk,
                     title = "Ignore VPN adapters",
-                    subtitle = "Prefer physical Wi-Fi / LAN interfaces",
+                    subtitle = "Use Wi-Fi or cable even while a VPN is on",
                     trailing = {
                         SoftSwitch(
                             checked = state.ignoreVpn,
@@ -337,8 +337,8 @@ fun NetworkScreen(
                     icon = LucideIcons.Globe,
                     iconBg = soft.lavender,
                     iconTint = soft.lavenderInk,
-                    title = "LocalSend v2",
-                    subtitle = "Discover & exchange with LocalSend peers (port 53317)",
+                    title = "LocalSend",
+                    subtitle = "Send to and receive from phones and computers with LocalSend (port 53317)",
                     trailing = {
                         SoftSwitch(
                             checked = state.enableLocalSendCompat,
@@ -369,19 +369,19 @@ fun NetworkScreen(
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
                                     Text(
-                                        text = "Require PIN for incoming LocalSend",
+                                        text = "Ask LocalSend senders for a PIN",
                                         style = SoftType.itemTitle,
                                         color = s.ink,
                                     )
                                     Text(
-                                        text = "Sending to PIN-protected LocalSend devices asks dynamically during transfer.",
+                                        text = "When you send to a device that has a PIN, NexSend asks you for it.",
                                         style = SoftType.meta,
                                         color = s.ink2,
                                     )
                                 }
                                 SoftSwitch(
                                     checked = requireIncomingLocalSendPin,
-                                    contentDesc = "Require PIN for incoming LocalSend",
+                                    contentDesc = "Ask LocalSend senders for a PIN",
                                     onCheckedChange = { required ->
                                         requireIncomingLocalSendPin = required
                                         if (!required) {
@@ -398,7 +398,7 @@ fun NetworkScreen(
                             SoftTextField(
                                 value = localSendPinDraft,
                                 onValueChange = { localSendPinDraft = it.take(32) },
-                                placeholder = "Enter incoming LocalSend PIN",
+                                placeholder = "PIN",
                                 visualTransformation = if (showLocalSendPin) VisualTransformation.None else PasswordVisualTransformation(),
                                 trailing = {
                                     IconButton(onClick = { showLocalSendPin = !showLocalSendPin }) {
@@ -413,7 +413,7 @@ fun NetworkScreen(
                                 backgroundColor = s.canvas,
                             )
                             SoftButton(
-                                label = "Save Incoming PIN",
+                                label = "Save PIN",
                                 variant = SoftButtonVariant.Ink,
                                 enabled = localSendPinDraft.trim().isNotEmpty(),
                                 onClick = {
@@ -433,9 +433,9 @@ fun NetworkScreen(
                     icon = LucideIcons.Share2,
                     iconBg = soft.sky,
                     iconTint = soft.skyInk,
-                    title = "PairDrop (WebRTC)",
+                    title = "PairDrop",
                     subtitle = if (!state.enablePairDropCompat) {
-                        "Exchange files & text with PairDrop web and mobile peers"
+                        "Send to and receive from pairdrop.net in any browser"
                     } else if (state.pairDropConnected) {
                         "Connected to ${state.pairDropServerUrl}" + (state.pairDropDisplayName?.let { " as $it" } ?: "")
                     } else {
@@ -474,7 +474,7 @@ fun NetworkScreen(
                             )
                         }
                         SoftButton(
-                            label = "PairDrop Settings (Server, Keys & Rooms)",
+                            label = "PairDrop settings",
                             variant = SoftButtonVariant.Soft,
                             onClick = onOpenPairDropSettings,
                             modifier = Modifier.fillMaxWidth(),
@@ -487,8 +487,8 @@ fun NetworkScreen(
                     icon = LucideIcons.Link2,
                     iconBg = soft.peach,
                     iconTint = soft.peachInk,
-                    title = "Relay server",
-                    subtitle = "Opt-in E2EE relay to reach your paired devices off the local network",
+                    title = "Use a relay server",
+                    subtitle = "Reach your paired devices over the internet. The relay cannot read your files.",
                     trailing = {
                         SoftSwitch(
                             checked = state.enableInternetRelayOptIn,
@@ -509,7 +509,7 @@ fun NetworkScreen(
                     )
                     if (relayUrlDraft.trim() != state.relayServerUrl) {
                         SoftButton(
-                            label = "Save Relay Server",
+                            label = "Save server",
                             variant = SoftButtonVariant.Primary,
                             onClick = { bridge.setRelaySettings(state.enableInternetRelayOptIn, relayUrlDraft) },
                             modifier = Modifier.fillMaxWidth(),
@@ -520,7 +520,7 @@ fun NetworkScreen(
         }
 
         // 6. Network & Discovery Diagnostics
-        item(key = "diagHeader") { SoftGroupHeader("Diagnostics") }
+        item(key = "diagHeader") { SoftGroupHeader("Something not working?") }
         item(key = "diagCard") {
             SoftCard(contentPadding = PaddingValues(18.dp)) {
                 Row(
@@ -529,9 +529,9 @@ fun NetworkScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("Check LAN interfaces", style = SoftType.itemTitle, color = s.ink)
+                        Text("Check my network", style = SoftType.itemTitle, color = s.ink)
                         Text(
-                            text = "Inspect UDP multicast & TCP listener health",
+                            text = "Finds what stops devices from seeing each other",
                             style = SoftType.meta,
                             color = s.ink2,
                         )
@@ -540,7 +540,7 @@ fun NetworkScreen(
                         CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = s.accentText)
                     } else {
                         SoftButton(
-                            label = "Run Check",
+                            label = "Check",
                             variant = SoftButtonVariant.Primary,
                             onClick = { bridge.runDiagnostics() },
                             modifier = Modifier.testTag("network_run_diag_btn"),
@@ -558,7 +558,7 @@ fun NetworkScreen(
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                     ) {
                         Text(
-                            text = if (healthy) "Network health checks passed" else "Attention needed on one or more network checks",
+                            text = if (healthy) "Everything works" else "Something needs your attention",
                             style = SoftType.meta.copy(fontWeight = FontWeight.Medium),
                             color = if (healthy) s.ok else s.bad,
                         )
@@ -606,7 +606,7 @@ fun NetworkScreen(
                 if (state.diagnosticScrubbedLog.isNotBlank()) {
                     Spacer(Modifier.height(12.dp))
                     SoftButton(
-                        label = "Copy Diagnostic Report",
+                        label = "Copy report",
                         leadingIcon = LucideIcons.Copy,
                         variant = SoftButtonVariant.Soft,
                         onClick = { bridge.copyTextToClipboard("NexSend Diagnostics", state.diagnosticScrubbedLog) },

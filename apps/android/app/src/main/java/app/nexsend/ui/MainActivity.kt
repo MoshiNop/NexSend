@@ -51,6 +51,7 @@ class MainActivity : ComponentActivity() {
 
         NexSendAppHolder.warmUpAsync(applicationContext)
         app.nexsend.ui.theme.SoftMotionSettings.load(applicationContext)
+        app.nexsend.ui.theme.SoftNearbyView.load(applicationContext)
         // A share intent is acted on once. When the activity is recreated from saved state or
         // reopened from Recents, Android hands back the original intent; staging (and for a
         // direct share, sending) the same files again would be a duplicate the user never asked for.

@@ -2,6 +2,10 @@
 
 package app.nexsend.ui.sheets
 
+import app.nexsend.ui.soft.SoftQuickTileRow
+import app.nexsend.ui.soft.SoftQuickAction
+import app.nexsend.ui.components.countOf
+import app.nexsend.ui.components.ReceiveChoices
 import app.nexsend.bridge.MigrationCountKeys
 import app.nexsend.ui.soft.softSurface
 import app.nexsend.ui.soft.SoftIconBox
@@ -78,7 +82,6 @@ import app.nexsend.ui.soft.SoftCodeBoxes
 import app.nexsend.ui.soft.SoftEmptyState
 import app.nexsend.ui.soft.SoftPill
 import app.nexsend.ui.soft.SoftPillTone
-import app.nexsend.ui.soft.SoftSegmentedControl
 import app.nexsend.ui.soft.SoftSettingDivider
 import app.nexsend.ui.soft.SoftSettingGroup
 import app.nexsend.ui.soft.SoftSettingRow
@@ -90,7 +93,6 @@ import app.nexsend.ui.theme.SoftType
 import app.nexsend.ui.theme.soft
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 
 private val appIconCache = LruCache<String, ImageBitmap>(64)
 
@@ -103,6 +105,10 @@ fun SendPickerSheet(
     onPickVideos: () -> Unit,
     onPasteClipboard: () -> Unit,
     onSendTextNote: (String) -> Unit,
+    onPickAudio: () -> Unit = {},
+    onPickDocuments: () -> Unit = {},
+    onPickApps: () -> Unit = {},
+    onPickArchives: () -> Unit = {},
     onDismissForPicker: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
@@ -111,8 +117,8 @@ fun SendPickerSheet(
 
     SoftSheetContainer(
         onDismiss = onDismiss,
-        title = if (targetPeerName != null) "Send to $targetPeerName" else "Send Something",
-        subtitle = "Pick files, folders, media, clipboard, or type a quick note.",
+        title = if (targetPeerName != null) "Send to $targetPeerName" else "What do you want to send?",
+        subtitle = if (targetPeerName != null) "It goes there as soon as you choose." else "Choose first. You pick the device next.",
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -121,7 +127,7 @@ fun SendPickerSheet(
             SoftSendOptionTile(
                 icon = LucideIcons.FileText,
                 title = "Files",
-                subtitle = "Any document",
+                subtitle = "Any kind",
                 bg = soft.butter,
                 tint = soft.butterInk,
                 onClick = {
@@ -135,7 +141,7 @@ fun SendPickerSheet(
             SoftSendOptionTile(
                 icon = LucideIcons.Folder,
                 title = "Folder",
-                subtitle = "Delta sync tree",
+                subtitle = "With everything in it",
                 bg = soft.lavender,
                 tint = soft.lavenderInk,
                 onClick = {
@@ -154,7 +160,7 @@ fun SendPickerSheet(
             SoftSendOptionTile(
                 icon = LucideIcons.Image,
                 title = "Photos",
-                subtitle = "Photo Picker",
+                subtitle = "From your gallery",
                 bg = soft.peach,
                 tint = soft.peachInk,
                 onClick = {
@@ -181,8 +187,21 @@ fun SendPickerSheet(
             )
         }
 
+        fun picker(action: () -> Unit): () -> Unit = {
+            onDismissForPicker()
+            action()
+        }
+        SoftQuickTileRow(
+            actions = listOf(
+                SoftQuickAction("Music", LucideIcons.Headphones, soft.pink, soft.pinkInk, "send_pick_audio", picker(onPickAudio)),
+                SoftQuickAction("Docs", LucideIcons.FileText, soft.butter, soft.butterInk, "send_pick_documents", picker(onPickDocuments)),
+                SoftQuickAction("Apps", LucideIcons.LayoutGrid, soft.lavender, soft.lavenderInk, "send_pick_apps", picker(onPickApps)),
+                SoftQuickAction("Archives", LucideIcons.FileArchive, soft.sky, soft.skyInk, "send_pick_archives", picker(onPickArchives)),
+            ),
+        )
+
         SoftButton(
-            label = "Paste from Clipboard",
+            label = "Paste from clipboard",
             onClick = {
                 onDismissForPicker()
                 onPasteClipboard()
@@ -195,18 +214,18 @@ fun SendPickerSheet(
         )
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SoftLabel("Quick text note")
+            SoftLabel("Text or link")
             SoftTextField(
                 value = noteText,
                 onValueChange = { noteText = it },
-                placeholder = "Type a link or note to send…",
+                placeholder = "Type or paste here",
                 singleLine = false,
                 minLines = 2,
                 backgroundColor = s.canvas,
                 modifier = Modifier.testTag("send_text_note_input"),
             )
             SoftButton(
-                label = if (targetPeerName != null) "Send Note to $targetPeerName" else "Stage Text Note",
+                label = if (targetPeerName != null) "Send text" else "Next",
                 onClick = {
                     val clean = noteText.trim()
                     if (clean.isNotEmpty()) {
@@ -253,13 +272,6 @@ private fun SoftSendOptionTile(
     }
 }
 
-/**
- * The choices under "Who can find this device", as the core names them and as the sheet words
- * them. The middle one is the core's `ContactsOnly`: Settings calls it "Contacts" too.
- */
-internal val ReceiveSheetVisibilityModes: List<String> = listOf("Hidden", "ContactsOnly", "Everyone")
-internal val ReceiveSheetVisibilityLabels: List<String> = listOf("Off", "Contacts", "Everyone")
-
 @Composable
 fun ReceiveRadarSheet(
     state: AndroidUiState,
@@ -267,14 +279,15 @@ fun ReceiveRadarSheet(
     onDismiss: () -> Unit,
 ) {
     val s = soft
-    val visModes = ReceiveSheetVisibilityModes
-    val visIndex = visModes.indexOfFirst { it.equals(state.visibilityMode, ignoreCase = true) }.coerceAtLeast(0)
 
     SoftSheetContainer(
         onDismiss = onDismiss,
-        title = "Ready to Receive",
-        subtitle = "${state.alias} • ${state.localIps.firstOrNull() ?: "Local Wi-Fi"}:${state.transferPort}",
+        title = "Receive",
+        subtitle = "Other devices see this one as ${state.alias}.",
     ) {
+        ReceiveChoices(state, bridge)
+
+        SoftLabel("Pair with a code")
         SoftCard(
             backgroundColor = soft.butter,
             shape = RoundedCornerShape(24.dp),
@@ -294,7 +307,7 @@ fun ReceiveRadarSheet(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 SoftButton(
-                    label = "Copy Pairing Code",
+                    label = "Copy code",
                     onClick = { bridge.copyTextToClipboard("Pairing Code", state.browserShareCode) },
                     variant = SoftButtonVariant.OnPastelInk,
                     leadingIcon = LucideIcons.Copy,
@@ -303,37 +316,6 @@ fun ReceiveRadarSheet(
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SoftLabel("Who can find this device")
-            SoftSegmentedControl(
-                options = ReceiveSheetVisibilityLabels,
-                selectedIndex = visIndex,
-                onSelect = { idx ->
-                    val target = visModes[idx]
-                    bridge.dispatchCommand(
-                        JSONObject()
-                            .put("command", "set_visibility_mode")
-                            .put("mode", target)
-                            .toString(),
-                        "Visibility set to ${ReceiveSheetVisibilityLabels[idx]}"
-                    )
-                },
-                onCanvas = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            SoftButton(
-                label = "Visible to Everyone for 10 min",
-                onClick = {
-                    bridge.dispatchCommand(
-                        JSONObject().put("command", "enable_everyone_for_ten_minutes").toString(),
-                        "Visible to everyone for 10 minutes"
-                    )
-                },
-                variant = SoftButtonVariant.Primary,
-                leadingIcon = LucideIcons.Radio,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
     }
 }
 
@@ -402,8 +384,8 @@ fun HotspotAndBluetoothSheet(
 
     SoftSheetContainer(
         onDismiss = onDismiss,
-        title = "Offline Direct & Hotspot",
-        subtitle = "Transfer without a Wi-Fi router using Local-Only Hotspot, 5 GHz Wi-Fi Direct, or BLE Fast Beacon.",
+        title = "No Wi-Fi around?",
+        subtitle = "This phone can make its own network, and the other device joins it.",
     ) {
         SoftCard(
             backgroundColor = if (state.hotspotActive) s.accentSoft else s.card,
@@ -418,9 +400,9 @@ fun HotspotAndBluetoothSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Local-Only Hotspot", style = SoftType.sectionTitle, color = ink)
+                        Text("Hotspot", style = SoftType.sectionTitle, color = ink)
                         Text(
-                            if (state.hotspotActive) "Other devices can scan the Wi-Fi QR to join" else "Creates a temporary ad-hoc Wi-Fi network",
+                            if (state.hotspotActive) "Scan this code on the other device to join" else "Works with phones and computers",
                             style = SoftType.meta,
                             color = subInk,
                         )
@@ -437,7 +419,7 @@ fun HotspotAndBluetoothSheet(
                         RealQrCodeView(payload = wifiQr, modifier = Modifier.size(160.dp))
                     }
                     Text(
-                        text = "SSID: ${state.hotspotSsid}\nPass: ${state.hotspotPass}",
+                        text = "Network: ${state.hotspotSsid}\nPassword: ${state.hotspotPass}",
                         style = SoftType.mono,
                         color = ink,
                     )
@@ -446,12 +428,12 @@ fun HotspotAndBluetoothSheet(
                         spacing = 8.dp,
                     ) {
                         SoftButton(
-                            label = "Copy SSID",
+                            label = "Copy network name",
                             onClick = { bridge.copyTextToClipboard("Hotspot SSID", state.hotspotSsid) },
                             variant = SoftButtonVariant.OnPastelWhite,
                         )
                         SoftButton(
-                            label = "Copy Pass",
+                            label = "Copy password",
                             onClick = {
                                 bridge.copyTextToClipboard("Hotspot Password", state.hotspotPass, isSensitive = true)
                             },
@@ -461,7 +443,7 @@ fun HotspotAndBluetoothSheet(
                 }
 
                 SoftButton(
-                    label = if (state.hotspotActive) "Stop Hotspot" else "Start Local-Only Hotspot",
+                    label = if (state.hotspotActive) "Stop hotspot" else "Start hotspot",
                     onClick = {
                         if (state.hotspotActive) {
                             bridge.stopGuidedHotspot()
@@ -504,11 +486,11 @@ fun HotspotAndBluetoothSheet(
                                 state.wifiDirectActive && state.wifiDirectGatewayIp.isNotBlank() ->
                                     "Gateway: ${state.wifiDirectGatewayIp}"
                                 state.wifiDirectActive ->
-                                    "Direct P2P group owner running"
+                                    "Ready for the other phone to join"
                                 state.isStartingWifiDirect ->
-                                    "Negotiating direct P2P group…"
+                                    "Starting…"
                                 else ->
-                                    "High-speed Android-to-Android direct channel"
+                                    "Fastest, between two Android phones"
                             },
                             style = SoftType.meta,
                             color = subInk,
@@ -609,14 +591,14 @@ fun HotspotAndBluetoothSheet(
                 icon = LucideIcons.Bluetooth,
                 iconBg = soft.sky,
                 iconTint = soft.skyInk,
-                title = "BLE Fast Beacon",
+                title = "Find devices over Bluetooth",
                 subtitle = when {
                     state.enableBluetoothDiscovery && state.bleDiscoveryActive ->
-                        "BLE Fast Beacon advertising active"
+                        "On"
                     state.enableBluetoothDiscovery ->
-                        "BLE discovery enabled — initializing radio…"
+                        "Starting…"
                     else ->
-                        "Advertise device presence over Bluetooth Low Energy"
+                        "Helps nearby phones see each other sooner"
                 },
                 trailing = {
                     SoftSwitch(
@@ -628,7 +610,7 @@ fun HotspotAndBluetoothSheet(
                                 bridge.setBluetoothDiscoveryEnabled(enabled)
                             }
                         },
-                        contentDesc = "Toggle BLE Fast Beacon",
+                        contentDesc = "Find devices over Bluetooth",
                     )
                 },
             )
@@ -637,8 +619,8 @@ fun HotspotAndBluetoothSheet(
                 icon = LucideIcons.Wifi,
                 iconBg = soft.lavender,
                 iconTint = soft.lavenderInk,
-                title = "Android Wi-Fi Settings",
-                subtitle = "Switch networks or connect to a peer hotspot",
+                title = "Wi-Fi settings",
+                subtitle = "Change network or join the other phone's hotspot",
                 onClick = { bridge.openAndroidWifiSettings() },
             )
             SoftSettingDivider()
@@ -646,8 +628,8 @@ fun HotspotAndBluetoothSheet(
                 icon = LucideIcons.Bluetooth,
                 iconBg = soft.blush,
                 iconTint = soft.blushInk,
-                title = "Android Bluetooth Settings",
-                subtitle = "Manage system Bluetooth radios",
+                title = "Bluetooth settings",
+                subtitle = "Turn Bluetooth on or off",
                 onClick = { bridge.openAndroidBluetoothSettings() },
             )
         }
@@ -833,8 +815,8 @@ fun TrashRestoreSheet(
 
     SoftSheetContainer(
         onDismiss = onDismiss,
-        title = "Trash Bin",
-        subtitle = "${state.trashItems.size} deleted item(s) • Restore or empty to free space.",
+        title = "Trash",
+        subtitle = "${countOf(state.trashItems.size, "deleted file")}. Restore them, or empty the trash to free space.",
     ) {
         if (state.trashItems.isEmpty()) {
             SoftEmptyState(
@@ -901,13 +883,13 @@ fun AppsPickerSheet(
 
     SoftSheetContainer(
         onDismiss = onDismiss,
-        title = "Send Installed Apps",
-        subtitle = "${state.installedApps.size} user app(s) • Supports split APK bundles (.apks).",
+        title = "Send apps",
+        subtitle = "${countOf(state.installedApps.size, "app")} on this phone",
     ) {
         SoftTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = "Filter installed apps…",
+            placeholder = "Search apps",
             leadingIcon = LucideIcons.Search,
             backgroundColor = s.canvas,
         )
@@ -977,9 +959,9 @@ fun AppsPickerSheet(
 
         SoftButton(
             label = when {
-                staging -> "Packaging APKs…"
-                selectedPackages.isEmpty() -> "Select Apps to Stage"
-                else -> "Stage ${selectedPackages.size} App(s)"
+                staging -> "Preparing apps…"
+                selectedPackages.isEmpty() -> "Choose apps"
+                else -> "Add ${countOf(selectedPackages.size, "app")}"
             },
             onClick = {
                 val chosen = state.installedApps.filter { it.packageName in selectedPackages }
@@ -1115,8 +1097,8 @@ fun PhoneCloneSheet(
     SoftSheetContainer(
         onDismiss = { if (!state.isBuildingCloneBundle) onDismiss() },
         dismissOnScrim = !state.isBuildingCloneBundle,
-        title = "Phone Clone",
-        subtitle = "Stream contacts (.vcf), full media libraries, and user APKs directly to your target device without extra disk usage.",
+        title = "Move to a new phone",
+        subtitle = "Choose what to take along. It goes straight to the other phone.",
     ) {
         if (!hasMediaPerm) {
             SoftCard(
@@ -1323,7 +1305,7 @@ fun PhoneCloneSheet(
                     color = s.accentText,
                 )
                 Text(
-                    text = state.cloneStatusText.ifBlank { "Streaming selected items…" },
+                    text = state.cloneStatusText.ifBlank { "Sending…" },
                     style = SoftType.meta,
                     color = s.ink2,
                 )
@@ -1332,9 +1314,9 @@ fun PhoneCloneSheet(
 
         SoftButton(
             label = when {
-                state.isBuildingCloneBundle -> "Preparing Direct Stream…"
-                targetPeerObj != null -> "Stream to ${targetPeerObj.displayName}"
-                else -> "Stage Selected for Migration"
+                state.isBuildingCloneBundle -> "Preparing…"
+                targetPeerObj != null -> "Send to ${targetPeerObj.displayName}"
+                else -> "Add to send"
             },
             onClick = {
                 bridge.startPhoneCloneMigration(
@@ -1379,7 +1361,7 @@ private fun CloneToggleRow(
         iconBg = iconBg,
         iconTint = iconTint,
         title = title,
-        subtitle = count?.let { "$it item(s) detected" } ?: "Tap to include",
+        subtitle = count?.let { "${countOf(it, "item")} found" } ?: "Tap to include",
         trailing = {
             SoftSwitch(
                 checked = checked,

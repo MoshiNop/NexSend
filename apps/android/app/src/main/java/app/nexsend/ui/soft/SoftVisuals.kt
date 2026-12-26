@@ -1,6 +1,6 @@
 package app.nexsend.ui.soft
 
-import androidx.compose.ui.unit.em
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -163,8 +163,8 @@ fun softMonogram(name: String): String =
     name.trim().firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "N"
 
 /**
- * The line that opens every main screen: this device and how visible it is, in small capitals
- * with a live dot, then search and settings as round buttons.
+ * The line that opens every main screen: this device and who can find it, then search and
+ * settings as round buttons. Tapping the name opens the choice of who can find it.
  */
 @Composable
 fun SoftHeader(
@@ -172,14 +172,55 @@ fun SoftHeader(
     onOpenSearch: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
-    status: String? = null,
+    status: String = "",
     live: Boolean = true,
+    onOpenStatus: () -> Unit = {},
 ) {
-    SoftStatusBar(
-        status = if (status.isNullOrBlank()) alias else "$alias · $status",
-        live = live,
-        modifier = modifier.defaultMinSize(minHeight = 56.dp),
+    val s = soft
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 56.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(16.dp))
+                .softPressable(pressedScale = 0.98f, onClick = onOpenStatus)
+                .testTag("header_visibility")
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "$alias. $status. Change who can find this device"
+                }
+                .padding(vertical = 6.dp),
+        ) {
+            Text(
+                text = alias,
+                style = SoftType.itemTitle,
+                color = s.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                SoftLiveDot(color = if (live) s.ok else s.ink3)
+                Text(
+                    text = status,
+                    style = SoftType.meta,
+                    color = s.ink2,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Icon(
+                    imageVector = LucideIcons.ChevronDown,
+                    contentDescription = null,
+                    tint = s.ink2,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
         SoftCircleButton(
             icon = LucideIcons.Search,
             contentDescription = "Search files and nearby devices",
@@ -190,7 +231,7 @@ fun SoftHeader(
         )
         SoftCircleButton(
             icon = LucideIcons.SlidersHorizontal,
-            contentDescription = "Settings and device profile for $alias",
+            contentDescription = "Settings",
             onClick = onOpenSettings,
             size = 42.dp,
             iconSize = 18.dp,
@@ -280,9 +321,11 @@ fun SoftBottomBar(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
+            // The list behind the dock fades into the paper, so nothing is read through it.
+            .background(Brush.verticalGradient(0f to s.canvas.copy(alpha = 0f), 0.45f to s.canvas.copy(alpha = 0.92f), 1f to s.canvas))
             .navigationBarsPadding()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-            .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 14.dp),
+            .padding(start = 14.dp, end = 14.dp, top = 22.dp, bottom = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
         val closed = slot * (tabs.size + 1) + gap * tabs.size + pad * 2
@@ -856,9 +899,11 @@ fun SoftFileRow(
     actions: (@Composable () -> Unit)? = null,
     /**
      * The details are set in small capitals. Turn this off when they hold data whose case
-     * matters, such as a package name, a path or an address.
+     * matters, such as a package name, a path or an address, or the name of a device.
      */
     metaCaps: Boolean = true,
+    /** A small control, such as a menu button, that stays at the end of the row whatever the title's length. */
+    end: (@Composable () -> Unit)? = null,
 ) {
     val s = soft
     val shape = RoundedCornerShape(22.dp)
@@ -899,12 +944,18 @@ fun SoftFileRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (meta.isNotBlank()) {
-                        SoftLabel(
-                            text = meta,
-                            caps = metaCaps,
-                            maxLines = 4,
-                            modifier = Modifier.padding(top = 3.dp),
-                        )
+                        if (metaCaps) {
+                            SoftLabel(text = meta, maxLines = 4, modifier = Modifier.padding(top = 3.dp))
+                        } else {
+                            Text(
+                                text = meta,
+                                style = SoftType.meta,
+                                color = s.ink2,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -918,6 +969,7 @@ fun SoftFileRow(
                 }
             }
         }
+        end?.invoke()
     }
 }
 
@@ -1271,6 +1323,9 @@ fun softRadarSlot(index: Int, count: Int): Pair<Float, Float> {
     return Math.cos(angle).toFloat() to Math.sin(angle).toFloat()
 }
 
+/** How many devices the radar has room for. */
+const val SoftRadarCapacity = 6
+
 /**
  * Nearby devices as a radar: this device is the dot in the middle and the others sit around
  * it. While the app is looking, a sweep turns and a ring travels outwards. The sweep and the
@@ -1283,12 +1338,13 @@ fun SoftNearbyArea(
     isScanning: Boolean,
     onPeerTap: (PeerUiModel) -> Unit,
     modifier: Modifier = Modifier,
+    tapHint: String = "Tap a device to send",
 ) {
     val s = soft
     val shape = RoundedCornerShape(28.dp)
     val reduced = LocalSoftMotion.current.reduced
     val searching = isScanning || peers.isEmpty()
-    val visiblePeers = peers.take(6)
+    val visiblePeers = peers.take(SoftRadarCapacity)
     val selectedPeer = visiblePeers.firstOrNull { it.deviceId == selectedPeerId }
     val areaHeight = if (peers.isEmpty()) 220.dp else 304.dp
     // Labels hang below their discs, so the radar sits a little above the middle of its area.
@@ -1454,8 +1510,8 @@ fun SoftNearbyArea(
                         )
                     }
                     Text(
-                        text = peer.displayName.uppercase(),
-                        style = SoftType.micro.copy(letterSpacing = 0.02.em),
+                        text = peer.displayName,
+                        style = SoftType.meta.copy(fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium),
                         color = if (isSelected) s.accentText else s.ink,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -1468,14 +1524,14 @@ fun SoftNearbyArea(
             }
         }
 
-        SoftLabel(
+        Text(
             text = when {
-                peers.isEmpty() && isScanning -> "Looking for devices on your Wi-Fi..."
-                peers.isEmpty() -> "Listening for nearby devices..."
+                peers.isEmpty() -> "Looking for devices. Open NexSend on the other device, on the same Wi-Fi."
                 selectedPeer != null -> "Ready to send to ${selectedPeer.displayName}"
-                peers.size > visiblePeers.size -> "Tap a device to send · +${peers.size - visiblePeers.size} more below"
-                else -> "Tap a device to send"
+                else -> tapHint
             },
+            style = SoftType.meta,
+            color = s.ink2,
             textAlign = TextAlign.Center,
             maxLines = 4,
             modifier = Modifier

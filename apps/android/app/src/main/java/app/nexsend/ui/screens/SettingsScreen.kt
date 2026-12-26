@@ -1,7 +1,12 @@
 package app.nexsend.ui.screens
 
+import androidx.compose.runtime.saveable.rememberSaveable
+import app.nexsend.ui.soft.SoftSheetContainer
+import app.nexsend.ui.components.visibilitySummary
+import app.nexsend.ui.components.trustLabel
+import app.nexsend.ui.components.acceptLabel
+import app.nexsend.ui.components.ReceiveChoices
 import androidx.compose.ui.graphics.Brush
-import app.nexsend.bridge.CORE_VISIBILITY_MODES
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
@@ -29,7 +34,6 @@ import app.nexsend.ui.theme.SoftSkin
 import app.nexsend.ui.soft.softMonogram
 import app.nexsend.ui.soft.softSeedTone
 import app.nexsend.ui.soft.softPlatformIcon
-import app.nexsend.ui.soft.SoftFileRow
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
@@ -63,16 +67,17 @@ import app.nexsend.bridge.AndroidUiState
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.TrustedDeviceUiModel
 import app.nexsend.ui.components.LucideIcons
+import app.nexsend.ui.sheets.ClearDevicesSheet
 import app.nexsend.ui.sheets.PeerTrustDialog
 import app.nexsend.ui.soft.SoftButton
 import app.nexsend.ui.soft.SoftButtonVariant
 import app.nexsend.ui.soft.SoftCard
-import app.nexsend.ui.soft.SoftChip
 import app.nexsend.ui.soft.SoftAvatar
 import app.nexsend.ui.soft.SoftGroupHeader
 import app.nexsend.ui.soft.SoftPill
 import app.nexsend.ui.soft.SoftPillTone
 import app.nexsend.ui.soft.SoftRiseIn
+import app.nexsend.ui.soft.SoftSectionHeader
 import app.nexsend.ui.soft.SoftSegmentedControl
 import app.nexsend.ui.soft.SoftSettingDivider
 import app.nexsend.ui.soft.SoftSettingGroup
@@ -101,6 +106,7 @@ fun SettingsScreen(
     onToggleReduceMotion: ((Boolean) -> Unit)? = null,
 ) {
     val s = soft
+    var showReceiveChoices by rememberSaveable { mutableStateOf(false) }
     var trustDialogDevice by remember { mutableStateOf<TrustedDeviceUiModel?>(null) }
 
     BackHandler(onBack = onBack)
@@ -111,18 +117,14 @@ fun SettingsScreen(
         }
     }
 
-    val visibilityValues = CORE_VISIBILITY_MODES
-    val visibilityLabels = listOf("Everyone", "Contacts", "Hidden")
-    val selectedVisIdx = visibilityValues.indexOfFirst { it.equals(state.visibilityMode, ignoreCase = true) }
-        .takeIf { it >= 0 } ?: 0
-
-    val quickSaveValues = listOf("Off", "Favorites", "On")
-    val quickSaveLabels = listOf("Off", "Trusted", "All")
-    val selectedQuickSaveIdx = quickSaveValues.indexOfFirst { it.equals(state.quickSaveMode, ignoreCase = true) }
-        .takeIf { it >= 0 } ?: 0
+    // Your own devices and the blocked ones are not cleared together with the rest.
+    val clearableDevices = remember(state.trustedDevices) {
+        state.trustedDevices.filter { trustLabel(it.trustLevel) !in setOf("My device", "Blocked") }
+    }
+    var confirmClearDevices by remember { mutableStateOf(false) }
 
     val conflictValues = listOf("Rename", "Overwrite", "SkipIdentical")
-    val conflictLabels = listOf("Rename", "Overwrite", "Skip")
+    val conflictLabels = listOf("Keep both", "Replace", "Skip same")
     val selectedConflictIdx = conflictValues.indexOfFirst { it.equals(state.conflictResolutionPolicy, ignoreCase = true) }
         .takeIf { it >= 0 } ?: 0
 
@@ -175,7 +177,7 @@ fun SettingsScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "${state.localIps.firstOrNull() ?: "Local LAN"} · Port ${state.transferPort}",
+                                text = "The name other devices see. Tap to change it.",
                                 style = SoftType.meta.copy(fontSize = 13.sp, lineHeight = 18.sp),
                                 color = s.onAccentSoft.copy(alpha = 0.76f),
                                 maxLines = 3,
@@ -190,21 +192,6 @@ fun SettingsScreen(
                         )
                     }
 
-                    Spacer(Modifier.height(14.dp))
-
-                    SoftSegmentedControl(
-                        options = visibilityLabels,
-                        selectedIndex = selectedVisIdx,
-                        onPastel = true,
-                        onSelect = { idx ->
-                            val visValue = visibilityValues[idx]
-                            val cmd = JSONObject().apply {
-                                put("command", "set_visibility_mode")
-                                put("mode", visValue)
-                            }
-                            bridge.dispatchCommand(cmd.toString(), "Visibility set to ${visibilityLabels[idx]}")
-                        },
-                    )
                 }
             }
         }
@@ -214,10 +201,29 @@ fun SettingsScreen(
         item(key = "receivingGroup") {
             SoftSettingGroup {
                 SoftSettingRow(
+                    icon = LucideIcons.Radio,
+                    iconBg = soft.mint,
+                    iconTint = soft.mintInk,
+                    title = "Who can find this device",
+                    subtitle = visibilitySummary(state.visibilityMode, state.timerRemainingSecs),
+                    onClick = { showReceiveChoices = true },
+                    modifier = Modifier.testTag("settings_visibility_row"),
+                )
+                SoftSettingDivider()
+                SoftSettingRow(
+                    icon = LucideIcons.Download,
+                    iconBg = soft.butter,
+                    iconTint = soft.butterInk,
+                    title = "When files arrive",
+                    subtitle = acceptLabel(state.quickSaveMode),
+                    onClick = { showReceiveChoices = true },
+                )
+                SoftSettingDivider()
+                SoftSettingRow(
                     icon = LucideIcons.Folder,
                     iconBg = soft.sky,
                     iconTint = soft.skyInk,
-                    title = "Save location",
+                    title = "Save files to",
                     subtitle = state.downloadDir,
                     onClick = onPickCustomDownloadFolder,
                     trailing = {
@@ -242,8 +248,8 @@ fun SettingsScreen(
                         icon = LucideIcons.Image,
                         iconBg = soft.pink,
                         iconTint = soft.pinkInk,
-                        title = "Media to gallery",
-                        subtitle = "Photos, videos & music saved to MediaStore",
+                        title = "Show photos in the gallery",
+                        subtitle = "Received photos, videos and music appear in your gallery apps",
                         trailing = {
                             SoftSwitch(
                                 checked = state.saveToGallery,
@@ -255,25 +261,7 @@ fun SettingsScreen(
                 }
                 SoftSettingDivider()
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                    Text("Quick Save", style = SoftType.itemTitle, color = s.ink)
-                    Text("Auto-accept incoming files without asking", style = SoftType.meta, color = s.ink2)
-                    Spacer(Modifier.height(8.dp))
-                    SoftSegmentedControl(
-                        options = quickSaveLabels,
-                        selectedIndex = selectedQuickSaveIdx,
-                        onCanvas = true,
-                        onSelect = { idx ->
-                            val cmd = JSONObject().apply {
-                                put("command", "set_quick_save_mode")
-                                put("mode", quickSaveValues[idx])
-                            }
-                            bridge.dispatchCommand(cmd.toString(), "Quick Save set to ${quickSaveLabels[idx]}")
-                        },
-                    )
-                }
-                SoftSettingDivider()
-                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                    Text("Duplicate files", style = SoftType.itemTitle, color = s.ink)
+                    Text("When a file with that name exists", style = SoftType.itemTitle, color = s.ink)
                     Spacer(Modifier.height(8.dp))
                     SoftSegmentedControl(
                         options = conflictLabels,
@@ -284,7 +272,7 @@ fun SettingsScreen(
                                 put("command", "set_conflict_resolution_policy")
                                 put("policy", conflictValues[idx])
                             }
-                            bridge.dispatchCommand(cmd.toString(), "Conflict policy set to ${conflictLabels[idx]}")
+                            bridge.dispatchCommand(cmd.toString(), "Files with the same name: ${conflictLabels[idx]}")
                         },
                     )
                 }
@@ -300,11 +288,11 @@ fun SettingsScreen(
                     iconBg = soft.mint,
                     iconTint = soft.ok,
                     title = "Verify new devices",
-                    subtitle = "Confirm 6-digit SAS code & emojis on first connect",
+                    subtitle = "Compare a 6-digit code the first time you connect",
                     trailing = {
                         SoftSwitch(
                             checked = state.requireSasOnFirstConnect,
-                            contentDesc = "Verify new devices with SAS code",
+                            contentDesc = "Verify new devices with a code",
                             onCheckedChange = { bridge.setRequireSasOnFirstConnect(it) },
                         )
                     },
@@ -315,11 +303,11 @@ fun SettingsScreen(
                     iconBg = soft.lavender,
                     iconTint = soft.lavenderInk,
                     title = "Private mode",
-                    subtitle = "Don't record transfer history",
+                    subtitle = "Keep no history of transfers",
                     trailing = {
                         SoftSwitch(
                             checked = state.privacyNoHistoryMode,
-                            contentDesc = "Private mode no history",
+                            contentDesc = "Private mode",
                             onCheckedChange = { bridge.setPrivacyNoHistoryMode(it) },
                         )
                     },
@@ -330,7 +318,7 @@ fun SettingsScreen(
                     iconBg = soft.butter,
                     iconTint = soft.butterInk,
                     title = "Clipboard sync",
-                    subtitle = "Encrypted plain-text sync with My Devices",
+                    subtitle = "Share copied text between the devices marked as My device",
                     trailing = {
                         SoftSwitch(
                             checked = state.enableClipboardSync,
@@ -342,7 +330,7 @@ fun SettingsScreen(
                 if (state.enableClipboardSync) {
                     Box(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
                         SoftButton(
-                            label = "Sync Clipboard to My Devices",
+                            label = "Send clipboard now",
                             leadingIcon = LucideIcons.ClipboardPaste,
                             variant = SoftButtonVariant.Ink,
                             onClick = { bridge.pushClipboardToMyDevices() },
@@ -354,65 +342,43 @@ fun SettingsScreen(
         }
 
         // Trusted & Blocked Peers Card
-        item(key = "trustedHeader") { SoftGroupHeader("Trusted & blocked peers (${savedTrustPeers.size})") }
+        item(key = "trustedHeader") {
+            SoftSectionHeader(
+                title = "Paired and blocked devices",
+                trailing = if (clearableDevices.isEmpty()) null else {
+                    {
+                        SoftPill(
+                            text = "Clear devices",
+                            tone = SoftPillTone.Ghost,
+                            onClick = { confirmClearDevices = true },
+                        )
+                    }
+                },
+            )
+        }
         item(key = "trustedGroup") {
             Column {
                 if (savedTrustPeers.isEmpty()) {
                     SoftCard(contentPadding = PaddingValues(16.dp)) {
                         Text(
-                            text = "No paired or blocked peer records yet. Trust or block a device from Connect to manage it here.",
+                            text = "None yet. Devices you pair or block are listed here.",
                             style = SoftType.meta.copy(fontSize = 13.sp, lineHeight = 18.sp),
                             color = s.ink2,
                         )
                     }
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        savedTrustPeers.forEach { rec ->
-                            val isTrusted = rec.trustLevel.equals("Trusted", ignoreCase = true) ||
-                                rec.trustLevel.equals("Paired", ignoreCase = true)
-                            val isMyDevice = rec.trustLevel.equals("MyDevice", ignoreCase = true)
+                    SoftSettingGroup {
+                        savedTrustPeers.forEachIndexed { index, rec ->
+                            if (index > 0) SoftSettingDivider()
                             val isBlocked = rec.trustLevel.equals("Blocked", ignoreCase = true)
-                            val badgeLabel = when {
-                                isMyDevice -> "My Device"
-                                isTrusted -> "Paired"
-                                isBlocked -> "Blocked"
-                                rec.isFavorite -> "Pinned"
-                                else -> "Saved"
-                            }
-                            val badgeTone = when {
-                                isMyDevice -> SoftPillTone.Ok
-                                isTrusted -> SoftPillTone.SoftOrange
-                                isBlocked -> SoftPillTone.Bad
-                                else -> SoftPillTone.Canvas
-                            }
                             val (toneBg, toneInk) = softSeedTone(rec.displayName)
-                            SoftFileRow(
+                            SoftSettingRow(
+                                icon = softPlatformIcon(rec.platform),
+                                iconBg = if (isBlocked) s.muted else toneBg,
+                                iconTint = if (isBlocked) s.ink2 else toneInk,
                                 title = rec.displayName,
-                                meta = "${rec.platform} · ${rec.deviceId.take(12)}…",
+                                subtitle = "${rec.platform} · ${trustLabel(rec.trustLevel)}",
                                 onClick = { trustDialogDevice = rec },
-                                leading = {
-                                    SoftAvatar(
-                                        backgroundColor = if (isBlocked) s.muted else toneBg,
-                                        icon = softPlatformIcon(rec.platform),
-                                        iconTint = if (isBlocked) s.ink2 else toneInk,
-                                        size = 44.dp,
-                                    )
-                                },
-                                trailing = { SoftPill(text = badgeLabel, tone = badgeTone) },
-                                actions = {
-                                    SoftPill(
-                                        text = "Manage",
-                                        tone = SoftPillTone.Ghost,
-                                        onClick = { trustDialogDevice = rec },
-                                    )
-                                    if (!isMyDevice && !isBlocked) {
-                                        SoftPill(
-                                            text = "Mark as My Device",
-                                            tone = SoftPillTone.Ghost,
-                                            onClick = { bridge.setPeerTrust(rec.deviceId, "MyDevice") },
-                                        )
-                                    }
-                                },
                             )
                         }
                     }
@@ -536,7 +502,7 @@ fun SettingsScreen(
                         iconBg = soft.peach,
                         iconTint = soft.peachInk,
                         title = "Reduce motion",
-                        subtitle = "Calm transitions & disable floating radar bob",
+                        subtitle = "Fewer animations",
                         trailing = {
                             SoftSwitch(
                                 checked = reduceMotion,
@@ -553,7 +519,7 @@ fun SettingsScreen(
                     iconBg = soft.sky,
                     iconTint = soft.skyInk,
                     title = "Notifications",
-                    subtitle = "Heads-up alerts for incoming files & browser requests",
+                    subtitle = "When files arrive or a browser asks to connect",
                     trailing = {
                         SoftSwitch(
                             checked = state.enableNotifications,
@@ -569,7 +535,7 @@ fun SettingsScreen(
                     iconBg = soft.butter,
                     iconTint = soft.butterInk,
                     title = "Sound & haptics",
-                    subtitle = "Tactile feedback on buttons, pairing & transfers",
+                    subtitle = "Sounds and vibration for buttons and transfers",
                     trailing = {
                         SoftSwitch(
                             checked = state.enableSoundAndHaptics,
@@ -590,8 +556,8 @@ fun SettingsScreen(
                     icon = LucideIcons.Wifi,
                     iconBg = soft.mint,
                     iconTint = soft.ok,
-                    title = "Network and compatibility",
-                    subtitle = "Ports ${state.discoveryPort} / ${state.transferPort} · speed limits, LocalSend, PairDrop & diagnostics",
+                    title = "Network and other apps",
+                    subtitle = "Speed limits, LocalSend, PairDrop, relay, network check",
                     onClick = onOpenNetwork,
                     modifier = Modifier.testTag("settings_network_row"),
                 )
@@ -600,8 +566,8 @@ fun SettingsScreen(
                     icon = LucideIcons.TabletSmartphone,
                     iconBg = soft.blush,
                     iconTint = soft.blushInk,
-                    title = "Device migration",
-                    subtitle = "Transfer contacts, media & apps to a new phone",
+                    title = "Move to a new phone",
+                    subtitle = "Contacts, photos, videos, music and apps",
                     onClick = onOpenPhoneClone,
                 )
                 SoftSettingDivider()
@@ -610,7 +576,7 @@ fun SettingsScreen(
                     iconBg = soft.lavender,
                     iconTint = soft.lavenderInk,
                     title = "About NexSend",
-                    subtitle = "Encrypted LAN & Web Share",
+                    subtitle = "Version, encryption, this device's fingerprint",
                     onClick = onOpenInfo,
                     trailing = { SoftSettingValueChevron("v0.1.0") },
                 )
@@ -620,7 +586,7 @@ fun SettingsScreen(
         item(key = "stopExit") {
             Spacer(Modifier.height(4.dp))
             SoftButton(
-                label = "Stop Background Service & Exit",
+                label = "Stop NexSend and close",
                 variant = SoftButtonVariant.Danger,
                 large = true,
                 onClick = onStopServiceAndExit,
@@ -629,6 +595,23 @@ fun SettingsScreen(
                     .testTag("settings_stop_exit_btn"),
             )
         }
+    }
+
+    if (showReceiveChoices) {
+        SoftSheetContainer(onDismiss = { showReceiveChoices = false }, title = "Receiving") {
+            ReceiveChoices(state, bridge)
+        }
+    }
+
+    if (confirmClearDevices) {
+        ClearDevicesSheet(
+            devices = clearableDevices,
+            onClear = { includePaired ->
+                confirmClearDevices = false
+                bridge.clearKnownDevices(includePaired)
+            },
+            onDismiss = { confirmClearDevices = false },
+        )
     }
 
     trustDialogDevice?.let { rec ->

@@ -509,7 +509,7 @@ object ScreenGalleryFixtures {
         largeFileLinkExpiry = "24 hours",
         largeFileLinkPasswordEnabled = true,
         largeFileLinkPassword = "correct-horse-battery",
-        visibilityMode = "Favorites",
+        visibilityMode = "Everyone",
         timerRemainingSecs = 272,
         quickSaveMode = "Favorites",
         conflictResolutionPolicy = "Rename",

@@ -1,5 +1,12 @@
 package app.nexsend.ui.screens
 
+import app.nexsend.ui.components.HistoryAction
+import app.nexsend.ui.components.HistoryMenuButton
+import app.nexsend.ui.soft.SoftSettingRow
+import app.nexsend.ui.soft.SoftSettingGroup
+import app.nexsend.ui.soft.SoftRadarCapacity
+import app.nexsend.ui.components.trustLabel
+import app.nexsend.ui.components.countOf
 import app.nexsend.ui.soft.SoftQuickTileRow
 import app.nexsend.ui.soft.SoftQuickAction
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -23,9 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -38,12 +43,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.nexsend.bridge.AndroidUiState
 import app.nexsend.bridge.HistoryUiModel
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.PeerUiModel
-import app.nexsend.service.ApkBundleInstaller
 import app.nexsend.ui.components.LucideIcons
 import app.nexsend.ui.soft.SoftCard
 import app.nexsend.ui.soft.SoftChip
@@ -79,25 +82,23 @@ fun HomeScreen(
     onOpenTransfers: () -> Unit,
     onCopyPairingCode: () -> Unit,
     onOpenHistoryItem: (HistoryUiModel) -> Unit,
-    onMarkAsMyDevice: (String) -> Unit = {},
+    onHistoryAction: (HistoryUiModel, HistoryAction) -> Unit = { _, _ -> },
+    nearbyAsList: Boolean = false,
+    onSetNearbyAsList: (Boolean) -> Unit = {},
+    onOpenDevices: () -> Unit = {},
     onQueueForOfflinePeer: (String, String) -> Unit = { _, _ -> },
     onSyncClipboardToMyDevices: () -> Unit = {},
 ) {
     val s = soft
 
-    val onlineMyDevices = remember(state.nearbyPeers) {
-        state.nearbyPeers.filter { it.trustLevel.equals("MyDevice", ignoreCase = true) }
-    }
-    val onlineIds = remember(state.nearbyPeers) {
-        state.nearbyPeers.mapTo(HashSet()) { it.deviceId }
-    }
-    val offlineMyDevices = remember(state.trustedDevices, onlineIds) {
-        state.trustedDevices.filter {
-            it.trustLevel.equals("MyDevice", ignoreCase = true) && it.deviceId !in onlineIds
-        }
+    val awayDevices = remember(state.trustedDevices, state.nearbyPeers) {
+        val onlineIds = state.nearbyPeers.mapTo(HashSet()) { it.deviceId }
+        state.trustedDevices
+            .filter { it.deviceId !in onlineIds && trustLabel(it.trustLevel) in setOf("My device", "Paired") }
+            .sortedByDescending { trustLabel(it.trustLevel) == "My device" }
     }
     val sortedNearbyPeers = remember(state.nearbyPeers) {
-        state.nearbyPeers.sortedWith(
+        state.nearbyPeers.filter { trustLabel(it.trustLevel) != "Blocked" }.sortedWith(
             compareByDescending<PeerUiModel> { it.trustLevel.equals("MyDevice", ignoreCase = true) }
                 .thenByDescending { it.isFavorite },
         )
@@ -105,16 +106,7 @@ fun HomeScreen(
 
     var codeRevealed by rememberSaveable { mutableStateOf(false) }
 
-    val visibilityShort = when {
-        state.visibilityMode.equals("Everyone", ignoreCase = true) -> "Everyone"
-        state.visibilityMode.equals("ContactsOnly", ignoreCase = true) -> "Contacts"
-        else -> "Hidden"
-    }
-    val timerText = state.timerRemainingSecs?.let { secs ->
-        val m = (secs / 60).coerceAtLeast(0)
-        val sec = (secs % 60).coerceAtLeast(0)
-        "%d:%02d".format(m, sec)
-    }
+    val stagedCount = state.stagedItems.size
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -123,7 +115,7 @@ fun HomeScreen(
     ) {
         item(key = "title") {
             SoftRiseIn(index = 0) {
-                SoftScreenTitle(title = "Share", muted = "anything.", large = true)
+                SoftScreenTitle(title = "Share", muted = "anything.")
             }
         }
 
@@ -138,11 +130,11 @@ fun HomeScreen(
                 ) {
                     SoftPastelTile(
                         title = "Send",
-                        value = state.stagedItems.size.toString(),
-                        subtitle = when (state.stagedItems.size) {
-                            0 -> "Pick files to drop"
-                            1 -> "item staged"
-                            else -> "items staged"
+                        value = stagedCount.toString(),
+                        subtitle = when (stagedCount) {
+                            0 -> "Choose files"
+                            1 -> "file ready to send"
+                            else -> "files ready to send"
                         },
                         backgroundColor = soft.card,
                         onClick = onClickSend,
@@ -154,8 +146,7 @@ fun HomeScreen(
                     SoftPastelTile(
                         title = "Receive",
                         value = sortedNearbyPeers.size.toString(),
-                        subtitle = (if (sortedNearbyPeers.size == 1) "device nearby" else "devices nearby") +
-                            " · " + (if (timerText != null) "$visibilityShort · $timerText" else visibilityShort),
+                        subtitle = if (sortedNearbyPeers.size == 1) "device nearby" else "devices nearby",
                         backgroundColor = soft.accentSoft,
                         arrow = LucideIcons.ArrowDownLeft,
                         onClick = onClickReceive,
@@ -174,166 +165,122 @@ fun HomeScreen(
                 title = "Nearby devices",
                 trailing = {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         SoftPill(
-                            text = if (state.isScanning) "Scanning..." else "${sortedNearbyPeers.size} found",
-                            tone = if (state.isScanning) SoftPillTone.SoftOrange else SoftPillTone.Ink,
+                            text = if (state.isScanning) "Searching" else "Search again",
+                            tone = SoftPillTone.Ghost,
                             onClick = { if (!state.isScanning) onScanNow() },
                         )
-                        SoftPill(
-                            text = "+ Code",
-                            tone = SoftPillTone.Ghost,
-                            onClick = onAddManualPeer,
+                        SoftCircleButton(
+                            icon = if (nearbyAsList) LucideIcons.Radio else LucideIcons.ListRows,
+                            contentDescription = if (nearbyAsList) "Show devices on the radar" else "Show devices as a list",
+                            onClick = { onSetNearbyAsList(!nearbyAsList) },
+                            size = 40.dp,
+                            iconSize = 17.dp,
                         )
                     }
                 },
             )
         }
 
-        item(key = "nearbyRadar") {
+        if (nearbyAsList && sortedNearbyPeers.isEmpty()) {
+            item(key = "nearbyNone") {
+                SoftCard(contentPadding = PaddingValues(18.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("No devices found yet", style = SoftType.itemTitle, color = s.ink)
+                        Text(
+                            text = "Open NexSend on the other device and connect both to the same Wi-Fi.",
+                            style = SoftType.meta,
+                            color = s.ink2,
+                        )
+                    }
+                }
+            }
+        }
+        if (!nearbyAsList) item(key = "nearbyRadar") {
             SoftRiseIn(index = 2) {
                 SoftNearbyArea(
                     peers = sortedNearbyPeers,
                     selectedPeerId = state.pendingTargetPeer?.deviceId,
                     isScanning = state.isScanning,
                     onPeerTap = onSelectRadarPeer,
+                    tapHint = if (stagedCount > 0) {
+                        "Tap a device to send ${countOf(stagedCount, "file")}"
+                    } else {
+                        "Tap a device to send"
+                    },
                 )
             }
         }
 
-        // Extra peers or quick "Mark as My Device" list when nearby peers exist
-        if (sortedNearbyPeers.isNotEmpty()) {
-            itemsIndexed(sortedNearbyPeers, key = { _, p -> "peer-row-${p.deviceId}" }) { idx, peer ->
-                SoftAnimatedItem {
-                    val isMyDevice = peer.trustLevel.equals("MyDevice", ignoreCase = true)
-                    val isBlocked = peer.trustLevel.equals("Blocked", ignoreCase = true)
-                    val protoSuffix = if (peer.protocolKind != "NexSend") " · ${peer.protocolKind}" else ""
-                    SoftFileRow(
-                        title = peer.displayName + if (peer.isFavorite) " ★" else "",
-                        meta = "${peer.platform} · ${peer.ipPort}$protoSuffix · ${peer.transportLabel}",
-                        onClick = { onSelectRadarPeer(peer) },
-                        leading = {
-                            val (toneBg, toneInk) = softSeedTone(peer.displayName)
-                            SoftAvatar(
-                                backgroundColor = toneBg,
-                                icon = softPlatformIcon(peer.platform),
-                                iconTint = toneInk,
-                                size = 44.dp,
-                            )
-                        },
-                        actions = {
-                            SoftPill(
-                                text = if (state.stagedItems.isNotEmpty()) "Send (${state.stagedItems.size})" else "Send",
-                                tone = SoftPillTone.Ink,
-                                onClick = { onSelectRadarPeer(peer) },
-                            )
-                            if (!isMyDevice && !isBlocked) {
-                                SoftPill(
-                                    text = "Mark as My Device",
-                                    tone = SoftPillTone.Ghost,
-                                    onClick = { onMarkAsMyDevice(peer.deviceId) },
-                                )
-                            }
-                        },
-                        trailing = if (isMyDevice) {
-                            { SoftPill(text = "My device", tone = SoftPillTone.Ok) }
-                        } else null,
-                    )
-                }
+        // As a list: every device. With the radar: the devices it has no room for.
+        val listedPeers = if (nearbyAsList) sortedNearbyPeers else sortedNearbyPeers.drop(SoftRadarCapacity)
+        itemsIndexed(listedPeers, key = { _, p -> "peer-row-${p.deviceId}" }) { _, peer ->
+            SoftAnimatedItem {
+                val (toneBg, toneInk) = softSeedTone(peer.displayName)
+                SoftFileRow(
+                    title = peer.displayName,
+                    meta = "${peer.platform} · ${trustLabel(peer.trustLevel)}",
+                    metaCaps = false,
+                    onClick = { onSelectRadarPeer(peer) },
+                    leading = {
+                        SoftAvatar(
+                            backgroundColor = toneBg,
+                            icon = softPlatformIcon(peer.platform),
+                            iconTint = toneInk,
+                            size = 44.dp,
+                        )
+                    },
+                    trailing = { SoftPill(text = "Send", tone = SoftPillTone.Ink, onClick = { onSelectRadarPeer(peer) }) },
+                )
             }
         }
 
-        // 4. My Devices & Clipboard Sync (Preserved personal devices & offline auto-queue)
-        if (onlineMyDevices.isNotEmpty() || offlineMyDevices.isNotEmpty() || state.enableClipboardSync) {
-            item(key = "myDevicesSection") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SoftSectionHeader(
-                        title = "My devices",
-                        trailing = if (state.enableClipboardSync) {
-                            {
-                                SoftPill(
-                                    text = "Sync Clipboard",
-                                    tone = SoftPillTone.SoftOrange,
-                                    onClick = onSyncClipboardToMyDevices,
-                                )
-                            }
-                        } else null,
+        // Paired devices that are not on the network: files can wait for them.
+        if (awayDevices.isNotEmpty()) {
+            item(key = "awayHeader") {
+                SoftSectionHeader(
+                    title = "Paired, away now",
+                    trailing = { SoftPill(text = "All devices", tone = SoftPillTone.Ghost, onClick = onOpenDevices) },
+                )
+            }
+            itemsIndexed(awayDevices.take(3), key = { _, d -> "away-${d.deviceId}" }) { _, dev ->
+                SoftFileRow(
+                    title = dev.displayName,
+                    meta = "${dev.platform} · ${trustLabel(dev.trustLevel)}",
+                    metaCaps = false,
+                    leading = {
+                        SoftAvatar(
+                            backgroundColor = soft.muted,
+                            icon = softPlatformIcon(dev.platform),
+                            iconTint = soft.ink2,
+                            size = 44.dp,
+                        )
+                    },
+                    trailing = {
+                        SoftPill(
+                            text = "Send later",
+                            tone = SoftPillTone.Ghost,
+                            onClick = { onQueueForOfflinePeer(dev.deviceId, dev.displayName) },
+                        )
+                    },
+                )
+            }
+        }
+
+        if (state.enableClipboardSync) {
+            item(key = "clipboard") {
+                SoftSettingGroup {
+                    SoftSettingRow(
+                        icon = LucideIcons.ClipboardPaste,
+                        iconBg = soft.sky,
+                        iconTint = soft.skyInk,
+                        title = "Send clipboard",
+                        subtitle = "To the devices marked as My device",
+                        onClick = onSyncClipboardToMyDevices,
                     )
-                    if (onlineMyDevices.isEmpty() && offlineMyDevices.isEmpty()) {
-                        SoftCard(contentPadding = PaddingValues(16.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(CircleShape)
-                                        .background(soft.sky, CircleShape),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        LucideIcons.ClipboardPaste,
-                                        contentDescription = null,
-                                        tint = soft.skyInk,
-                                        modifier = Modifier.size(19.dp),
-                                    )
-                                }
-                                Text(
-                                    text = "Mark a nearby peer as My Device to sync clipboard & queue offline transfers.",
-                                    style = SoftType.meta.copy(fontSize = 13.sp),
-                                    color = s.ink2,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-                    } else {
-                        onlineMyDevices.forEach { dev ->
-                            SoftFileRow(
-                                title = dev.displayName,
-                                meta = "${dev.platform} · Online · ${dev.transportLabel}",
-                                onClick = { onSelectRadarPeer(dev) },
-                                leading = {
-                                    SoftAvatar(
-                                        backgroundColor = soft.mint,
-                                        icon = softPlatformIcon(dev.platform),
-                                        iconTint = soft.mintInk,
-                                        size = 44.dp,
-                                    )
-                                },
-                                actions = {
-                                    SoftPill(
-                                        text = if (state.stagedItems.isNotEmpty()) "Send (${state.stagedItems.size})" else "Send",
-                                        tone = SoftPillTone.Ink,
-                                        onClick = { onSelectRadarPeer(dev) },
-                                    )
-                                },
-                            )
-                        }
-                        offlineMyDevices.forEach { dev ->
-                            SoftFileRow(
-                                title = dev.displayName,
-                                meta = "${dev.platform} · Offline",
-                                leading = {
-                                    SoftAvatar(
-                                        backgroundColor = soft.muted,
-                                        icon = softPlatformIcon(dev.platform),
-                                        iconTint = soft.ink2,
-                                        size = 44.dp,
-                                    )
-                                },
-                                actions = {
-                                    SoftPill(
-                                        text = "Queue for later",
-                                        tone = SoftPillTone.Ghost,
-                                        onClick = { onQueueForOfflinePeer(dev.deviceId, dev.displayName) },
-                                    )
-                                },
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -342,13 +289,13 @@ fun HomeScreen(
         item(key = "quickConnect") {
             SoftRiseIn(index = 3) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SoftSectionHeader(title = "Quick connect")
+                    SoftSectionHeader(title = "Other ways to connect")
                     SoftQuickTileRow(
                         actions = listOf(
                             SoftQuickAction("Scan QR", LucideIcons.QrCode, soft.mint, soft.mintInk, "quick_scan_qr", onScanQr),
-                            SoftQuickAction("Web Share", LucideIcons.Globe, soft.lavender, soft.lavenderInk, "quick_web_share", onWebLink),
+                            SoftQuickAction("Web link", LucideIcons.Globe, soft.lavender, soft.lavenderInk, "quick_web_share", onWebLink),
                             SoftQuickAction("Hotspot", LucideIcons.Wifi, soft.butter, soft.butterInk, "quick_hotspot", onWifiDirect),
-                            SoftQuickAction("Code / IP", LucideIcons.Key, soft.peach, soft.peachInk, "quick_code_ip", onAddManualPeer),
+                            SoftQuickAction("Code", LucideIcons.Key, soft.peach, soft.peachInk, "quick_code_ip", onAddManualPeer),
                         ),
                     )
                 }
@@ -367,9 +314,9 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Instant pairing code", style = SoftType.itemTitle, color = s.ink)
+                        Text("Your pair code", style = SoftType.itemTitle, color = s.ink)
                         Text(
-                            text = if (codeRevealed) "Share code or scan QR to pair" else "Hidden for screen privacy",
+                            text = if (codeRevealed) "Type it on the other device to pair" else "Covered, so nobody reads it over your shoulder",
                             style = SoftType.meta,
                             color = s.ink2,
                         )
@@ -388,13 +335,13 @@ fun HomeScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     SoftChip(
-                        label = if (codeRevealed) "Hide Code" else "Reveal My Code",
+                        label = if (codeRevealed) "Hide code" else "Show code",
                         selected = codeRevealed,
                         leadingIcon = if (codeRevealed) LucideIcons.EyeOff else LucideIcons.Eye,
                         onClick = { codeRevealed = !codeRevealed },
                     )
                     SoftChip(
-                        label = "Enter Peer Code",
+                        label = "Enter a code",
                         selected = false,
                         leadingIcon = LucideIcons.Link2,
                         onClick = onAddManualPeer,
@@ -420,7 +367,7 @@ fun HomeScreen(
         if (state.historyItems.isNotEmpty()) {
             item(key = "recentHeader") {
                 SoftSectionHeader(
-                    title = "Recent transfers",
+                    title = "Recent",
                     trailing = {
                         SoftPill(
                             text = "See all",
@@ -434,32 +381,21 @@ fun HomeScreen(
             itemsIndexed(topHistory, key = { _, h -> "home-hist-${h.transferId}" }) { _, h ->
                 SoftAnimatedItem {
                     val isCompleted = h.status.equals("Completed", ignoreCase = true)
-                    val isApk = h.direction.equals("Receiving", ignoreCase = true) &&
-                        ApkBundleInstaller.isApkOrBundleName(h.fileName)
                     val canOpen = h.savedPaths.any { it.isNotBlank() }
 
                     SoftFileRow(
                         title = h.fileName,
-                        meta = "${h.peerName} · ${NexSendAndroidBridge.formatShortSize(h.totalBytes)} · ${h.formattedTime}",
+                        meta = listOfNotNull(
+                            h.status.takeIf { !isCompleted },
+                            h.peerName,
+                            NexSendAndroidBridge.formatShortSize(h.totalBytes),
+                            h.formattedTime,
+                        ).joinToString(" · "),
+                        metaCaps = false,
                         onClick = if (canOpen) ({ onOpenHistoryItem(h) }) else null,
                         leading = { SoftFileIconBox(categoryOrName = h.fileName) },
-                        trailing = {
-                            if (canOpen) {
-                                SoftCircleButton(
-                                    icon = if (isApk) LucideIcons.Download else LucideIcons.ExternalLink,
-                                    contentDescription = if (isApk) "Install ${h.fileName}" else "Open ${h.fileName}",
-                                    onClick = { onOpenHistoryItem(h) },
-                                    size = 40.dp,
-                                    backgroundColor = s.canvas,
-                                    iconTint = s.accentText,
-                                    iconSize = 17.dp,
-                                )
-                            } else {
-                                SoftPill(
-                                    text = if (isCompleted) "Done" else h.status,
-                                    tone = if (isCompleted) SoftPillTone.Ok else SoftPillTone.Bad,
-                                )
-                            }
+                        end = {
+                            HistoryMenuButton(h, state.retryableTransferIds, onHistoryAction)
                         },
                     )
                 }

@@ -1,5 +1,10 @@
 package app.nexsend.ui.sheets
 
+import app.nexsend.bridge.TrustedDeviceUiModel
+import app.nexsend.ui.components.countOf
+import app.nexsend.ui.components.trustValue
+import app.nexsend.ui.components.TrustOptions
+import app.nexsend.ui.components.SoftOptionList
 import app.nexsend.ui.soft.SoftCheckMark
 import app.nexsend.ui.soft.SoftLabel
 import app.nexsend.ui.soft.SoftButtonRow
@@ -343,7 +348,7 @@ fun IncomingTransferConsentDialog(
                 )
             }
             SoftButton(
-                label = "Always Accept from ${prompt.senderName}",
+                label = "Always accept from ${prompt.senderName}",
                 onClick = { submitDecision("AlwaysAcceptFromDevice") },
                 enabled = canAccept,
                 variant = SoftButtonVariant.Soft,
@@ -385,8 +390,8 @@ fun SasPairingVerificationDialog(
     SoftSheetContainer(
         onDismiss = { /* Explicit verification required */ },
         dismissOnScrim = false,
-        title = "Verify Security Code",
-        subtitle = "Confirm the 6-digit code and emojis match ${prompt.peerName} before trusting this connection.",
+        title = "Do the codes match?",
+        subtitle = "Check that ${prompt.peerName} shows the same code and pictures.",
     ) {
         SoftCard(
             backgroundColor = soft.butter,
@@ -417,7 +422,7 @@ fun SasPairingVerificationDialog(
             spacing = 8.dp,
         ) {
             SoftButton(
-                label = "Mismatch",
+                label = "No match",
                 onClick = { onDecision(false, false) },
                 variant = SoftButtonVariant.Danger,
             )
@@ -427,7 +432,7 @@ fun SasPairingVerificationDialog(
                 variant = SoftButtonVariant.Soft,
             )
             SoftButton(
-                label = "Trust",
+                label = "Match, trust",
                 onClick = { onDecision(true, true) },
                 variant = SoftButtonVariant.Primary,
             )
@@ -443,8 +448,8 @@ fun BrowserVisitorApprovalDialog(
     SoftSheetContainer(
         onDismiss = { /* Explicit decision required */ },
         dismissOnScrim = false,
-        title = "Allow Browser Access?",
-        subtitle = "A nearby browser wants to open your Web Share portal on this Wi-Fi.",
+        title = "Let this browser in?",
+        subtitle = "Someone opened your web link on this network.",
     ) {
         SoftCard(
             backgroundColor = soft.lavender,
@@ -460,7 +465,7 @@ fun BrowserVisitorApprovalDialog(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "Allow & Keep Active remembers this browser session until you stop Web Share.",
+                    text = "Always means until you turn the web link off.",
                     style = SoftType.meta,
                     color = soft.ink2,
                 )
@@ -469,19 +474,19 @@ fun BrowserVisitorApprovalDialog(
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SoftButton(
-                label = "Allow & Keep Active",
+                label = "Allow always",
                 onClick = { onDecision(true, true) },
                 variant = SoftButtonVariant.Primary,
                 modifier = Modifier.fillMaxWidth(),
             )
             SoftButton(
-                label = "Allow Once",
+                label = "Allow once",
                 onClick = { onDecision(true, false) },
                 variant = SoftButtonVariant.Soft,
                 modifier = Modifier.fillMaxWidth(),
             )
             SoftButton(
-                label = "Decline Visit",
+                label = "Decline",
                 onClick = { onDecision(false, false) },
                 variant = SoftButtonVariant.Danger,
                 modifier = Modifier.fillMaxWidth(),
@@ -490,6 +495,51 @@ fun BrowserVisitorApprovalDialog(
     }
 }
 
+/** Which remembered devices to forget. `devices` holds neither the user's own nor blocked ones. */
+@Composable
+fun ClearDevicesSheet(
+    devices: List<TrustedDeviceUiModel>,
+    onClear: (includePaired: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val unpaired = devices.count { trustValue(it.trustLevel) == "Unknown" && !it.isFavorite }
+    SoftSheetContainer(
+        onDismiss = onDismiss,
+        title = "Clear devices?",
+        subtitle = "Your own and blocked devices stay.",
+    ) {
+        Text(
+            text = "NexSend remembers the last 100 devices it met, not counting your own. " +
+                "A device that is nearby is listed again when it is seen.",
+            style = SoftType.body,
+            color = soft.ink2,
+        )
+        if (unpaired > 0) {
+            SoftButton(
+                label = "Clear ${countOf(unpaired, "unpaired device")}",
+                onClick = { onClear(false) },
+                variant = SoftButtonVariant.Danger,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (unpaired < devices.size) {
+            SoftButton(
+                label = "Clear paired and favorites too",
+                onClick = { onClear(true) },
+                variant = SoftButtonVariant.Danger,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        SoftButton(
+            label = "Cancel",
+            onClick = onDismiss,
+            variant = SoftButtonVariant.Soft,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+/** How far a device is trusted: one choice out of four, and a way to forget the device. */
 @Composable
 fun PeerTrustDialog(
     deviceId: String,
@@ -497,94 +547,34 @@ fun PeerTrustDialog(
     platform: String,
     trustLevel: String,
     onSetTrust: (String) -> Unit,
+    address: String? = null,
     onForget: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val s = soft
-    val isTrusted = trustLevel.equals("Trusted", ignoreCase = true) ||
-        trustLevel.equals("Paired", ignoreCase = true)
-    val isBlocked = trustLevel.equals("Blocked", ignoreCase = true)
-    val isMyDevice = trustLevel.equals("MyDevice", ignoreCase = true)
-
-    val statusLabel = when {
-        isMyDevice -> "My Device"
-        isTrusted -> "Paired & Trusted"
-        isBlocked -> "Blocked"
-        else -> "Unpaired"
-    }
-    val statusTone = when {
-        isMyDevice || isTrusted -> SoftPillTone.Ok
-        isBlocked -> SoftPillTone.Bad
-        else -> SoftPillTone.Canvas
-    }
-
     SoftSheetContainer(
         onDismiss = onDismiss,
         title = displayName,
-        subtitle = "$platform • ${deviceId.take(16)}${if (deviceId.length > 16) "…" else ""}",
+        subtitle = listOfNotNull(platform.takeIf { it.isNotBlank() }, address).joinToString(" · "),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Trust Status", style = SoftType.itemTitle, color = s.ink)
-            SoftPill(text = statusLabel, tone = statusTone)
-        }
-
-        Text(
-            text = when {
-                isBlocked -> "This device is blocked from discovering or sending files to you."
-                isMyDevice -> "Marked as one of your own personal devices for seamless transfers and clipboard sync."
-                isTrusted -> "Trusted peers appear as Paired and can auto-save when Quick Save is set to Trusted."
-                else -> "Mark this device as Trusted, My Device, or Block it."
+        SoftOptionList(
+            options = TrustOptions,
+            selected = trustValue(trustLevel),
+            onPick = { choice ->
+                onSetTrust(choice)
+                onDismiss()
             },
+        )
+        Text(
+            text = "Device ID ${deviceId.take(16)}",
             style = SoftType.meta,
             color = s.ink2,
         )
-
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (isBlocked) {
-                SoftButton(
-                    label = "Unblock Device",
-                    onClick = { onSetTrust("Unknown"); onDismiss() },
-                    variant = SoftButtonVariant.Primary,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            } else {
-                SoftButton(
-                    label = if (isTrusted || isMyDevice) "Remove Trust" else "Trust Device",
-                    onClick = { onSetTrust(if (isTrusted || isMyDevice) "Unknown" else "Trusted"); onDismiss() },
-                    variant = SoftButtonVariant.Primary,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (!isMyDevice) {
-                    SoftButton(
-                        label = "Mark as My Device",
-                        onClick = { onSetTrust("MyDevice"); onDismiss() },
-                        variant = SoftButtonVariant.Soft,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                SoftButton(
-                    label = "Block Device",
-                    onClick = { onSetTrust("Blocked"); onDismiss() },
-                    variant = SoftButtonVariant.Danger,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            if (onForget != null) {
-                SoftButton(
-                    label = "Forget Saved Device",
-                    onClick = { onForget(); onDismiss() },
-                    variant = SoftButtonVariant.Danger,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+        if (onForget != null) {
             SoftButton(
-                label = "Close",
-                onClick = onDismiss,
-                variant = SoftButtonVariant.Soft,
+                label = "Forget this device",
+                onClick = { onForget(); onDismiss() },
+                variant = SoftButtonVariant.Danger,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -602,7 +592,7 @@ fun BrowserUploadApprovalDialog(
     SoftSheetContainer(
         onDismiss = { /* Explicit decision required */ },
         dismissOnScrim = false,
-        title = "Browser Upload Request",
+        title = "A browser wants to send you files",
         subtitle = "${approval.clientLabel} • ${approval.fileNames.size} file(s) • ${NexSendAndroidBridge.formatShortSize(approval.totalBytes)}",
     ) {
         if (approval.fileNames.isNotEmpty()) {
@@ -634,12 +624,12 @@ fun BrowserUploadApprovalDialog(
             spacing = 8.dp,
         ) {
             SoftButton(
-                label = "Reject",
+                label = "Decline",
                 onClick = { onDecision(false) },
                 variant = SoftButtonVariant.Danger,
             )
             SoftButton(
-                label = "Allow Upload",
+                label = "Accept",
                 onClick = { onDecision(true) },
                 variant = SoftButtonVariant.Primary,
             )

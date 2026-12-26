@@ -289,6 +289,7 @@ data class ActiveTransferUiModel(
     val statusLabel: String,
     val isPaused: Boolean,
     val isTerminal: Boolean = false,
+    val isDelivered: Boolean = false,
     val percentComplete: Float,
     val bytesTransferred: Long = 0L,
     val totalBytes: Long = 0L,
@@ -395,8 +396,59 @@ data class OutgoingRetrySpec(
     val fileNames: List<String>,
     val totalBytes: Long,
     val textPayload: String? = null,
-    val createdAtMs: Long = System.currentTimeMillis()
+    val createdAtMs: Long = System.currentTimeMillis(),
+    /** The entries of the send queue this transfer sends. */
+    val stagedFileIds: List<String> = emptyList()
 )
+
+/**
+ * The queued files that are being sent. They leave the queue on screen when the transfer starts,
+ * for good when it is delivered, and come back when it fails, is declined or is cancelled.
+ */
+class SendingQueueTracker {
+    private data class Sending(val fileIds: Set<String>, val startedAtMs: Long)
+
+    private val transfers = HashMap<String, Sending>()
+
+    @Synchronized
+    fun start(transferId: String, fileIds: Collection<String>, nowMs: Long = System.currentTimeMillis()) {
+        if (transferId.isNotBlank() && fileIds.isNotEmpty()) {
+            transfers[transferId] = Sending(fileIds.toSet(), nowMs)
+        }
+    }
+
+    /** Ends a transfer and returns the files to take out of the queue: none if it failed. */
+    @Synchronized
+    fun finish(transferId: String, delivered: Boolean): Set<String> {
+        val done = transfers.remove(transferId) ?: return emptySet()
+        return if (delivered) done.fileIds else emptySet()
+    }
+
+    /**
+     * Catches up with a state read from the core, in case the end of a transfer was reported
+     * before its start was noted here. Returns the files that were delivered.
+     */
+    @Synchronized
+    fun reconcile(
+        delivered: Set<String>,
+        stopped: Set<String>,
+        running: Set<String>,
+        nowMs: Long = System.currentTimeMillis()
+    ): Set<String> {
+        val gone = transfers.keys.filter { it in delivered }.flatMapTo(HashSet()) { finish(it, true) }
+        transfers.entries.removeAll { (id, sending) ->
+            id in stopped || (id !in running && nowMs - sending.startedAtMs > UNKNOWN_TRANSFER_GRACE_MS)
+        }
+        return gone
+    }
+
+    @Synchronized
+    fun fileIds(): Set<String> = transfers.values.flatMapTo(HashSet()) { it.fileIds }
+
+    private companion object {
+        const val UNKNOWN_TRANSFER_GRACE_MS = 60_000L
+    }
+}
 
 class OutgoingRetryRegistry(private val maxEntries: Int = 64) {
     private val entries = LinkedHashMap<String, OutgoingRetrySpec>(16, 0.75f, true)
@@ -646,6 +698,10 @@ class NexSendAndroidBridge(
     private val pausedFileIds = ConcurrentHashMap.newKeySet<String>()
     private val progressByFileId = ConcurrentHashMap<String, Float>()
     private val outgoingRetryRegistry = OutgoingRetryRegistry()
+    private val sendingQueue = SendingQueueTracker()
+    /** Files kept for paired devices that are away; the core sends them from where they are. */
+    @Volatile
+    private var offlineDeliveryPaths: Set<String> = emptySet()
     private val localFailedHistory = ConcurrentHashMap<String, HistoryUiModel>()
     private val perTransferSaveTreeUri = ConcurrentHashMap<String, String>()
     private val perTransferAcceptedRelPaths = ConcurrentHashMap<String, Set<String>>()
@@ -1176,6 +1232,7 @@ class NexSendAndroidBridge(
                             if (completedId == activeOutgoingTransferId) {
                                 activeOutgoingTransferId = null
                             }
+                            unstageFiles(sendingQueue.finish(completedId, delivered = true))
                             outgoingRetryRegistry.remove(completedId)
                             localFailedHistory.remove(completedId)
                         }
@@ -1226,6 +1283,7 @@ class NexSendAndroidBridge(
                         if (failedId.isNotBlank() && failedId == activeOutgoingTransferId) {
                             activeOutgoingTransferId = null
                         }
+                        sendingQueue.finish(failedId, delivered = false)
                         val reason = obj.optString("user_message", "Transfer stopped")
                         if (failedId.isNotBlank() && !_uiState.value.privacyNoHistoryMode) {
                             val retrySpec = outgoingRetryRegistry.lookup(failedId)
@@ -1607,6 +1665,29 @@ class NexSendAndroidBridge(
         return fileCanon.startsWith("$stageCanon${File.separator}")
     }
 
+    /** Copies of files that a retry or a waiting delivery still needs. */
+    private fun pathsInUse(): Set<String> =
+        outgoingRetryRegistry.referencedFilePaths() + offlineDeliveryPaths
+
+    /**
+     * Takes files out of the send queue. Their copies stay on disk, so the history can still open
+     * them; [sweepOrphanedStagedFiles] removes them at the next start or when the queue is cleared.
+     */
+    private fun unstageFiles(fileIds: Collection<String>) {
+        if (fileIds.isEmpty()) return
+        for (fileId in fileIds) {
+            localStagedPaths.remove(fileId)
+            pausedFileIds.remove(fileId)
+            progressByFileId.remove(fileId)
+            val cmd = JSONObject().apply {
+                put("command", "remove_staged_item")
+                put("file_id", fileId)
+            }
+            withNativeHandle { h -> NexSendNative.nativeDispatchCommandJson(h, cmd.toString()) }
+        }
+        persistStagedPaths()
+    }
+
     private fun deleteStagedFileIfOwned(file: File) {
         if (!file.exists() || !file.isFile) return
         if (isFileInsideStageDir(file)) {
@@ -1626,7 +1707,7 @@ class NexSendAndroidBridge(
         if (state.isTransferringNow || state.activeTransfers.any { !it.isTerminal }) return
         safeCatching("CoreBridge", "sweepOrphanedStagedFiles") {
             if (!stageDir.exists()) return@safeCatching
-            val referencedRaw = localStagedPaths.values + outgoingRetryRegistry.referencedFilePaths()
+            val referencedRaw = localStagedPaths.values + pathsInUse()
             val referencedCanon = referencedRaw.mapNotNullTo(HashSet()) { raw ->
                 safeCatching("CoreBridge", "canonical staged path") { File(raw).canonicalPath }
             }
@@ -2252,7 +2333,7 @@ class NexSendAndroidBridge(
             }.orEmpty()
 
             if (cmdName == "clear_staged_items") {
-                val retryPaths = outgoingRetryRegistry.referencedFilePaths()
+                val retryPaths = pathsInUse()
                 val prevPaths = localStagedPaths.values.toList()
                 localStagedPaths.clear()
                 pausedFileIds.clear()
@@ -2918,7 +2999,7 @@ class NexSendAndroidBridge(
     fun removeOrTrashQueueItem(item: StagedFileUiModel) {
         scope.launch {
             awaitNativeReady()
-            val retryPaths = outgoingRetryRegistry.referencedFilePaths()
+            val retryPaths = pathsInUse()
             safeCatching("CoreBridge", "delete removed staged item") {
                 val srcPath = localStagedPaths[item.fileId] ?: item.localPath
                 if (srcPath.isNotBlank() && srcPath !in retryPaths) {
@@ -3958,6 +4039,7 @@ class NexSendAndroidBridge(
             }
             val paths = pathsAndItems.map { it.first }
             val names = pathsAndItems.map { it.second.name }
+            val fileIds = pathsAndItems.map { it.second.fileId }
             val totalBytes = pathsAndItems.sumOf { it.second.sizeBytes }
 
             NexSendAppHolder.startBackgroundService(context)
@@ -3979,6 +4061,7 @@ class NexSendAndroidBridge(
                 if (startedId.isNotBlank()) {
                     startedCount++
                     activeOutgoingTransferId = startedId
+                    sendingQueue.start(startedId, fileIds)
                     outgoingRetryRegistry.register(
                         OutgoingRetrySpec(
                             transferId = startedId,
@@ -3987,7 +4070,8 @@ class NexSendAndroidBridge(
                             targetIpPort = peer.ipPort,
                             filePaths = paths,
                             fileNames = names,
-                            totalBytes = totalBytes
+                            totalBytes = totalBytes,
+                            stagedFileIds = fileIds
                         )
                     )
                 } else {
@@ -4000,7 +4084,8 @@ class NexSendAndroidBridge(
                             targetIpPort = peer.ipPort,
                             filePaths = paths,
                             fileNames = names,
-                            totalBytes = totalBytes
+                            totalBytes = totalBytes,
+                            stagedFileIds = fileIds
                         )
                     )
                     if (!_uiState.value.privacyNoHistoryMode) {
@@ -4110,6 +4195,7 @@ class NexSendAndroidBridge(
             }.orEmpty()
 
             if (newId.isNotBlank()) {
+                sendingQueue.start(newId, spec.stagedFileIds)
                 outgoingRetryRegistry.rebindTransferId(transferId, newId)
                 localFailedHistory.remove(transferId)
                 dismissTransfer(transferId)
@@ -5473,13 +5559,43 @@ class NexSendAndroidBridge(
                     )
                 }
 
+                val activeArr = root.optJSONArray("active_transfers") ?: JSONArray()
+                val activeList = mutableListOf<ActiveTransferUiModel>()
+                for (i in 0 until activeArr.length()) {
+                    val tObj = activeArr.getJSONObject(i)
+                    activeList.add(parseActiveTransferFromJson(tObj))
+                }
+                val histArr = root.optJSONArray("history") ?: JSONArray()
+                val deliveredIds = activeList.filter { it.isDelivered }.mapTo(HashSet()) { it.transferId }
+                for (i in 0 until histArr.length()) {
+                    val hObj = histArr.getJSONObject(i)
+                    if (hObj.optString("status") == "Completed") deliveredIds.add(hObj.optString("transfer_id"))
+                }
+                val deliveredFiles = sendingQueue.reconcile(
+                    delivered = deliveredIds,
+                    stopped = activeList.filter { it.isTerminal && !it.isDelivered }.mapTo(HashSet()) { it.transferId },
+                    running = activeList.filterNot { it.isTerminal }.mapTo(HashSet()) { it.transferId }
+                )
+                unstageFiles(deliveredFiles)
+                val leftTheQueue = deliveredFiles + sendingQueue.fileIds()
+
+                val waitingPaths = HashSet<String>()
+                val deliveriesArr = root.optJSONArray("offline_deliveries") ?: JSONArray()
+                for (i in 0 until deliveriesArr.length()) {
+                    val pathsArr = deliveriesArr.optJSONObject(i)?.optJSONArray("paths") ?: continue
+                    for (pIdx in 0 until pathsArr.length()) waitingPaths.add(pathsArr.getString(pIdx))
+                }
+                offlineDeliveryPaths = waitingPaths
+
                 val stagedArr = root.optJSONArray("staged_send_items") ?: JSONArray()
                 val staged = mutableListOf<StagedFileUiModel>()
                 val liveIds = HashSet<String>()
                 for (i in 0 until stagedArr.length()) {
                     val sObj = stagedArr.getJSONObject(i)
                     val fid = sObj.optString("file_id")
+                    if (fid in deliveredFiles) continue
                     liveIds.add(fid)
+                    if (fid in leftTheQueue) continue
                     staged.add(
                         StagedFileUiModel(
                             fileId = fid,
@@ -5497,7 +5613,6 @@ class NexSendAndroidBridge(
                 }
 
                 val timeFmt = SimpleDateFormat("h:mm a", Locale.US)
-                val histArr = root.optJSONArray("history") ?: JSONArray()
                 val hist = mutableListOf<HistoryUiModel>()
                 for (i in 0 until histArr.length()) {
                     val hObj = histArr.getJSONObject(i)
@@ -5515,7 +5630,10 @@ class NexSendAndroidBridge(
                                 transferId = txId,
                                 fallbackFileName = firstFile
                             )
-                            if (resolved.isNotBlank()) {
+                            // The private copy of a sent file does not outlive the next start.
+                            val stillThere = !directionStr.equals("Sending", ignoreCase = true) ||
+                                resolved.startsWith("content://") || File(resolved).exists()
+                            if (resolved.isNotBlank() && stillThere) {
                                 resolvedSavedPaths.add(resolved)
                             }
                         }
@@ -5546,13 +5664,6 @@ class NexSendAndroidBridge(
                             savedPaths = resolvedSavedPaths
                         )
                     )
-                }
-
-                val activeArr = root.optJSONArray("active_transfers") ?: JSONArray()
-                val activeList = mutableListOf<ActiveTransferUiModel>()
-                for (i in 0 until activeArr.length()) {
-                    val tObj = activeArr.getJSONObject(i)
-                    activeList.add(parseActiveTransferFromJson(tObj))
                 }
 
                 val ips = detectLocalIpv4AddressesCached()
@@ -5875,6 +5986,7 @@ class NexSendAndroidBridge(
             statusLabel = statusStr,
             isPaused = statusStr.contains("Paused", ignoreCase = true),
             isTerminal = isTerminal,
+            isDelivered = statusStr.equals("Completed", ignoreCase = true),
             percentComplete = pct,
             bytesTransferred = doneBytes,
             totalBytes = totalBytes,
@@ -6001,6 +6113,9 @@ class NexSendAndroidBridge(
         if (cleanId.isBlank()) return
         scope.launch {
             awaitNativeReady()
+            val fileIds = _uiState.value.stagedItems
+                .filterNot { it.isPaused || pausedFileIds.contains(it.fileId) }
+                .map { it.fileId }
             val paths = resolveStagedPathsForAction()
             if (paths.isEmpty()) {
                 showToast("Stage files first, then tap Queue for When Online for $displayName")
@@ -6008,10 +6123,16 @@ class NexSendAndroidBridge(
             }
             NexSendAppHolder.startBackgroundService(context)
             val cmdJson = buildQueueForOfflinePeerCommandJson(cleanId, paths)
-            dispatchCommandSuspend(
+            val (_, queueError) = dispatchCommandWithResult(
                 cmdJson,
                 "Queued ${paths.size} item(s) for $displayName — will deliver when online"
             )
+            if (queueError == null) {
+                // The delivery keeps the paths itself, so the files no longer wait in the queue.
+                offlineDeliveryPaths = offlineDeliveryPaths + paths
+                unstageFiles(fileIds)
+                refreshFromRustSuspend()
+            }
         }
     }
 
@@ -6251,31 +6372,18 @@ class NexSendAndroidBridge(
             awaitNativeReady()
             dispatchCommandWithResult(
                 JSONObject().apply {
-                    put("command", "set_peer_favorite")
-                    put("device_id", deviceId)
-                    put("is_favorite", false)
-                }.toString(),
-                toastMessage = null
-            )
-            val (_, removeErr) = dispatchCommandWithResult(
-                JSONObject().apply {
                     put("command", "remove_trust_record")
                     put("device_id", deviceId)
                 }.toString(),
                 toastMessage = null
             )
-            if (removeErr != null) {
-                dispatchCommandWithResult(
-                    JSONObject().apply {
-                        put("command", "set_peer_trust")
-                        put("device_id", deviceId)
-                        put("trust_level", "Unknown")
-                    }.toString(),
-                    toastMessage = null
-                )
-            }
-            refreshFromRustSuspend("Removed saved peer trust record")
+            refreshFromRustSuspend("Device forgotten")
         }
+    }
+
+    /** Forgets the devices that are not paired, or the paired ones too. Own and blocked ones stay. */
+    fun clearKnownDevices(includePaired: Boolean) {
+        dispatchCommand(clearKnownDevicesCommandJson(includePaired), "Devices cleared")
     }
 
     fun stopServiceAndExit(onExited: () -> Unit = {}) {
@@ -6300,6 +6408,82 @@ class NexSendAndroidBridge(
             put("is_favorite", favorite)
         }
         dispatchCommand(cmd.toString(), if (favorite) "Pinned peer to favorites" else "Removed from favorites")
+    }
+
+    fun removeHistoryItem(transferId: String) {
+        if (transferId.isBlank()) return
+        localFailedHistory.remove(transferId)
+        val cmd = JSONObject().apply {
+            put("command", "remove_history_entry")
+            put("transfer_id", transferId)
+        }
+        dispatchCommand(cmd.toString(), "Removed from history")
+    }
+
+    fun shareHistoryItem(item: HistoryUiModel) {
+        shareFilesExternally(
+            item.savedPaths.filter { it.isNotBlank() }.mapIndexed { index, path ->
+                val isUri = path.startsWith("content://")
+                RecentFileUiModel(
+                    id = "${item.transferId}-$index",
+                    name = if (isUri) item.fileName else File(path).name,
+                    category = "File",
+                    sizeBytes = 0L,
+                    localPath = if (isUri) "" else path,
+                    contentUriString = if (isUri) path else "",
+                    accentIndex = 0
+                )
+            }
+        )
+    }
+
+    /**
+     * Opens the folder a received file was saved to: pictures, videos and music have folders of
+     * their own. Falls back to the system's Downloads if no app can show that folder.
+     */
+    fun showInFolder(item: HistoryUiModel) {
+        val saved = item.savedPaths.firstOrNull { it.isNotBlank() } ?: return
+        val folder = safeCatching("CoreBridge", "resolve folder of received file") {
+            val uri = saved.takeIf { it.startsWith("content://") }?.let(Uri::parse)
+            if (uri != null && DocumentsContract.isTreeUri(uri)) {
+                DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri))
+            } else {
+                val relative = if (uri != null) relativeFolderOf(uri) else publicFolderOf(saved)
+                relative?.let {
+                    DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:$it")
+                }
+            }
+        }
+        val attempts = listOfNotNull(
+            folder?.let {
+                Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(it, DocumentsContract.Document.MIME_TYPE_DIR)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            },
+            Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS)
+        )
+        for (intent in attempts) {
+            try {
+                context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return
+            } catch (_: Exception) {
+                // No app for this one, or it may not open the folder: try the next.
+            }
+        }
+        showToast("No app here can show the folder")
+    }
+
+    private fun relativeFolderOf(mediaUri: Uri): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        return context.contentResolver.query(
+            mediaUri,
+            arrayOf(MediaStore.MediaColumns.RELATIVE_PATH),
+            null,
+            null,
+            null
+        )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+            ?.trim('/')
+            ?.takeIf { it.isNotEmpty() }
     }
 
     fun clearTransferHistory() {
@@ -6582,6 +6766,15 @@ class NexSendAndroidBridge(
             append(escapeJsonString(trustLevel.trim()))
             append('}')
         }
+
+        /** The folder of a file on the shared storage, relative to its root; null for private files. */
+        fun publicFolderOf(path: String): String? =
+            File(path).parent?.replace('\\', '/')
+                ?.substringAfter("/storage/emulated/0/", missingDelimiterValue = "")
+                ?.takeIf { it.isNotEmpty() && !it.startsWith("Android/") }
+
+        fun clearKnownDevicesCommandJson(includePaired: Boolean): String =
+            """{"command":"clear_known_devices","include_paired":$includePaired}"""
 
         fun buildQueueForOfflinePeerCommandJson(targetDeviceId: String, paths: List<String>): String = buildString {
             append("""{"command":"queue_for_offline_peer","target_device_id":""")

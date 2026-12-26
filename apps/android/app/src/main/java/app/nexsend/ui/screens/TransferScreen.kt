@@ -1,5 +1,11 @@
 package app.nexsend.ui.screens
 
+import androidx.compose.runtime.LaunchedEffect
+import app.nexsend.ui.soft.softSeedTone
+import app.nexsend.ui.soft.softPlatformIcon
+import app.nexsend.ui.soft.SoftAvatar
+import app.nexsend.ui.components.trustLabel
+import app.nexsend.ui.components.countOf
 import app.nexsend.ui.soft.SoftLabel
 import app.nexsend.ui.soft.SoftScreenTitle
 import app.nexsend.ui.soft.SoftAnimatedItem
@@ -19,7 +25,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,6 +55,8 @@ import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.PeerUiModel
 import app.nexsend.bridge.TransferItemProgressUiModel
 import app.nexsend.service.ApkBundleInstaller
+import app.nexsend.ui.components.HistoryAction
+import app.nexsend.ui.components.HistoryMenuButton
 import app.nexsend.ui.components.LucideIcons
 import app.nexsend.ui.soft.SoftButton
 import app.nexsend.ui.soft.SoftButtonVariant
@@ -83,6 +90,7 @@ fun TransferScreen(
     onOpenWebShare: () -> Unit = {},
     onSendToPeer: (PeerUiModel) -> Unit,
     onOpenHistoryItem: (HistoryUiModel) -> Unit,
+    onHistoryAction: (HistoryUiModel, HistoryAction) -> Unit = { _, _ -> },
 ) {
     val s = soft
     val orderedTransfers = remember(state.activeTransfers) {
@@ -92,8 +100,25 @@ fun TransferScreen(
         orderedTransfers.filter { !it.isTerminal }
     }
     val primaryActive = orderedTransfers.firstOrNull()
+    val reachablePeers = remember(state.nearbyPeers) {
+        state.nearbyPeers.filter { trustLabel(it.trustLevel) != "Blocked" }
+    }
     var confirmClearHistory by remember { mutableStateOf(false) }
-    var selectedSegment by rememberSaveable { mutableIntStateOf(0) } // 0=Active, 1=Queue, 2=History
+    // 0 = in progress, 1 = ready to send, 2 = history
+    var selectedSegment by rememberSaveable {
+        mutableIntStateOf(if (state.activeTransfers.isEmpty() && state.stagedItems.isNotEmpty()) 1 else 0)
+    }
+    // New files open the page that sends them; a transfer that starts opens the page that shows it.
+    var seenStaged by rememberSaveable { mutableIntStateOf(state.stagedItems.size) }
+    LaunchedEffect(state.stagedItems.size) {
+        if (state.stagedItems.size > seenStaged) selectedSegment = 1
+        seenStaged = state.stagedItems.size
+    }
+    var seenActive by rememberSaveable { mutableIntStateOf(state.activeTransfers.size) }
+    LaunchedEffect(state.activeTransfers.size) {
+        if (state.activeTransfers.size > seenActive) selectedSegment = 0
+        seenActive = state.activeTransfers.size
+    }
 
     val enabledStagedCount = remember(state.stagedItems) {
         state.stagedItems.count { !it.isPaused }
@@ -106,7 +131,7 @@ fun TransferScreen(
     ) {
         item(key = "title") {
             SoftRiseIn(index = 0) {
-                SoftScreenTitle(title = "Transfer")
+                SoftScreenTitle(title = "Transfers")
             }
         }
 
@@ -115,8 +140,8 @@ fun TransferScreen(
             SoftRiseIn(index = 0) {
                 SoftSegmentedControl(
                     options = listOf(
-                        "Active",
-                        if (state.stagedItems.isNotEmpty()) "Queue (${state.stagedItems.size})" else "Queue",
+                        "In progress",
+                        if (state.stagedItems.isNotEmpty()) "To send (${state.stagedItems.size})" else "To send",
                         "History",
                     ),
                     selectedIndex = selectedSegment,
@@ -140,7 +165,7 @@ fun TransferScreen(
                             color = s.accentText,
                         )
                         Text(
-                            text = "Staging ${state.stagingFileCount.coerceAtLeast(1)} item(s)...",
+                            text = "Adding ${countOf(state.stagingFileCount.coerceAtLeast(1), "file")}...",
                             style = SoftType.itemTitle,
                             color = s.ink,
                         )
@@ -166,7 +191,7 @@ fun TransferScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             SoftTransferHeroCard(
                                 title = "${primaryActive.direction} · ${primaryActive.peerName}",
-                                subtitle = "${primaryActive.itemCount} item(s) · ${primaryActive.statusLabel}",
+                                subtitle = "${countOf(primaryActive.itemCount, "file")} · ${primaryActive.statusLabel}",
                                 percent = pctInt,
                                 speedText = if (primaryActive.isPaused) "Paused" else formattedSpeed,
                                 etaText = etaText,
@@ -192,7 +217,7 @@ fun TransferScreen(
                             if (primaryActive.items.isNotEmpty()) {
                                 SoftCard(contentPadding = PaddingValues(14.dp)) {
                                     SoftLabel(
-                                        text = "Files in transfer (${primaryActive.items.size})",
+                                        text = countOf(primaryActive.items.size, "file"),
                                         modifier = Modifier.padding(bottom = 8.dp),
                                     )
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -213,12 +238,12 @@ fun TransferScreen(
                                 spacing = 10.dp,
                             ) {
                                 SoftButton(
-                                    label = "+ Add Files",
+                                    label = "Add files",
                                     variant = SoftButtonVariant.Soft,
                                     onClick = onAddFiles,
                                 )
                                 SoftButton(
-                                    label = "+ Folder",
+                                    label = "Add folder",
                                     variant = SoftButtonVariant.Soft,
                                     onClick = onAddFolder,
                                 )
@@ -231,30 +256,44 @@ fun TransferScreen(
                             contentPadding = PaddingValues(22.dp),
                         ) {
                             Text(
-                                text = if (state.stagedItems.isNotEmpty()) "${state.stagedItems.size} item(s) staged" else "Ready to transfer",
+                                text = "Nothing in progress",
                                 style = SoftType.tileTitle,
                                 color = s.onAccentSoft,
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "Add files or a folder below, then tap a nearby device or share over Web Link.",
+                                text = if (state.stagedItems.isNotEmpty()) {
+                                    "${countOf(state.stagedItems.size, "file")} waiting for you to choose a device."
+                                } else {
+                                    "Choose files or a folder, then the device that should get them."
+                                },
                                 style = SoftType.body,
                                 color = s.onAccentSoft.copy(alpha = 0.78f),
                             )
                             Spacer(Modifier.height(16.dp))
+                            if (state.stagedItems.isNotEmpty()) {
+                                SoftButton(
+                                    label = "Choose a device",
+                                    leadingIcon = LucideIcons.Send,
+                                    variant = SoftButtonVariant.Primary,
+                                    onClick = { selectedSegment = 1 },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Spacer(Modifier.height(10.dp))
+                            }
                             SoftButtonRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 spacing = 10.dp,
                             ) {
                                 SoftButton(
-                                    label = "+ Add Files",
+                                    label = "Add files",
                                     variant = SoftButtonVariant.OnPastelInk,
                                     onClick = onAddFiles,
                                     modifier = Modifier
                                         .testTag("transfer_add_files_btn"),
                                 )
                                 SoftButton(
-                                    label = "+ Folder",
+                                    label = "Add folder",
                                     variant = SoftButtonVariant.OnPastelWhite,
                                     onClick = onAddFolder,
                                     modifier = Modifier
@@ -269,7 +308,7 @@ fun TransferScreen(
             // Secondary active/finished transfers
             if (orderedTransfers.size > 1) {
                 item(key = "otherTransfersHeader") {
-                    SoftSectionHeader(title = "Other transfers (${orderedTransfers.size - 1})")
+                    SoftSectionHeader(title = "More transfers")
                 }
                 items(orderedTransfers.drop(1), key = { it.transferId }) { t ->
                     SoftAnimatedItem {
@@ -290,7 +329,7 @@ fun TransferScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "${t.statusLabel} · $secondarySpeed · ${t.itemCount} item(s)",
+                                text = "${t.statusLabel} · $secondarySpeed · ${countOf(t.itemCount, "file")}",
                                 style = SoftType.meta.copy(fontSize = 12.5.sp, lineHeight = 17.sp),
                                 color = s.ink2,
                                 modifier = Modifier.padding(top = 2.dp),
@@ -316,7 +355,7 @@ fun TransferScreen(
                                 } else {
                                     if (isQueuedWaiting) {
                                         SoftButton(
-                                            label = "Send Next",
+                                            label = "Send this first",
                                             leadingIcon = LucideIcons.Send,
                                             variant = SoftButtonVariant.Primary,
                                             onClick = { bridge.prioritizeQueuedTransfer(t.transferId) },
@@ -326,7 +365,7 @@ fun TransferScreen(
                                         label = if (t.isPaused) "Resume" else "Pause",
                                         leadingIcon = if (t.isPaused) LucideIcons.Play else LucideIcons.Pause,
                                         // One filled button per card: pausing is the quieter action
-                                        // while "Send Next" is on offer.
+                                        // while "Send this first" is on offer.
                                         variant = if (isQueuedWaiting) SoftButtonVariant.Soft else SoftButtonVariant.Ink,
                                         onClick = { bridge.controlTransfer(t.transferId, pause = !t.isPaused) },
                                     )
@@ -366,13 +405,13 @@ fun TransferScreen(
                     ) {
                         if (hasMultipleRunning) {
                             SoftButton(
-                                label = if (state.isAllPaused) "Resume All" else "Pause All",
+                                label = if (state.isAllPaused) "Resume all" else "Pause all",
                                 variant = SoftButtonVariant.Ink,
                                 onClick = { bridge.togglePauseAllTransfers() },
                                 modifier = Modifier.weight(1f),
                             )
                             SoftButton(
-                                label = "Cancel All (${activeNonTerminal.size})",
+                                label = "Cancel all",
                                 variant = SoftButtonVariant.Danger,
                                 onClick = { bridge.cancelAllActiveTransfers() },
                                 modifier = Modifier.weight(1f),
@@ -380,7 +419,7 @@ fun TransferScreen(
                         }
                         if (hasFinishedTransfers) {
                             SoftButton(
-                                label = "Clear Finished",
+                                label = "Clear finished",
                                 variant = SoftButtonVariant.Soft,
                                 onClick = { bridge.dismissFinishedTransfers() },
                                 modifier = Modifier.weight(1f),
@@ -391,8 +430,8 @@ fun TransferScreen(
             }
         }
 
-        // ============ STAGED SEND HUB (shown on Active & Queue tabs when items are staged) ============
-        if ((selectedSegment == 0 || selectedSegment == 1) && state.stagedItems.isNotEmpty()) {
+        // ============ STAGED SEND HUB (To send) ============
+        if (selectedSegment == 1 && state.stagedItems.isNotEmpty()) {
             item(key = "stagedSendHub") {
                 SoftCard(
                     backgroundColor = soft.lavender,
@@ -401,48 +440,56 @@ fun TransferScreen(
                 ) {
                     Text(
                         text = if (enabledStagedCount == state.stagedItems.size) {
-                            "Ready to send (${state.stagedItems.size} item(s))"
+                            "Send ${countOf(state.stagedItems.size, "file")} to"
                         } else {
-                            "Ready to send ($enabledStagedCount of ${state.stagedItems.size} enabled)"
+                            "Send $enabledStagedCount of ${countOf(state.stagedItems.size, "file")} to"
                         },
                         style = SoftType.sectionTitle,
                         color = soft.ink,
                     )
                     Spacer(Modifier.height(10.dp))
 
-                    if (state.nearbyPeers.isNotEmpty()) {
+                    if (reachablePeers.isNotEmpty()) {
                         val hasFolderStaged = state.stagedItems.any {
                             it.kind.equals("FolderItem", ignoreCase = true) ||
                                 it.kind.equals("Directory", ignoreCase = true) ||
                                 it.name.contains('/')
                         }
-                        LazyRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            items(state.nearbyPeers, key = { it.deviceId }) { peer ->
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    SoftButton(
-                                        label = "Send to ${peer.displayName}",
-                                        leadingIcon = LucideIcons.Send,
-                                        variant = SoftButtonVariant.Primary,
-                                        enabled = enabledStagedCount > 0,
-                                        onClick = { onSendToPeer(peer) },
-                                    )
-                                    if (hasFolderStaged) {
-                                        SoftButton(
-                                            label = "Sync Delta",
-                                            variant = SoftButtonVariant.OnPastelInk,
-                                            enabled = enabledStagedCount > 0,
-                                            onClick = { bridge.syncStagedFolderDeltaToPeer(peer.deviceId, peer.displayName) },
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            reachablePeers.forEach { peer ->
+                                val (toneBg, toneInk) = softSeedTone(peer.displayName)
+                                val canSend = enabledStagedCount > 0
+                                SoftFileRow(
+                                    title = peer.displayName,
+                                    meta = "${peer.platform} · ${trustLabel(peer.trustLevel)}",
+                                    metaCaps = false,
+                                    onClick = if (canSend) ({ onSendToPeer(peer) }) else null,
+                                    leading = {
+                                        SoftAvatar(
+                                            backgroundColor = toneBg,
+                                            icon = softPlatformIcon(peer.platform),
+                                            iconTint = toneInk,
+                                            size = 40.dp,
                                         )
-                                    }
-                                }
+                                    },
+                                    trailing = if (canSend) {
+                                        { SoftPill(text = "Send", tone = SoftPillTone.Ink, onClick = { onSendToPeer(peer) }) }
+                                    } else null,
+                                    actions = if (hasFolderStaged && canSend) {
+                                        {
+                                            SoftPill(
+                                                text = "Sync folder, changes only",
+                                                tone = SoftPillTone.Ghost,
+                                                onClick = { bridge.syncStagedFolderDeltaToPeer(peer.deviceId, peer.displayName) },
+                                            )
+                                        }
+                                    } else null,
+                                )
                             }
                         }
                     } else {
                         Text(
-                            text = "No nearby devices yet — scan QR, enter a code, or publish over Web Share:",
+                            text = "No devices found yet. Pair one, or share the files as a web link.",
                             style = SoftType.meta.copy(fontSize = 13.sp),
                             color = soft.ink2,
                         )
@@ -460,17 +507,17 @@ fun TransferScreen(
                             onClick = onOpenQrScanner,
                         )
                         SoftButton(
-                            label = "Enter Code",
+                            label = "Enter a code",
                             variant = SoftButtonVariant.OnPastelWhite,
                             onClick = onOpenManualPeer,
                         )
                         SoftButton(
-                            label = if (state.isScanning) "Scanning..." else "Rescan",
+                            label = if (state.isScanning) "Searching" else "Search again",
                             variant = SoftButtonVariant.OnPastelWhite,
                             onClick = { if (!state.isScanning) bridge.scanNetwork() },
                         )
                         SoftButton(
-                            label = "Web Link",
+                            label = "Web link",
                             leadingIcon = LucideIcons.Globe,
                             variant = SoftButtonVariant.OnPastelInk,
                             onClick = {
@@ -485,15 +532,15 @@ fun TransferScreen(
             }
         }
 
-        // ============ QUEUE ITEMS (Shown in Queue tab, plus compact "Up next" preview in Active tab) ============
-        if (selectedSegment == 1 || (selectedSegment == 0 && state.stagedItems.isNotEmpty())) {
+        // ============ FILES TO SEND ============
+        if (selectedSegment == 1) {
             item(key = "queueHeader") {
                 SoftSectionHeader(
-                    title = if (selectedSegment == 0) "Up next" else "Staged queue (${state.stagedItems.size})",
+                    title = "Files",
                     trailing = if (state.stagedItems.isNotEmpty()) {
                         {
                             SoftPill(
-                                text = "Clear Queue",
+                                text = "Clear all",
                                 tone = SoftPillTone.Bad,
                                 onClick = { bridge.clearStagedQueue() },
                             )
@@ -506,14 +553,14 @@ fun TransferScreen(
                 item(key = "emptyQueue") {
                     SoftEmptyState(
                         icon = LucideIcons.FolderPlus,
-                        title = "Transfer queue is empty",
-                        subtitle = "Stage files or folders to send to nearby devices or over Web Share.",
+                        title = "Nothing to send yet",
+                        subtitle = "Choose files or a folder. They wait here until you pick a device.",
                         iconBg = soft.mint,
                         iconTint = soft.ok,
                         action = {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                SoftButton(label = "+ Files", variant = SoftButtonVariant.Primary, onClick = onAddFiles)
-                                SoftButton(label = "+ Folder", variant = SoftButtonVariant.Ink, onClick = onAddFolder)
+                                SoftButton(label = "Add files", variant = SoftButtonVariant.Primary, onClick = onAddFiles)
+                                SoftButton(label = "Add folder", variant = SoftButtonVariant.Ink, onClick = onAddFolder)
                             }
                         },
                     )
@@ -563,7 +610,7 @@ fun TransferScreen(
                                     Text(
                                         text = buildString {
                                             append("${item.kind} · ${NexSendAndroidBridge.formatShortSize(item.sizeBytes)}")
-                                            if (item.isPaused) append(" · Excluded")
+                                            if (item.isPaused) append(" · Not included")
                                         },
                                         style = SoftType.meta,
                                         color = s.ink2,
@@ -573,7 +620,7 @@ fun TransferScreen(
                                 }
                                 SoftCircleButton(
                                     icon = LucideIcons.Close,
-                                    contentDescription = "Remove ${item.name} from queue",
+                                    contentDescription = "Remove ${item.name}",
                                     onClick = { bridge.removeOrTrashQueueItem(item) },
                                     size = 34.dp,
                                     backgroundColor = s.canvas,
@@ -591,11 +638,11 @@ fun TransferScreen(
             val shownHistory = if (selectedSegment == 0) state.historyItems.take(3) else state.historyItems
             item(key = "historyHeader") {
                 SoftSectionHeader(
-                    title = if (selectedSegment == 0) "Done recently" else "Transfer history (${state.historyItems.size})",
+                    title = if (selectedSegment == 0) "Done recently" else "History",
                     trailing = if (selectedSegment == 2 && state.historyItems.isNotEmpty()) {
                         {
                             SoftPill(
-                                text = "Clear History",
+                                text = "Clear history",
                                 tone = SoftPillTone.Bad,
                                 onClick = { confirmClearHistory = true },
                             )
@@ -616,11 +663,11 @@ fun TransferScreen(
                 item(key = "emptyHistory") {
                     SoftEmptyState(
                         icon = LucideIcons.Clock,
-                        title = if (state.privacyNoHistoryMode) "Privacy mode is on" else "No transfer history yet",
+                        title = if (state.privacyNoHistoryMode) "Private mode is on" else "No transfers yet",
                         subtitle = if (state.privacyNoHistoryMode) {
-                            "Completed and interrupted transfers are not recorded while Privacy Mode is active."
+                            "Transfers are not recorded while it is on. Change it in Settings."
                         } else {
-                            "Completed and interrupted transfers will appear here automatically."
+                            "Everything you send and receive is listed here."
                         },
                         iconBg = soft.butter,
                         iconTint = soft.butterInk,
@@ -642,26 +689,34 @@ fun TransferScreen(
                             SoftFileRow(
                                 title = h.fileName,
                                 meta = "${h.direction} · ${h.peerName} · ${NexSendAndroidBridge.formatShortSize(h.totalBytes)} · ${h.formattedTime}",
+                                metaCaps = false,
                                 onClick = if (canOpenLocal) ({ onOpenHistoryItem(h) }) else null,
                                 leading = { SoftFileIconBox(categoryOrName = h.fileName) },
-                                trailing = {
-                                    when {
-                                        canRetryHistory -> SoftPill(
-                                            text = "Retry",
-                                            tone = SoftPillTone.SoftOrange,
-                                            onClick = { bridge.retryOutgoingTransfer(h.transferId) },
-                                        )
-                                        canOpenLocal -> SoftPill(
-                                            text = if (isIncomingApk) "Install" else "Open",
-                                            tone = SoftPillTone.Canvas,
-                                            onClick = { onOpenHistoryItem(h) },
-                                        )
-                                        else -> SoftPill(
-                                            text = if (isFailedOrCancelled) h.status else "Done",
-                                            tone = if (isFailedOrCancelled) SoftPillTone.Bad else SoftPillTone.Ok,
-                                        )
+                                trailing = when {
+                                    canRetryHistory -> {
+                                        {
+                                            SoftPill(
+                                                text = "Retry",
+                                                tone = SoftPillTone.SoftOrange,
+                                                onClick = { bridge.retryOutgoingTransfer(h.transferId) },
+                                            )
+                                        }
                                     }
+                                    isIncomingApk && canOpenLocal -> {
+                                        {
+                                            SoftPill(
+                                                text = "Install",
+                                                tone = SoftPillTone.Canvas,
+                                                onClick = { onOpenHistoryItem(h) },
+                                            )
+                                        }
+                                    }
+                                    isFailedOrCancelled -> {
+                                        { SoftPill(text = h.status, tone = SoftPillTone.Bad) }
+                                    }
+                                    else -> null
                                 },
+                                end = { HistoryMenuButton(h, state.retryableTransferIds, onHistoryAction) },
                             )
                         }
                     }
@@ -674,10 +729,10 @@ fun TransferScreen(
         SoftSheetContainer(
             onDismiss = { confirmClearHistory = false },
             title = "Clear transfer history?",
-            subtitle = "Downloaded files remain untouched on your device.",
+            subtitle = "Your files stay where they are.",
         ) {
             Text(
-                text = "This removes all past transfer entries from NexSend's activity log.",
+                text = "Only the list of past transfers is removed.",
                 style = SoftType.body,
                 color = s.ink2,
             )
@@ -693,7 +748,7 @@ fun TransferScreen(
                     onClick = { confirmClearHistory = false },
                 )
                 SoftButton(
-                    label = "Clear Log",
+                    label = "Clear history",
                     variant = SoftButtonVariant.Danger,
                     onClick = {
                         confirmClearHistory = false

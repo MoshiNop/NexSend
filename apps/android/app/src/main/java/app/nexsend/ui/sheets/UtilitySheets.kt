@@ -2,6 +2,8 @@
 
 package app.nexsend.ui.sheets
 
+import app.nexsend.ui.components.trustLabel
+import app.nexsend.ui.components.countOf
 import app.nexsend.ui.soft.SoftLabel
 import app.nexsend.ui.soft.softMonogram
 import app.nexsend.ui.soft.SoftButtonRow
@@ -84,15 +86,15 @@ fun LanConfigSheet(
 
     SoftSheetContainer(
         onDismiss = onDismiss,
-        title = "LAN & Port Configuration",
-        subtitle = "Edit listening sockets, multicast group, or add a direct LAN/VPN peer.",
+        title = "Ports",
+        subtitle = "Both devices must use the same discovery port.",
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             SoftLabel("Device name")
             SoftTextField(
                 value = alias,
                 onValueChange = { alias = it.take(40) },
-                placeholder = "Device Display Name",
+                placeholder = "Device name",
                 backgroundColor = s.canvas,
             )
         }
@@ -166,7 +168,7 @@ fun LanConfigSheet(
         }
 
         SoftButton(
-            label = "Apply & Rebind Sockets",
+            label = "Save",
             onClick = {
                 val validationErr = NexSendAndroidBridge.validateLanConfig(
                     discoveryPortStr = discoveryPort,
@@ -208,21 +210,21 @@ fun LanConfigSheet(
         HorizontalDivider(color = s.line)
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SoftLabel("Add manual peer (Direct LAN / VPN)")
+            SoftLabel("Add a device by address")
             SoftTextField(
                 value = manualEndpoint,
                 onValueChange = {
                     manualEndpoint = it
                     manualError = null
                 },
-                placeholder = "192.168.1.42:53319 or nexsend:// link",
+                placeholder = "Address or pairing link",
                 backgroundColor = s.canvas,
             )
             manualError?.let { err ->
                 Text(err, style = SoftType.meta, color = s.bad)
             }
             SoftButton(
-                label = "Add Manual Peer",
+                label = "Add device",
                 onClick = {
                     val err = bridge.addManualPeerChecked(manualEndpoint, null, favorite = true)
                     if (err == null) {
@@ -262,9 +264,9 @@ fun GroupRoomSheet(
 
     SoftSheetContainer(
         onDismiss = onDismiss,
-        title = if (inRoom) "Room $activeRoom" else "Group Transfer Room",
+        title = if (inRoom) "Room $activeRoom" else "Group room",
         subtitle = if (inRoom) {
-            "${roomTargetPeers.size} peer(s) in room • Drop files or messages to everyone at once."
+            "${countOf(roomTargetPeers.size, "other device")} here. Files and messages go to everyone."
         } else {
             "Create a fresh room or enter a 4+ character code to share with a group."
         },
@@ -289,7 +291,7 @@ fun GroupRoomSheet(
                                 color = soft.ink,
                             )
                         }
-                        SoftPill(text = "${roomTargetPeers.size} Online", tone = SoftPillTone.Ink)
+                        SoftPill(text = "${roomTargetPeers.size} online", tone = SoftPillTone.Ink)
                     }
                     SoftButtonRow(
                         modifier = Modifier.fillMaxWidth(),
@@ -302,7 +304,7 @@ fun GroupRoomSheet(
                             leadingIcon = LucideIcons.Copy,
                         )
                         SoftButton(
-                            label = "Leave Room",
+                            label = "Leave",
                             onClick = {
                                 bridge.dispatchCommand(
                                     JSONObject().put("command", "leave_room").toString(),
@@ -317,7 +319,7 @@ fun GroupRoomSheet(
 
             if (state.stagedItems.isNotEmpty() && roomTargetPeers.isNotEmpty()) {
                 SoftButton(
-                    label = "Broadcast ${state.stagedItems.size} Staged Item(s) to Room",
+                    label = "Send ${countOf(state.stagedItems.size, "file")} to the room",
                     onClick = {
                         bridge.sendStagedToPeers(roomTargetPeers)
                         val summary = "${state.stagedItems.size} file(s)"
@@ -338,7 +340,7 @@ fun GroupRoomSheet(
                     backgroundColor = s.canvas,
                 )
                 SoftButton(
-                    label = "Send to Room",
+                    label = "Send message",
                     onClick = {
                         val clean = dropNote.trim()
                         if (clean.isNotEmpty()) {
@@ -376,7 +378,7 @@ fun GroupRoomSheet(
             }
         } else {
             SoftButton(
-                label = "Create New Room",
+                label = "Make a room",
                 onClick = {
                     val code = (100000..999999).random().toString()
                     bridge.dispatchCommand(
@@ -397,11 +399,11 @@ fun GroupRoomSheet(
                 SoftTextField(
                     value = roomCodeInput,
                     onValueChange = { roomCodeInput = it.uppercase().take(12) },
-                    placeholder = "Enter 4–12 character room code",
+                    placeholder = "Room code",
                     backgroundColor = s.canvas,
                 )
                 SoftButton(
-                    label = "Join Room",
+                    label = "Join",
                     onClick = {
                         val clean = roomCodeInput.trim()
                         if (clean.length >= 4) {
@@ -438,7 +440,7 @@ fun ProfileSheet(
 
     SoftSheetContainer(
         onDismiss = onDismiss,
-        title = "Device Identity",
+        title = "This device",
         subtitle = state.deviceModel,
     ) {
         Row(
@@ -461,7 +463,7 @@ fun ProfileSheet(
         SoftTextField(
             value = aliasDraft,
             onValueChange = { aliasDraft = it.take(40) },
-            placeholder = "Device Display Name",
+            placeholder = "Device name",
             backgroundColor = s.canvas,
             modifier = Modifier.testTag("profile_alias_input"),
         )
@@ -471,7 +473,7 @@ fun ProfileSheet(
             spacing = 8.dp,
         ) {
             SoftButton(
-                label = "Save Name",
+                label = "Save name",
                 onClick = {
                     val clean = aliasDraft.trim()
                     if (clean.isNotEmpty()) {
@@ -490,11 +492,11 @@ fun ProfileSheet(
                     .testTag("profile_save_btn"),
             )
             SoftButton(
-                label = "Randomize",
+                label = "Suggest a name",
                 onClick = {
                     bridge.dispatchCommand(
                         JSONObject().put("command", "generate_random_alias").toString(),
-                        "Generated new device alias"
+                        "New device name"
                     )
                 },
                 variant = SoftButtonVariant.Soft,
@@ -510,12 +512,12 @@ fun ProfileSheet(
                 Text("Device ID: ${state.deviceId}", style = SoftType.mono, color = s.ink)
                 Text("Ed25519: ${state.fingerprintHex}", style = SoftType.mono, color = s.ink)
                 Text(
-                    "LAN IPs: ${state.localIps.joinToString(", ").ifBlank { "Offline" }}",
+                    "IP address: ${state.localIps.joinToString(", ").ifBlank { "Offline" }}",
                     style = SoftType.mono,
                     color = s.ink2,
                 )
                 Text(
-                    "Receive Folder: ${state.downloadDir}",
+                    "Saved to: ${state.downloadDir}",
                     style = SoftType.meta,
                     color = s.ink2,
                     maxLines = 3,
@@ -529,13 +531,13 @@ fun ProfileSheet(
             spacing = 8.dp,
         ) {
             SoftButton(
-                label = "Receive Folder",
+                label = "Save folder",
                 onClick = onPickCustomDownloadFolder,
                 variant = SoftButtonVariant.Soft,
                 leadingIcon = LucideIcons.Folder,
             )
             SoftButton(
-                label = "Copy Fingerprint",
+                label = "Copy fingerprint",
                 onClick = { bridge.copyTextToClipboard("Device Fingerprint", state.fingerprintHex) },
                 variant = SoftButtonVariant.Soft,
                 leadingIcon = LucideIcons.Copy,
@@ -605,13 +607,13 @@ fun GlobalSearchSheet(
 
     SoftSheetContainer(
         onDismiss = onDismiss,
-        title = "Global Search",
-        subtitle = "Search nearby peers, received downloads, gallery, apps, history, and vault.",
+        title = "Search",
+        subtitle = "Devices, files, apps and past transfers",
     ) {
         SoftTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = "Type peer name, filename, or app…",
+            placeholder = "Name of a device, file or app",
             leadingIcon = LucideIcons.Search,
             backgroundColor = s.canvas,
             modifier = Modifier
@@ -622,8 +624,8 @@ fun GlobalSearchSheet(
         if (allEmpty) {
             SoftEmptyState(
                 icon = LucideIcons.Search,
-                title = if (q.isEmpty()) "Nothing indexed yet" else "No matches for \"$query\"",
-                subtitle = "Nearby peers, files, installed apps, and transfer history show up here.",
+                title = if (q.isEmpty()) "Nothing here yet" else "No matches for \"$query\"",
+                subtitle = "Devices, files, apps and past transfers show up here.",
             )
         } else {
             LazyColumn(
@@ -635,7 +637,7 @@ fun GlobalSearchSheet(
                 items(peers, key = { "peer-${it.deviceId}" }) { peer ->
                     SoftSearchResultRow(
                         title = peer.displayName,
-                        subtitle = "Online Peer • ${peer.platform} • ${peer.ipPort}",
+                        subtitle = "Nearby · ${peer.platform} · ${trustLabel(peer.trustLevel)}",
                         actionLabel = if (state.stagedItems.isNotEmpty()) "Send" else "Select",
                         badgeBg = soft.mint,
                         onClick = {
@@ -647,11 +649,11 @@ fun GlobalSearchSheet(
                 items(savedPeers, key = { "saved-${it.deviceId}" }) { saved ->
                     SoftSearchResultRow(
                         title = saved.displayName,
-                        subtitle = "Saved Peer (Offline) • ${saved.platform}",
+                        subtitle = "Away · ${saved.platform}",
                         actionLabel = "Copy ID",
                         badgeBg = soft.blush,
                         onClick = {
-                            bridge.copyTextToClipboard("Peer Device ID", saved.deviceId)
+                            bridge.copyTextToClipboard("Device ID", saved.deviceId)
                             onDismiss()
                         },
                     )
@@ -660,7 +662,7 @@ fun GlobalSearchSheet(
                     SoftSearchResultRow(
                         title = rec.name,
                         subtitle = "Recent ${rec.category} • ${NexSendAndroidBridge.formatShortSize(rec.sizeBytes)}",
-                        actionLabel = "Stage",
+                        actionLabel = "Send",
                         badgeBg = soft.lavender,
                         onClick = {
                             bridge.stageRecentItem(rec)
@@ -688,7 +690,7 @@ fun GlobalSearchSheet(
                     SoftSearchResultRow(
                         title = app.appName,
                         subtitle = "App • ${NexSendAndroidBridge.formatShortSize(app.sizeBytes)}",
-                        actionLabel = "Stage APK",
+                        actionLabel = "Send",
                         badgeBg = soft.sky,
                         onClick = {
                             bridge.stageInstalledApp(app) {
@@ -799,8 +801,8 @@ fun AddManualPeerSheet(
 
     SoftSheetContainer(
         onDismiss = onDismiss,
-        title = "Enter Peer Code or IP",
-        subtitle = "Connect directly via 6-digit pairing code, LAN/VPN IP, or nexsend:// link.",
+        title = "Add a device",
+        subtitle = "Type the code the other device shows, or its IP address.",
     ) {
         SoftTextField(
             value = endpoint,
@@ -808,7 +810,7 @@ fun AddManualPeerSheet(
                 endpoint = it
                 errorMessage = null
             },
-            placeholder = "482-910 or 192.168.1.42:${state.transferPort}",
+            placeholder = "Code or IP address",
             backgroundColor = s.canvas,
             modifier = Modifier.testTag("manual_peer_endpoint_input"),
         )
@@ -818,7 +820,7 @@ fun AddManualPeerSheet(
         SoftTextField(
             value = aliasInput,
             onValueChange = { aliasInput = it },
-            placeholder = "Optional device nickname",
+            placeholder = "A name for it, if you like",
             backgroundColor = s.canvas,
         )
         SoftButtonRow(
@@ -857,7 +859,7 @@ fun AppInfoDialog(
     SoftSheetContainer(
         onDismiss = onDismiss,
         title = "About NexSend",
-        subtitle = "Version 0.1.0 • Encrypted LAN & Web Share",
+        subtitle = "Version 0.1.0",
     ) {
         SoftCard(
             backgroundColor = soft.lavender,
@@ -898,14 +900,14 @@ fun AppInfoDialog(
                     color = s.ink2,
                 )
                 Text(
-                    "Receive Folder: ${state.downloadDir}",
+                    "Saved to: ${state.downloadDir}",
                     style = SoftType.meta,
                     color = s.ink2,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
                 SoftChip(
-                    label = "Copy Ed25519 Fingerprint",
+                    label = "Copy fingerprint",
                     selected = false,
                     leadingIcon = LucideIcons.Copy,
                     onClick = { bridge.copyTextToClipboard("Device Fingerprint", state.fingerprintHex) },
@@ -918,7 +920,7 @@ fun AppInfoDialog(
             spacing = 8.dp,
         ) {
             SoftButton(
-                label = "Device Identity",
+                label = "This device",
                 onClick = {
                     onDismiss()
                     onEditDeviceProfile()

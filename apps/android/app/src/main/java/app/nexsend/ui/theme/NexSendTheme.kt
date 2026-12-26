@@ -610,6 +610,27 @@ object SoftMotionSettings {
     }
 }
 
+/** Whether Home draws the devices nearby as a radar or as a list. Remembered on this phone. */
+object SoftNearbyView {
+    private const val PREFS_NAME = "nexsend_soft_prefs"
+    private const val KEY_AS_LIST = "nearby_as_list"
+
+    var asList: Boolean by mutableStateOf(false)
+        private set
+
+    fun load(context: Context) {
+        asList = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_AS_LIST, false)
+    }
+
+    fun setAsList(context: Context, enabled: Boolean) {
+        asList = enabled
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_AS_LIST, enabled)
+            .apply()
+    }
+}
+
 fun resolveIsDarkTheme(themeMode: String, systemDark: Boolean): Boolean = when (themeMode.lowercase()) {
     "light" -> false
     "dark", "amoled" -> true

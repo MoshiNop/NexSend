@@ -209,7 +209,7 @@ fun CameraQrScannerSheet(
 
     SoftSheetContainer(
         onDismiss = onDismiss,
-        title = if (activeTab == 0) "Scan QR Code" else "My Pairing QR",
+        title = if (activeTab == 0) "Scan a code" else "My code",
         subtitle = if (activeTab == 0) {
             "Point at another NexSend device to connect instantly over LAN."
         } else {
@@ -254,7 +254,7 @@ fun CameraQrScannerSheet(
                     spacing = 8.dp,
                 ) {
                     SoftButton(
-                        label = if (isScanningGallery) "Scanning…" else "Scan Photo",
+                        label = if (isScanningGallery) "Scanning…" else "From a photo",
                         onClick = {
                             galleryScanStatus = null
                             galleryPickerLauncher.launch(
@@ -268,7 +268,7 @@ fun CameraQrScannerSheet(
                             .testTag("qr_scan_gallery_btn"),
                     )
                     SoftButton(
-                        label = "Show My QR",
+                        label = "Show my code",
                         onClick = { activeTab = 1 },
                         variant = SoftButtonVariant.Soft,
                         leadingIcon = LucideIcons.QrCode,
@@ -332,7 +332,7 @@ fun CameraQrScannerSheet(
                         manualCode = it
                         manualError = null
                     },
-                    placeholder = "482-910, 192.168.1.42:53319, or nexsend://",
+                    placeholder = "Or type a code or address",
                     backgroundColor = s.canvas,
                     modifier = Modifier.testTag("qr_manual_code_input"),
                 )
@@ -381,13 +381,13 @@ fun CameraQrScannerSheet(
                         spacing = 8.dp,
                     ) {
                         SoftButton(
-                            label = "Copy Code",
+                            label = "Copy code",
                             onClick = onCopyCode,
                             variant = SoftButtonVariant.OnPastelInk,
                             leadingIcon = LucideIcons.Copy,
                         )
                         SoftButton(
-                            label = "Scan Peer",
+                            label = "Scan a code",
                             onClick = { activeTab = 0 },
                             variant = SoftButtonVariant.OnPastelWhite,
                             leadingIcon = LucideIcons.Scan,
@@ -772,7 +772,7 @@ private fun CameraPermissionRationaleCard(
                 )
             }
             Text(
-                text = "Camera Permission Needed",
+                text = "NexSend needs the camera to scan",
                 style = SoftType.sectionTitle,
                 color = soft.ink,
                 textAlign = TextAlign.Center,
@@ -797,7 +797,7 @@ private fun CameraPermissionRationaleCard(
                     variant = SoftButtonVariant.OnPastelInk,
                 )
                 SoftButton(
-                    label = "Scan Photo",
+                    label = "From a photo",
                     onClick = onPickFromGallery,
                     variant = SoftButtonVariant.OnPastelWhite,
                     leadingIcon = LucideIcons.Image,

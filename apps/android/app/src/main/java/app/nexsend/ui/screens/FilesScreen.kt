@@ -1,9 +1,9 @@
 package app.nexsend.ui.screens
 
-import app.nexsend.ui.soft.SoftQuickTileRow
-import app.nexsend.ui.soft.SoftQuickAction
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.IntrinsicSize
+import app.nexsend.ui.soft.SoftSettingDivider
+import app.nexsend.ui.soft.SoftSettingRow
+import app.nexsend.ui.soft.SoftSettingGroup
+import app.nexsend.ui.components.countOf
 import app.nexsend.ui.soft.SoftTextWithPill
 import app.nexsend.ui.soft.SoftScreenTitle
 import app.nexsend.ui.soft.SoftAnimatedItem
@@ -86,10 +86,8 @@ import app.nexsend.ui.soft.SoftChip
 import app.nexsend.ui.soft.SoftCircleButton
 import app.nexsend.ui.soft.SoftEmptyState
 import app.nexsend.ui.soft.SoftFileIconBox
-import app.nexsend.ui.soft.SoftPastelTile
 import app.nexsend.ui.soft.SoftPill
 import app.nexsend.ui.soft.SoftPillTone
-import app.nexsend.ui.soft.SoftQuickTile
 import app.nexsend.ui.soft.SoftRiseIn
 import app.nexsend.ui.soft.SoftSectionHeader
 import app.nexsend.ui.soft.SoftStorageBarItem
@@ -114,12 +112,6 @@ fun FilesScreen(
     contentPadding: PaddingValues,
     searchQuery: String,
     onSearchChange: (String) -> Unit,
-    onPickPhotos: () -> Unit,
-    onPickVideos: () -> Unit,
-    onPickAudio: () -> Unit,
-    onPickDocuments: () -> Unit,
-    onOpenApps: () -> Unit,
-    onPickArchives: () -> Unit,
     onOpenSafeVault: () -> Unit,
     onOpenTrash: () -> Unit,
     onStageRecentFile: (RecentFileUiModel) -> Unit,
@@ -141,6 +133,8 @@ fun FilesScreen(
         FileSortOption.entries.firstOrNull { it.name == selectedSortName } ?: FileSortOption.DATE_DESC
     }
 
+    var showStorage by rememberSaveable { mutableStateOf(false) }
+    var sortMenuOpen by remember { mutableStateOf(false) }
     var selectionModeExplicit by rememberSaveable { mutableStateOf(false) }
     var multiSelect by remember { mutableStateOf(FileMultiSelectState()) }
     val isSelectionMode = selectionModeExplicit || multiSelect.isActive
@@ -267,9 +261,73 @@ fun FilesScreen(
             }
         }
 
-        // 1. Storage: the figure, one thin bar split by kind, and its legend.
-        item(key = "storageCard") {
-            SoftRiseIn(index = 1) {
+        // 3. Search Bar
+        item(key = "search") {
+            SoftTextField(
+                value = searchQuery,
+                onValueChange = onSearchChange,
+                placeholder = "Search your files",
+                leadingIcon = LucideIcons.Search,
+                trailing = if (searchQuery.isNotBlank()) {
+                    {
+                        SoftCircleButton(
+                            icon = LucideIcons.Close,
+                            contentDescription = "Clear search",
+                            onClick = { onSearchChange("") },
+                            size = 32.dp,
+                            backgroundColor = s.canvas,
+                            iconSize = 15.dp,
+                        )
+                    }
+                } else null,
+                modifier = Modifier.testTag("files_search_input"),
+            )
+        }
+
+        // Vault, trash and storage: one line each, so the files start on the first screen.
+        item(key = "places") {
+            SoftSettingGroup {
+                SoftSettingRow(
+                    icon = LucideIcons.Lock,
+                    iconBg = soft.lavender,
+                    iconTint = soft.lavenderInk,
+                    title = "Safe Vault",
+                    subtitle = countOf(state.vaultItems.size, "file") + if (state.vaultUnlocked) " · Unlocked" else " · Locked",
+                    onClick = onOpenSafeVault,
+                    modifier = Modifier.testTag("files_vault_tile"),
+                )
+                SoftSettingDivider()
+                SoftSettingRow(
+                    icon = LucideIcons.Trash2,
+                    iconBg = soft.muted,
+                    iconTint = soft.ink2,
+                    title = "Trash",
+                    subtitle = if (state.trashItems.isEmpty()) "Empty" else countOf(state.trashItems.size, "file") + " you can restore",
+                    onClick = onOpenTrash,
+                    modifier = Modifier.testTag("files_trash_tile"),
+                )
+                SoftSettingDivider()
+                SoftSettingRow(
+                    icon = LucideIcons.Smartphone,
+                    iconBg = soft.sky,
+                    iconTint = soft.skyInk,
+                    title = "Storage",
+                    subtitle = "${state.storageFreeGb} GB free of ${state.storageTotalGb} GB",
+                    onClick = { showStorage = !showStorage },
+                    trailing = {
+                        Icon(
+                            imageVector = if (showStorage) LucideIcons.ChevronUp else LucideIcons.ChevronDown,
+                            contentDescription = if (showStorage) "Hide storage details" else "Show storage details",
+                            tint = s.ink3,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    },
+                )
+            }
+        }
+
+        if (showStorage) {
+            item(key = "storageCard") {
                 SoftCard(contentPadding = PaddingValues(18.dp)) {
                     SoftTextWithPill(
                         label = "Used on device",
@@ -322,29 +380,6 @@ fun FilesScreen(
             }
         }
 
-        // 3. Search Bar
-        item(key = "search") {
-            SoftTextField(
-                value = searchQuery,
-                onValueChange = onSearchChange,
-                placeholder = "Search received or recent files...",
-                leadingIcon = LucideIcons.Search,
-                trailing = if (searchQuery.isNotBlank()) {
-                    {
-                        SoftCircleButton(
-                            icon = LucideIcons.Close,
-                            contentDescription = "Clear search",
-                            onClick = { onSearchChange("") },
-                            size = 32.dp,
-                            backgroundColor = s.canvas,
-                            iconSize = 15.dp,
-                        )
-                    }
-                } else null,
-                modifier = Modifier.testTag("files_search_input"),
-            )
-        }
-
         // 4. Category Filter Chips
         item(key = "categoryChips") {
             // Chips wrap, so no category is ever cut off at the edge of the screen.
@@ -363,78 +398,6 @@ fun FilesScreen(
             }
         }
 
-        // 5. Browse & Stage Media Quick Pickers (6 Android pickers preserved)
-        item(key = "quickPickers") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SoftSectionHeader(title = "Pick & stage")
-                SoftQuickTileRow(
-                    actions = listOf(
-                        SoftQuickAction("Photos", LucideIcons.Image, soft.peach, soft.peachInk, null, onPickPhotos),
-                        SoftQuickAction("Videos", LucideIcons.Film, soft.blush, soft.blushInk, null, onPickVideos),
-                        SoftQuickAction("Audio", LucideIcons.Headphones, soft.pink, soft.pinkInk, null, onPickAudio),
-                        SoftQuickAction("Docs", LucideIcons.FileText, soft.butter, soft.butterInk, null, onPickDocuments),
-                    ),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SoftQuickTile(
-                        label = "Apps (${state.installedApps.size})",
-                        icon = LucideIcons.LayoutGrid,
-                        iconBg = soft.lavender,
-                        iconTint = soft.lavenderInk,
-                        onClick = onOpenApps,
-                        modifier = Modifier.weight(1f),
-                    )
-                    SoftQuickTile(
-                        label = "Archives",
-                        icon = LucideIcons.FileArchive,
-                        iconBg = soft.sky,
-                        iconTint = soft.skyInk,
-                        onClick = onPickArchives,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-        }
-
-        // 6. Safe Vault & Trash Pastel Tiles
-        item(key = "vaultAndTrash") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Min),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                SoftPastelTile(
-                    title = "Safe Vault",
-                    value = state.vaultItems.size.toString(),
-                    subtitle = (if (state.vaultItems.size == 1) "file" else "files") +
-                        " · " + (if (state.vaultUnlocked) "Unlocked" else "PIN locked"),
-                    backgroundColor = soft.card,
-                    height = 132.dp,
-                    onClick = onOpenSafeVault,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .testTag("files_vault_tile"),
-                )
-                SoftPastelTile(
-                    title = "Trash",
-                    value = state.trashItems.size.toString(),
-                    subtitle = "recoverable",
-                    backgroundColor = soft.card,
-                    height = 132.dp,
-                    onClick = onOpenTrash,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .testTag("files_trash_tile"),
-                )
-            }
-        }
-
         // 7. Sort Chips + Select Mode Toggle
         item(key = "sortAndSelect") {
             // Sort choices and the select toggle share one wrapping line.
@@ -443,18 +406,33 @@ fun FilesScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FileSortOption.entries.forEach { opt ->
+                Box {
                     SoftChip(
-                        label = opt.label,
-                        selected = selectedSort == opt,
-                        onClick = { selectedSortName = opt.name },
+                        label = "Sort: ${selectedSort.label}",
+                        selected = false,
+                        leadingIcon = LucideIcons.ChevronDown,
+                        onClick = { sortMenuOpen = true },
                     )
+                    DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                        FileSortOption.entries.forEach { opt ->
+                            DropdownMenuItem(
+                                text = { Text(opt.label, style = SoftType.body, color = s.ink) },
+                                trailingIcon = if (opt == selectedSort) {
+                                    { Icon(LucideIcons.Check, contentDescription = "Chosen", tint = s.accentText, modifier = Modifier.size(17.dp)) }
+                                } else null,
+                                onClick = {
+                                    selectedSortName = opt.name
+                                    sortMenuOpen = false
+                                },
+                            )
+                        }
+                    }
                 }
                 if (allVisibleById.isNotEmpty()) {
                     SoftPill(
                         modifier = Modifier.heightIn(min = 40.dp),
                         text = if (isSelectionMode) "Done" else "Select",
-                        tone = if (isSelectionMode) SoftPillTone.SoftOrange else SoftPillTone.Ink,
+                        tone = if (isSelectionMode) SoftPillTone.SoftOrange else SoftPillTone.Ghost,
                         onClick = {
                             if (isSelectionMode) {
                                 selectionModeExplicit = false
@@ -493,7 +471,7 @@ fun FilesScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             SoftPill(
-                                text = if (multiSelect.count == allVisibleById.size) "Clear All" else "Select All",
+                                text = if (multiSelect.count == allVisibleById.size) "Select none" else "Select all",
                                 tone = SoftPillTone.Canvas,
                                 onClick = {
                                     multiSelect = if (multiSelect.count == allVisibleById.size) {
@@ -505,7 +483,7 @@ fun FilesScreen(
                             )
                             SoftCircleButton(
                                 icon = LucideIcons.Close,
-                                contentDescription = "Exit multi-select",
+                                contentDescription = "Stop selecting",
                                 onClick = {
                                     selectionModeExplicit = false
                                     multiSelect = multiSelect.clear()
@@ -542,14 +520,14 @@ fun FilesScreen(
                             onClick = { bridge.shareFilesExternally(selectedEntries) },
                         )
                         SoftButton(
-                            label = "Vault",
+                            label = "To vault",
                             leadingIcon = LucideIcons.Lock,
                             variant = SoftButtonVariant.Soft,
                             enabled = selectedEntries.isNotEmpty(),
                             onClick = {
                                 if (!state.vaultUnlocked) {
                                     onOpenSafeVault()
-                                    bridge.showToast("Unlock Safe Vault first to encrypt selected files")
+                                    bridge.showToast("Unlock the Safe Vault first")
                                 } else {
                                     if (selectedReceived.isNotEmpty()) {
                                         bridge.moveReceivedFilesToVaultBatch(selectedReceived)
@@ -585,16 +563,16 @@ fun FilesScreen(
         if (state.recentFiles.isEmpty() && !hasMediaReadPerm && searchQuery.isBlank()) {
             item(key = "recentMediaPermPrompt") {
                 SoftCard(contentPadding = PaddingValues(16.dp)) {
-                    Text("Browse recent gallery inline", style = SoftType.itemTitle, color = s.ink)
+                    Text("Show your photos and videos here", style = SoftType.itemTitle, color = s.ink)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Photos & Videos pickers above work with zero permissions. Grant optional media access to also preview thumbnails inline here.",
+                        text = "Optional. Without it you can still send any photo with the + button.",
                         style = SoftType.meta.copy(fontSize = 13.sp),
                         color = s.ink2,
                     )
                     Spacer(Modifier.height(12.dp))
                     SoftButton(
-                        label = "Show Recent Gallery Feed",
+                        label = "Allow",
                         variant = SoftButtonVariant.Ink,
                         onClick = {
                             val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -616,7 +594,7 @@ fun FilesScreen(
         if (filteredReceived.isNotEmpty()) {
             item(key = "receivedHeader") {
                 SoftSectionHeader(
-                    title = "Received downloads",
+                    title = "Received",
                     trailing = { SoftPill("${filteredReceived.size}", tone = SoftPillTone.Ghost) },
                 )
             }
@@ -628,7 +606,7 @@ fun FilesScreen(
                         entry = rec,
                         isSelectionMode = isSelectionMode,
                         isSelected = isSelected,
-                        openLabel = if (isAppPkg) "Install APK" else "Open",
+                        openLabel = if (isAppPkg) "Install" else "Open",
                         onTapRow = {
                             if (isSelectionMode) multiSelect = multiSelect.toggle(rec.id)
                             else onOpenReceivedFile(rec)
@@ -665,7 +643,7 @@ fun FilesScreen(
         if (filteredRecent.isNotEmpty()) {
             item(key = "recentHeader") {
                 SoftSectionHeader(
-                    title = "Recent media",
+                    title = "On this phone",
                     trailing = { SoftPill("${filteredRecent.size}", tone = SoftPillTone.Ghost) },
                 )
             }
@@ -704,7 +682,7 @@ fun FilesScreen(
                             {
                                 if (!state.vaultUnlocked) {
                                     onOpenSafeVault()
-                                    bridge.showToast("Unlock Safe Vault first to encrypt ${rec.name}")
+                                    bridge.showToast("Unlock the Safe Vault first")
                                 } else {
                                     bridge.lockContentUrisIntoSafeVault(listOf(Uri.parse(rec.contentUriString)))
                                 }
@@ -725,11 +703,11 @@ fun FilesScreen(
                 SoftEmptyState(
                     icon = LucideIcons.FolderOpen,
                     title = if (searchQuery.isBlank() && selectedCategoryFilter == "All") {
-                        "No downloads or recent files yet"
+                        "No files yet"
                     } else {
-                        "No matching $selectedCategoryFilter files"
+                        "Nothing matches"
                     },
-                    subtitle = "Tap any category tile above to stage Photos, Videos, Audio, Documents, Apps, or Archives.",
+                    subtitle = "Files you receive show up here. To send something, tap the + button.",
                     iconBg = soft.lavender,
                     iconTint = soft.lavenderInk,
                 )
