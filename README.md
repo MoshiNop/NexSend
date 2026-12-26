@@ -7,16 +7,10 @@
 **Encrypted file transfer between your devices, directly over the local network.**<br>
 No account, no cloud upload, no telemetry. One Rust engine behind every app.
 
-![Rust](https://img.shields.io/badge/Rust-2B2430?logo=rust&logoColor=white)
-![Kotlin](https://img.shields.io/badge/Kotlin-7F52FF?logo=kotlin&logoColor=white)
-![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-2F6B52?logo=jetpackcompose&logoColor=white)
-![Tauri](https://img.shields.io/badge/Tauri-24384F?logo=tauri&logoColor=white)
-![React](https://img.shields.io/badge/React-20556B?logo=react&logoColor=white)
-![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
-
-![Version](https://img.shields.io/badge/version-0.1.0-A3423F)
+![Rust](https://img.shields.io/badge/engine-Rust-A3423F?logo=rust&logoColor=white)
+[![Version](https://img.shields.io/github/v/release/MoshiNop/NexSend?label=version&color=A3423F)](https://github.com/MoshiNop/NexSend/releases/latest)
 ![Platforms](https://img.shields.io/badge/platforms-Android%20%C2%B7%20Windows%20%C2%B7%20Linux%20%C2%B7%20CLI-A3423F)
-![License](https://img.shields.io/badge/license-MIT-A3423F)
+[![License](https://img.shields.io/badge/license-MIT-A3423F)](LICENSE)
 
 <a href="https://github.com/MoshiNop/NexSend/releases/latest/download/NexSend-0.1.0-windows-x64-setup.exe"><img src="assets/brand/download-windows.svg" alt="Download for Windows" height="40"></a>&nbsp;&nbsp;<a href="https://github.com/MoshiNop/NexSend/releases/latest/download/NexSend-0.1.0-android-arm64-v8a.apk"><img src="assets/brand/download-android.svg" alt="Download for Android" height="40"></a>
 
