@@ -378,6 +378,6 @@ A device presented a key that differs from the one saved under the same ID, and 
 
 Start it again. Partial files are kept (as `*.nexsend.part`) and the transfer continues from where it stopped. Old partial files are cleaned up automatically; you can also remove them on the desktop with *Settings → Downloads → Remove unfinished files*.
 
-**The browser page says "This share link has expired" or that sharing is paused**
+**The browser page says "This link has expired" or that sharing is paused**
 
 The link passed its expiry, or Web Share was stopped on your device. Start it again and give the visitor the current link.

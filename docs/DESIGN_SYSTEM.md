@@ -90,7 +90,7 @@ Rules:
 
 - Numbers use tabular figures, so speeds and percentages do not jitter.
 - Uppercase mono labels are for short labels and details. **Never uppercase case-sensitive data**: paths, package names, addresses, codes.
-- Nothing is downloaded: the fonts ship inside the two apps, and the system font covers scripts they lack. The Web Share page names Geist but does not embed it, so a visitor without the font sees their system font.
+- Nothing is downloaded: the fonts ship inside the two apps, and the system font covers scripts they lack. The Web Share page carries its own small copy with Latin letters only.
 
 ## Shape and spacing
 
@@ -138,7 +138,7 @@ Two springier variants are reserved for small parts that should land with a slig
 | **Android phone** | Top bar, scrolling content, floating dock. Settings and Network are pushed screens |
 | **Android, wide** | A side rail replaces the dock |
 | **Desktop** | A frame that never scrolls: sidebar, toolbar, and the panes of the open screen. The window can shrink to 720 × 520, where the sidebar becomes a strip at the bottom; the layout adapts at 1100, 1000, 820 and 600 px |
-| **Web Share page** | A single centred column that works from a phone to a desktop browser |
+| **Web Share page** | The Paper landscape fills the screen and stays still while the cards scroll over it. The title is large only while a visitor waits for approval. Two columns of cards, or one below 760 px with the shared files first |
 
 ## Accessibility
 
@@ -173,7 +173,7 @@ Also:
 
 Tests: `SoftDesignSystemTest.kt` on Android and the theme tests in `desktop_ui.test.tsx`.
 
-The Web Share page has its own light, dark and automatic modes in the Paper palette with the Claret accent. It does not follow the host's palette or accent.
+The Web Share page has its own light, dark and automatic modes in the Paper palette with the Claret accent. It uses the same dunes, paper plane and tick dial as the Android app, drawn as SVG inside the page. It does not follow the host's palette or accent.
 
 ## Adding a palette or an accent
 

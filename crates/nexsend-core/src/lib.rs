@@ -3840,7 +3840,7 @@ mod tests {
         assert!(html_resp.contains("/api/v1/download-check"));
         assert!(html_resp.contains("/api/v1/prepare-upload"));
         assert!(html_resp.contains("inputmode=\"text\""));
-        assert!(html_resp.contains("Waiting for approval on host"));
+        assert!(html_resp.contains("Waiting for approval on the other device"));
 
         // WEB-02/I18N-01: /api/v1/info includes locale_code and max_upload_bytes
         let info_resp = send_http(
