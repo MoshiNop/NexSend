@@ -138,7 +138,7 @@ Two springier variants are reserved for small parts that should land with a slig
 | **Android phone** | Top bar, scrolling content, floating dock. Settings and Network are pushed screens |
 | **Android, wide** | A side rail replaces the dock |
 | **Desktop** | A frame that never scrolls: sidebar, toolbar, and the panes of the open screen. The window can shrink to 720 × 520, where the sidebar becomes a strip at the bottom; the layout adapts at 1100, 1000, 820 and 600 px |
-| **Web Share page** | A slim Paper landscape at the top, tall only while a visitor waits for approval; then two columns of cards, or one below 760 px with the shared files first |
+| **Web Share page** | The Paper landscape fills the screen and stays still while the cards scroll over it. The title is large only while a visitor waits for approval. Two columns of cards, or one below 760 px with the shared files first |
 
 ## Accessibility
 
