@@ -2,6 +2,7 @@
 
 package app.nexsend.ui.screens
 
+import app.nexsend.ui.art.rememberSceneryListState
 import app.nexsend.ui.soft.SoftFitText
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -117,6 +118,7 @@ fun NetworkScreen(
     }
 
     LazyColumn(
+        state = rememberSceneryListState(),
         modifier = Modifier.fillMaxSize(),
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(12.dp),

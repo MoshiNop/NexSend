@@ -1,5 +1,15 @@
 package app.nexsend.ui.sheets
 
+import app.nexsend.ui.art.ArrivalScene
+import app.nexsend.ui.art.DevicePicture
+import app.nexsend.ui.art.landing
+import app.nexsend.ui.components.FilePicture
+import app.nexsend.ui.theme.LocalSoftWindowLayout
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.ImageBitmap
 import app.nexsend.bridge.TrustedDeviceUiModel
 import app.nexsend.ui.components.countOf
 import app.nexsend.ui.components.trustValue
@@ -14,7 +24,6 @@ import android.provider.DocumentsContract
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -42,7 +51,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
@@ -67,7 +75,6 @@ import app.nexsend.ui.soft.SoftButtonVariant
 import app.nexsend.ui.soft.SoftCard
 import app.nexsend.ui.soft.SoftChip
 import app.nexsend.ui.soft.SoftCodeBoxes
-import app.nexsend.ui.soft.SoftAvatar
 import app.nexsend.ui.soft.SoftFloatingDialog
 import app.nexsend.ui.soft.SoftPill
 import app.nexsend.ui.soft.SoftPillTone
@@ -81,6 +88,7 @@ fun IncomingTransferConsentDialog(
     prompt: IncomingTransferPromptUiModel,
     defaultDownloadDir: String,
     storageFreeGb: Int,
+    senderPlatform: String? = null,
     inlineSasPrompt: SasPairingPromptUiModel? = null,
     onDecision: (
         decision: String,
@@ -151,10 +159,30 @@ fun IncomingTransferConsentDialog(
         onDecision(decision, overrideTreeUri, overrideLabel, acceptedIds, acceptedPaths)
     }
 
+    val compact = LocalSoftWindowLayout.current.isCompactHeight
     SoftSheetContainer(
         onDismiss = { /* Explicit Accept or Decline required */ },
         dismissOnScrim = false,
         title = null,
+        banner = {
+            // The device that is asking, with the sun of the landscape behind it.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (compact) 124.dp else 172.dp),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                ArrivalScene(Modifier.fillMaxSize())
+                DevicePicture(
+                    platform = senderPlatform,
+                    name = prompt.senderName,
+                    modifier = Modifier
+                        .padding(bottom = 6.dp)
+                        .landing(3),
+                    size = if (compact) 84.dp else 106.dp,
+                )
+            }
+        },
     ) {
         Column(
             modifier = Modifier
@@ -163,11 +191,6 @@ fun IncomingTransferConsentDialog(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            SoftAvatar(
-                backgroundColor = s.accentSoft,
-                iconTint = s.onAccentSoft,
-                size = 72.dp,
-            )
             Text(
                 text = "${prompt.senderName} wants to send",
                 style = SoftType.tileTitle,
@@ -178,6 +201,33 @@ fun IncomingTransferConsentDialog(
                 text = "${selectedFileIds.size.coerceAtLeast(if (offerItems.isEmpty()) prompt.itemCount else 0)} of ${prompt.itemCount} item(s) • ${NexSendAndroidBridge.formatShortSize(selectedSizeBytes)}",
                 tone = SoftPillTone.SoftOrange,
             )
+            // The first files themselves, fanned out as if laid on the table.
+            if (offerItems.isNotEmpty()) {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp, bottom = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val fan = offerItems.take(4)
+                    val side = minOf(maxWidth / (fan.size.coerceAtLeast(3) + 0.3f), 84.dp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        fan.forEachIndexed { i, item ->
+                            FilePicture(
+                                name = item.relativePath,
+                                preview = rememberOfferPreview(item.thumbnailBase64),
+                                size = side,
+                                modifier = Modifier
+                                    .graphicsLayer {
+                                        translationY = FanLift[i] * density
+                                        alpha = if (item.fileId in selectedFileIds) 1f else 0.35f
+                                    }
+                                    .landing(4 + i, FanTilt[i]),
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         if (hasRiskyFile) {
@@ -240,7 +290,13 @@ fun IncomingTransferConsentDialog(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             SoftCheckMark(checked = isChecked)
-                            IncomingOfferThumbnail(base64Thumb = item.thumbnailBase64)
+                            if (offerItems.size > 4 || item.thumbnailBase64 != null) {
+                                FilePicture(
+                                    name = item.relativePath,
+                                    preview = rememberOfferPreview(item.thumbnailBase64),
+                                    size = 38.dp,
+                                )
+                            }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = item.relativePath,
@@ -360,25 +416,20 @@ fun IncomingTransferConsentDialog(
     }
 }
 
+private val FanTilt = floatArrayOf(-7f, 4f, -3f, 6f)
+private val FanLift = floatArrayOf(3f, -3f, 3f, 0f)
+
+/** The small preview that a sender puts in its request, when there is one. */
 @Composable
-private fun IncomingOfferThumbnail(base64Thumb: String?) {
-    if (base64Thumb.isNullOrBlank()) return
-    val decodedBitmap = remember(base64Thumb) {
+private fun rememberOfferPreview(base64Thumb: String?): ImageBitmap? = remember(base64Thumb) {
+    if (base64Thumb.isNullOrBlank()) {
+        null
+    } else {
         runCatching {
             val clean = base64Thumb.substringAfter("base64,", base64Thumb).trim()
             val bytes = Base64.decode(clean, Base64.DEFAULT)
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
         }.getOrNull()
-    }
-    if (decodedBitmap != null) {
-        Image(
-            bitmap = decodedBitmap,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(10.dp)),
-        )
     }
 }
 

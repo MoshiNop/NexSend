@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Plain cream paper behind the swallow. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="1080"
+    android:viewportHeight="1080">
+    <path android:fillColor="#FFF5ECE2" android:pathData="M1080.00 0.00L1080.00 1080.00L0.00 1080.00L0.00 0.00Z" />
+</vector>

@@ -28,7 +28,7 @@ import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.NexSendAppHolder
 import app.nexsend.bridge.NexSendDiagLog
 import app.nexsend.bridge.safeCatching
-import app.nexsend.ui.MainActivity
+import app.nexsend.ui.NexSendActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -495,7 +495,7 @@ class NexSendTransferService : Service() {
         prompt: app.nexsend.bridge.IncomingTransferPromptUiModel,
         notifId: Int
     ): Notification {
-        val openIntent = Intent(this, MainActivity::class.java).apply {
+        val openIntent = Intent(this, NexSendActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
             putExtra("nexsend_open_tab", "TRANSFER")
         }
@@ -548,7 +548,7 @@ class NexSendTransferService : Service() {
         visitorLabel: String,
         notifId: Int
     ): Notification {
-        val openIntent = Intent(this, MainActivity::class.java).apply {
+        val openIntent = Intent(this, NexSendActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
             putExtra("nexsend_open_tab", "CONNECT")
         }
@@ -597,7 +597,7 @@ class NexSendTransferService : Service() {
         totalBytes: Long,
         notifId: Int
     ): Notification {
-        val openIntent = Intent(this, MainActivity::class.java).apply {
+        val openIntent = Intent(this, NexSendActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
             putExtra("nexsend_open_tab", "CONNECT")
         }
@@ -714,7 +714,7 @@ class NexSendTransferService : Service() {
         val active = activeNonTerminal.firstOrNull()
         val transferring = active != null
 
-        val openIntent = Intent(this, MainActivity::class.java).apply {
+        val openIntent = Intent(this, NexSendActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
             if (transferring) putExtra("nexsend_open_tab", "TRANSFER")
         }

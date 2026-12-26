@@ -1,4 +1,6 @@
 fn main() {
+    // Without this a changed icon does not reach the program until something else changes.
+    println!("cargo:rerun-if-changed=icons");
     tauri_build::build();
 
     // `tauri-build` attaches the Windows application manifest (with Common

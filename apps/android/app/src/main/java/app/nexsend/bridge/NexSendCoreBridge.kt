@@ -184,6 +184,9 @@ data class WifiDirectGroupResult(
 
 interface AndroidPlatformHardwareCallbacks {
     fun setMulticastLock(enabled: Boolean)
+
+    /** Tells the adapter whether the app is open in front of someone. */
+    fun setAppOnScreen(onScreen: Boolean) {}
     fun isMulticastLockHeld(): Boolean = false
     fun setBleDiscovery(enabled: Boolean, payloadBytes: ByteArray)
     fun setBleWakeCallback(localDeviceIdHex: String, onWake: ((ParsedBleFastBeacon) -> Unit)?) {}
@@ -695,6 +698,12 @@ class NexSendAndroidBridge(
         get() = initCompleted.get()
 
     private val localStagedPaths = ConcurrentHashMap<String, String>()
+
+    /** Where the files of recent sends are, kept after they leave the queue so they can be shown. */
+    private val sentPaths = android.util.LruCache<String, String>(512)
+
+    /** The file on this phone behind an item that is being sent, when it is known. */
+    fun outgoingPath(fileId: String): String? = localStagedPaths[fileId] ?: sentPaths.get(fileId)
     private val pausedFileIds = ConcurrentHashMap.newKeySet<String>()
     private val progressByFileId = ConcurrentHashMap<String, Float>()
     private val outgoingRetryRegistry = OutgoingRetryRegistry()
@@ -2446,6 +2455,15 @@ class NexSendAndroidBridge(
             }
         }
         return arr
+    }
+
+    /** Keeps the phone listening for other devices for as long as the app is on screen. */
+    fun setAppOnScreen(onScreen: Boolean) {
+        if (isClosed.get()) return
+        // Not handed to another thread: leaving and coming back quickly must stay in that order.
+        safeCatching("CoreBridge", "setAppOnScreen") { hardwareCallbacks.setAppOnScreen(onScreen) }
+        // What came or went while the app was away shows at once.
+        if (onScreen) requestRefreshFromRust()
     }
 
     fun scanNetwork() {
@@ -5602,7 +5620,7 @@ class NexSendAndroidBridge(
                             name = sObj.optString("relative_path"),
                             sizeBytes = sObj.optLong("size_bytes", 0L),
                             kind = sObj.optString("content_kind", "File"),
-                            localPath = localStagedPaths[fid] ?: "",
+                            localPath = localStagedPaths[fid]?.also { sentPaths.put(fid, it) } ?: "",
                             progressFraction = progressByFileId[fid] ?: 1.0f,
                             isPaused = pausedFileIds.contains(fid)
                         )
@@ -6653,6 +6671,7 @@ class NexSendAndroidBridge(
             val h = nativeHandleRef.getAndSet(0L)
             if (h != 0L) {
                 safeCatching("CoreBridge", "release MulticastLock on close") {
+                    hardwareCallbacks.setAppOnScreen(false)
                     hardwareCallbacks.setMulticastLock(false)
                 }
                 safeCatching("CoreBridge", "stopLocalHotspot on close") {

@@ -1,5 +1,11 @@
 package app.nexsend
 
+import app.nexsend.ui.art.DeviceKind
+import app.nexsend.ui.art.FileKind
+import app.nexsend.ui.art.SceneColors
+import app.nexsend.ui.art.deviceKindOf
+import app.nexsend.ui.art.fileKindOf
+import app.nexsend.ui.art.mix
 import app.nexsend.ui.soft.quickTileLabelFit
 import app.nexsend.ui.soft.QuickTileLabelFit
 import androidx.compose.ui.graphics.Color
@@ -186,6 +192,48 @@ class SoftDesignSystemTest {
                 assertTrue("$name icon on a tile", contrast(ink, bg) >= 3.0)
             }
         }
+    }
+
+    @Test
+    fun titlesStayReadableOnEverySky() {
+        for (skin in SoftSkin.entries) for (dark in listOf(false, true)) for (accent in SoftAccent.entries) {
+            val c = softColors(dark, skin, accent)
+            val scene = SceneColors(skin, dark, c.accent, c.canvas)
+            // Titles and the status line stand on the upper sky, and may touch the sun's glow.
+            for (sky in listOf(scene.skyTop, mix(scene.skyTop, scene.skyLow, 0.6f))) {
+                val name = "${skin.id} ${if (dark) "night" else "day"} ${accent.id}"
+                assertTrue("$name title on the sky", contrast(c.ink, sky) >= 7.0)
+                assertTrue("$name second line on the sky", contrast(c.ink2, sky) >= 4.5)
+            }
+        }
+    }
+
+    @Test
+    fun devicesAreDrawnAsWhatTheyAre() {
+        assertEquals(DeviceKind.Phone, deviceKindOf("Android", "Pixel 8"))
+        assertEquals(DeviceKind.Tablet, deviceKindOf("Android", "Galaxy Tab S9"))
+        assertEquals(DeviceKind.Tv, deviceKindOf("Android", "Living room TV"))
+        assertEquals(DeviceKind.IPhone, deviceKindOf("iOS", "Nadia"))
+        assertEquals(DeviceKind.Tablet, deviceKindOf("iOS", "Nadia's iPad"))
+        assertEquals(DeviceKind.Laptop, deviceKindOf("macOS", "MacBook Pro"))
+        assertEquals(DeviceKind.Desktop, deviceKindOf("macOS", "Mac mini"))
+        assertEquals(DeviceKind.Laptop, deviceKindOf("Windows", "Surface Laptop"))
+        assertEquals(DeviceKind.Desktop, deviceKindOf("Windows", "Studio-PC"))
+        assertEquals(DeviceKind.Browser, deviceKindOf("Browser", "Purple Otter"))
+        assertEquals(DeviceKind.Phone, deviceKindOf(null, null))
+    }
+
+    @Test
+    fun filesAreDrawnByTheirKind() {
+        assertEquals(FileKind.Photo, fileKindOf("DSC_0001.NEF"))
+        assertEquals(FileKind.Video, fileKindOf("trip/clip.mp4", "PhotoOrVideo"))
+        assertEquals(FileKind.Audio, fileKindOf("song.flac"))
+        assertEquals(FileKind.Archive, fileKindOf("backup.tar.gz"))
+        assertEquals(FileKind.App, fileKindOf("notes.apk"))
+        assertEquals(FileKind.Program, fileKindOf("setup.exe"))
+        assertEquals(FileKind.Folder, fileKindOf("Holiday", "Directory"))
+        assertEquals(FileKind.Page, fileKindOf("report.pdf"))
+        assertEquals(FileKind.Page, fileKindOf("README"))
     }
 
     @Test

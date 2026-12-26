@@ -2,6 +2,9 @@
 
 package app.nexsend.ui.sheets
 
+import app.nexsend.ui.art.DevicePicture
+import app.nexsend.ui.art.FileCover
+import app.nexsend.ui.components.FilePicture
 import app.nexsend.ui.components.trustLabel
 import app.nexsend.ui.components.countOf
 import app.nexsend.ui.soft.SoftLabel
@@ -11,7 +14,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -38,7 +40,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -623,9 +624,9 @@ fun GlobalSearchSheet(
 
         if (allEmpty) {
             SoftEmptyState(
-                icon = LucideIcons.Search,
                 title = if (q.isEmpty()) "Nothing here yet" else "No matches for \"$query\"",
                 subtitle = "Devices, files, apps and past transfers show up here.",
+                sceneHeight = 116.dp,
             )
         } else {
             LazyColumn(
@@ -639,7 +640,7 @@ fun GlobalSearchSheet(
                         title = peer.displayName,
                         subtitle = "Nearby · ${peer.platform} · ${trustLabel(peer.trustLevel)}",
                         actionLabel = if (state.stagedItems.isNotEmpty()) "Send" else "Select",
-                        badgeBg = soft.mint,
+                        picture = { DevicePicture(peer.platform, peer.displayName, size = 42.dp, form = peer.formFactor) },
                         onClick = {
                             onSelectPeer(peer)
                             onDismiss()
@@ -651,7 +652,7 @@ fun GlobalSearchSheet(
                         title = saved.displayName,
                         subtitle = "Away · ${saved.platform}",
                         actionLabel = "Copy ID",
-                        badgeBg = soft.blush,
+                        picture = { DevicePicture(saved.platform, saved.displayName, size = 42.dp, away = true) },
                         onClick = {
                             bridge.copyTextToClipboard("Device ID", saved.deviceId)
                             onDismiss()
@@ -663,7 +664,7 @@ fun GlobalSearchSheet(
                         title = rec.name,
                         subtitle = "Recent ${rec.category} • ${NexSendAndroidBridge.formatShortSize(rec.sizeBytes)}",
                         actionLabel = "Send",
-                        badgeBg = soft.lavender,
+                        picture = { FilePicture(rec.name, saved = rec.contentUriString.ifBlank { rec.localPath }, category = rec.category, size = 42.dp) },
                         onClick = {
                             bridge.stageRecentItem(rec)
                             onStagedFromSearch()
@@ -676,7 +677,7 @@ fun GlobalSearchSheet(
                         title = item.name,
                         subtitle = "Received • ${NexSendAndroidBridge.formatShortSize(item.sizeBytes)}",
                         actionLabel = "Open",
-                        badgeBg = soft.butter,
+                        picture = { FilePicture(item.name, saved = item.contentUriString.ifBlank { item.localPath }, category = item.category, size = 42.dp) },
                         onClick = {
                             bridge.openFilePath(
                                 item.contentUriString.ifBlank { item.localPath },
@@ -691,7 +692,7 @@ fun GlobalSearchSheet(
                         title = app.appName,
                         subtitle = "App • ${NexSendAndroidBridge.formatShortSize(app.sizeBytes)}",
                         actionLabel = "Send",
-                        badgeBg = soft.sky,
+                        picture = { InstalledAppIconBadge(packageName = app.packageName) },
                         onClick = {
                             bridge.stageInstalledApp(app) {
                                 onStagedFromSearch()
@@ -705,7 +706,7 @@ fun GlobalSearchSheet(
                         title = v.name,
                         subtitle = "Safe Vault • ${NexSendAndroidBridge.formatShortSize(v.sizeBytes)}",
                         actionLabel = "Export",
-                        badgeBg = soft.pink,
+                        picture = { FileCover(v.name, size = 42.dp) },
                         onClick = {
                             bridge.unlockFromSafeVault(v, null)
                             onDismiss()
@@ -717,7 +718,7 @@ fun GlobalSearchSheet(
                         title = h.fileName,
                         subtitle = "${h.direction} • ${h.peerName} • ${h.status}",
                         actionLabel = if (h.savedPaths.isNotEmpty()) "Open" else "Copy",
-                        badgeBg = soft.peach,
+                        picture = { FilePicture(h.fileName, saved = h.savedPaths.firstOrNull { it.isNotBlank() }, category = h.kind, size = 42.dp) },
                         onClick = {
                             if (h.savedPaths.isNotEmpty()) {
                                 bridge.openFilePath(
@@ -742,7 +743,7 @@ private fun SoftSearchResultRow(
     title: String,
     subtitle: String,
     actionLabel: String,
-    badgeBg: Color,
+    picture: @Composable () -> Unit,
     onClick: () -> Unit,
 ) {
     val s = soft
@@ -758,12 +759,7 @@ private fun SoftSearchResultRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(10.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .background(badgeBg),
-        )
+        picture()
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,

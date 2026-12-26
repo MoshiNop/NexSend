@@ -1,5 +1,13 @@
 package app.nexsend.ui.soft
 
+import app.nexsend.ui.art.DevicePicture
+import app.nexsend.ui.art.DialLandscape
+import app.nexsend.ui.art.DialPlane
+import app.nexsend.ui.art.FlightTo
+import app.nexsend.ui.art.PaperBurst
+import app.nexsend.ui.art.landing
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -315,6 +323,14 @@ fun SoftBottomBar(
             tab.id to with(density) { px.toDp() + 1.dp }
         }
     }
+    // The plus turns a quarter each time it is used.
+    val reduced = LocalSoftMotion.current.reduced
+    var sends by remember { mutableIntStateOf(0) }
+    val plusTurn by animateFloatAsState(
+        targetValue = sends * 90f,
+        animationSpec = if (reduced) snap() else spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.55f),
+        label = "dock_plus",
+    )
     val slot = 48.dp
     val gap = 2.dp
     val pad = 6.dp
@@ -358,7 +374,13 @@ fun SoftBottomBar(
                     .size(slot)
                     .clip(CircleShape)
                     .background(s.accent, CircleShape)
-                    .softPressable(pressedScale = 0.92f, onClick = onSendFabClick)
+                    .softPressable(
+                        pressedScale = 0.88f,
+                        onClick = {
+                            sends++
+                            onSendFabClick()
+                        },
+                    )
                     .testTag("bottom_send_fab")
                     .semantics {
                         role = Role.Button
@@ -370,7 +392,9 @@ fun SoftBottomBar(
                     imageVector = LucideIcons.Plus,
                     contentDescription = null,
                     tint = s.onAccent,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier
+                        .size(22.dp)
+                        .graphicsLayer { rotationZ = plusTurn },
                 )
             }
             rightTabs.forEach { tab ->
@@ -460,7 +484,14 @@ private fun SoftDockTab(
                 imageVector = tab.icon,
                 contentDescription = null,
                 tint = fg,
-                modifier = Modifier.size(22.dp),
+                modifier = Modifier
+                    .size(22.dp)
+                    .graphicsLayer {
+                        // The icon hops as its destination opens.
+                        val hop = (4f * open * (1f - open)).coerceIn(0f, 1f)
+                        translationY = if (selected) -5.dp.toPx() * hop else 0f
+                        rotationZ = if (selected) -10f * hop else 0f
+                    },
             )
             if (tab.badge != null) {
                 SoftNavBadge(tab.badge, modifier = Modifier.offset(x = 8.dp, y = (-7).dp))
@@ -621,6 +652,10 @@ fun SoftNavRail(
  * A feature tile (Send, Receive, Hotspot, Room, Vault, Trash): its name in small capitals with
  * an arrow at the top, and at the bottom a figure with a line of status beneath it. A tile on
  * the accent container shows its figure in the accent.
+ *
+ * With a [picture] the tile shows it instead of the arrow. [pictureWidth] is the room it takes at
+ * the end of the tile, which the text keeps clear of; without it the picture is a small one that
+ * sits in the arrow's place.
  */
 @Composable
 fun SoftPastelTile(
@@ -632,16 +667,30 @@ fun SoftPastelTile(
     height: Dp = 150.dp,
     value: String? = null,
     arrow: ImageVector = LucideIcons.ArrowUpRight,
+    pictureWidth: Dp = 0.dp,
+    picture: (@Composable () -> Unit)? = null,
 ) {
     val s = soft
     val shape = RoundedCornerShape(28.dp)
     val onAccent = backgroundColor == s.accentSoft
-    Column(
+    val beside = picture != null && pictureWidth > 0.dp
+    Box(
         modifier = modifier
-            .defaultMinSize(minHeight = height)
             .softSurface(backgroundColor, shape, if (onAccent) s.accentLine else s.line)
-            .softPressable(pressedScale = 0.96f, onClick = onClick)
-            .padding(16.dp),
+            .softPressable(pressedScale = 0.96f, onClick = onClick),
+    ) {
+    if (beside) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 8.dp),
+        ) { picture?.invoke() }
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = height)
+            .padding(start = 16.dp, top = 16.dp, bottom = 16.dp, end = 16.dp),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(
@@ -650,7 +699,11 @@ fun SoftPastelTile(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             SoftLabel(text = title, modifier = Modifier.weight(1f), maxLines = 2)
-            Box(
+            if (picture != null) {
+                Box(modifier = Modifier.height(if (beside) 18.dp else 38.dp), contentAlignment = Alignment.Center) {
+                    if (!beside) picture()
+                }
+            } else Box(
                 modifier = Modifier
                     .size(34.dp)
                     .background(if (onAccent) s.accent.copy(alpha = 0.14f) else s.muted, CircleShape),
@@ -664,7 +717,7 @@ fun SoftPastelTile(
                 )
             }
         }
-        Column(modifier = Modifier.padding(top = 14.dp)) {
+        Column(modifier = Modifier.padding(top = 14.dp, end = if (beside) pictureWidth - 2.dp else 0.dp)) {
             if (value != null) {
                 SoftFitText(
                     text = value,
@@ -684,6 +737,7 @@ fun SoftPastelTile(
             )
         }
     }
+    }
 }
 
 /**
@@ -702,6 +756,7 @@ fun SoftQuickTile(
     iconTint: Color = soft.ink,
     labelScale: Float? = null,
     labelLines: Int = 1,
+    picture: (@Composable () -> Unit)? = null,
 ) {
     val s = soft
     Column(
@@ -711,7 +766,7 @@ fun SoftQuickTile(
             .padding(horizontal = QuickTilePadding, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        SoftIconBox(icon = icon, background = iconBg, tint = iconTint, size = 36.dp)
+        if (picture != null) picture() else SoftIconBox(icon = icon, background = iconBg, tint = iconTint, size = 36.dp)
         if (labelScale == null) {
             SoftFitText(
                 text = label,
@@ -753,6 +808,8 @@ data class SoftQuickAction(
     val iconTint: Color,
     val testTag: String?,
     val onClick: () -> Unit,
+    /** Shown in place of the icon. */
+    val picture: (@Composable () -> Unit)? = null,
 )
 
 /**
@@ -818,6 +875,7 @@ fun SoftQuickTileRow(
                     onClick = action.onClick,
                     labelScale = fit.scale,
                     labelLines = fit.lines,
+                    picture = action.picture,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
@@ -973,46 +1031,6 @@ fun SoftFileRow(
     }
 }
 
-/**
- * The icon for a file, on the tone of its kind. Takes a category or a file name.
- */
-@Composable
-fun SoftFileIconBox(
-    categoryOrName: String,
-    modifier: Modifier = Modifier,
-    size: Dp = 42.dp,
-) {
-    val s = soft
-    val lower = categoryOrName.lowercase()
-    val isImage = lower.contains("photo") || lower.contains("image") ||
-        lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp")
-    val isVideo = lower.contains("video") || lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".mov")
-    val isAudio = lower.contains("audio") || lower.endsWith(".mp3") || lower.endsWith(".wav") || lower.endsWith(".flac")
-    val isApp = lower.contains("app") || lower.endsWith(".apk") || lower.endsWith(".apks")
-    val isArchive = lower.contains("archive") || lower.endsWith(".zip") || lower.endsWith(".rar") || lower.endsWith(".7z")
-    val isText = lower.endsWith(".txt") || lower.contains("note")
-
-    val icon = when {
-        isImage -> LucideIcons.Image
-        isVideo -> LucideIcons.Film
-        isAudio -> LucideIcons.Headphones
-        isApp -> LucideIcons.LayoutGrid
-        isArchive -> LucideIcons.FileArchive
-        else -> LucideIcons.FileText
-    }
-    val (bg, fg) = when {
-        isImage -> s.peach to s.peachInk
-        isVideo -> s.blush to s.blushInk
-        isAudio -> s.pink to s.pinkInk
-        isApp -> s.lavender to s.lavenderInk
-        isArchive -> s.sky to s.skyInk
-        isText -> s.mint to s.mintInk
-        else -> s.butter to s.butterInk
-    }
-
-    SoftIconBox(icon = icon, background = bg, tint = fg, modifier = modifier, size = size)
-}
-
 data class SoftStorageBarItem(
     val label: String,
     val percent: Int,
@@ -1124,63 +1142,90 @@ fun SoftStorageBars(
 val SoftEase = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f)
 
 /**
- * Progress as a dial: seventy-two ticks that light up in turn, the leading one in the accent,
- * around the figure. Only the drawing changes as progress moves; nothing is laid out again.
+ * Progress as a dial: seventy-two ticks that light up in turn around a small landscape. The sun
+ * climbs with the progress and the paper plane flies the ring. When everything has arrived the
+ * ring fills with the accent, the sun comes to the middle with a check mark, and scraps of paper
+ * fly. Only drawing and layers change as progress moves; nothing is laid out again.
  */
 @Composable
 fun SoftProgressDial(
     progress: Float,
     modifier: Modifier = Modifier,
     live: Boolean = true,
+    done: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val s = soft
     val reduced = LocalSoftMotion.current.reduced
     val clamped = progress.coerceIn(0f, 1f)
+    // Progress arrives a few times a second; the spring makes one steady movement of it.
     val shown by animateFloatAsState(
         targetValue = clamped,
-        animationSpec = if (reduced) snap() else tween(durationMillis = 520, easing = SoftEase),
+        animationSpec = if (reduced) snap() else spring(stiffness = 45f, dampingRatio = 1f, visibilityThreshold = 0.0004f),
         label = "dial_progress",
+    )
+    val filled by animateFloatAsState(
+        targetValue = if (done) 1f else 0f,
+        animationSpec = if (reduced) snap() else tween(durationMillis = 900, easing = SoftEase),
+        label = "dial_filled",
     )
     val off = s.track
     val on = s.ink
     val head = s.accent
     Box(
         modifier = modifier
-            .sizeIn(maxWidth = 280.dp, maxHeight = 280.dp)
+            .sizeIn(maxWidth = 300.dp, maxHeight = 300.dp)
             .fillMaxWidth()
             .aspectRatio(1f)
             .semantics(mergeDescendants = true) {
                 progressBarRangeInfo = ProgressBarRangeInfo(clamped, 0f..1f)
-            }
-            .drawBehind {
-                val ticks = 72
-                val lit = (shown * ticks + 0.5f).toInt()
-                val radius = size.minDimension / 2f
-                val inner = radius * (128f / 150f)
-                val outer = radius * (146f / 150f)
-                val stroke = 2.2.dp.toPx()
-                for (i in 0 until ticks) {
-                    val angle = (i.toDouble() / ticks) * 2.0 * Math.PI - Math.PI / 2.0
-                    val cos = Math.cos(angle).toFloat()
-                    val sin = Math.sin(angle).toFloat()
-                    val color = when {
-                        i == lit - 1 && shown < 1f && live -> head
-                        i < lit -> on
-                        else -> off
-                    }
-                    drawLine(
-                        color = color,
-                        start = Offset(center.x + cos * inner, center.y + sin * inner),
-                        end = Offset(center.x + cos * outer, center.y + sin * outer),
-                        strokeWidth = stroke,
-                        cap = StrokeCap.Round,
-                    )
-                }
             },
         contentAlignment = Alignment.Center,
     ) {
+        Spacer(
+            Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    val ticks = 72
+                    val lit = (shown * ticks + 0.5f).toInt()
+                    val radius = size.minDimension / 2f
+                    val inner = radius * (126f / 150f)
+                    val outer = radius * (141f / 150f)
+                    val stroke = 2.2.dp.toPx()
+                    for (i in 0 until ticks) {
+                        val angle = (i.toDouble() / ticks) * 2.0 * Math.PI - Math.PI / 2.0
+                        val cos = Math.cos(angle).toFloat()
+                        val sin = Math.sin(angle).toFloat()
+                        val leads = i == lit - 1 && live && !done
+                        val won = i < filled * ticks
+                        // A wave runs along the ring as it fills.
+                        val swell = if (filled > 0f && filled < 1f) {
+                            (1f - kotlin.math.abs(i - filled * ticks) / 7f).coerceAtLeast(0f)
+                        } else {
+                            0f
+                        }
+                        drawLine(
+                            color = if (leads || won) head else if (i < lit) on else off,
+                            start = Offset(center.x + cos * inner, center.y + sin * inner),
+                            end = Offset(
+                                center.x + cos * (outer + swell * radius * 0.05f),
+                                center.y + sin * (outer + swell * radius * 0.05f),
+                            ),
+                            strokeWidth = if (leads) stroke * 1.4f else stroke,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                },
+        )
+        DialLandscape(
+            progress = { shown },
+            done = done,
+            live = live,
+            modifier = Modifier.fillMaxSize(230f / 300f),
+        )
         content()
+        DialPlane(progress = { shown }, live = live, visible = !done && live)
+        PaperBurst(play = done, modifier = Modifier.fillMaxSize())
     }
 }
 
@@ -1205,7 +1250,7 @@ private fun SoftStatCell(value: String, caption: String, modifier: Modifier = Mo
 }
 
 /**
- * The transfer in focus: who it is with, the dial showing how far it is, how fast and how
+ * The transfer in focus: the device it is with, the dial showing how far it is, how fast and how
  * long, and the two actions that apply to it.
  */
 @Composable
@@ -1221,7 +1266,12 @@ fun SoftTransferHeroCard(
     onCancelOrRetry: () -> Unit,
     cancelLabel: String = "Cancel",
     modifier: Modifier = Modifier,
-    stateLabel: String = if (isPaused) "Paused" else "Progress",
+    stateLabel: String? = if (isPaused) "Paused" else null,
+    /** The device at the other end, drawn beside the title. */
+    peerName: String = "",
+    peerPlatform: String? = null,
+    /** Set once everything has arrived: the line that says so, shown in the dial. */
+    doneText: String? = null,
 ) {
     val s = soft
     val clamped = percent.coerceIn(0, 100)
@@ -1231,27 +1281,50 @@ fun SoftTransferHeroCard(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = title,
-                style = SoftType.tileTitle,
-                color = s.ink,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
-            SoftLabel(text = subtitle, maxLines = 3)
+            if (peerName.isNotEmpty()) {
+                DevicePicture(peerPlatform, peerName, modifier = Modifier.landing(), size = 50.dp)
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = SoftType.tileTitle,
+                    color = s.ink,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                SoftLabel(text = subtitle, maxLines = 3)
+            }
         }
 
         SoftProgressDial(
             progress = clamped / 100f,
             live = !isTerminal && !isPaused,
+            done = doneText != null,
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            if (doneText != null) {
+                SoftFitText(
+                    text = doneText,
+                    style = SoftType.tileTitle,
+                    color = s.ink,
+                    minScale = 0.7f,
+                    modifier = Modifier
+                        .fillMaxWidth(0.62f)
+                        .padding(top = 40.dp),
+                )
+            } else Column(
+                modifier = Modifier.padding(bottom = 46.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 Row(verticalAlignment = Alignment.Top) {
                     Text(
                         text = clamped.toString(),
@@ -1263,15 +1336,16 @@ fun SoftTransferHeroCard(
                     Text(
                         text = "%",
                         style = SoftType.heroNumberUnit.copy(fontSize = 20.sp, lineHeight = 24.sp),
-                        color = s.ink3,
+                        color = s.ink2,
                         modifier = Modifier.padding(start = 3.dp, top = 12.dp),
                     )
                 }
-                SoftLabel(text = stateLabel, maxLines = 1)
+                if (stateLabel != null) SoftLabel(text = stateLabel, color = s.ink, maxLines = 1)
             }
         }
 
-        Row(
+        // Speed and time left mean nothing once everything has arrived.
+        if (doneText == null) Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(IntrinsicSize.Min)
@@ -1328,14 +1402,14 @@ const val SoftRadarCapacity = 6
 
 /**
  * Nearby devices as a radar: this device is the dot in the middle and the others sit around
- * it. While the app is looking, a sweep turns and a ring travels outwards. The sweep and the
- * ring move by rotation and scale only, so they cost no layout and no redraw of the radar.
+ * it. The app never stops looking for devices, so a sweep always turns and a ring travels
+ * outwards, also when devices have been found. The sweep and the ring move by rotation and scale
+ * only, so they cost no layout and no redraw of the radar.
  */
 @Composable
 fun SoftNearbyArea(
     peers: List<PeerUiModel>,
     selectedPeerId: String?,
-    isScanning: Boolean,
     onPeerTap: (PeerUiModel) -> Unit,
     modifier: Modifier = Modifier,
     tapHint: String = "Tap a device to send",
@@ -1343,7 +1417,6 @@ fun SoftNearbyArea(
     val s = soft
     val shape = RoundedCornerShape(28.dp)
     val reduced = LocalSoftMotion.current.reduced
-    val searching = isScanning || peers.isEmpty()
     val visiblePeers = peers.take(SoftRadarCapacity)
     val selectedPeer = visiblePeers.firstOrNull { it.deviceId == selectedPeerId }
     val areaHeight = if (peers.isEmpty()) 220.dp else 304.dp
@@ -1384,7 +1457,7 @@ fun SoftNearbyArea(
                 }
             }
 
-            if (searching && !reduced) {
+            if (!reduced) {
                 val transition = rememberInfiniteTransition(label = "soft_radar")
                 val turn by transition.animateFloat(
                     initialValue = 0f,
@@ -1403,6 +1476,7 @@ fun SoftNearbyArea(
                     modifier = Modifier
                         .offset(y = -lift)
                         .size(outer * 2)
+                        .testTag("radar_sweep")
                         .graphicsLayer { rotationZ = turn },
                 ) {
                     drawCircle(
@@ -1446,19 +1520,13 @@ fun SoftNearbyArea(
             visiblePeers.forEachIndexed { idx, peer ->
                 val (fx, fy) = softRadarSlot(idx, visiblePeers.size)
                 val isSelected = peer.deviceId == selectedPeerId
-                val (_, toneInk) = softSeedTone(peer.displayName)
-                val discBg by animateColorAsState(
-                    targetValue = if (isSelected) s.accent else s.card,
-                    animationSpec = tween(260),
-                    label = "radar_disc",
-                )
-                val discEdge by animateColorAsState(
-                    targetValue = if (isSelected) s.accent else s.outline,
-                    animationSpec = tween(260),
-                    label = "radar_edge",
+                val glow by animateFloatAsState(
+                    targetValue = if (isSelected) 1f else 0f,
+                    animationSpec = tween(300),
+                    label = "radar_glow",
                 )
                 val grow by animateFloatAsState(
-                    targetValue = if (isSelected) 1.1f else 1f,
+                    targetValue = if (isSelected) 1.12f else 1f,
                     animationSpec = if (reduced) snap() else spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.7f),
                     label = "radar_lift",
                 )
@@ -1467,7 +1535,7 @@ fun SoftNearbyArea(
                 LaunchedEffect(peer.deviceId) {
                     if (arrive.value < 1f) {
                         delay(idx * 70L)
-                        arrive.animateTo(1f, tween(durationMillis = 600, easing = SoftEase))
+                        arrive.animateTo(1f, spring(dampingRatio = 0.58f, stiffness = Spring.StiffnessMediumLow))
                     }
                 }
                 Column(
@@ -1477,7 +1545,7 @@ fun SoftNearbyArea(
                         .width(nodeWidth)
                         .graphicsLayer {
                             val a = arrive.value
-                            alpha = a
+                            alpha = a.coerceIn(0f, 1f)
                             scaleX = 0.4f + 0.6f * a
                             scaleY = 0.4f + 0.6f * a
                         }
@@ -1490,7 +1558,7 @@ fun SoftNearbyArea(
                         }
                         .padding(vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Box(
                         modifier = Modifier
@@ -1498,16 +1566,16 @@ fun SoftNearbyArea(
                                 scaleX = grow
                                 scaleY = grow
                             }
-                            .size(48.dp)
-                            .softSurface(discBg, CircleShape, discEdge),
+                            .size(54.dp)
+                            .drawBehind {
+                                if (glow > 0f) {
+                                    drawCircle(accent, size.minDimension * 0.5f, alpha = 0.10f * glow)
+                                    drawCircle(accent, size.minDimension * 0.4f, alpha = 0.12f * glow)
+                                }
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = softPlatformIcon(peer.platform),
-                            contentDescription = null,
-                            tint = if (isSelected) s.onAccent else toneInk,
-                            modifier = Modifier.size(20.dp),
-                        )
+                        DevicePicture(peer.platform, peer.displayName, size = 54.dp, form = peer.formFactor)
                     }
                     Text(
                         text = peer.displayName,
@@ -1522,6 +1590,19 @@ fun SoftNearbyArea(
                     )
                 }
             }
+
+            // Choosing a device sends the plane from this phone to it.
+            val chosen = visiblePeers.indexOfFirst { it.deviceId == selectedPeerId }
+            FlightTo(
+                target = selectedPeerId.takeIf { chosen >= 0 },
+                to = if (chosen >= 0) {
+                    val (fx, fy) = softRadarSlot(chosen, visiblePeers.size)
+                    radiusX * fx to radiusY * fy
+                } else {
+                    null
+                },
+                modifier = Modifier.offset(y = -lift),
+            )
         }
 
         Text(

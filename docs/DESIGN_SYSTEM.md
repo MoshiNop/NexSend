@@ -123,7 +123,7 @@ Two springier variants are reserved for small parts that should land with a slig
 | :-- | :-- | :-- |
 | **Dock** | Android | A floating pill with four destinations and a round accent **+** in the middle. The active destination expands to show its label |
 | **Tick dial** | Transfer | 72 ticks around a large percentage; ticks light up in turn and the leading one takes the accent |
-| **Radar** | Home | Concentric rings with nearby devices placed around "you" and a slow sweep in the accent, one turn in 8 seconds. A button above it switches to a plain list, and the choice is kept |
+| **Radar** | Home | Concentric rings with nearby devices placed around "you" and a slow sweep in the accent, one turn in 8 seconds. The sweep keeps turning after devices are found, because the app keeps looking. A button above it switches to a plain list, and the choice is kept |
 | **Segmented control** | Everywhere | A pill track with a raised thumb for one-of-a-few choices |
 | **Option list** | Both apps | One of a few choices with a line of explanation each and a tick on the chosen one: visibility, when files arrive, trust |
 | **Panes** | Desktop | The menu of a screen, its view and, where it helps, a details pane. Each scrolls on its own |

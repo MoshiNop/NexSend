@@ -1,5 +1,8 @@
 package app.nexsend.ui.soft
 
+import app.nexsend.ui.art.LandscapeBanner
+import app.nexsend.ui.art.LocalScenery
+import app.nexsend.ui.art.LocalSceneryPage
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.withStyle
@@ -20,7 +23,6 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -657,10 +659,12 @@ fun SoftScreenTitle(
         append(title)
         if (muted != null) {
             append("\n")
-            withStyle(SpanStyle(color = s.ink3)) { append(muted) }
+            withStyle(SpanStyle(color = s.ink2)) { append(muted) }
         }
     }
     var scale by remember(title, muted) { mutableStateOf(1f) }
+    val scenery = LocalScenery.current
+    val page = LocalSceneryPage.current
     Text(
         text = text,
         style = style.copy(
@@ -675,7 +679,11 @@ fun SoftScreenTitle(
         // A title too wide for a narrow screen or large type steps down until it fits.
         onTextLayout = { result ->
             val lines = if (muted != null) 2 else 1
-            if (result.lineCount > lines && scale > 0.6f) scale = (scale - 0.08f).coerceAtLeast(0.6f)
+            if (result.lineCount > lines && scale > 0.6f) {
+                scale = (scale - 0.08f).coerceAtLeast(0.6f)
+            } else {
+                scenery?.titleEndsAt(page, (0 until result.lineCount).maxOf { result.getLineRight(it) })
+            }
         },
         modifier = modifier
             .fillMaxWidth()
@@ -844,6 +852,8 @@ fun SoftSettingRow(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     onClick: (() -> Unit)? = null,
+    /** A picture in place of the icon, such as the device the row is about. */
+    picture: (@Composable () -> Unit)? = null,
     trailing: @Composable () -> Unit = {
         Icon(
             imageVector = LucideIcons.ChevronRight,
@@ -863,7 +873,7 @@ fun SoftSettingRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(13.dp),
     ) {
-        SoftIconBox(icon = icon, background = iconBg, tint = iconTint, size = 38.dp)
+        if (picture != null) picture() else SoftIconBox(icon = icon, background = iconBg, tint = iconTint, size = 38.dp)
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
@@ -1054,6 +1064,8 @@ fun SoftSheetContainer(
     subtitle: String? = null,
     headerSlot: (@Composable () -> Unit)? = null,
     dismissOnScrim: Boolean = true,
+    /** A picture across the top of the sheet, behind its handle. */
+    banner: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val s = soft
@@ -1086,18 +1098,21 @@ fun SoftSheetContainer(
             shouldDismissOnBackPress = dismissOnScrim,
         ),
         dragHandle = {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 12.dp, bottom = 10.dp),
-                contentAlignment = Alignment.Center,
-            ) {
+            Box(contentAlignment = Alignment.TopCenter) {
+                banner?.invoke()
                 Box(
                     modifier = Modifier
-                        .size(width = 36.dp, height = 4.dp)
-                        .clip(CircleShape)
-                        .background(s.track, CircleShape),
-                )
+                        .fillMaxWidth()
+                        .padding(top = 12.dp, bottom = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 36.dp, height = 4.dp)
+                            .clip(CircleShape)
+                            .background(if (banner != null) s.ink.copy(alpha = 0.34f) else s.track, CircleShape),
+                    )
+                }
             }
         },
     ) {
@@ -1321,7 +1336,8 @@ fun SoftProgressBar(
     val clamped = progress.coerceIn(0f, 1f)
     val shown by animateFloatAsState(
         targetValue = clamped,
-        animationSpec = if (reduced) snap() else tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        // A soft spring, so progress that arrives in steps is seen as one steady movement.
+        animationSpec = if (reduced) snap() else spring(stiffness = 60f, dampingRatio = 1f, visibilityThreshold = 0.0005f),
         label = "progress_bar",
     )
     Box(
@@ -1346,38 +1362,35 @@ fun SoftProgressBar(
     }
 }
 
+/**
+ * A page or a list with nothing in it yet: a piece of the landscape, and under it what belongs
+ * here and how to begin.
+ */
 @Composable
 fun SoftEmptyState(
-    icon: ImageVector,
     title: String,
     subtitle: String,
     modifier: Modifier = Modifier,
-    iconBg: Color = soft.lavender,
-    iconTint: Color = soft.lavenderInk,
+    sceneHeight: Dp = 148.dp,
     action: (@Composable () -> Unit)? = null,
 ) {
     val s = soft
-    SoftCard(modifier = modifier, contentPadding = PaddingValues(22.dp)) {
+    SoftCard(modifier = modifier, shape = RoundedCornerShape(28.dp), contentPadding = PaddingValues(0.dp)) {
+        LandscapeBanner(height = sceneHeight)
         Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            SoftIconBox(icon = icon, background = iconBg, tint = iconTint, size = 52.dp)
-            Text(
-                text = title,
-                style = SoftType.tileTitle.copy(fontSize = 18.sp),
-                color = s.ink,
-                textAlign = TextAlign.Center,
-            )
+            Text(text = title, style = SoftType.tileTitle, color = s.ink)
             Text(
                 text = subtitle,
-                style = SoftType.meta.copy(fontSize = 13.sp),
+                style = SoftType.meta.copy(fontSize = 13.sp, lineHeight = 19.sp),
                 color = s.ink2,
-                textAlign = TextAlign.Center,
             )
             if (action != null) {
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(8.dp))
                 action()
             }
         }

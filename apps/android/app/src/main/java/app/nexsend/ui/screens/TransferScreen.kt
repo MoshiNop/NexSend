@@ -1,9 +1,10 @@
 package app.nexsend.ui.screens
 
+import app.nexsend.ui.art.DevicePicture
+import app.nexsend.ui.components.FilePicture
+import androidx.compose.foundation.layout.Box
+import app.nexsend.ui.art.rememberSceneryListState
 import androidx.compose.runtime.LaunchedEffect
-import app.nexsend.ui.soft.softSeedTone
-import app.nexsend.ui.soft.softPlatformIcon
-import app.nexsend.ui.soft.SoftAvatar
 import app.nexsend.ui.components.trustLabel
 import app.nexsend.ui.components.countOf
 import app.nexsend.ui.soft.SoftLabel
@@ -63,7 +64,6 @@ import app.nexsend.ui.soft.SoftButtonVariant
 import app.nexsend.ui.soft.SoftCard
 import app.nexsend.ui.soft.SoftCircleButton
 import app.nexsend.ui.soft.SoftEmptyState
-import app.nexsend.ui.soft.SoftFileIconBox
 import app.nexsend.ui.soft.SoftFileRow
 import app.nexsend.ui.soft.SoftPill
 import app.nexsend.ui.soft.SoftProgressBar
@@ -125,6 +125,7 @@ fun TransferScreen(
     }
 
     LazyColumn(
+        state = rememberSceneryListState(),
         modifier = Modifier.fillMaxSize(),
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -197,6 +198,13 @@ fun TransferScreen(
                                 etaText = etaText,
                                 isPaused = primaryActive.isPaused,
                                 isTerminal = primaryActive.isTerminal,
+                                peerName = primaryActive.peerName,
+                                peerPlatform = state.nearbyPeers.firstOrNull { it.displayName == primaryActive.peerName }?.platform
+                                    ?: state.trustedDevices.firstOrNull { it.displayName == primaryActive.peerName }?.platform,
+                                doneText = if (primaryActive.isTerminal && primaryActive.statusLabel.equals("Completed", ignoreCase = true)) {
+                                    val verb = if (primaryActive.direction.equals("Receiving", ignoreCase = true)) "received" else "sent"
+                                    if (primaryActive.itemCount == 1) "File $verb" else "All ${countOf(primaryActive.itemCount, "file")} $verb"
+                                } else null,
                                 cancelLabel = when {
                                     canRetryPrimary -> "Retry"
                                     primaryActive.isTerminal -> "Dismiss"
@@ -250,27 +258,16 @@ fun TransferScreen(
                             }
                         }
                     } else {
-                        SoftCard(
-                            backgroundColor = s.accentSoft,
-                            shape = RoundedCornerShape(28.dp),
-                            contentPadding = PaddingValues(22.dp),
-                        ) {
-                            Text(
-                                text = "Nothing in progress",
-                                style = SoftType.tileTitle,
-                                color = s.onAccentSoft,
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = if (state.stagedItems.isNotEmpty()) {
-                                    "${countOf(state.stagedItems.size, "file")} waiting for you to choose a device."
-                                } else {
-                                    "Choose files or a folder, then the device that should get them."
-                                },
-                                style = SoftType.body,
-                                color = s.onAccentSoft.copy(alpha = 0.78f),
-                            )
-                            Spacer(Modifier.height(16.dp))
+                        SoftEmptyState(
+                            title = "Nothing in progress",
+                            subtitle = if (state.stagedItems.isNotEmpty()) {
+                                "${countOf(state.stagedItems.size, "file")} waiting for you to choose a device."
+                            } else {
+                                "Choose files or a folder, then the device that should get them."
+                            },
+                            sceneHeight = 164.dp,
+                            action = {
+                            Column {
                             if (state.stagedItems.isNotEmpty()) {
                                 SoftButton(
                                     label = "Choose a device",
@@ -287,20 +284,22 @@ fun TransferScreen(
                             ) {
                                 SoftButton(
                                     label = "Add files",
-                                    variant = SoftButtonVariant.OnPastelInk,
+                                    variant = if (state.stagedItems.isEmpty()) SoftButtonVariant.Primary else SoftButtonVariant.Soft,
                                     onClick = onAddFiles,
                                     modifier = Modifier
                                         .testTag("transfer_add_files_btn"),
                                 )
                                 SoftButton(
                                     label = "Add folder",
-                                    variant = SoftButtonVariant.OnPastelWhite,
+                                    variant = SoftButtonVariant.Soft,
                                     onClick = onAddFolder,
                                     modifier = Modifier
                                         .testTag("transfer_add_folder_btn"),
                                 )
                             }
-                        }
+                            }
+                            },
+                        )
                     }
                 }
             }
@@ -457,7 +456,6 @@ fun TransferScreen(
                         }
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             reachablePeers.forEach { peer ->
-                                val (toneBg, toneInk) = softSeedTone(peer.displayName)
                                 val canSend = enabledStagedCount > 0
                                 SoftFileRow(
                                     title = peer.displayName,
@@ -465,12 +463,7 @@ fun TransferScreen(
                                     metaCaps = false,
                                     onClick = if (canSend) ({ onSendToPeer(peer) }) else null,
                                     leading = {
-                                        SoftAvatar(
-                                            backgroundColor = toneBg,
-                                            icon = softPlatformIcon(peer.platform),
-                                            iconTint = toneInk,
-                                            size = 40.dp,
-                                        )
+                                        DevicePicture(peer.platform, peer.displayName, size = 46.dp, form = peer.formFactor)
                                     },
                                     trailing = if (canSend) {
                                         { SoftPill(text = "Send", tone = SoftPillTone.Ink, onClick = { onSendToPeer(peer) }) }
@@ -552,11 +545,8 @@ fun TransferScreen(
             if (state.stagedItems.isEmpty()) {
                 item(key = "emptyQueue") {
                     SoftEmptyState(
-                        icon = LucideIcons.FolderPlus,
                         title = "Nothing to send yet",
                         subtitle = "Choose files or a folder. They wait here until you pick a device.",
-                        iconBg = soft.mint,
-                        iconTint = soft.ok,
                         action = {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 SoftButton(label = "Add files", variant = SoftButtonVariant.Primary, onClick = onAddFiles)
@@ -566,12 +556,9 @@ fun TransferScreen(
                     )
                 }
             } else {
-                itemsIndexed(state.stagedItems, key = { _, item -> "staged-${item.fileId}" }) { idx, item ->
+                items(state.stagedItems, key = { item -> "staged-${item.fileId}" }) { item ->
                     SoftAnimatedItem {
-                        SoftTimelineStep(
-                            done = false,
-                            showConnectorBelow = idx < state.stagedItems.lastIndex,
-                        ) {
+                        Box {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -594,6 +581,12 @@ fun TransferScreen(
                                                 "Exclude ${item.name} from next send"
                                             }
                                         },
+                                )
+                                FilePicture(
+                                    name = item.name,
+                                    saved = item.localPath,
+                                    category = item.kind,
+                                    modifier = Modifier.alpha(if (item.isPaused) 0.45f else 1f),
                                 )
                                 Column(
                                     modifier = Modifier
@@ -662,15 +655,12 @@ fun TransferScreen(
             if (shownHistory.isEmpty()) {
                 item(key = "emptyHistory") {
                     SoftEmptyState(
-                        icon = LucideIcons.Clock,
                         title = if (state.privacyNoHistoryMode) "Private mode is on" else "No transfers yet",
                         subtitle = if (state.privacyNoHistoryMode) {
                             "Transfers are not recorded while it is on. Change it in Settings."
                         } else {
                             "Everything you send and receive is listed here."
                         },
-                        iconBg = soft.butter,
-                        iconTint = soft.butterInk,
                     )
                 }
             } else {
@@ -691,7 +681,7 @@ fun TransferScreen(
                                 meta = "${h.direction} · ${h.peerName} · ${NexSendAndroidBridge.formatShortSize(h.totalBytes)} · ${h.formattedTime}",
                                 metaCaps = false,
                                 onClick = if (canOpenLocal) ({ onOpenHistoryItem(h) }) else null,
-                                leading = { SoftFileIconBox(categoryOrName = h.fileName) },
+                                leading = { FilePicture(h.fileName, saved = h.savedPaths.firstOrNull { it.isNotBlank() }, category = h.kind) },
                                 trailing = when {
                                     canRetryHistory -> {
                                         {
@@ -799,8 +789,13 @@ private fun SoftTransferItemProgressRow(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            FilePicture(
+                name = item.relativePath,
+                saved = remember(item.fileId, item.statusLabel) { bridge.outgoingPath(item.fileId) },
+                size = 42.dp,
+            )
             Text(
                 text = item.relativePath,
                 style = SoftType.body.copy(fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium),

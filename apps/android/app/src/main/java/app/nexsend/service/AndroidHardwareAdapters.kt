@@ -55,6 +55,8 @@ class RealAndroidHardwareAdapter(private val context: Context) : AndroidPlatform
 
     private val lock = Any()
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var engineWantsMulticast = false
+    private var appOnScreen = false
     private var localHotspotReservation: WifiManager.LocalOnlyHotspotReservation? = null
     private var activeAdvertiser: BluetoothLeAdvertiser? = null
     private var activeAdvertiseCallback: AdvertiseCallback? = null
@@ -195,7 +197,21 @@ class RealAndroidHardwareAdapter(private val context: Context) : AndroidPlatform
         ) ?: fallbackIp
     }
 
-    override fun setMulticastLock(enabled: Boolean) {
+    override fun setMulticastLock(enabled: Boolean) = synchronized(lock) {
+        engineWantsMulticast = enabled
+        applyMulticastLock(engineWantsMulticast || appOnScreen)
+    }
+
+    override fun setAppOnScreen(onScreen: Boolean) = synchronized(lock) {
+        appOnScreen = onScreen
+        applyMulticastLock(engineWantsMulticast || appOnScreen)
+    }
+
+    /**
+     * Without this lock many phones drop the announcements of other devices. The engine gives it
+     * up while this device is hidden; the app keeps it as long as someone looks at the list.
+     */
+    private fun applyMulticastLock(enabled: Boolean) {
         val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
         synchronized(lock) {
             if (enabled) {
