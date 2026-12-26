@@ -242,7 +242,6 @@ fun HomeScreen(
                 SoftNearbyArea(
                     peers = sortedNearbyPeers,
                     selectedPeerId = state.pendingTargetPeer?.deviceId,
-                    isScanning = state.isScanning,
                     onPeerTap = onSelectRadarPeer,
                     tapHint = if (stagedCount > 0) {
                         "Tap a device to send ${countOf(stagedCount, "file")}"

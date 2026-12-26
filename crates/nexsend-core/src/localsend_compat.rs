@@ -67,6 +67,8 @@ const HTTP_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 const HTTP_IO_TIMEOUT: Duration = Duration::from_secs(120);
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(6);
 const DISCOVERY_HTTP_TIMEOUT: Duration = Duration::from_millis(550);
+/// Unanswered checks in a row after which a LocalSend device counts as switched off.
+const LOCALSEND_MISSED_CHECKS_UNTIL_GONE: u32 = 2;
 const MAX_JSON_BODY_BYTES: usize = 512 * 1024;
 const MAX_UPLOAD_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 const STREAM_BUF_BYTES: usize = 256 * 1024;
@@ -2448,6 +2450,48 @@ pub async fn scan_localsend_subnets(
     }
 }
 
+/// Counts a check that a known LocalSend device did not answer, and takes the device off the
+/// nearby list at the second one in a row. A device that is switched off says no goodbye, and
+/// would otherwise stay in view until `LOCALSEND_STALE_TIMEOUT_MS`. A device that is only slow
+/// to answer comes back with its next announcement or answered check.
+pub(crate) fn note_missed_localsend_check(
+    core: &NexSendCore,
+    missed: &Mutex<HashMap<SocketAddr, u32>>,
+    meta: &LocalSendEndpointMeta,
+) {
+    let misses = {
+        let mut missed = missed.lock().unwrap_or_else(|e| e.into_inner());
+        let count = missed.entry(meta.addr).or_insert(0);
+        *count += 1;
+        let misses = *count;
+        if misses >= LOCALSEND_MISSED_CHECKS_UNTIL_GONE {
+            // Counted afresh if the device comes back.
+            missed.remove(&meta.addr);
+        }
+        misses
+    };
+    if misses < LOCALSEND_MISSED_CHECKS_UNTIL_GONE
+        || core.peer_protocol_kind_for_id(&meta.device_id) != Some(PeerProtocolKind::LocalSend)
+    {
+        return;
+    }
+    // A device that is busy with a transfer may be too slow to answer, but it is there.
+    let busy = core
+        .state_snapshot(now_unix_ms())
+        .active_transfers
+        .iter()
+        .any(|t| {
+            t.peer_device_id == meta.device_id
+                && matches!(
+                    t.status,
+                    TransferStatus::InProgress | TransferStatus::AwaitingReceiverApproval
+                )
+        });
+    if !busy {
+        core.notify_peer_lost(&meta.device_id);
+    }
+}
+
 async fn send_localsend_multicast_burst(
     sockets: &[Arc<UdpSocket>],
     payload_bytes: Vec<u8>,
@@ -2610,6 +2654,8 @@ pub(crate) fn spawn_runtime_localsend_loop(
                 }
             }
 
+            // Checks in a row that a known LocalSend device has left unanswered.
+            let missed_checks: Arc<Mutex<HashMap<SocketAddr, u32>>> = Arc::default();
             let mut ticker = tokio::time::interval(heartbeat_interval.max(Duration::from_secs(12)));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -2679,6 +2725,7 @@ pub(crate) fn spawn_runtime_localsend_loop(
                         let metas = localsend_endpoints_found_by(core.instance_token());
                         for meta in metas {
                             let core_p = core.clone();
+                            let missed = missed_checks.clone();
                             tokio::spawn(async move {
                                 let use_tls = meta.protocol.eq_ignore_ascii_case("https");
                                 if let Ok((200, body, cert_fp)) = send_localsend_request_once(
@@ -2724,6 +2771,9 @@ pub(crate) fn spawn_runtime_localsend_loop(
                                             now_unix_ms(),
                                         );
                                     }
+                                    missed.lock().unwrap_or_else(|e| e.into_inner()).remove(&meta.addr);
+                                } else {
+                                    note_missed_localsend_check(&core_p, &missed, &meta);
                                 }
                             });
                         }

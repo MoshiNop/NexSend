@@ -1402,14 +1402,14 @@ const val SoftRadarCapacity = 6
 
 /**
  * Nearby devices as a radar: this device is the dot in the middle and the others sit around
- * it. While the app is looking, a sweep turns and a ring travels outwards. The sweep and the
- * ring move by rotation and scale only, so they cost no layout and no redraw of the radar.
+ * it. The app never stops looking for devices, so a sweep always turns and a ring travels
+ * outwards, also when devices have been found. The sweep and the ring move by rotation and scale
+ * only, so they cost no layout and no redraw of the radar.
  */
 @Composable
 fun SoftNearbyArea(
     peers: List<PeerUiModel>,
     selectedPeerId: String?,
-    isScanning: Boolean,
     onPeerTap: (PeerUiModel) -> Unit,
     modifier: Modifier = Modifier,
     tapHint: String = "Tap a device to send",
@@ -1417,7 +1417,6 @@ fun SoftNearbyArea(
     val s = soft
     val shape = RoundedCornerShape(28.dp)
     val reduced = LocalSoftMotion.current.reduced
-    val searching = isScanning || peers.isEmpty()
     val visiblePeers = peers.take(SoftRadarCapacity)
     val selectedPeer = visiblePeers.firstOrNull { it.deviceId == selectedPeerId }
     val areaHeight = if (peers.isEmpty()) 220.dp else 304.dp
@@ -1458,7 +1457,7 @@ fun SoftNearbyArea(
                 }
             }
 
-            if (searching && !reduced) {
+            if (!reduced) {
                 val transition = rememberInfiniteTransition(label = "soft_radar")
                 val turn by transition.animateFloat(
                     initialValue = 0f,
@@ -1477,6 +1476,7 @@ fun SoftNearbyArea(
                     modifier = Modifier
                         .offset(y = -lift)
                         .size(outer * 2)
+                        .testTag("radar_sweep")
                         .graphicsLayer { rotationZ = turn },
                 ) {
                     drawCircle(

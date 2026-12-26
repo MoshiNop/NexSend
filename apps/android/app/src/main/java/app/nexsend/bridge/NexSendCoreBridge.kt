@@ -184,6 +184,9 @@ data class WifiDirectGroupResult(
 
 interface AndroidPlatformHardwareCallbacks {
     fun setMulticastLock(enabled: Boolean)
+
+    /** Tells the adapter whether the app is open in front of someone. */
+    fun setAppOnScreen(onScreen: Boolean) {}
     fun isMulticastLockHeld(): Boolean = false
     fun setBleDiscovery(enabled: Boolean, payloadBytes: ByteArray)
     fun setBleWakeCallback(localDeviceIdHex: String, onWake: ((ParsedBleFastBeacon) -> Unit)?) {}
@@ -2452,6 +2455,15 @@ class NexSendAndroidBridge(
             }
         }
         return arr
+    }
+
+    /** Keeps the phone listening for other devices for as long as the app is on screen. */
+    fun setAppOnScreen(onScreen: Boolean) {
+        if (isClosed.get()) return
+        // Not handed to another thread: leaving and coming back quickly must stay in that order.
+        safeCatching("CoreBridge", "setAppOnScreen") { hardwareCallbacks.setAppOnScreen(onScreen) }
+        // What came or went while the app was away shows at once.
+        if (onScreen) requestRefreshFromRust()
     }
 
     fun scanNetwork() {
@@ -6659,6 +6671,7 @@ class NexSendAndroidBridge(
             val h = nativeHandleRef.getAndSet(0L)
             if (h != 0L) {
                 safeCatching("CoreBridge", "release MulticastLock on close") {
+                    hardwareCallbacks.setAppOnScreen(false)
                     hardwareCallbacks.setMulticastLock(false)
                 }
                 safeCatching("CoreBridge", "stopLocalHotspot on close") {

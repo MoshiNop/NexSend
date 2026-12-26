@@ -1,9 +1,7 @@
 package app.nexsend.ui
 
-import app.nexsend.ui.theme.AppIcon
 import android.Manifest
 import android.app.Activity
-import android.app.ActivityManager
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -54,7 +52,6 @@ class NexSendActivity : ComponentActivity() {
         NexSendAppHolder.warmUpAsync(applicationContext)
         app.nexsend.ui.theme.SoftMotionSettings.load(applicationContext)
         app.nexsend.ui.theme.SoftNearbyView.load(applicationContext)
-        AppIcon.load(applicationContext)
         useFastestRefreshRate()
         // A share intent is acted on once. When the activity is recreated from saved state or
         // reopened from Recents, Android hands back the original intent; staging (and for a
@@ -341,14 +338,15 @@ class NexSendActivity : ComponentActivity() {
             bridge.lockSafeVaultSession()
         }
         uiStoppedAtElapsedMs = 0L
+        bridge.setAppOnScreen(true)
         NexSendAppHolder.warmUpAsync(applicationContext)
     }
 
     override fun onStop() {
         uiStoppedAtElapsedMs = SystemClock.elapsedRealtime()
         NexSendAppHolder.onUiStopped()
+        NexSendAppHolder.getIfAlive()?.setAppOnScreen(false)
         super.onStop()
-        if (isLeftBehind()) AppIcon.apply(applicationContext)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -471,12 +469,6 @@ class NexSendActivity : ComponentActivity() {
             }
         }
     }
-
-    /** True when the user has left the app, not when a file picker or another page is open over it. */
-    private fun isLeftBehind(): Boolean = !isChangingConfigurations && runCatching {
-        getSystemService(ActivityManager::class.java).appTasks.firstOrNull()
-            ?.taskInfo?.topActivity?.className == NexSendActivity::class.java.name
-    }.getOrDefault(false)
 
     override fun onDestroy() {
         super.onDestroy()

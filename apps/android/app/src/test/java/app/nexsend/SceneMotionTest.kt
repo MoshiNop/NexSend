@@ -1,5 +1,7 @@
 package app.nexsend
 
+import androidx.compose.ui.test.onNodeWithTag
+import app.nexsend.ui.soft.SoftNearbyArea
 import android.app.Application
 import android.content.pm.ActivityInfo
 import androidx.activity.ComponentActivity
@@ -159,6 +161,23 @@ class SceneMotionTest {
         assertTrue("the scene moves", clock.seconds > secondsBefore + 1f)
         assertEquals("compositions while the scene moves", emptyList<String>(), composed.distinct())
         assertEquals("layouts while the scene moves", layoutsBefore, layouts)
+    }
+
+    /** The app goes on looking after a device has been found, and the radar must show that. */
+    @Test
+    fun radarKeepsTurningWhenDevicesAreFound() {
+        for (found in listOf(emptyList(), ScreenGalleryFixtures.rich.nearbyPeers)) {
+            ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+                scenario.onActivity {
+                    it.setContent {
+                        NexSendTheme(themeMode = "light", systemDark = false) {
+                            SoftNearbyArea(peers = found, selectedPeerId = null, onPeerTap = {})
+                        }
+                    }
+                }
+                compose.onNodeWithTag("radar_sweep", useUnmergedTree = true).assertExists()
+            }
+        }
     }
 
     @Test

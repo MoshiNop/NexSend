@@ -7,8 +7,8 @@ use crate::discovery::{
 };
 use crate::identity::{DeviceFormFactor, DevicePlatform, DeviceProfile};
 use crate::localsend_compat::{
-    connect_localsend_client_stream, register_localsend_endpoint_meta, send_localsend_request_once,
-    send_text_to_localsend_peer, send_to_localsend_v2_peer, LocalSendEndpointMeta,
+    connect_localsend_client_stream, note_missed_localsend_check, register_localsend_endpoint_meta,
+    send_localsend_request_once, send_text_to_localsend_peer, send_to_localsend_v2_peer, LocalSendEndpointMeta,
     LocalSendHttpServer, LocalSendPeerDto, LocalSendTlsIdentity,
 };
 use crate::net_transport::OutgoingFileSpec;
@@ -16,6 +16,7 @@ use crate::pairdrop_compat::{
     cyrb53, pairdrop_connection_hash, send_files_to_pairdrop_peer, send_text_to_pairdrop_peer,
     spawn_runtime_pairdrop_loop, PAIRDROP_CHUNK_SIZE, PAIRDROP_PARTITION_SIZE,
 };
+use crate::runtime::{NexSendRuntime, RuntimeConfig};
 use crate::settings::{AppSettings, QuickSaveMode};
 use crate::transfer::{TransferContentKind, TransferItemManifest};
 use crate::transport::{TransportEndpoint, TransportKind};
@@ -29,7 +30,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use str0m::change::SdpOffer;
 use str0m::channel::ChannelId;
 use str0m::net::{Protocol, Receive};
@@ -3141,4 +3142,110 @@ async fn test_localsend_sender_identity_comes_from_the_client_certificate() {
         task.abort();
     }
     let _ = std::fs::remove_dir_all(&rx_dir);
+}
+
+fn nearby_ids(core: &NexSendCore) -> Vec<String> {
+    core.state_snapshot(0)
+        .nearby_devices
+        .iter()
+        .map(|d| d.profile.device_id.clone())
+        .collect()
+}
+
+fn see_peer(core: &NexSendCore, id: &str, address: SocketAddr, protocol: PeerProtocolKind) {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    core.notify_compat_peer_discovered(
+        DeviceProfile {
+            device_id: id.to_string(),
+            display_name: id.to_string(),
+            avatar_icon: "phone".to_string(),
+            form_factor: DeviceFormFactor::Phone,
+            platform: DevicePlatform::Android,
+            public_key_hex: "44".repeat(32),
+        },
+        DiscoveryMethod::UdpBroadcast,
+        vec![TransportEndpoint {
+            kind: TransportKind::Lan,
+            address: address.to_string(),
+            rtt_ms: Some(2),
+        }],
+        protocol,
+        None,
+        now,
+    )
+    .expect("peer is recorded");
+}
+
+/// A device that is switched off says no goodbye. The running discovery loop must notice its
+/// silence by itself and tell the app.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_switched_off_device_leaves_the_nearby_list_by_itself() {
+    let dir = temp_test_dir("nexsend_gone");
+    let core = make_test_core("Watcher", DevicePlatform::Windows);
+    let runtime = NexSendRuntime::start(
+        core.clone(),
+        RuntimeConfig {
+            discovery_bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+            transfer_bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+            browser_share_bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+            download_dir: dir.clone(),
+            heartbeat_interval: Duration::from_secs(2),
+        },
+    )
+    .await
+    .unwrap();
+    let mut events = core.subscribe_events();
+    see_peer(
+        &core,
+        "SWITCHED-OFF",
+        SocketAddr::from(([127, 0, 0, 1], 9)),
+        PeerProtocolKind::NexSend,
+    );
+    assert_eq!(nearby_ids(&core), ["SWITCHED-OFF"]);
+
+    let lost = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Ok(CoreEvent::DeviceLost { device_id }) = events.recv().await {
+                return device_id;
+            }
+        }
+    })
+    .await
+    .expect("the device is reported as gone within ten seconds");
+    assert_eq!(lost, "SWITCHED-OFF");
+    assert!(nearby_ids(&core).is_empty());
+
+    runtime.shutdown().await;
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+}
+
+#[test]
+fn test_localsend_device_that_stops_answering_is_taken_off_the_list() {
+    let core = make_test_core("Watcher", DevicePlatform::Windows);
+    let addr = SocketAddr::from(([127, 0, 0, 1], 9));
+    let meta = LocalSendEndpointMeta {
+        addr,
+        protocol: "https".to_string(),
+        fingerprint: None,
+        version: "2.1".to_string(),
+        download: false,
+        device_id: "LS-OFF".to_string(),
+        last_seen_unix_ms: 0,
+    };
+    let missed = Mutex::new(HashMap::new());
+    see_peer(&core, "LS-OFF", addr, PeerProtocolKind::LocalSend);
+
+    // One missed check may be a slow device.
+    note_missed_localsend_check(&core, &missed, &meta);
+    assert_eq!(nearby_ids(&core), ["LS-OFF"]);
+    note_missed_localsend_check(&core, &missed, &meta);
+    assert!(nearby_ids(&core).is_empty());
+
+    // It comes back, and the count starts afresh.
+    see_peer(&core, "LS-OFF", addr, PeerProtocolKind::LocalSend);
+    note_missed_localsend_check(&core, &missed, &meta);
+    assert_eq!(nearby_ids(&core), ["LS-OFF"]);
 }
