@@ -4,6 +4,7 @@ How to use NexSend on Android and on the desktop (Windows and Linux). For the co
 
 **Contents**
 
+- [Installing](#installing)
 - [Ideas you will meet everywhere](#ideas-you-will-meet-everywhere)
 - [Desktop app](#desktop-app)
 - [Android app](#android-app)
@@ -12,6 +13,16 @@ How to use NexSend on Android and on the desktop (Windows and Linux). For the co
 - [Troubleshooting](#troubleshooting)
 
 ---
+
+## Installing
+
+| File | For |
+| :-- | :-- |
+| `NexSend-<version>-windows-x64-setup.exe` | 64-bit Windows |
+| `NexSend-<version>-android-arm64-v8a.apk` | Most Android phones and tablets |
+| `NexSend-<version>-android-universal.apk` | Any supported Android device: 64-bit ARM, 32-bit ARM and x86_64 |
+
+All files are on the [Releases](https://github.com/MoshiNop/NexSend/releases) page. The Windows installer is not code-signed, so SmartScreen warns the first time it runs. On Android, allow your browser or file manager to install apps when asked. For Linux and the command-line tool, [build from source](BUILDING.md).
 
 ## Ideas you will meet everywhere
 
