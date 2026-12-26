@@ -4,9 +4,21 @@
 
 # NexSend
 
-**Encrypted file transfer between your devices, directly over the local network.**
+**Encrypted file transfer between your devices, directly over the local network.**<br>
+No account, no cloud upload, no telemetry. One Rust engine behind every app.
 
-<a href="https://github.com/MoshiNop/NexSend/releases/latest/download/NexSend-0.1.0-windows-x64-setup.exe"><img src="assets/brand/download-windows.svg" alt="Download for Windows" height="58"></a>&nbsp;&nbsp;<a href="https://github.com/MoshiNop/NexSend/releases/latest/download/NexSend-0.1.0-android-arm64-v8a.apk"><img src="assets/brand/download-android.svg" alt="Download for Android" height="58"></a>
+![Rust](https://img.shields.io/badge/Rust-2B2430?logo=rust&logoColor=white)
+![Kotlin](https://img.shields.io/badge/Kotlin-7F52FF?logo=kotlin&logoColor=white)
+![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-2F6B52?logo=jetpackcompose&logoColor=white)
+![Tauri](https://img.shields.io/badge/Tauri-24384F?logo=tauri&logoColor=white)
+![React](https://img.shields.io/badge/React-20556B?logo=react&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
+
+![Version](https://img.shields.io/badge/version-0.1.0-A3423F)
+![Platforms](https://img.shields.io/badge/platforms-Android%20%C2%B7%20Windows%20%C2%B7%20Linux%20%C2%B7%20CLI-A3423F)
+![License](https://img.shields.io/badge/license-MIT-A3423F)
+
+<a href="https://github.com/MoshiNop/NexSend/releases/latest/download/NexSend-0.1.0-windows-x64-setup.exe"><img src="assets/brand/download-windows.svg" alt="Download for Windows" height="40"></a>&nbsp;&nbsp;<a href="https://github.com/MoshiNop/NexSend/releases/latest/download/NexSend-0.1.0-android-arm64-v8a.apk"><img src="assets/brand/download-android.svg" alt="Download for Android" height="40"></a>
 
 <sub>Windows 64-bit · Android 8.0 or later, ARM64 · <a href="https://github.com/MoshiNop/NexSend/releases">Other builds</a></sub>
 
@@ -18,7 +30,9 @@
 
 <br>
 
-NexSend finds nearby devices and connects them directly, without an account, a cloud service or telemetry. It runs on Android, Windows and Linux, with a command-line tool for terminals and scripts.
+NexSend sends files, folders and text between phones and computers on the same network. Devices find each other automatically and connect directly, and every transfer between NexSend apps is encrypted end to end.
+
+At its center is a single engine written in Rust. It handles discovery, cryptography, transfer and storage for the Android app, the Windows and Linux desktop app and the command-line tool, so all of them behave the same way and speak the same protocol. Browsers and LocalSend devices can take part without installing NexSend.
 
 [Features](#features) ·
 [Getting started](#getting-started) ·
@@ -27,30 +41,20 @@ NexSend finds nearby devices and connects them directly, without an account, a c
 [Building from source](#building-from-source) ·
 [Documentation](#documentation)
 
-## Highlights
-
-- **Direct by design.** Devices discover each other on Wi-Fi or Ethernet, and data travels straight between them. No server is involved unless you set up a relay or turn on PairDrop.
-- **End-to-end encrypted.** Every transfer between NexSend apps is encrypted, authenticated and checked for integrity. A short code confirms the identity of the other device.
-- **Open to other devices.** Any browser can take part through Web Share. LocalSend is supported by default and PairDrop on request.
-- **One engine.** Discovery, cryptography and transfer are implemented once, in Rust, so every app behaves the same way.
-
 ## Features
 
 | | |
 | :-- | :-- |
-| **Files, folders and text** | Folder structure, empty directories and modification times are preserved. Text and links are delivered as notes. |
-| **Resume and verification** | Interrupted transfers continue where they stopped. Every chunk and every finished file is verified with BLAKE3. |
-| **Pairing** | Automatic discovery on the local network, QR codes, 6-digit pairing codes and manual `IP:port`. |
-| **Receiving** | Approve each request, accept automatically from trusted devices, or accept up to a size limit. Files and destination can be chosen per transfer. |
-| **Web Share** | A page served from your device on port `53320` for downloads and uploads in any browser, with an optional PIN and per-visitor approval. |
+| **Verified resume** | Interrupted transfers continue where they stopped. Every chunk and every finished file is verified with BLAKE3. |
+| **Web Share** | A page served from your device lets any browser download and upload, with an optional PIN and per-visitor approval. |
 | **Folder sync** | One-way and incremental. Only new and changed files are sent, to devices that trust the sender. |
-| **Offline connections** | Android can open a local-only hotspot or a Wi-Fi Direct group where no router is available. |
-| **Remote connections** | An optional self-hosted relay links paired devices on different networks. |
-| **Interoperability** | LocalSend v2, enabled by default on port `53317`. PairDrop, disabled by default. |
+| **Transfers without a router** | Android can open a local-only hotspot or a Wi-Fi Direct group for nearby devices. |
+| **Self-hosted relay** | Connects paired devices on different networks through a server you run yourself. |
+| **Interoperability** | Exchanges files with LocalSend v2 devices by default, and with PairDrop when enabled. |
 | **Safe Vault** | A passcode-protected, encrypted folder in the Android and desktop apps. |
-| **Desktop integration** | Drag and drop, clipboard paste, tray icon, bandwidth limits, and clipboard sync between your own devices. |
-| **Android integration** | Share sheet and Direct Share targets, Quick Settings tile, APK and split-APK installation, gallery routing, and phone migration. |
-| **Appearance** | Light, dark and automatic modes, four surface palettes and six accents. See the [design system](docs/DESIGN_SYSTEM.md). |
+| **Phone migration** | Copies contacts, media, documents and installed apps to a new Android phone in one step. |
+
+The [feature reference](docs/FEATURE_SPEC.md) lists everything each platform supports.
 
 <div align="center">
 <br>
