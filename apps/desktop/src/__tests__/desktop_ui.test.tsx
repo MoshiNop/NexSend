@@ -9,7 +9,10 @@ import type {
   CoreStateSnapshot,
   DesktopFileEntry,
   DiscoveredDevice,
+  HistoryEntry,
   IncomingTransferPrompt,
+  TransferItemManifest,
+  TrustRecord,
 } from "../bridge";
 import {
   BrowserVisitorApprovalModal,
@@ -29,6 +32,14 @@ import {
   TransferScreen,
   UtilitiesScreen,
 } from "../components/Screens";
+import { FileDetails } from "../components/screens/Files";
+import {
+  ReceiveChoices,
+  currentVisibilityChoice,
+  historyActions,
+  visibilityCommand,
+  visibilityOptions,
+} from "../components/screens/shared";
 import {
   SoftPalette,
   formatBytes,
@@ -149,6 +160,18 @@ function makeMockSnapshot(overrides: Partial<CoreStateSnapshot> = {}): CoreState
   };
 }
 
+const stagedFile: TransferItemManifest = {
+  file_id: "st-9",
+  relative_path: "slides.pptx",
+  size_bytes: 4096,
+  mime_type: "application/octet-stream",
+  content_kind: "File",
+  total_chunks: 1,
+  full_file_blake3_hex: "cc".repeat(32),
+  thumbnail_base64: null,
+  is_executable_warning: false,
+};
+
 function makeScreenProps(
   snapshotOverrides: Partial<CoreStateSnapshot> = {},
   propOverrides: Partial<ScreenSharedProps> = {},
@@ -159,10 +182,12 @@ function makeScreenProps(
     theme: resolveDesktopTheme("Dark"),
     snapshot,
     qrSvg: "",
+    pairingQrSvg: "",
+    sections: {},
     retryableTransferIds: ["tx-fail-1"],
     searchQuery: "",
     setSearchQuery: () => {},
-    selectedPeerId: "peer-1",
+    selectedPeerId: "",
     setSelectedPeerId: () => {},
     selectedMultiPeerIds: ["peer-1", "peer-2"],
     onToggleMultiPeerId: () => {},
@@ -208,8 +233,21 @@ function makeScreenProps(
     onSetShowAdvanced: () => {},
     reduceMotion: false,
     onSetReduceMotion: () => {},
+    nearbyView: "radar",
+    onSetNearbyView: () => {},
     ...propOverrides,
   };
+}
+
+/** A Settings page as it looks when its menu entry is open. */
+function settingsPage(section: string, props: ScreenSharedProps = makeScreenProps()): string {
+  return renderToStaticMarkup(<UtilitiesScreen {...props} sections={{ utilities: section }} />);
+}
+
+/** The labels of a screen's menu, in order. */
+function menuLabels(html: string): string[] {
+  const menu = html.slice(html.indexOf('class="ns-menu"'), html.indexOf("</nav>"));
+  return [...menu.matchAll(/<button[^>]*class="ns-menu-btn[^>]*>.*?<span[^>]*>([^<]*)<\/span>/g)].map((m) => m[1]);
 }
 
 test("QrConnectModal defaults to Show My QR and renders pairingQrSvg (nexsend://pair) even when Web Share is Stopped", () => {
@@ -228,7 +266,7 @@ test("QrConnectModal defaults to Show My QR and renders pairingQrSvg (nexsend://
     />,
   );
 
-  assert.match(html, /NexSend-to-NexSend pairing QR \(LAN\)/);
+  assert.match(html, /Scan with NexSend on the other device/);
   assert.match(html, /PAIRING_QR_SVG_MARKER/);
   assert.match(html, /nexsend:\/\/pair\?ip=192\.168\.1\.10/);
   assert.doesNotMatch(html, /http:\/\/192\.168\.1\.10:53320/);
@@ -414,6 +452,78 @@ test("StartScreen Recent Transfers renders distinct icons for Completed (✓), F
   assert.equal(new Set(icons).size, 3);
 });
 
+test("A recent transfer opens in its folder and offers the actions of the history", () => {
+  const received: HistoryEntry = {
+    transfer_id: "h-ok",
+    peer_device_id: "peer-1",
+    peer_display_name: "Pixel 9",
+    direction: "Receiving",
+    primary_kind: "File",
+    file_names: ["album.zip"],
+    saved_paths: ["C:/Users/Alex/Downloads/album.zip"],
+    total_bytes: 4096,
+    status: "Completed",
+    timestamp_unix_ms: 1_794_981_600_000,
+  };
+  const calls: string[] = [];
+  const props = makeScreenProps(
+    { history: [received] },
+    {
+      onRevealInFolder: async (path) => void calls.push(`reveal ${path}`),
+      onDispatch: async (cmd) => {
+        calls.push(cmd.command);
+        return true;
+      },
+    },
+  );
+  const html = renderToStaticMarkup(<StartScreen {...props} />);
+  assert.match(html, /class="ns-recent-main" title="Show in folder"/);
+  assert.match(html, /aria-label="Options for album.zip"/);
+
+  const actions = historyActions(props, received);
+  assert.deepEqual(actions.map((a) => a.label), ["Open", "Show in folder", "Copy path", "Remove from history"]);
+  actions[1].onPick();
+  actions[3].onPick();
+  assert.deepEqual(calls, ["reveal C:/Users/Alex/Downloads/album.zip", "remove_history_entry"]);
+
+  const failed: HistoryEntry = {
+    ...received,
+    transfer_id: "tx-fail-1",
+    direction: "Sending",
+    saved_paths: [],
+    status: { Failed: { user_reason: "Network unreachable" } },
+  };
+  assert.deepEqual(historyActions(props, failed).map((a) => a.label), ["Retry", "Remove from history"]);
+});
+
+test("Devices around this one are drawn as a radar or, when chosen, as a list of all of them", () => {
+  const nearby_devices = Array.from({ length: 12 }, (_, idx) => makeMockPeer(idx + 1));
+  const radar = renderToStaticMarkup(<StartScreen {...makeScreenProps({ nearby_devices })} />);
+  assert.match(radar, /ns-radar-canvas/);
+  assert.doesNotMatch(radar, /ns-nearby-list/);
+  const list = renderToStaticMarkup(<StartScreen {...makeScreenProps({ nearby_devices }, { nearbyView: "list" })} />);
+  assert.doesNotMatch(list, /ns-radar-canvas/);
+  const rows = list.slice(list.indexOf("ns-nearby-list"));
+  assert.equal([...rows.matchAll(/title="Send to /g)].length, 12);
+});
+
+test("Settings can forget one device and clear the rest", () => {
+  const record = (id: string, trust_level: TrustRecord["trust_level"]): TrustRecord => ({
+    profile: { ...makeMockPeer(1).profile, device_id: id, display_name: id },
+    trust_level,
+    is_favorite: false,
+    auto_accept_max_bytes: null,
+    first_seen_unix_ms: 1,
+    last_seen_unix_ms: 1,
+  });
+  const page = settingsPage("devices", makeScreenProps({ trusted_devices: [record("mine", "MyDevice"), record("seen", "Unknown")] }));
+  assert.match(page, /Clear devices/);
+  assert.match(page, /aria-label="Forget seen"/);
+  assert.doesNotMatch(page, /aria-label="Forget mine"/);
+  // Only own devices: there is nothing to clear.
+  assert.doesNotMatch(settingsPage("devices", makeScreenProps({ trusted_devices: [record("mine", "MyDevice")] })), /Clear devices/);
+});
+
 test("Radar positions up to 8 peers without overlapping YOU or each other, and MultipleRecipients mode exposes checkboxes", () => {
   const pts = computeRadarPeerPositions(8);
   assert.equal(pts.length, 8);
@@ -432,11 +542,12 @@ test("Radar positions up to 8 peers without overlapping YOU or each other, and M
     settings: { ...base.settings, send_mode: "MultipleRecipients" },
   });
   const html = renderToStaticMarkup(<StartScreen {...multiProps} />);
-  assert.match(html, /Multiple Devices Mode: 2 peer\(s\) selected/);
+  assert.match(html, /2 devices chosen/);
+  assert.match(html, /to 2 devices/);
   assert.match(html, /aria-label="Select Device 1 Workstation"/);
 });
 
-test("TransferScreen renders Transfer History directly, Queued Prioritize button, and Retry", () => {
+test("TransferScreen opens on what is moving and keeps history, with Retry, in its menu", () => {
   const props = makeScreenProps({
     active_transfers: [
       {
@@ -483,24 +594,36 @@ test("TransferScreen renders Transfer History directly, Queued Prioritize button
     ],
   });
 
-  const html = renderToStaticMarkup(<TransferScreen {...props} />);
-  // The page title lives in the window's top bar; the screen starts with its own content.
-  assert.doesNotMatch(html, /<h1/);
-  assert.match(html, /Active transfers/);
-  assert.match(html, /Transfer History \(2\)/);
-  assert.match(html, /Prioritize/);
+  // With something on its way the screen opens on it, and history is one click away in the menu.
+  const active = renderToStaticMarkup(<TransferScreen {...props} />);
+  assert.doesNotMatch(active, /<h1/);
+  assert.match(active, /<h2 class="ns-view-title">In progress<\/h2>/);
+  assert.match(active, /Send this first/);
+  assert.deepEqual(menuLabels(active), [
+    "In progress",
+    "Ready to send",
+    "All history",
+    "Sent",
+    "Received",
+    "Completed",
+    "Failed or stopped",
+  ]);
+
+  const html = renderToStaticMarkup(<TransferScreen {...props} sections={{ transfer: "all" }} />);
+  assert.match(html, /<h2 class="ns-view-title">All history<\/h2>/);
+  assert.match(html, /2 transfers/);
   assert.match(html, /Retry/);
   assert.match(html, /Files \(2\)/);
   assert.match(html, /Delete history entry tx-multi-rx/);
 });
 
 test("UtilitiesScreen omits Phone Clone and exposes accurate Speed Boost, Bandwidth Limits & Temp Cleaner", () => {
-  const html = renderToStaticMarkup(<UtilitiesScreen {...makeScreenProps()} />);
-  assert.doesNotMatch(html, /Phone Clone/i);
-  assert.match(html, /1 MiB pipelined chunks vs 64 KiB conservative mode/);
-  assert.match(html, /Max Upload \(MB\/s\)/);
-  assert.match(html, /Max Download \(MB\/s\)/);
-  assert.match(html, /Clean Incomplete \/ Temp Files/);
+  const speed = settingsPage("speed");
+  assert.doesNotMatch(menuLabels(speed).join(), /Phone Clone/i);
+  assert.match(speed, /1 MiB instead of 64 KiB/);
+  assert.match(speed, /Upload \(MB\/s\)/);
+  assert.match(speed, /Download \(MB\/s\)/);
+  assert.match(settingsPage("downloads"), /Remove unfinished files/);
 });
 
 test("CrossPlatformScreen masks Web Share PIN input and wires Share Staged to Room", () => {
@@ -528,13 +651,15 @@ test("CrossPlatformScreen masks Web Share PIN input and wires Share Staged to Ro
     ],
   });
 
-  const html = renderToStaticMarkup(<CrossPlatformScreen {...props} />);
-  assert.match(html, /type="password"[^>]*aria-label="Web share PIN"/);
-  assert.match(html, /Share Staged to Room \(1\)/);
-  assert.match(html, /data-webshare-dropzone="true"/);
+  const web = renderToStaticMarkup(<CrossPlatformScreen {...props} sections={{ connect: "web" }} />);
+  assert.match(web, /type="password"[^>]*aria-label="Web share PIN"/);
+  assert.match(web, /data-webshare-dropzone="true"/);
+  const room = renderToStaticMarkup(<CrossPlatformScreen {...props} sections={{ connect: "room" }} />);
+  assert.match(room, /Room TEAM42/);
+  assert.match(room, /Send 1 file to the room/);
 });
 
-test("BrowseScreen renders Sort controls, Show in Folder, YYYY-MM-DD HH:MM timestamps & Archives category", () => {
+test("BrowseScreen renders Sort controls, YYYY-MM-DD HH:MM timestamps & Archives category", () => {
   const sampleFiles: DesktopFileEntry[] = [
     {
       name: "canon_raw.CR2",
@@ -557,11 +682,10 @@ test("BrowseScreen renders Sort controls, Show in Folder, YYYY-MM-DD HH:MM times
   const html = renderToStaticMarkup(
     <BrowseScreen {...makeScreenProps({}, { downloads: sampleFiles })} />,
   );
-  assert.match(html, /aria-label="Sort downloaded files"/);
-  assert.match(html, /Show in Folder/);
+  assert.match(html, /aria-label="Sort files: Newest first"/);
   assert.match(html, /2026-11-18 06:00/);
   assert.match(html, /Archives/);
-  assert.match(html, /Select All/);
+  assert.match(html, /Select all/);
 });
 
 test("Browse sorting, category filtering, and multi-select batch state helpers work deterministically", () => {
@@ -678,7 +802,7 @@ test("Speed, ETA, full timestamp, and Bandwidth MB/s conversion helpers format v
   assert.equal(bytesPerSecToMbpsInput(0), "");
 });
 
-test("My & Paired Devices renders MyDevice badge, Online/Offline status, Queue Staged for When Online, and Sync Folder (Delta)", () => {
+test("Home lists every device once and opens it with its trust, folder sync and sending for later", () => {
   const relayPeer: DiscoveredDevice = {
     profile: {
       device_id: "peer-relay-phone",
@@ -732,17 +856,24 @@ test("My & Paired Devices renders MyDevice badge, Online/Offline status, Queue S
   assert.equal(pairedList[1].trustLevel, "Trusted");
   assert.equal(pairedList[1].statusLabel, "Offline");
 
-  const html = renderToStaticMarkup(<StartScreen {...props} />);
-  assert.match(html, /My &amp; Paired Devices \(2\)/);
-  assert.match(html, />My device</);
-  assert.match(html, /Online • Relay/);
-  assert.match(html, />Offline</);
-  assert.match(html, /Queue Staged for When Online/);
-  assert.match(html, /Sync Folder \(Delta\)/);
-  assert.match(html, /Mark as My Device/);
+  // Every device is in the list once: those on the network, then the paired ones that are away.
+  const list = renderToStaticMarkup(<StartScreen {...props} />);
+  assert.match(list, /Paired, away now/);
+  assert.match(list, /Android · My device/);
+  assert.equal((list.match(/class="ns-device"/g) ?? []).length, 3);
+
+  const mine = renderToStaticMarkup(<StartScreen {...props} selectedPeerId="peer-relay-phone" />);
+  assert.match(mine, /Online through the relay/);
+  assert.match(mine, /aria-label="Trust: My device"/);
+  assert.match(mine, /Sync a folder/);
+  assert.match(mine, /Choose files to send</);
+
+  const away = renderToStaticMarkup(<StartScreen {...props} selectedPeerId="peer-offline-laptop" />);
+  assert.match(away, />Away/);
+  assert.match(away, /Choose files to send later/);
 });
 
-test("CrossPlatformScreen renders share_url_with_slug Copy Expiring Capability Link and no wormhole controls", () => {
+test("CrossPlatformScreen offers the expiring link and no wormhole controls", () => {
   const base = makeMockSnapshot();
   const props = makeScreenProps({
     browser_share: {
@@ -757,9 +888,9 @@ test("CrossPlatformScreen renders share_url_with_slug Copy Expiring Capability L
     },
   });
 
-  const html = renderToStaticMarkup(<CrossPlatformScreen {...props} />);
+  const html = renderToStaticMarkup(<CrossPlatformScreen {...props} sections={{ connect: "web" }} />);
   assert.match(html, /http:\/\/192\.168\.1\.10:53320\/s\/k9x4m2p7q8n3/);
-  assert.match(html, /Copy Expiring Capability Link/);
+  assert.match(html, /aria-label="Copy: Link that expires"/);
   // The code-based wormhole transfer was removed from the product.
   assert.doesNotMatch(html, /wormhole/i);
 });
@@ -776,15 +907,15 @@ test("UtilitiesScreen renders Clipboard Sync, LocalSend v2 (:53317) toggle and R
     },
   });
 
-  const html = renderToStaticMarkup(<UtilitiesScreen {...props} />);
-  assert.match(html, /Real-Time Clipboard Sync \(My Devices Only\)/);
-  assert.match(html, /Push Clipboard Now/);
-  assert.match(html, /LocalSend v2 Compatibility \(:53317\)/);
-  assert.match(html, /Enable E2EE Internet Relay \(Opt-In\)/);
-  assert.match(html, /aria-label="Relay server URL"[^>]*value="127\.0\.0\.1:53325"/);
+  assert.match(settingsPage("clipboard", props), /Share the clipboard between my devices/);
+  assert.match(settingsPage("clipboard", props), /Send clipboard/);
+  assert.match(settingsPage("apps", props), /port 53317/);
+  const relay = settingsPage("relay", props);
+  assert.match(relay, /Use a relay server/);
+  assert.match(relay, /aria-label="Relay server URL"[^>]*value="127\.0\.0\.1:53325"/);
   // English is the only language, so Settings has no language selector.
-  assert.doesNotMatch(html, /aria-label="Language"/);
-  assert.doesNotMatch(html, /Español|العربية|বাংলা|हिन्दी|日本語|中文/);
+  for (const label of menuLabels(relay)) assert.doesNotMatch(label, /language/i);
+  assert.doesNotMatch(settingsPage("appearance", props), /aria-label="Language"/);
 });
 
 test("NexSendDesktopApp lays out left to right even when a snapshot claims a right-to-left language", () => {
@@ -827,7 +958,7 @@ test("Labels stay as designed when the core sends its own string catalog", () =>
   assert.doesNotMatch(html, /Nearby Devices|Browser Share|Fast, private, encrypted file sharing/);
 
   const connect = renderToStaticMarkup(<CrossPlatformScreen {...makeScreenProps({ localized_bundle: withCatalog.localized_bundle })} />);
-  assert.match(connect, /Share with a browser/);
+  assert.deepEqual(menuLabels(connect), ["Web link", "Pair a device", "Group room"]);
   assert.doesNotMatch(connect, /Connect &amp; Share/);
 });
 
@@ -912,7 +1043,7 @@ test("Each palette's picture in Settings carries its own wash, in light and in d
     const washes = UI_SKINS.map((skin) => skin[mode].wash.toUpperCase());
     assert.equal(new Set(washes).size, UI_SKINS.length, `${mode} washes are distinct`);
   }
-  const html = renderToStaticMarkup(<UtilitiesScreen {...makeScreenProps()} />);
+  const html = settingsPage("appearance");
   const dark = makeScreenProps().theme.isDark;
   for (const skin of UI_SKINS) {
     const surface = dark ? skin.dark : skin.light;
@@ -987,12 +1118,12 @@ test("UtilitiesScreen hides LocalSend PIN by default, moves PairDrop settings to
     },
   });
 
-  const cleanHtml = renderToStaticMarkup(<UtilitiesScreen {...cleanProps} />);
-  assert.match(cleanHtml, /Require PIN for incoming LocalSend transfers/);
+  const cleanHtml = settingsPage("apps", cleanProps);
+  assert.match(cleanHtml, /Ask LocalSend senders for a PIN/);
   assert.doesNotMatch(cleanHtml, /aria-label="Incoming LocalSend PIN"/);
-  assert.match(cleanHtml, /PairDrop Compatibility \(WebRTC \+ Signaling\)/);
+  assert.match(cleanHtml, />PairDrop</);
   assert.match(cleanHtml, /Connected to http:\/\/127\.0\.0\.1:3000 as Azure Fox/);
-  assert.match(cleanHtml, />PairDrop Settings</);
+  assert.match(cleanHtml, />PairDrop settings</);
   assert.doesNotMatch(cleanHtml, /aria-label="PairDrop Server URL"/);
 
   // When an incoming LocalSend PIN IS configured, the incoming PIN input appears
@@ -1005,7 +1136,7 @@ test("UtilitiesScreen hides LocalSend PIN by default, moves PairDrop settings to
       pairdrop_server_url: "http://127.0.0.1:3000",
     },
   });
-  const withPinHtml = renderToStaticMarkup(<UtilitiesScreen {...withPinProps} />);
+  const withPinHtml = settingsPage("apps", withPinProps);
   assert.match(withPinHtml, /aria-label="Incoming LocalSend PIN"[^>]*value="4242"/);
 
   // PairDrop Settings floating dialog renders full controls separately from SettingsScreen
@@ -1159,85 +1290,124 @@ test("Progress reports alone do not count as a snapshot change for screens that 
 test("Basic view keeps everyday controls and leaves the advanced ones behind the option", () => {
   const withView = (showAdvanced: boolean) => makeScreenProps({}, { showAdvanced });
 
-  // Settings: appearance, downloads and devices are always there; tools and tuning are advanced.
+  // Settings: everyday pages are always in the menu; tools and tuning are advanced.
+  const everyday = ["Receiving", "My devices", "Downloads", "Appearance", "Startup and tray", "About"];
+  const advanced = ["Speed", "Clipboard sync", "Other apps", "Internet relay", "Network", "Security identity"];
   const basicSettings = renderToStaticMarkup(<UtilitiesScreen {...withView(false)} />);
   assert.match(basicSettings, /Show advanced options/);
-  assert.match(basicSettings, /Reduce motion/);
-  assert.match(basicSettings, /Downloads folder/);
-  assert.match(basicSettings, /Paired &amp; blocked devices/);
-  for (const advancedOnly of [
-    /Network Diagnostics/,
-    /Bandwidth Limits/,
-    /LocalSend v2 Compatibility/,
-    /PairDrop Compatibility/,
-    /Relay Server Endpoint/,
-    /Regenerate Identity/,
-    /Push Clipboard Now/,
-  ]) {
-    assert.doesNotMatch(basicSettings, advancedOnly);
-  }
+  assert.deepEqual(menuLabels(basicSettings), everyday);
   const advancedSettings = renderToStaticMarkup(<UtilitiesScreen {...withView(true)} />);
-  for (const advancedOnly of [
-    /Network Diagnostics/,
-    /Bandwidth Limits/,
-    /LocalSend v2 Compatibility/,
-    /PairDrop Compatibility/,
-    /Relay Server Endpoint/,
-    /Regenerate Identity/,
-    /Push Clipboard Now/,
-  ]) {
-    assert.match(advancedSettings, advancedOnly);
-  }
+  assert.deepEqual(menuLabels(advancedSettings), [...everyday, ...advanced]);
+  assert.match(settingsPage("network"), /Check my network/);
+  assert.match(settingsPage("network"), /Ports and firewall/);
+  assert.match(settingsPage("identity"), /Create a new identity/);
 
-  // Home: folder sync and the send mode switch are advanced; sending and pairing are not.
+  // A search finds an advanced page even in the basic view.
+  const found = renderToStaticMarkup(<UtilitiesScreen {...withView(false)} searchQuery="firewall" />);
+  assert.deepEqual(menuLabels(found), ["Network"]);
+  assert.match(found, /Ports and firewall/);
+
+  // Home: folder sync and the send mode are advanced; visibility and auto-accept are not.
   const basicHome = renderToStaticMarkup(<StartScreen {...withView(false)} />);
-  assert.doesNotMatch(basicHome, /Sync Folder \(Delta\)/);
-  assert.doesNotMatch(basicHome, /Send Mode/);
-  assert.match(basicHome, /Visibility/);
-  assert.match(basicHome, /Auto-Accept/);
-  const advancedHome = renderToStaticMarkup(<StartScreen {...withView(true)} />);
-  assert.match(advancedHome, /Sync Folder \(Delta\)/);
-  assert.match(advancedHome, /Send Mode/);
+  assert.doesNotMatch(basicHome, /aria-label="Send to:/);
+  assert.match(basicHome, /aria-label="Visibility: /);
+  assert.match(basicHome, /aria-label="Auto-accept: Ask every time"/);
+  assert.match(renderToStaticMarkup(<StartScreen {...withView(true)} />), /aria-label="Send to: One device"/);
+  assert.doesNotMatch(renderToStaticMarkup(<StartScreen {...withView(false)} selectedPeerId="peer-1" />), /Sync a folder/);
 
-  // Transfers: the queue, the target and manual connect stay; tuning details are advanced.
-  const basicTransfers = renderToStaticMarkup(<TransferScreen {...withView(false)} />);
-  assert.match(basicTransfers, /\+ IP \/ Code/);
-  assert.doesNotMatch(basicTransfers, /Transport profile/);
-  assert.doesNotMatch(basicTransfers, /Mode:/);
-  assert.match(renderToStaticMarkup(<TransferScreen {...withView(true)} />), /Transport profile/);
+  // Transfers: the files, the target and adding a device stay; speed details are advanced.
+  const queue = { sections: { transfer: "queue" }, snapshot: makeMockSnapshot({ staged_send_items: [stagedFile] }) };
+  const basicQueue = renderToStaticMarkup(<TransferScreen {...withView(false)} {...queue} />);
+  assert.match(basicQueue, /Add by code or address/);
+  assert.doesNotMatch(basicQueue, /aria-label="Send to: One device"/);
+  assert.match(renderToStaticMarkup(<TransferScreen {...withView(true)} {...queue} />), /aria-label="Send to: One device"/);
+  const activePage = { sections: { transfer: "active" } };
+  assert.doesNotMatch(renderToStaticMarkup(<TransferScreen {...withView(false)} {...activePage} />), /Change speed settings/);
+  assert.match(renderToStaticMarkup(<TransferScreen {...withView(true)} {...activePage} />), /Change speed settings/);
 
-  // Connect: browser sharing and its protections stay; group rooms are advanced.
-  const basicConnect = renderToStaticMarkup(<CrossPlatformScreen {...withView(false)} />);
-  assert.match(basicConnect, /Web Access &amp; Link Security/);
-  assert.doesNotMatch(basicConnect, /Local LAN Group Room/);
-  assert.match(renderToStaticMarkup(<CrossPlatformScreen {...withView(true)} />), /Local LAN Group Room/);
+  // Connect: pairing and the web link stay; group rooms are advanced.
+  assert.deepEqual(menuLabels(renderToStaticMarkup(<CrossPlatformScreen {...withView(false)} />)), ["Web link", "Pair a device"]);
+  assert.match(
+    renderToStaticMarkup(<CrossPlatformScreen {...withView(false)} sections={{ connect: "web" }} />),
+    /Ask me before a new visitor gets in/,
+  );
 });
 
 test("A mode chosen in the advanced view stays reachable after the advanced view is turned off", () => {
   const base = makeMockSnapshot();
   const multi = makeScreenProps(
-    { settings: { ...base.settings, send_mode: "MultipleRecipients" } },
-    { showAdvanced: false },
+    { settings: { ...base.settings, send_mode: "MultipleRecipients" }, staged_send_items: [stagedFile] },
+    { showAdvanced: false, sections: { transfer: "queue" } },
   );
-  assert.match(renderToStaticMarkup(<StartScreen {...multi} />), /Send Mode/);
-  assert.match(renderToStaticMarkup(<TransferScreen {...multi} />), /Mode:/);
+  assert.match(renderToStaticMarkup(<StartScreen {...multi} />), /aria-label="Send to: Several devices"/);
+  assert.match(renderToStaticMarkup(<TransferScreen {...multi} />), /aria-label="Send to: Several devices"/);
 });
 
-test("Per-file icon actions carry accessible names", () => {
-  const downloads: DesktopFileEntry[] = [
-    {
-      name: "notes.txt",
-      path: "C:/Users/Alex/Downloads/notes.txt",
-      size_bytes: 2_048,
-      category: "Documents",
-      modified_ms: 1_794_981_600_000,
-      modified_display: "2026-11-18 06:00",
-    },
-  ];
-  const html = renderToStaticMarkup(<BrowseScreen {...makeScreenProps({}, { downloads })} />);
-  for (const name of ["Show in Folder", "Stage to send", "Move to Vault", "Move to Trash"]) {
-    assert.match(html, new RegExp(`aria-label="${name}"`));
+test("Visibility offers every choice, and each one can be picked while the 10-minute timer runs", () => {
+  const timed = makeMockSnapshot({ effective_visibility: "Everyone", visibility_timer_remaining_secs: 540 });
+  assert.equal(currentVisibilityChoice(timed), "EveryoneTimed");
+  const html = renderToStaticMarkup(
+    <ReceiveChoices theme={resolveDesktopTheme("Light")} snapshot={timed} onDispatch={async () => true} />,
+  );
+  for (const label of ["Everyone nearby", "Everyone for 10 minutes", "Paired devices only", "Hidden"]) {
+    assert.match(html, new RegExp(`role="radio"[^>]*>.*?${label}`));
   }
+  assert.match(html, /9:00 left/);
+  // One choice is marked for visibility and one for accepting files.
+  assert.equal((html.match(/aria-checked="true"/g) ?? []).length, 2);
+
+  // "Everyone" without a limit is a choice of its own, not the running timer.
+  assert.deepEqual(visibilityOptions(timed).map((o) => visibilityCommand(o.value)), [
+    { command: "set_visibility_mode", mode: "Everyone" },
+    { command: "enable_everyone_for_ten_minutes" },
+    { command: "set_visibility_mode", mode: "ContactsOnly" },
+    { command: "set_visibility_mode", mode: "Hidden" },
+  ]);
+  const ended = makeMockSnapshot({ effective_visibility: "Hidden", visibility_timer_remaining_secs: 0 });
+  assert.equal(currentVisibilityChoice(ended), "Hidden");
+});
+
+test("The menu, the view and the details are separate panes on every screen", () => {
+  for (const Screen of [StartScreen, BrowseScreen, TransferScreen, CrossPlatformScreen, UtilitiesScreen]) {
+    const html = renderToStaticMarkup(<Screen {...makeScreenProps()} />);
+    assert.equal((html.match(/class="ns-pane ns-pane-menu"/g) ?? []).length, 1);
+    assert.equal((html.match(/class="ns-pane ns-pane-view"/g) ?? []).length, 1);
+  }
+});
+
+test("File actions carry names, in the list and in the details", () => {
+  const file: DesktopFileEntry = {
+    name: "notes.txt",
+    path: "C:/Users/Alex/Downloads/notes.txt",
+    size_bytes: 2_048,
+    category: "Documents",
+    modified_ms: 1_794_981_600_000,
+    modified_display: "2026-11-18 06:00",
+  };
+  const html = renderToStaticMarkup(<BrowseScreen {...makeScreenProps({}, { downloads: [file] })} />);
+  assert.match(html, /aria-label="Select notes\.txt"/);
+  assert.match(html, /aria-label="Send notes\.txt"/);
+  assert.match(html, />Safe Vault</);
+  assert.match(html, />Trash</);
+
+  const none = () => {};
+  const details = renderToStaticMarkup(
+    <FileDetails
+      theme={resolveDesktopTheme("Light")}
+      file={file}
+      onClose={none}
+      onOpen={none}
+      onReveal={none}
+      onSend={none}
+      onShareToWeb={none}
+      onVault={none}
+      onTrash={none}
+    />,
+  );
+  for (const name of ["Open", "Send to a device", "Show in folder", "Share as web link", "Move to Safe Vault", "Move to Trash"]) {
+    assert.match(details, new RegExp(`>${name}<`));
+  }
+  assert.match(details, /aria-label="Close details"/);
 });
 
 test("The window has one page title, in the header, and screens never repeat it", () => {
@@ -1250,9 +1420,9 @@ test("The window has one page title, in the header, and screens never repeat it"
 });
 
 test("Settings are grouped lists, and a one-of-many choice marks the chosen option", () => {
-  const html = renderToStaticMarkup(<UtilitiesScreen {...makeScreenProps()} />);
-  for (const heading of ["Appearance", "Downloads folder", "Speed &amp; bandwidth", "Identity"]) {
-    assert.match(html, new RegExp(`<h2 class="ns-section-label"[^>]*>${heading}</h2>`));
+  const html = settingsPage("appearance") + settingsPage("downloads");
+  for (const heading of ["Appearance", "Downloads"]) {
+    assert.match(html, new RegExp(`<h2 class="ns-view-title">${heading}</h2>`));
   }
   const theme = makeMockSnapshot().settings.theme;
   const modeLabel = theme === "System" ? "Auto" : theme;
@@ -1267,10 +1437,9 @@ test("Settings are grouped lists, and a one-of-many choice marks the chosen opti
 
 test("Appearance offers a mode, four surface palettes and six accents, and marks the chosen ones", () => {
   const base = makeMockSnapshot();
-  const html = renderToStaticMarkup(
-    <UtilitiesScreen
-      {...makeScreenProps({ settings: { ...base.settings, theme: "Dark", ui_skin: "sage", ui_accent: "azure" } })}
-    />,
+  const html = settingsPage(
+    "appearance",
+    makeScreenProps({ settings: { ...base.settings, theme: "Dark", ui_skin: "sage", ui_accent: "azure" } }),
   );
   for (const mode of ["Light", "Dark", "Auto"]) {
     assert.match(html, new RegExp(`<button aria-pressed="(true|false)"[^>]*>(<svg.*?</svg>)?${mode}</button>`));
@@ -1295,7 +1464,7 @@ test("Appearance offers a mode, four surface palettes and six accents, and marks
   }
 
   // Settings from before these choices existed show the defaults.
-  const legacy = renderToStaticMarkup(<UtilitiesScreen {...makeScreenProps()} />);
+  const legacy = settingsPage("appearance");
   assert.match(legacy, /class="ns-skin is-on" aria-pressed="true" aria-label="Paper theme"/);
   assert.match(legacy, /class="ns-accent-dot is-on" aria-pressed="true" aria-label="Claret accent"/);
 });
@@ -1342,9 +1511,9 @@ test("The transfer dial lights its ticks in step with the percentage and marks t
 
 test("Files shows disk use as one figure, a labelled bar and the free space", () => {
   const html = renderToStaticMarkup(<BrowseScreen {...makeScreenProps()} />);
-  assert.match(html, /Downloads Storage/);
   assert.match(html, /role="img" aria-label="\d+ percent of the disk is used"/);
   assert.match(html, /\d+% used/);
-  assert.match(html, /Other files/);
-  assert.match(html, /200 GB free/);
+  assert.match(html, /title="Other files"/);
+  assert.match(html, /200 GB free of 500 GB/);
+  assert.match(html, /Clean up 128 MB/);
 });

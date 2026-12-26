@@ -256,6 +256,8 @@ export interface AppSettings {
   enable_notifications?: boolean;
   close_to_tray?: boolean;
   launch_minimized?: boolean;
+  /** Files above this size always ask, whatever the auto-accept choice. */
+  auto_accept_max_size_mb?: number;
   max_upload_bytes_per_sec?: number;
   max_download_bytes_per_sec?: number;
   relay_server_url?: string;
@@ -314,6 +316,13 @@ export interface PasteClipboardResponse {
   paths: string[];
   text: string | null;
   snapshot: SnapshotWithQr | null;
+}
+
+/** Options of the desktop window and of unattended receiving. A field left out keeps its value. */
+export interface DesktopOptions {
+  enableNotifications?: boolean;
+  closeToTray?: boolean;
+  autoAcceptMaxSizeMb?: number;
 }
 
 export interface AutostartStatus {
@@ -453,6 +462,8 @@ export type CoreCommand =
   | { command: "add_manual_peer"; ip_address: string; port: number; alias: string | null; is_favorite: boolean }
   | { command: "set_peer_trust"; device_id: string; trust_level: TrustLevel }
   | { command: "set_peer_favorite"; device_id: string; is_favorite: boolean }
+  | { command: "remove_trust_record"; device_id: string }
+  | { command: "clear_known_devices"; include_paired: boolean }
   | { command: "set_clipboard_sync_enabled"; enabled: boolean }
   | { command: "push_clipboard_to_my_devices"; text_content: string }
   | { command: "sync_folder_delta"; target_device_id: string; folder_path: string }
@@ -584,6 +595,8 @@ export const desktopApi = {
       maxUploadBytesPerSec,
       maxDownloadBytesPerSec,
     }),
+  updateDesktopOptions: (options: DesktopOptions) =>
+    tauriInvoke<SnapshotWithQr>("cmd_update_desktop_options", { ...options }),
   runDiagnostics: () => tauriInvoke<DiagnosticReport>("cmd_run_diagnostics"),
   consumeLaunchRoute: () => tauriInvoke<string | null>("cmd_consume_launch_route"),
   hideToTray: () => tauriInvoke<void>("cmd_hide_to_tray"),

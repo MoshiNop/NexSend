@@ -404,6 +404,25 @@ export const LucideEye = (p: IconProps) => (
   </Base>
 );
 
+export const LucideList = (p: IconProps) => (
+  <Base {...p}>
+    <path d="M3 5h.01" />
+    <path d="M3 12h.01" />
+    <path d="M3 19h.01" />
+    <path d="M8 5h13" />
+    <path d="M8 12h13" />
+    <path d="M8 19h13" />
+  </Base>
+);
+
+export const LucideEllipsisVertical = (p: IconProps) => (
+  <Base {...p}>
+    <circle cx="12" cy="12" r="1" />
+    <circle cx="12" cy="5" r="1" />
+    <circle cx="12" cy="19" r="1" />
+  </Base>
+);
+
 export const LucideRadio = (p: IconProps) => (
   <Base {...p}>
     <path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9" />

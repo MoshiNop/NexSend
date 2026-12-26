@@ -1142,12 +1142,12 @@ export function UtilityModals(props: UtilityModalsProps) {
 
   if (modal.type === "alias_edit") {
     return (
-      <ModalShell theme={theme} title="Device Identity" subtitle="Visible to nearby peers" onClose={props.onClose}>
+      <ModalShell theme={theme} title="Rename this device" subtitle="The name other devices see" onClose={props.onClose}>
         <form
           onSubmit={async (e) => {
             e.preventDefault();
             if (!aliasInput.trim()) {
-              setFormError("Device alias cannot be empty.");
+              setFormError("Type a name.");
               return;
             }
             const ok = await props.onDispatch({ command: "set_device_alias", alias: aliasInput.trim() });
@@ -1163,8 +1163,8 @@ export function UtilityModals(props: UtilityModalsProps) {
               setFormError(null);
               setAliasInput(e.target.value);
             }}
-            placeholder="Device alias"
-            aria-label="Device alias"
+            placeholder="Device name"
+            aria-label="Device name"
           />
           <InlineError theme={theme} message={formError} />
           <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
@@ -1177,14 +1177,14 @@ export function UtilityModals(props: UtilityModalsProps) {
                 if (ok) props.onClose();
               }}
             >
-              Randomize
+              Suggest a name
             </button>
             <button
               type="submit"
               className="ns-modal-btn ns-pressable"
               style={pillButtonStyle(theme, "primary")}
             >
-              Save Alias
+              Save
             </button>
           </div>
         </form>
@@ -1196,8 +1196,8 @@ export function UtilityModals(props: UtilityModalsProps) {
     return (
       <ModalShell
         theme={theme}
-        title="Manual Peer or Code Connect"
-        subtitle="Enter an IPv4 + port or a short QR/room ticket"
+        title="Add a device"
+        subtitle="With the code it shows, or with its address"
         onClose={props.onClose}
       >
         <form
@@ -1205,7 +1205,7 @@ export function UtilityModals(props: UtilityModalsProps) {
             e.preventDefault();
             const parsed = parseQrConnectPayload(manualCode);
             if (parsed.kind === "empty") {
-              setFormError("Enter a pairing code or ticket URI.");
+              setFormError("Type the code of the other device.");
               return;
             }
             const effectiveCode = parsed.kind === "native_pair" ? parsed.code : manualCode.trim();
@@ -1214,7 +1214,7 @@ export function UtilityModals(props: UtilityModalsProps) {
           }}
           style={{ display: "flex", flexDirection: "column", gap: 8 }}
         >
-          <div style={{ fontSize: 13, fontWeight: 500, color: theme.accentText }}>Connect by short code or ticket</div>
+          <div style={{ fontSize: 13, fontWeight: 500, color: theme.accentText }}>With a code</div>
           <div style={{ display: "flex", gap: 8 }}>
             <input
               className="ns-input"
@@ -1224,15 +1224,15 @@ export function UtilityModals(props: UtilityModalsProps) {
                 setFormError(null);
                 setManualCode(e.target.value);
               }}
-              placeholder="e.g. nexsend://pair?... or 6-char code"
-              aria-label="Pairing code or ticket URI"
+              placeholder="Code or pairing link"
+              aria-label="Pairing code"
             />
             <button
               type="submit"
               className="ns-modal-btn ns-pressable"
               style={pillButtonStyle(theme, "primary")}
             >
-              Join
+              Connect
             </button>
           </div>
         </form>
@@ -1243,10 +1243,10 @@ export function UtilityModals(props: UtilityModalsProps) {
           onSubmit={async (e) => {
             e.preventDefault();
             if (!manualIp.trim()) {
-              setFormError("Enter the peer IPv4 address.");
+              setFormError("Type the address of the other device.");
               return;
             }
-            const p = parsePort(manualPort, "Peer port");
+            const p = parsePort(manualPort, "Port");
             if (!p.ok) {
               setFormError(p.error);
               return;
@@ -1262,7 +1262,7 @@ export function UtilityModals(props: UtilityModalsProps) {
           }}
           style={{ display: "flex", flexDirection: "column", gap: 8 }}
         >
-          <div style={{ fontSize: 13, fontWeight: 500, color: theme.accentText }}>Connect directly by IP & port</div>
+          <div style={{ fontSize: 13, fontWeight: 500, color: theme.accentText }}>With an IP address and port</div>
           <div className="ns-ip-port-grid">
             <input
               className="ns-input"
@@ -1273,7 +1273,7 @@ export function UtilityModals(props: UtilityModalsProps) {
                 setManualIp(e.target.value);
               }}
               placeholder="192.168.1.42"
-              aria-label="Peer IPv4 address"
+              aria-label="IP address"
             />
             <input
               className="ns-input"
@@ -1284,7 +1284,7 @@ export function UtilityModals(props: UtilityModalsProps) {
                 setManualPort(e.target.value);
               }}
               placeholder="53319"
-              aria-label="Peer port"
+              aria-label="Port"
             />
           </div>
           <InlineError theme={theme} message={formError} />
@@ -1293,7 +1293,7 @@ export function UtilityModals(props: UtilityModalsProps) {
             className="ns-modal-btn ns-pressable"
             style={pillButtonStyle(theme, "primary")}
           >
-            Add Peer Endpoint
+            Add device
           </button>
         </form>
       </ModalShell>
@@ -1319,7 +1319,7 @@ export function UtilityModals(props: UtilityModalsProps) {
     const chosenId = textTargetId || peers[0]?.profile.device_id || "";
     const submitText = async () => {
       if (!chosenId) {
-        setFormError("Select a reachable device first.");
+        setFormError("Choose a device first.");
         return;
       }
       if (!textBody.trim()) {
@@ -1333,7 +1333,7 @@ export function UtilityModals(props: UtilityModalsProps) {
       }
     };
     return (
-      <ModalShell theme={theme} title="Send Text or Link" subtitle="Delivered instantly over LAN" onClose={props.onClose}>
+      <ModalShell theme={theme} title="Send text or a link" subtitle="It opens on the other device right away" onClose={props.onClose}>
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -1343,7 +1343,7 @@ export function UtilityModals(props: UtilityModalsProps) {
         >
           {peers.length === 0 ? (
             <div style={{ fontSize: 13, color: theme.textMuted }}>
-              No peers discovered yet. Connect manually or scan the network first.
+              No devices found yet. Open NexSend on the other device, on the same network.
             </div>
           ) : (
             <select
@@ -1363,7 +1363,7 @@ export function UtilityModals(props: UtilityModalsProps) {
           <textarea
             className="ns-input"
             style={{ ...inputStyle(theme), minHeight: 110, resize: "vertical", fontFamily: "inherit" }}
-            placeholder="Paste a URL, snippet, or note..."
+            placeholder="Type or paste text or a link"
             aria-label="Text or URL to send"
             value={textBody}
             onChange={(e) => {
@@ -1379,7 +1379,7 @@ export function UtilityModals(props: UtilityModalsProps) {
               style={pillButtonStyle(theme, "primary", !chosenId || !textBody.trim())}
               disabled={!chosenId || !textBody.trim()}
             >
-              Send Note
+              Send
             </button>
           </div>
         </form>
@@ -2355,8 +2355,8 @@ export function QrConnectModal({
   return (
     <ModalShell
       theme={theme}
-      title="Peer Pairing QR & Scanner"
-      subtitle="Scan this QR from another NexSend device to pair directly over encrypted LAN"
+      title="Pair with QR"
+      subtitle="Scan this code from NexSend on the other device, or scan its code here"
       onClose={onClose}
     >
       <div style={{ display: "flex", gap: 8 }}>
@@ -2370,7 +2370,7 @@ export function QrConnectModal({
             setTab("show");
           }}
         >
-          Show My QR
+          Show my code
         </button>
         <button
           type="button"
@@ -2381,7 +2381,7 @@ export function QrConnectModal({
             setTab("scan");
           }}
         >
-          Scan QR Code
+          Scan a code
         </button>
       </div>
 
@@ -2408,7 +2408,7 @@ export function QrConnectModal({
               />
             ) : (
               <div style={{ padding: 18, textAlign: "center", color: "#CBD5E1", fontSize: 12.5 }}>
-                Start camera scanning or choose a saved QR screenshot to scan instantly.
+                Use the camera, or choose a picture of the code.
               </div>
             )}
           </div>
@@ -2466,7 +2466,7 @@ export function QrConnectModal({
                 setFormError(null);
                 setManualCode(e.target.value);
               }}
-              placeholder="Or paste nexsend:// URI, https:// URL, IP:port, or 6-digit code..."
+              placeholder="Or paste a code, link or address"
               aria-label="Pairing code or QR payload"
             />
             <button
@@ -2474,7 +2474,7 @@ export function QrConnectModal({
               className="ns-modal-btn ns-pressable"
               style={pillButtonStyle(theme, "primary")}
             >
-              Open / Pair
+              Connect
             </button>
           </form>
           <InlineError theme={theme} message={formError} />
@@ -2489,7 +2489,7 @@ export function QrConnectModal({
               color: theme.textMuted,
             }}
           >
-            NexSend-to-NexSend pairing QR (LAN)
+            Scan with NexSend on the other device
           </div>
           <div
             style={{
@@ -2503,18 +2503,17 @@ export function QrConnectModal({
           </div>
           <div style={{ textAlign: "center" }}>
             <div style={{ fontSize: 12.5, fontWeight: 500, color: theme.textMuted, marginBottom: 4 }}>
-              Peer pairing code (LAN)
+              or type this code
             </div>
             <SegmentedCodeStrip code={snapshot.browser_share.short_access_code} dark={theme.isDark} />
           </div>
           {pairingUri && (
             <div style={{ fontSize: 12.5, color: theme.textMuted, textAlign: "center", wordBreak: "break-all" }}>
-              Peer Pairing URI: {pairingUri}
+              {pairingUri}
             </div>
           )}
           <div style={{ fontSize: 12.5, color: theme.textMuted, textAlign: "center" }}>
-            Scan from NexSend on Android/Desktop to pair directly. For browser downloads without an app, use the{" "}
-            <b>Connect</b> tab Web Share QR.
+            The other device has no NexSend? Use Connect, Web link.
           </div>
           <div style={{ display: "flex", justifyContent: "center", gap: 8, flexWrap: "wrap" }}>
             {pairingUri && (
@@ -2522,18 +2521,18 @@ export function QrConnectModal({
                 type="button"
                 className="ns-modal-btn ns-pressable"
                 style={pillButtonStyle(theme, "primary")}
-                onClick={() => onCopy(pairingUri, "Peer Pairing URI")}
+                onClick={() => onCopy(pairingUri, "Pairing link")}
               >
-                Copy Pairing URI
+                Copy link
               </button>
             )}
             <button
               type="button"
               className="ns-modal-btn ns-pressable"
               style={pillButtonStyle(theme, "secondary")}
-              onClick={() => onCopy(snapshot.browser_share.short_access_code, "Access Code")}
+              onClick={() => onCopy(snapshot.browser_share.short_access_code, "Pair code")}
             >
-              Copy Access Code
+              Copy code
             </button>
           </div>
         </div>

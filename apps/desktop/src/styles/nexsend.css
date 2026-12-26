@@ -49,9 +49,10 @@
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
-  min-height: 100vh;
+  /* The window is a frame of fixed size: nothing in it scrolls but the panes themselves. */
+  height: 100vh;
   position: relative;
-  overflow-x: hidden;
+  overflow: hidden;
   scrollbar-width: thin;
   scrollbar-color: var(--ns-scroll, rgba(120, 116, 110, 0.4)) transparent;
 }
@@ -165,86 +166,552 @@ input[type="radio"] {
   position: relative;
   z-index: 1;
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr);
-  min-height: 100vh;
+  grid-template-columns: 232px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
 }
 
 .ns-sidebar {
-  position: sticky;
-  top: 0;
-  height: 100vh;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 20px 14px 16px 18px;
-  gap: 20px;
-  z-index: 25;
+  padding: 18px 14px 14px;
+  gap: 18px;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .ns-workspace {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  min-height: 100vh;
-}
-
-/* The header holds two things that scroll differently: the tool row stays at the top of the
-   window and the page title scrolls away with the page. `display: contents` lets each be laid
-   out against the workspace while both stay inside the one header landmark. */
-.ns-topbar {
-  display: contents;
+  min-height: 0;
+  padding: 0 14px 14px 0;
 }
 
 .ns-toolbar {
-  position: sticky;
-  top: 0;
-  z-index: 20;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
   min-height: 68px;
-  padding: 14px 32px 14px 14px;
-  background: var(--ns-page);
+  padding: 12px 0 12px 10px;
 }
 
-/* The same wash the page carries, so the tool row never shows as a band over it. */
-.ns-toolbar::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: var(--ns-wall, none);
-  background-size: 100vw 100vh;
-  background-position: right top;
-  background-repeat: no-repeat;
+.ns-toolbar-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
 }
 
-.ns-toolbar > * {
-  position: relative;
-}
-
-.ns-page-head {
-  width: min(1240px, 100%);
-  margin: 0 auto;
-  padding: 14px 32px 22px 14px;
+/* The name of the open screen: the one heading of the window. */
+.ns-page-title {
+  margin: 0;
+  font-size: 27px;
+  font-weight: 500;
+  letter-spacing: -0.045em;
+  line-height: 1.1;
+  white-space: nowrap;
 }
 
 .ns-main {
   flex: 1;
-  width: min(1240px, 100%);
-  margin: 0 auto;
-  padding: 0 32px 56px 14px;
+  min-height: 0;
 }
 
-/* Page title: the one heading of a screen. Large, light and tightly set. */
-.ns-page-title {
-  font-size: clamp(38px, 4.2vw, 54px);
+.ns-view-enter {
+  height: 100%;
+}
+
+/* ---------- Panes ---------- */
+
+/* A screen is one framed surface: its menu, the view of what is chosen there and, when something
+   is open, its details. Each pane scrolls on its own. */
+.ns-panes {
+  position: relative;
+  height: 100%;
+  display: grid;
+  grid-template-columns: 224px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  border: 1px solid var(--ns-border);
+  border-radius: var(--ns-radius-card);
+  background: var(--ns-card-alt);
+  overflow: hidden;
+}
+
+/* In dark mode the view is the deepest surface, so the cards on it stand out. */
+[data-dark="true"] .ns-panes {
+  background: var(--ns-page);
+}
+
+.ns-panes-list {
+  grid-template-columns: 276px minmax(0, 1fr);
+}
+
+.ns-panes.has-detail {
+  grid-template-columns: 200px minmax(0, 1fr) 284px;
+}
+
+.ns-pane {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.ns-pane-menu {
+  display: flex;
+  flex-direction: column;
+  padding: 14px 10px 0;
+  border-inline-end: 1px solid var(--ns-border);
+  background: var(--ns-card);
+}
+
+.ns-pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 34px;
+  margin-bottom: 6px;
+  padding-inline-start: 12px;
+}
+
+/* Stays at the bottom of the menu while the entries above it scroll. */
+.ns-pane-footer {
+  position: sticky;
+  bottom: 0;
+  margin-top: auto;
+  margin-inline: -10px;
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--ns-border);
+  background: var(--ns-card);
+}
+
+.ns-pane-footer .ns-switch-row {
+  background: transparent;
+  padding: 8px 12px !important;
+}
+
+.ns-pane-view {
+  container-type: inline-size;
+  scrollbar-gutter: stable;
+}
+
+.ns-view-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 22px;
+  max-width: 1120px;
+  min-height: 100%;
+  margin: 0 auto;
+  padding: 24px 18px 32px 28px;
+}
+
+.ns-view-narrow {
+  max-width: 760px;
+}
+
+.ns-pane-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 10px 14px 18px;
+  border-inline-start: 1px solid var(--ns-border);
+  background: var(--ns-card);
+}
+
+.ns-view-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+}
+
+.ns-view-title {
+  margin: 0;
+  font-size: 28px;
   font-weight: 500;
-  letter-spacing: -0.048em;
-  line-height: 1;
-  text-wrap: balance;
-  overflow-wrap: anywhere;
+  letter-spacing: -0.045em;
+  line-height: 1.12;
+}
+
+/* ---------- Menus ---------- */
+
+.ns-menu {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 14px;
+  padding-bottom: 12px;
+}
+
+.ns-menu-group {
+  display: grid;
+  gap: 2px;
+}
+
+.ns-pane-detail .ns-menu,
+.ns-side-card .ns-menu {
+  gap: 2px;
+  padding-bottom: 0;
+}
+
+.ns-menu-title {
+  padding: 4px 12px 6px;
+}
+
+.ns-menu-btn {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  min-height: 40px;
+  padding: 7px 12px;
+  border: 0;
+  border-radius: var(--ns-radius-control);
+  background: transparent;
+  color: var(--ns-text);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 250ms var(--ns-ease);
+}
+
+.ns-menu-btn > svg {
+  opacity: 0.68;
+}
+
+.ns-menu-btn:hover {
+  background-color: var(--ns-hover);
+}
+
+.ns-menu-btn.is-active {
+  background: var(--ns-nav-active);
+}
+
+.ns-menu-btn.is-active > svg {
+  color: var(--ns-accent-text);
+  opacity: 1;
+}
+
+.ns-menu-badge {
+  font-family: var(--ns-mono);
+  font-size: 11px;
+  color: var(--ns-muted);
+}
+
+/* A device in the list. It is a drop target as a whole, so its box is the entry, not the text. */
+.ns-devices {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+}
+
+.ns-device {
+  display: flex;
+  align-items: center;
+  border-radius: var(--ns-radius-panel);
+  transition: background-color 250ms var(--ns-ease);
+}
+
+.ns-device > input[type="checkbox"] {
+  margin-inline-start: 8px !important;
+}
+
+.ns-device > button {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 54px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--ns-text);
+  text-align: start;
+  cursor: pointer;
+}
+
+.ns-device:hover {
+  background-color: var(--ns-hover);
+}
+
+.ns-device.is-active {
+  background: var(--ns-nav-active);
+}
+
+.ns-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+
+/* ---------- Choices ---------- */
+
+.ns-popover {
+  position: fixed;
+  z-index: 60;
+  box-sizing: border-box;
+  max-width: calc(100vw - 20px);
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--ns-border);
+  border-radius: 22px;
+  animation: nsFadeIn 140ms var(--ns-ease) backwards;
+}
+
+.ns-options {
+  display: grid;
+  gap: 2px;
+}
+
+.ns-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 16px;
+  background: transparent;
+  color: var(--ns-text);
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 200ms var(--ns-ease);
+}
+
+.ns-option:hover {
+  background-color: var(--ns-hover);
+}
+
+.ns-nearby-list {
+  display: grid;
+  gap: 2px;
+  max-height: 340px;
+  overflow-y: auto;
+}
+
+/* A past transfer: the row itself is a button, with the menu beside it. */
+.ns-recent {
+  gap: 4px;
+  padding-block: 0;
+  padding-inline-end: 8px;
+}
+
+.ns-recent-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+/* ---------- Parts of a view ---------- */
+
+/* The place to put files: the one tinted card of a view. */
+.ns-send-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  padding: 26px;
+  border: 1.5px dashed;
+  border-radius: 24px;
+}
+
+.ns-side-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 16px;
+  padding: 22px;
+  border: 1px solid var(--ns-border);
+  border-radius: 24px;
+}
+
+/* Two columns where the view is wide enough for both; the view decides, not the window. */
+.ns-duo,
+.ns-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 18px;
+}
+
+.ns-overview-col {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+}
+
+@container (min-width: 620px) {
+  .ns-duo {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 780px) {
+  .ns-overview {
+    grid-template-columns: minmax(0, 1.5fr) minmax(270px, 1fr);
+    gap: 24px;
+  }
+}
+
+.ns-qr {
+  justify-self: center;
+  padding: 14px;
+  border-radius: 22px;
+  background: #fff;
+  transition: opacity 240ms var(--ns-ease);
+}
+
+.ns-link-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 10px 10px 16px;
+  border: 1px solid var(--ns-border);
+  border-radius: var(--ns-radius-panel);
+  background: var(--ns-card);
+  color: var(--ns-text);
+}
+
+.ns-field {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--ns-outline);
+  border-radius: var(--ns-radius-control);
+  background: var(--ns-card);
+  color: var(--ns-text);
+  font-size: 13.5px;
+}
+
+.ns-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 260px;
+  height: 32px;
+  padding-inline: 13px 4px;
+  border: 1px solid var(--ns-border);
+  border-radius: 999px;
+  color: var(--ns-text);
+  font-size: 12.5px;
+}
+
+.ns-file-chip > button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+
+.ns-file-chip > button:hover {
+  background: var(--ns-hover);
+}
+
+.ns-state-mark {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 50%;
+}
+
+.ns-empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 44px 24px;
+  border: 1px solid var(--ns-border);
+  border-radius: 24px;
+  text-align: center;
+}
+
+.ns-confirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  position: sticky;
+  top: 12px;
+  z-index: 3;
+  padding: 10px 10px 10px 18px;
+  border: 1px solid;
+  border-radius: 22px;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+/* Sending stays in reach however long the list of files is. */
+.ns-send-bar {
+  position: sticky;
+  bottom: 16px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 8px 8px 20px;
+  border: 1px solid var(--ns-border);
+  border-radius: 999px;
+}
+
+.ns-row-btn {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--ns-text);
+  text-align: start;
+  cursor: pointer;
+}
+
+.ns-file {
+  padding: 4px 8px 4px 16px;
+}
+
+.ns-file.is-open {
+  background: var(--ns-nav-active);
+}
+
+.ns-file-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 58px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
 }
 
 /* The heading of a section: a small monospaced label above the content it names. */
@@ -389,8 +856,7 @@ input[type="radio"] {
 
 /* ---------- Surfaces ---------- */
 
-.ns-glass-card,
-.ns-glass-hero {
+.ns-glass-card {
   border-radius: var(--ns-radius-card);
 }
 
@@ -398,23 +864,6 @@ input[type="radio"] {
 .ns-card {
   border: 1px solid var(--ns-border);
   box-shadow: var(--ns-shadow);
-}
-
-.ns-glass-hero {
-  background: var(--ns-card);
-  color: var(--ns-text);
-  position: relative;
-  overflow: hidden;
-}
-
-/* An icon in a rounded box, tinted with the icon's own color. */
-.ns-icon-box {
-  width: 42px;
-  height: 42px;
-  border-radius: 13px;
-  display: grid;
-  place-items: center;
-  flex: none;
 }
 
 /* ---------- Controls ---------- */
@@ -479,11 +928,6 @@ a:focus-visible,
 .ns-switch-input:focus-visible + .ns-switch-track {
   outline: 2px solid var(--ns-focus);
   outline-offset: 2px;
-}
-
-.ns-peer-row:has(:focus-visible) {
-  outline: 2px solid var(--ns-focus);
-  outline-offset: 1px;
 }
 
 .ns-nav-btn {
@@ -679,43 +1123,6 @@ a:focus-visible,
 
 /* ---------- Layout grids ---------- */
 
-.ns-grid-home {
-  display: grid;
-  grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr);
-  gap: 16px;
-  align-items: start;
-}
-
-.ns-grid-home-radar {
-  display: grid;
-  grid-template-columns: minmax(372px, 0.9fr) minmax(260px, 1.1fr);
-  gap: 16px;
-  align-items: start;
-}
-
-.ns-grid-2col {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
-  gap: 16px;
-  align-items: start;
-}
-
-/* Settings groups hold wide rows (label + control), so they stack sooner. */
-.ns-grid-settings {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
-  column-gap: 16px;
-  row-gap: 28px;
-  align-items: start;
-}
-
-.ns-hero-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr);
-  gap: 16px;
-  align-items: stretch;
-}
-
 /* Pairs up while each side has room, stacks otherwise; follows its container, not the window. */
 .ns-split-2col {
   display: grid;
@@ -736,40 +1143,6 @@ a:focus-visible,
   grid-template-columns: auto minmax(0, 1fr);
   gap: 36px;
   align-items: center;
-}
-
-.ns-webshare-card-grid {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 28px;
-  align-items: center;
-}
-
-.ns-files-overview {
-  display: grid;
-  grid-template-columns: minmax(280px, 1.25fr) minmax(220px, 1fr) minmax(220px, 1fr);
-  gap: 16px;
-}
-
-/* A filter that is on or off: a pill, inverted when it is on. */
-.ns-filter-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  height: 34px;
-  padding: 0 14px;
-  border: 1px solid var(--ns-border);
-  border-radius: 999px;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  box-shadow: var(--ns-shadow);
-}
-
-.ns-filter-chip[aria-pressed="true"] {
-  border-color: transparent;
-  box-shadow: none;
 }
 
 /* ---------- Radar ---------- */
@@ -823,6 +1196,21 @@ a:focus-visible,
   background: transparent;
   cursor: pointer;
   font: inherit;
+}
+
+/* Two lines at most, broken between words. The halo keeps the rings from crossing the text. */
+.ns-radar-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  max-width: 104px;
+  text-shadow: 0 0 3px var(--ns-card-alt), 0 0 3px var(--ns-card-alt), 0 0 5px var(--ns-card-alt), 0 0 8px var(--ns-card-alt);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.25;
+  text-align: center;
+  overflow-wrap: break-word;
 }
 
 .ns-radar-node > span:first-child {
@@ -919,26 +1307,6 @@ a:focus-visible,
   box-shadow: var(--ns-shadow);
 }
 
-.ns-peer-row {
-  padding: 10px 10px 10px 14px;
-  transition: background-color 300ms var(--ns-ease);
-}
-
-.ns-bento-tile {
-  position: relative;
-  overflow: hidden;
-  border-radius: var(--ns-radius-card);
-  transition: transform 300ms var(--ns-ease);
-}
-
-.ns-bento-tile:hover {
-  transform: translateY(-2px);
-}
-
-.ns-bento-tile:active {
-  transform: translateY(0) scale(0.97);
-}
-
 /* ---------- Narrow window navigation ---------- */
 
 .ns-compact-dock {
@@ -1014,58 +1382,57 @@ a:focus-visible,
   display: none !important;
 }
 
-/* The radar needs its full width to keep device names clear of its edge. */
-@media (max-width: 1150px) {
-  .ns-grid-home-radar {
-    grid-template-columns: minmax(0, 1fr);
+@media (max-width: 1100px) {
+  /* The details slide over the list instead of squeezing it. */
+  .ns-panes.has-detail {
+    grid-template-columns: 224px minmax(0, 1fr);
+  }
+
+  .ns-pane-detail {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    z-index: 4;
+    width: 290px;
+    box-sizing: border-box;
+    box-shadow: var(--ns-shadow-overlay);
   }
 }
 
-@media (max-width: 1020px) {
-  .ns-grid-home,
-  .ns-hero-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .ns-files-overview {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .ns-files-overview > :first-child {
-    grid-column: 1 / -1;
-  }
-}
-
-@media (max-width: 920px) {
+@media (max-width: 1000px) {
   .ns-shell {
     grid-template-columns: 204px minmax(0, 1fr);
   }
 
   .ns-sidebar {
-    padding-inline: 12px 10px;
+    padding-inline: 10px;
   }
 
-  .ns-toolbar {
-    padding: 12px 20px 12px 10px;
+  .ns-panes,
+  .ns-panes.has-detail {
+    grid-template-columns: 196px minmax(0, 1fr);
   }
 
-  .ns-page-head {
-    padding: 10px 20px 18px 10px;
+  .ns-panes-list {
+    grid-template-columns: 232px minmax(0, 1fr);
   }
 
-  .ns-main {
-    padding: 0 20px 40px 10px;
+  .ns-view-body {
+    padding: 20px 12px 28px 20px;
   }
+}
 
+@container (max-width: 560px) {
   .ns-transfer-spotlight {
     grid-template-columns: minmax(0, 1fr);
     justify-items: stretch;
   }
+}
 
-  .ns-webshare-card-grid {
-    grid-template-columns: minmax(0, 1fr);
-    justify-items: center;
-    text-align: center;
+/* A low window needs its height for the entries, so the footer scrolls with them. */
+@media (max-height: 600px) {
+  .ns-pane-footer {
+    position: static;
   }
 }
 
@@ -1090,25 +1457,38 @@ a:focus-visible,
     display: flex;
   }
 
-  .ns-toolbar {
-    flex-wrap: wrap;
-    padding: 12px 16px;
+  /* The dock has its own strip under the panes, so it never covers them. */
+  .ns-workspace {
+    padding: 0 12px 82px;
   }
 
-  /* With no sidebar the tool row carries the brand and the Send button too, so the search
-     field takes a row of its own and its placeholder is never cut. */
+  .ns-toolbar {
+    padding-inline: 4px 0;
+  }
+}
+
+/* Only reached with a large display scale: the menu becomes a strip above the view. */
+@media (max-width: 600px) {
+  .ns-panes,
+  .ns-panes.has-detail,
+  .ns-panes-list {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 34%) minmax(0, 1fr);
+  }
+
+  .ns-pane-menu {
+    border-inline-end: 0;
+    border-bottom: 1px solid var(--ns-border);
+  }
+
+  .ns-toolbar {
+    flex-wrap: wrap;
+  }
+
   .ns-toolbar-search {
     order: 5;
     flex: 1 1 100% !important;
     max-width: none !important;
-  }
-
-  .ns-page-head {
-    padding: 8px 16px 16px;
-  }
-
-  .ns-main {
-    padding: 0 16px 104px;
   }
 }
 
@@ -1196,11 +1576,7 @@ a:focus-visible,
   }
 }
 
-/* The page title rises first, then a screen's sections arrive one after another, 40ms apart. */
-.ns-title-enter {
-  animation: nsViewEnter 600ms var(--ns-ease) backwards;
-}
-
+/* The panes of a screen arrive one after another, 40ms apart. */
 .ns-view-enter > * > * {
   animation: nsViewEnter 600ms var(--ns-ease) backwards;
   animation-delay: 40ms;
@@ -1208,18 +1584,6 @@ a:focus-visible,
 
 .ns-view-enter > * > *:nth-child(2) {
   animation-delay: 80ms;
-}
-
-.ns-view-enter > * > *:nth-child(3) {
-  animation-delay: 120ms;
-}
-
-.ns-view-enter > * > *:nth-child(4) {
-  animation-delay: 160ms;
-}
-
-.ns-view-enter > * > *:nth-child(n + 5) {
-  animation-delay: 200ms;
 }
 
 .ns-modal-pop {

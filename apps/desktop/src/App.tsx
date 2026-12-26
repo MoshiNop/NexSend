@@ -6,6 +6,7 @@ import {
   CoreEvent,
   CoreStateSnapshot,
   DesktopFileEntry,
+  DesktopOptions,
   DesktopStorageReport,
   DiagnosticReport,
   IncomingTransferPrompt,
@@ -41,6 +42,7 @@ import {
   TransferScreen,
   UtilitiesScreen,
 } from "./components/Screens";
+import { NearbyView, Popover, ReceiveChoices, countOf, visibilitySummary } from "./components/screens/shared";
 import {
   NexSendLogoMark,
   DeviceAvatar,
@@ -50,12 +52,12 @@ import {
   LucideFolder,
   LucideFolderPlus,
   LucideHouse,
+  LucidePencil,
   LucidePlus,
   LucideQrCode,
   LucideSearch,
   LucideSettings,
   LucideTabletSmartphone,
-  LucideRotateCw,
 } from "./components/LucideIcons";
 import { UI, formatBytes, normalizeUiSkin, resolveDesktopTheme, withAlpha } from "./theme";
 import { useProgressQuietSnapshot } from "./utils/snapshotStability";
@@ -127,6 +129,9 @@ export function NexSendDesktopApp({
   const [pairingUri, setPairingUri] = useState<string>("");
   const [retryableTransferIds, setRetryableTransferIds] = useState<string[]>([]);
   const [tab, setTab] = useState<TabId>("start");
+  // The open entry of each screen's own menu, so coming back to a screen finds it as it was left.
+  const [sections, setSections] = useState<Partial<Record<TabId, string>>>({});
+  const [deviceMenuAnchor, setDeviceMenuAnchor] = useState<HTMLElement | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedPeerId, setSelectedPeerId] = useState("");
   const [selectedMultiPeerIds, setSelectedMultiPeerIds] = useState<string[]>([]);
@@ -162,6 +167,13 @@ export function NexSendDesktopApp({
       return window.localStorage.getItem("nexsend.showAdvanced") === "true";
     } catch {
       return false;
+    }
+  });
+  const [nearbyView, setNearbyView] = useState<NearbyView>(() => {
+    try {
+      return window.localStorage.getItem("nexsend.nearbyView") === "list" ? "list" : "radar";
+    } catch {
+      return "radar";
     }
   });
   const [toast, setToast] = useState<string | null>(null);
@@ -216,6 +228,29 @@ export function NexSendDesktopApp({
     // Keep the same array when nothing was removed: a new one would render the app again.
     setSelectedMultiPeerIds((prev) => (prev.every((id) => liveIds.has(id)) ? prev : prev.filter((id) => liveIds.has(id))));
   }, [nearbyDevices]);
+
+  const openScreen = useCallback((next: TabId, section?: string) => {
+    setTab(next);
+    if (section !== undefined) setSections((prev) => (prev[next] === section ? prev : { ...prev, [next]: section }));
+  }, []);
+
+  /** Opens a screen from the main menu. Transfers opens on what matters most right now. */
+  const openFromMenu = useCallback(
+    (next: TabId) => {
+      const current = snapshotRef.current;
+      openScreen(
+        next,
+        next !== "transfer" || !current
+          ? undefined
+          : current.active_transfers.length > 0
+          ? "active"
+          : current.staged_send_items.length > 0
+          ? "queue"
+          : "all",
+      );
+    },
+    [openScreen],
+  );
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -284,7 +319,7 @@ export function NexSendDesktopApp({
       desktopApi
         .consumeLaunchRoute()
         .then((route) => {
-          if (route === "transfer") setTab("transfer");
+          if (route === "transfer") openScreen("transfer", "queue");
         })
         .catch(() => {});
     }
@@ -301,8 +336,8 @@ export function NexSendDesktopApp({
 
     subscribeLaunchSend((paths) => {
       if (paths.length > 0) {
-        setTab("transfer");
-        notify(`Added ${paths.length} item(s) from OS shortcut to Transfer Queue`);
+        openScreen("transfer", "queue");
+        notify(`${countOf(paths.length, "file")} ready to send`);
         void refreshSnapshot();
       }
     })
@@ -477,8 +512,8 @@ export function NexSendDesktopApp({
                     .then(async (res) => {
                       applySnapshotWithQr(res);
                       const sent = await desktopApi.sendToPeer(targetPeerId, droppedPaths);
-                      setTab("transfer");
-                      notify(`Sending ${droppedPaths.length} dropped item(s) to ${sent.peer_name}...`);
+                      openScreen("transfer", "active");
+                      notify(`Sending ${countOf(droppedPaths.length, "file")} to ${sent.peer_name}`);
                       void refreshSnapshot();
                     })
                     .catch((e) => notify(e instanceof Error ? e.message : String(e)));
@@ -489,10 +524,11 @@ export function NexSendDesktopApp({
                     .then((res) => {
                       applySnapshotWithQr(res);
                       if (shareToWeb) {
-                        notify(`Shared ${droppedPaths.length} dropped item(s) to Web Share`);
+                        notify(`${countOf(droppedPaths.length, "file")} added to the web link`);
                       } else {
-                        setTab("transfer");
-                        notify(`Queued ${droppedPaths.length} dropped item(s) privately for LAN transfer`);
+                        // On Home the files wait beside the devices, one click from being sent.
+                        if (tabRef.current !== "start") openScreen("transfer", "queue");
+                        notify(`${countOf(droppedPaths.length, "file")} ready to send`);
                       }
                     })
                     .catch((e) => notify(e instanceof Error ? e.message : String(e)));
@@ -528,7 +564,7 @@ export function NexSendDesktopApp({
           notify(
             newest
               ? `Paired with ${newest.profile.display_name}`
-              : "Peer connected & added to Nearby Devices",
+              : "Device added to your nearby devices",
           );
         }
         return true;
@@ -548,8 +584,8 @@ export function NexSendDesktopApp({
         applySnapshotWithQr(res);
         notify(
           shareToWeb
-            ? `Shared ${paths.length} item(s) to Web Share`
-            : `Staged ${paths.length} item(s) for LAN transfer`,
+            ? `${countOf(paths.length, "file")} added to the web link`
+            : `${countOf(paths.length, "file")} ready to send`,
         );
       } catch (err) {
         notify(err instanceof Error ? err.message : String(err));
@@ -567,7 +603,7 @@ export function NexSendDesktopApp({
         }
         await stagePaths(paths, shareToWeb);
         if (navigateToTransfer) {
-          setTab("transfer");
+          openScreen("transfer", "queue");
         }
         return true;
       } catch (err) {
@@ -575,14 +611,14 @@ export function NexSendDesktopApp({
         return false;
       }
     },
-    [notify, stagePaths],
+    [notify, openScreen, stagePaths],
   );
 
   const shareStagedToWeb = useCallback(async () => {
     try {
       const res = await desktopApi.shareStagedToWeb();
       applySnapshotWithQr(res);
-      notify(`Exposed ${res.snapshot.browser_share.shared_items.length} item(s) on Web Share`);
+      notify(`${countOf(res.snapshot.browser_share.shared_items.length, "file")} on the web link`);
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err));
     }
@@ -608,8 +644,8 @@ export function NexSendDesktopApp({
           itemRefs = staged.snapshot.staged_send_items.map((i) => i.file_id);
         }
         const res = await desktopApi.sendToPeer(deviceId, itemRefs);
-        notify(`Sending ${itemRefs.length} item(s) to ${res.peer_name}...`);
-        setTab("transfer");
+        notify(`Sending ${countOf(itemRefs.length, "file")} to ${res.peer_name}`);
+        openScreen("transfer", "active");
         void refreshSnapshot();
       } catch (err) {
         notify(err instanceof Error ? err.message : String(err));
@@ -636,8 +672,8 @@ export function NexSendDesktopApp({
         );
         const okCount = results.filter((r) => r.status === "fulfilled").length;
         if (okCount > 0) {
-          notify(`Sending ${itemRefs.length} item(s) to ${okCount} device(s)...`);
-          setTab("transfer");
+          notify(`Sending ${countOf(itemRefs.length, "file")} to ${countOf(okCount, "device")}`);
+          openScreen("transfer", "active");
           void refreshSnapshot();
         } else {
           const firstRejected = results.find((r) => r.status === "rejected") as
@@ -656,8 +692,8 @@ export function NexSendDesktopApp({
     async (transferId: string) => {
       try {
         const res = await desktopApi.retryTransfer(transferId);
-        notify(`Retrying transfer to ${res.peer_name}...`);
-        setTab("transfer");
+        notify(`Trying again to send to ${res.peer_name}`);
+        openScreen("transfer", "active");
         void refreshSnapshot();
       } catch (err) {
         notify(err instanceof Error ? err.message : String(err));
@@ -676,7 +712,7 @@ export function NexSendDesktopApp({
 
     if (targetIds.length === 0) {
       notify(
-        `No other reachable peers are in Room ${snapshot.active_room.room_code} yet. Have a peer join the same room code on LAN first.`,
+        `Nobody else is in room ${snapshot.active_room.room_code} yet. Ask them to enter the same code on this network.`,
       );
       return;
     }
@@ -688,7 +724,7 @@ export function NexSendDesktopApp({
       navigator.clipboard
         ?.writeText(value)
         .then(() => notify(`${label} copied`))
-        .catch(() => notify(`Clipboard unavailable`));
+        .catch(() => notify("The clipboard is not available"));
     },
     [notify],
   );
@@ -769,7 +805,7 @@ export function NexSendDesktopApp({
   const handleScanNetwork = useCallback(async () => {
     try {
       await desktopApi.scanNetwork();
-      notify("Scanning local subnet & multicast...");
+      notify("Looking for devices on this network");
       void refreshSnapshot();
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err));
@@ -824,7 +860,7 @@ export function NexSendDesktopApp({
       try {
         const updated = await desktopApi.updateSaveRules(rules);
         applySnapshotWithQr(updated);
-        notify("Save location rules updated");
+        notify("Saved");
       } catch (err) {
         notify(err instanceof Error ? err.message : String(err));
       }
@@ -883,10 +919,10 @@ export function NexSendDesktopApp({
       const cleaned = await desktopApi.cleanTempFiles();
       void refreshFilesAndStorage();
       if (cleaned.removed_files === 0) {
-        notify("No orphaned incomplete or temporary files found.");
+        notify("No unfinished files found.");
       } else {
         notify(
-          `Cleaned ${cleaned.removed_files} incomplete/temp file(s) (${formatBytes(cleaned.reclaimed_bytes)} reclaimed)`,
+          `Removed ${countOf(cleaned.removed_files, "unfinished file")} (${formatBytes(cleaned.reclaimed_bytes)})`,
         );
       }
     } catch (err) {
@@ -902,7 +938,18 @@ export function NexSendDesktopApp({
           maxDownloadBytesPerSec,
         );
         applySnapshotWithQr(updated);
-        notify("Bandwidth limits updated");
+        notify("Speed limits saved");
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [applySnapshotWithQr, notify],
+  );
+
+  const handleUpdateDesktopOptions = useCallback(
+    async (options: DesktopOptions) => {
+      try {
+        applySnapshotWithQr(await desktopApi.updateDesktopOptions(options));
       } catch (err) {
         notify(err instanceof Error ? err.message : String(err));
       }
@@ -923,7 +970,7 @@ export function NexSendDesktopApp({
         }
         const updated = await desktopApi.queueForOfflinePeer(deviceId);
         applySnapshotWithQr(updated);
-        notify("Queued staged item(s) to send automatically when device comes online");
+        notify("The files go out when that device is back");
       } catch (err) {
         notify(err instanceof Error ? err.message : String(err));
       }
@@ -943,8 +990,8 @@ export function NexSendDesktopApp({
           folder_path: chosenFolder,
         });
         if (ok) {
-          setTab("transfer");
-          notify(`Incremental folder delta sync started for ${chosenFolder}`);
+          openScreen("transfer", "active");
+          notify(`Syncing ${chosenFolder}`);
         }
       } catch (err) {
         notify(err instanceof Error ? err.message : String(err));
@@ -957,7 +1004,7 @@ export function NexSendDesktopApp({
     try {
       const updated = await desktopApi.pushClipboardNow();
       applySnapshotWithQr(updated);
-      notify("Pushed clipboard text to My Devices");
+      notify("Clipboard sent to your devices");
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err));
     }
@@ -971,7 +1018,7 @@ export function NexSendDesktopApp({
           relayServerUrl,
         );
         applySnapshotWithQr(updated);
-        notify("Cross-network relay configuration saved");
+        notify("Relay settings saved");
       } catch (err) {
         notify(err instanceof Error ? err.message : String(err));
       }
@@ -995,6 +1042,8 @@ export function NexSendDesktopApp({
     },
     [applySnapshotWithQr, notify],
   );
+
+  const closeDeviceMenu = useCallback(() => setDeviceMenuAnchor(null), []);
 
   void systemDarkSeq;
   const theme = resolveDesktopTheme(
@@ -1058,25 +1107,33 @@ export function NexSendDesktopApp({
   }, [showAdvanced]);
 
   useEffect(() => {
+    try {
+      window.localStorage.setItem("nexsend.nearbyView", nearbyView);
+    } catch {
+      // As above: without storage the choice lasts for this window only.
+    }
+  }, [nearbyView]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (anyModalOpenRef.current) return;
       if (!(e.ctrlKey || e.metaKey)) return;
       const key = e.key.toLowerCase();
       if (key === "1") {
         e.preventDefault();
-        setTab("start");
+        openFromMenu("start");
       } else if (key === "2") {
         e.preventDefault();
-        setTab("browse");
+        openFromMenu("browse");
       } else if (key === "3") {
         e.preventDefault();
-        setTab("transfer");
+        openFromMenu("transfer");
       } else if (key === "4") {
         e.preventDefault();
-        setTab("connect");
+        openFromMenu("connect");
       } else if (key === "5") {
         e.preventDefault();
-        setTab("utilities");
+        openFromMenu("utilities");
       } else if (key === "k") {
         e.preventDefault();
         searchInputRef.current?.focus();
@@ -1091,7 +1148,7 @@ export function NexSendDesktopApp({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleScanNetwork, pickAndStage]);
+  }, [handleScanNetwork, openFromMenu, pickAndStage]);
 
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
@@ -1105,21 +1162,21 @@ export function NexSendDesktopApp({
         .then((res) => {
           if (res.kind === "files") {
             if (res.snapshot) applySnapshotWithQr(res.snapshot);
-            setTab("transfer");
-            notify(`Pasted ${res.paths.length} copied item(s) into Transfer Queue`);
+            openScreen("transfer", "queue");
+            notify(`${countOf(res.paths.length, "file")} ready to send`);
           } else if (res.kind === "image") {
             if (res.snapshot) applySnapshotWithQr(res.snapshot);
-            setTab("transfer");
-            notify("Pasted screenshot from clipboard into Transfer Queue");
+            openScreen("transfer", "queue");
+            notify("Picture from the clipboard ready to send");
           } else if (res.kind === "text" && res.text) {
             setModal({
               type: "send_text",
               preselectedDeviceId: selectedPeerIdRef.current || undefined,
               initialText: res.text,
             });
-            notify("Clipboard text pasted — select a peer to send");
+            notify("Choose who gets the text");
           } else {
-            notify("Clipboard is empty or has no pastable files, screenshots, or text");
+            notify("The clipboard has no files, picture or text");
           }
         })
         .catch((err) => {
@@ -1198,7 +1255,7 @@ export function NexSendDesktopApp({
           <NexSendLogoMark size={68} />
           <h1 style={{ margin: 0, fontSize: 34, fontWeight: 400, letterSpacing: "-0.045em", lineHeight: 1 }}>NexSend</h1>
           <div style={{ fontSize: 13.5, color: theme.textMuted, lineHeight: 1.5 }}>
-            {loadError ?? "Starting local discovery & encrypted transport engine..."}
+            {loadError ?? "Starting…"}
           </div>
           {loadError && (
             <button
@@ -1216,7 +1273,7 @@ export function NexSendDesktopApp({
                 cursor: "pointer",
               }}
             >
-              Retry Connection
+              Try again
             </button>
           )}
         </div>
@@ -1228,10 +1285,10 @@ export function NexSendDesktopApp({
   // and the catalog words these differently ("Nearby Devices", "Browser Share", "Send").
   const navItems: { id: TabId; label: string; badge?: number }[] = [
     { id: "start", label: "Home", badge: snapshot.nearby_devices.length || undefined },
-    { id: "browse", label: "Files", badge: downloads.length || undefined },
+    { id: "browse", label: "Files" },
     {
       id: "transfer",
-      label: "Transfers & History",
+      label: "Transfers",
       badge:
         snapshot.active_transfers.length > 0
           ? snapshot.active_transfers.length
@@ -1282,6 +1339,8 @@ export function NexSendDesktopApp({
     theme,
     snapshot: quietSnapshot ?? snapshot,
     qrSvg,
+    pairingQrSvg,
+    sections,
     retryableTransferIds,
     searchQuery,
     setSearchQuery,
@@ -1297,7 +1356,7 @@ export function NexSendDesktopApp({
     filesLoadError,
     onDispatch: dispatchCommand,
     onOpenModal: setModal,
-    onNavigateTab: setTab,
+    onNavigateTab: openScreen,
     onPickAndStage: pickAndStage,
     onStagePaths: stagePaths,
     onShareStagedToWeb: shareStagedToWeb,
@@ -1321,11 +1380,14 @@ export function NexSendDesktopApp({
     onPushClipboardNow: handlePushClipboardNow,
     onUpdateRelayConfig: handleUpdateRelayConfig,
     onSetLocalSendCompat: handleSetLocalSendCompat,
+    onUpdateDesktopOptions: handleUpdateDesktopOptions,
     onNotify: notify,
     showAdvanced,
     onSetShowAdvanced: setShowAdvanced,
     reduceMotion,
     onSetReduceMotion: setReduceMotion,
+    nearbyView,
+    onSetNearbyView: setNearbyView,
   };
 
   return (
@@ -1347,7 +1409,7 @@ export function NexSendDesktopApp({
         className="ns-shell"
         aria-hidden={anyModalOpen ? "true" : undefined}
       >
-        {/* Navigation rail */}
+        {/* The main menu. It has the full height of the window and never moves with a page. */}
         <aside
           className="ns-sidebar"
           aria-label="Primary navigation"
@@ -1361,7 +1423,7 @@ export function NexSendDesktopApp({
           <button
             className="ns-pressable"
             onClick={() => void pickAndStage(false)}
-            title={`Pick and stage files (${MOD_SHORTCUT_PREFIX}O)`}
+            title={`Choose files to send (${MOD_SHORTCUT_PREFIX}O)`}
             style={{
               border: 0,
               borderRadius: UI.radiusButton,
@@ -1388,7 +1450,7 @@ export function NexSendDesktopApp({
               return (
                 <button
                   key={item.id}
-                  onClick={() => setTab(item.id)}
+                  onClick={() => openFromMenu(item.id)}
                   aria-current={active ? "page" : undefined}
                   title={`${item.label} (${MOD_SHORTCUT_PREFIX}${idx + 1})`}
                   className={`ns-nav-btn ${active ? "is-active" : ""}`}
@@ -1429,10 +1491,13 @@ export function NexSendDesktopApp({
           <div style={{ marginTop: "auto", display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 2 }}>
             <button
               className="ns-nav-btn"
-              onClick={() =>
-                setModal({ type: "alias_edit", currentAlias: snapshot.local_profile.display_name })
-              }
-              title="Rename this device"
+              onClick={(e) => {
+                const card = e.currentTarget;
+                setDeviceMenuAnchor((prev) => (prev ? null : card));
+              }}
+              aria-haspopup="dialog"
+              aria-expanded={deviceMenuAnchor !== null}
+              title="Who can find this device, and what it accepts"
               style={{
                 color: theme.textPrimary,
                 padding: "10px 12px",
@@ -1464,58 +1529,41 @@ export function NexSendDesktopApp({
                 >
                   {snapshot.local_profile.display_name}
                 </div>
-                <div className="ns-micro" style={{ marginTop: 3, color: theme.textMuted, lineHeight: 1.35 }}>
-                  {snapshot.effective_visibility === "Everyone"
-                    ? "Visible to everyone"
-                    : snapshot.effective_visibility === "ContactsOnly"
-                    ? "Visible to paired devices"
-                    : "Hidden"}
+                <div style={{ marginTop: 2, fontSize: 12, color: theme.textMuted, lineHeight: 1.35 }}>
+                  {snapshot.server_running ? visibilitySummary(snapshot) : "Receiving is off"}
                 </div>
               </div>
+              <LucideSettings size={16} color={theme.textMuted} />
             </button>
           </div>
         </aside>
+        {deviceMenuAnchor && !anyModalOpen && (
+          <Popover theme={theme} anchor={deviceMenuAnchor} label="This device" onClose={closeDeviceMenu}>
+            <ReceiveChoices theme={theme} snapshot={snapshot} onDispatch={dispatchCommand} />
+            <button
+              type="button"
+              className="ns-menu-btn"
+              style={{ marginTop: 8 }}
+              onClick={() => {
+                setDeviceMenuAnchor(null);
+                setModal({ type: "alias_edit", currentAlias: snapshot.local_profile.display_name });
+              }}
+            >
+              <LucidePencil size={17} />
+              <span>Rename this device</span>
+            </button>
+          </Popover>
+        )}
 
         {/* Workspace */}
         <div className="ns-workspace">
           <header className="ns-topbar">
             <div className="ns-toolbar">
-            <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+            <div className="ns-toolbar-title">
               <span className="ns-compact-brand">
                 <NexSendLogoMark size={24} />
               </span>
-              <div
-                className="ns-micro"
-                style={{
-                  color: theme.textMuted,
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 9,
-                  whiteSpace: "nowrap",
-                  minWidth: 0,
-                }}
-              >
-                <span
-                  aria-hidden="true"
-                  style={{
-                    width: 6,
-                    height: 6,
-                    borderRadius: "50%",
-                    background: snapshot.server_running ? theme.onlineDot : theme.textMuted,
-                    boxShadow: snapshot.server_running
-                      ? `0 0 0 3px ${theme.isDark ? "rgba(79, 216, 149, 0.2)" : "rgba(62, 142, 105, 0.2)"}`
-                      : "none",
-                    flexShrink: 0,
-                  }}
-                />
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-                  {snapshot.active_transfers.length > 0
-                    ? `${snapshot.active_transfers.length} active transfer${snapshot.active_transfers.length === 1 ? "" : "s"}`
-                    : snapshot.browser_share.status === "Running"
-                    ? "Web Share Live"
-                    : "Encrypted LAN Ready"}
-                </span>
-              </div>
+              <h1 className="ns-page-title">{activeNavTitle}</h1>
             </div>
 
             <div className="ns-toolbar-search" style={{ position: "relative", flex: 1, maxWidth: 440, minWidth: 160 }}>
@@ -1538,9 +1586,9 @@ export function NexSendDesktopApp({
                 className="ns-input"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search devices, files and history"
+                placeholder={tab === "utilities" ? "Search settings" : "Search devices, files and history"}
                 title={`Search (${MOD_SHORTCUT_PREFIX}K)`}
-                aria-label="Search peers or downloaded files"
+                aria-label="Search"
                 style={{
                   width: "100%",
                   boxSizing: "border-box",
@@ -1583,23 +1631,25 @@ export function NexSendDesktopApp({
             </div>
 
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              {snapshot.browser_share.status === "Running" && (
+                <button
+                  className="ns-pressable ns-topbar-secondary"
+                  onClick={() => openScreen("connect", "web")}
+                  style={topbarButtonStyle}
+                  title="The web link is on. Click to see it or turn it off."
+                >
+                  <span aria-hidden="true" className="ns-dot" style={{ background: theme.onlineDot }} />
+                  <span>Web link on</span>
+                </button>
+              )}
               <button
                 className="ns-pressable ns-compact-only"
                 onClick={() => void pickAndStage(false)}
-                title={`Pick and stage files (${MOD_SHORTCUT_PREFIX}O)`}
+                title={`Choose files to send (${MOD_SHORTCUT_PREFIX}O)`}
                 style={{ ...topbarButtonStyle, background: theme.accentSolid, borderColor: "transparent", boxShadow: "none", color: theme.onAccent }}
               >
                 <LucidePlus size={16} color={theme.onAccent} />
                 <span>Send</span>
-              </button>
-              <button
-                className="ns-pressable ns-topbar-secondary"
-                onClick={() => void handleScanNetwork()}
-                style={topbarButtonStyle}
-                title="Look for devices on this network again"
-              >
-                <LucideRotateCw size={16} color={theme.textPrimary} />
-                <span>Scan</span>
               </button>
               <button
                 className="ns-pressable"
@@ -1607,14 +1657,9 @@ export function NexSendDesktopApp({
                 style={topbarButtonStyle}
               >
                 <LucideQrCode size={16} color={theme.textPrimary} />
-                <span>Pair QR</span>
+                <span>Pair with QR</span>
               </button>
             </div>
-            </div>
-            <div className="ns-page-head">
-              <h1 key={tab} className="ns-page-title ns-title-enter" style={{ margin: 0 }}>
-                {activeNavTitle}
-              </h1>
             </div>
           </header>
 
@@ -1646,7 +1691,7 @@ export function NexSendDesktopApp({
           return (
             <button
               key={item.id}
-              onClick={() => setTab(item.id)}
+              onClick={() => openFromMenu(item.id)}
               aria-current={active ? "page" : undefined}
               aria-label={item.label}
               title={item.label}
@@ -1678,17 +1723,17 @@ export function NexSendDesktopApp({
             <LucideFolderPlus size={30} color={theme.accentText} />
             <div style={{ fontSize: 30, fontWeight: 400, letterSpacing: "-0.04em", lineHeight: 1.1, color: theme.textPrimary }}>
               {dragTargetKind === "peer"
-                ? "Drop to send directly to this peer"
+                ? "Drop to send to this device"
                 : dragTargetKind === "webshare"
-                ? "Drop to publish on Web Share"
-                : "Drop files or folders to stage privately"}
+                ? "Drop to add to the web link"
+                : "Drop to get files ready to send"}
             </div>
             <div style={{ fontSize: 13, color: theme.textMuted, maxWidth: 460 }}>
               {dragTargetKind === "peer"
-                ? "Starts an encrypted LAN transfer immediately to the hovered device"
+                ? "The transfer starts at once"
                 : dragTargetKind === "webshare"
-                ? "Exposes dropped items on your local Browser Web Share portal"
-                : "Added privately to your LAN Transfer Queue — never exposed on Web Share unless dropped onto a Web Share dropzone"}
+                ? "Anyone who can open the link can download them"
+                : "You choose who gets them next. Drop on a device to send at once."}
             </div>
           </div>
         </div>

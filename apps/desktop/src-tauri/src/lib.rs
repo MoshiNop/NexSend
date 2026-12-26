@@ -146,6 +146,8 @@ pub struct DesktopShellState {
     vault: Arc<Mutex<DesktopVault>>,
     trash: Arc<DesktopTrash>,
     staged_paths: Mutex<HashMap<String, PathBuf>>,
+    /// Queued files that are being sent, by file id, with the transfers sending them.
+    sending_claims: Mutex<HashMap<String, BTreeSet<String>>>,
     staged_folder_roots: Mutex<HashMap<String, PathBuf>>,
     outgoing_retry_specs: Mutex<HashMap<String, OutgoingSpecTuple>>,
     outgoing_retry_meta: Mutex<HashMap<String, OutgoingRetryMeta>>,
@@ -183,6 +185,7 @@ impl DesktopShellState {
             vault: Arc::new(Mutex::new(DesktopVault::new(&fallback_dir))),
             trash: Arc::new(DesktopTrash::new(&fallback_dir)),
             staged_paths: Mutex::new(HashMap::new()),
+            sending_claims: Mutex::new(HashMap::new()),
             staged_folder_roots: Mutex::new(HashMap::new()),
             outgoing_retry_specs: Mutex::new(HashMap::new()),
             outgoing_retry_meta: Mutex::new(HashMap::new()),
@@ -297,6 +300,7 @@ impl DesktopShellState {
             vault: Arc::new(Mutex::new(DesktopVault::new(&dir))),
             trash,
             staged_paths: Mutex::new(HashMap::new()),
+            sending_claims: Mutex::new(HashMap::new()),
             staged_folder_roots: Mutex::new(HashMap::new()),
             outgoing_retry_specs: Mutex::new(HashMap::new()),
             outgoing_retry_meta: Mutex::new(HashMap::new()),
@@ -589,7 +593,7 @@ impl DesktopShellState {
     /// Returns `(snapshot, web_share_qr_svg)` where `qr_svg` is `""` if Browser Share is `Stopped`
     /// or `local_ips` only contains `127.0.0.1`.
     pub fn get_snapshot_and_qr(&self) -> (CoreStateSnapshot, String) {
-        let snap = self.core.state_snapshot(now_ms());
+        let snap = self.visible_state();
         let loopback_only = snap.local_ips.is_empty()
             || snap
                 .local_ips
@@ -884,6 +888,88 @@ impl DesktopShellState {
         Ok(done)
     }
 
+    /// Notes which queued files a transfer is sending. They leave the queue the window shows at
+    /// once, and for good when the transfer is delivered (see [`Self::settle_sent_files`]).
+    pub fn claim_staged_files(&self, transfer_id: &str, specs: &[OutgoingFileSpec]) {
+        let staged = self.staged_paths.lock().unwrap_or_else(|e| e.into_inner());
+        let mut claims = self.sending_claims.lock().unwrap_or_else(|e| e.into_inner());
+        for spec in specs {
+            if staged.contains_key(&spec.file_id) {
+                claims
+                    .entry(spec.file_id.clone())
+                    .or_default()
+                    .insert(transfer_id.to_string());
+            }
+        }
+    }
+
+    /// Ends the claims of a transfer. Delivered files are taken out of the queue; the others come
+    /// back to it. A file that was added again meanwhile is no longer claimed and stays queued.
+    /// Files on the web link stay there either way.
+    pub fn settle_sent_files(&self, transfer_id: &str, delivered: bool) {
+        let settled: Vec<String> = {
+            let mut claims = self.sending_claims.lock().unwrap_or_else(|e| e.into_inner());
+            let ids: Vec<String> = claims
+                .iter()
+                .filter(|(_, transfers)| transfers.contains(transfer_id))
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in &ids {
+                if delivered {
+                    claims.remove(id);
+                } else if let Some(transfers) = claims.get_mut(id) {
+                    transfers.remove(transfer_id);
+                    if transfers.is_empty() {
+                        claims.remove(id);
+                    }
+                }
+            }
+            ids
+        };
+        if delivered {
+            self.unstage_files(&settled);
+        }
+    }
+
+    fn unstage_files(&self, file_ids: &[String]) {
+        if file_ids.is_empty() {
+            return;
+        }
+        {
+            let mut staged = self.staged_paths.lock().unwrap_or_else(|e| e.into_inner());
+            for id in file_ids {
+                staged.remove(id);
+            }
+        }
+        self.core.unstage_sent_items(file_ids);
+    }
+
+    /// Takes the queued files with these paths out of the queue, except those being sent now.
+    pub fn unstage_disk_paths(&self, paths: &[String]) {
+        let ids: Vec<String> = {
+            let staged = self.staged_paths.lock().unwrap_or_else(|e| e.into_inner());
+            let claims = self.sending_claims.lock().unwrap_or_else(|e| e.into_inner());
+            staged
+                .iter()
+                .filter(|(id, path)| {
+                    !claims.contains_key(*id) && paths.iter().any(|p| Path::new(p) == path.as_path())
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        self.unstage_files(&ids);
+    }
+
+    /// The core's state with the queue as the user sees it: without the files being sent now.
+    fn visible_state(&self) -> CoreStateSnapshot {
+        let mut snapshot = self.core.state_snapshot(now_ms());
+        let claims = self.sending_claims.lock().unwrap_or_else(|e| e.into_inner());
+        snapshot
+            .staged_send_items
+            .retain(|item| !claims.contains_key(&item.file_id));
+        snapshot
+    }
+
     pub fn dispatch(&self, cmd: CoreCommand) -> Result<(), String> {
         let updated_dl_dir = match &cmd {
             CoreCommand::RemoveStagedItem { file_id } => {
@@ -997,8 +1083,11 @@ impl DesktopShellState {
                 .staged_paths
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
+            let mut claims = self.sending_claims.lock().unwrap_or_else(|e| e.into_inner());
             for (spec, manifest) in &scanned {
                 map.insert(manifest.file_id.clone(), spec.local_disk_path.clone());
+                // Added again while it is being sent: the user wants it for another device too.
+                claims.remove(&manifest.file_id);
                 self.core
                     .dispatch(
                         CoreCommand::StageSendItem {
@@ -1075,7 +1164,7 @@ impl DesktopShellState {
     /// Exposes currently staged items to Web Share, collapsing staged folders into single
     /// `is_folder: true` entries with aggregated recursive byte sizes.
     pub async fn share_staged_to_web_internal(self: &Arc<Self>) -> Result<SnapshotWithQr, String> {
-        let snap = self.core.state_snapshot(now_ms());
+        let snap = self.visible_state();
         let map = self
             .staged_paths
             .lock()
@@ -1204,7 +1293,7 @@ impl DesktopShellState {
 
     /// Returns all currently staged local disk file paths in `staged_send_items` queue order.
     pub fn current_staged_disk_paths(&self) -> Vec<String> {
-        let snap = self.core.state_snapshot(now_ms());
+        let snap = self.visible_state();
         let map = self.staged_paths.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = Vec::new();
         let mut seen = BTreeSet::new();
@@ -1216,13 +1305,6 @@ impl DesktopShellState {
                 .unwrap_or_else(|| PathBuf::from(&item.file_id));
             if candidate.exists() && seen.insert(candidate.clone()) {
                 out.push(candidate.to_string_lossy().to_string());
-            }
-        }
-        if out.is_empty() {
-            for candidate in map.values() {
-                if candidate.exists() && seen.insert(candidate.clone()) {
-                    out.push(candidate.to_string_lossy().to_string());
-                }
             }
         }
         out
@@ -2087,6 +2169,8 @@ async fn cmd_queue_for_offline_peer(
             "paths": resolved_paths,
         }))
         .await?;
+    // The delivery keeps the paths itself, so the files are no longer waiting in the queue.
+    state.unstage_disk_paths(&resolved_paths);
     Ok(state.snapshot_with_qr())
 }
 
@@ -2318,15 +2402,18 @@ async fn cmd_send_files(
         &specs,
         total_bytes,
     );
+    state.claim_staged_files(&transfer_id, &specs);
 
     let shell = state.inner().clone();
     let tid = transfer_id.clone();
     let dev_id_opt = Some(target_device_id);
     tokio::spawn(async move {
-        if let Err(err) = shell
+        let result = shell
             .send_with_bounded_reconnect_retry(tid.clone(), dev_id_opt, addr, specs)
-            .await
-        {
+            .await;
+        shell.settle_sent_files(&tid, result.is_ok());
+        let _ = app.emit("nexsend-resync", 0u64);
+        if let Err(err) = result {
             let already_recorded = shell
                 .core
                 .state_snapshot(now_ms())
@@ -2364,18 +2451,22 @@ async fn cmd_retry_transfer(
     let total_bytes = plan.total_bytes;
     let peer_name = plan.peer_name.clone();
 
+    state.claim_staged_files(&transfer_id, &plan.specs);
+
     let shell = state.inner().clone();
     let tid = transfer_id.clone();
     tokio::spawn(async move {
-        if let Err(err) = shell
+        let result = shell
             .send_with_bounded_reconnect_retry(
                 tid.clone(),
                 plan.target_device_id,
                 plan.target_addr,
                 plan.specs,
             )
-            .await
-        {
+            .await;
+        shell.settle_sent_files(&tid, result.is_ok());
+        let _ = app.emit("nexsend-resync", 0u64);
+        if let Err(err) = result {
             let already_recorded = shell
                 .core
                 .state_snapshot(now_ms())
@@ -2847,6 +2938,29 @@ fn cmd_update_save_rules(
         default_download_dir: effective_dir,
         ..save_rules
     };
+    state.dispatch(CoreCommand::UpdateSettings { settings })?;
+    Ok(state.snapshot_with_qr())
+}
+
+/// Changes the options that belong to the desktop window and to unattended receiving. A field that
+/// is left out keeps its value.
+#[tauri::command]
+fn cmd_update_desktop_options(
+    state: tauri::State<'_, Arc<DesktopShellState>>,
+    enable_notifications: Option<bool>,
+    close_to_tray: Option<bool>,
+    auto_accept_max_size_mb: Option<u64>,
+) -> Result<SnapshotWithQr, String> {
+    let mut settings = state.core.state_snapshot(now_ms()).settings;
+    if let Some(enabled) = enable_notifications {
+        settings.enable_notifications = enabled;
+    }
+    if let Some(enabled) = close_to_tray {
+        settings.close_to_tray = enabled;
+    }
+    if let Some(limit) = auto_accept_max_size_mb {
+        settings.auto_accept_max_size_mb = limit;
+    }
     state.dispatch(CoreCommand::UpdateSettings { settings })?;
     Ok(state.snapshot_with_qr())
 }
@@ -3727,6 +3841,7 @@ pub fn run() {
             cmd_pick_download_folder,
             cmd_update_save_rules,
             cmd_update_bandwidth_limits,
+            cmd_update_desktop_options,
             cmd_run_diagnostics,
             cmd_consume_launch_route,
             cmd_hide_to_tray,
@@ -4076,6 +4191,86 @@ mod tests {
         assert_eq!(resolved_specs[0].relative_path, "Album/Raw/shot1.txt");
         assert_eq!(resolved_specs[0].content_kind, TransferContentKind::FolderItem);
         assert_eq!(total_bytes, 32);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_sent_files_leave_the_queue_and_failed_ones_come_back() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("nexsend_queue_{}", rand::random::<u32>()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let photo = temp_dir.join("photo.txt");
+        let notes = temp_dir.join("notes.txt");
+        std::fs::write(&photo, b"photo").unwrap();
+        std::fs::write(&notes, b"notes").unwrap();
+        let shell = Arc::new(DesktopShellState::load_or_init(
+            temp_dir.join("data"),
+            "QueueDesk",
+            "192.168.1.91",
+        ));
+        let queue = |shell: &DesktopShellState| -> Vec<String> {
+            shell
+                .snapshot_with_qr()
+                .snapshot
+                .staged_send_items
+                .into_iter()
+                .map(|item| item.relative_path)
+                .collect()
+        };
+
+        let staged = shell
+            .stage_paths_internal(vec![photo.clone()], true)
+            .await
+            .unwrap();
+        let ids: Vec<String> = staged
+            .snapshot
+            .staged_send_items
+            .iter()
+            .map(|item| item.file_id.clone())
+            .collect();
+        let (specs, _) = shell.resolve_staged_or_scan_specs(&ids).await.unwrap();
+
+        // Out of the queue while it is sent, back after a failure.
+        shell.claim_staged_files("tx-1", &specs);
+        assert!(queue(&shell).is_empty());
+        assert!(shell.current_staged_disk_paths().is_empty());
+        shell.settle_sent_files("tx-1", false);
+        assert_eq!(queue(&shell), ["photo.txt"]);
+
+        // Sent to two devices: one delivery is enough, and a file added meanwhile stays.
+        shell.claim_staged_files("tx-2", &specs);
+        shell.claim_staged_files("tx-3", &specs);
+        shell
+            .stage_paths_internal(vec![notes.clone()], false)
+            .await
+            .unwrap();
+        shell.settle_sent_files("tx-2", false);
+        assert_eq!(queue(&shell), ["notes.txt"]);
+        shell.settle_sent_files("tx-3", true);
+        assert_eq!(queue(&shell), ["notes.txt"]);
+        assert_eq!(shell.core.state_snapshot(now_ms()).staged_send_items.len(), 1);
+        // The web link is a list of its own.
+        assert_eq!(
+            shell.snapshot_with_qr().snapshot.browser_share.shared_items.len(),
+            1
+        );
+
+        // The same file added again during a send is wanted once more.
+        shell
+            .stage_paths_internal(vec![photo.clone()], false)
+            .await
+            .unwrap();
+        shell.claim_staged_files("tx-4", &specs);
+        shell
+            .stage_paths_internal(vec![photo.clone()], false)
+            .await
+            .unwrap();
+        shell.settle_sent_files("tx-4", true);
+        assert_eq!(queue(&shell).len(), 2);
+
+        shell.unstage_disk_paths(&[notes.to_string_lossy().to_string()]);
+        assert_eq!(queue(&shell), ["photo.txt"]);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
