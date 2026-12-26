@@ -21,9 +21,9 @@ Every device has a name you choose and a permanent identity key. NexSend remembe
 
 | Group | Meaning | What it changes |
 | :-- | :-- | :-- |
-| **Unknown** | A device you have not confirmed | You are asked to compare a verification code before the first transfer |
-| **Trusted** | A device you confirmed and chose to trust | No code prompt; eligible for auto-accept, folder sync, the relay and queued sends |
-| **My Device** | One of your own devices | Everything Trusted allows, plus clipboard sync, and no size limit when auto-accept is set to *Trusted* |
+| **Not paired** | A device you have not confirmed | You are asked to compare a verification code before the first transfer |
+| **Paired** | A device you confirmed and chose to trust | No code prompt; eligible for auto-accept, folder sync, the relay and queued sends |
+| **My device** | One of your own devices | Everything Paired allows, plus clipboard sync, and no size limit when auto-accept is set to *Paired and favorites* |
 | **Blocked** | A device you never want to hear from | Its connections are refused and it is hidden from discovery |
 
 A device can also be a **favorite** (the star). That only affects sorting and one auto-accept setting; it is not a trust level.
@@ -33,28 +33,29 @@ A device can also be a **favorite** (the star). That only affects sorting and on
 The first time two devices connect, both show the same **6-digit code and four emoji**. Compare them, by eye or by voice. If they match, nobody is sitting between the two devices.
 
 - **Confirm Once** (Android: **Once**) lets this transfer through and asks again next time.
-- **Confirm & Trust Device** (Android: **Trust**) remembers the device, so you are not asked again.
-- **Mismatch** cancels. Do not continue if the codes differ.
+- **Confirm & Trust Device** (Android: **Match, trust**) remembers the device, so you are not asked again.
+- **Mismatch** (Android: **No match**) cancels. Do not continue if the codes differ.
 
 ### Visibility
 
-| Mode | Who can find you |
+One list, the same in both apps. Every option can be picked at any time, also while the 10 minutes run.
+
+| Option | Who can find you |
 | :-- | :-- |
-| **Everyone** | Any NexSend device on the network |
-| **Contacts** (also shown as *Trusted Only*) | Devices you already trust |
-| **Hidden** | Nobody. Someone can still reach you with your QR code or pairing code |
+| **Everyone nearby** | Any device on the network |
+| **Everyone for 10 minutes** | The same, with a countdown. Afterwards the device returns to what you had before: *Paired devices only* or *Hidden* |
+| **Paired devices only** | Your own devices and the ones you paired |
+| **Hidden** | Nobody. Someone can still reach you with your QR code or pair code, and you can still send |
 
-*Visible to everyone for 10 minutes* opens the device up briefly and then falls back to Contacts.
+### When files arrive
 
-### Auto-accept (Quick Save)
-
-| Setting | What is accepted without asking |
+| Option | What is accepted without asking |
 | :-- | :-- |
-| **Off** / *Ask First* (default) | Nothing |
-| **Trusted** / *Trusted Favorites* | Your own devices at any size; trusted devices and favorites up to the size limit |
-| **All** / *All Nearby* | Everyone, up to the size limit |
+| **Ask every time** (default) | Nothing |
+| **Paired and favorites** | Your own devices at any size; paired devices and favorites up to the size limit |
+| **Every device** | Everyone, up to the size limit |
 
-The size limit is 2 GB by default. Choosing **Always Trust** (Android: **Always Accept from** the device) on an incoming transfer also marks that sender as trusted.
+The size limit is 2 GB by default; on the desktop you can change it under *Settings → Receiving → Always ask above*. Choosing **Always Trust** (Android: **Always accept from** the device) on an incoming transfer also pairs with that sender.
 
 ### Ways to connect two devices
 
@@ -69,37 +70,41 @@ The size limit is 2 GB by default. Choosing **Always Trust** (Android: **Always 
 
 ### Layout
 
-The sidebar has five sections: **Home**, **Files**, **Transfers & History**, **Connect** and **Settings**, with a **Send Files** button above them and your device card below. The header holds a status line, a search box (*Search devices, files and history*), **Scan** and **Pair QR**.
+The window has three parts that scroll on their own:
+
+- the **sidebar** with **Send Files**, the five screens (**Home**, **Files**, **Transfers**, **Connect**, **Settings**) and the card of this computer;
+- the **menu** of the open screen: devices on Home, categories in Files, lists in Transfers, pages in Connect and Settings;
+- the **view** with whatever you picked in that menu.
+
+The card at the bottom of the sidebar says who can find this computer. Click it to change that, to choose what happens when files arrive, or to rename the computer.
+
+The bar at the top holds the search box and **Pair with QR**.
 
 | Shortcut | Action |
 | :-- | :-- |
-| <kbd>Ctrl</kbd>+<kbd>1</kbd> … <kbd>5</kbd> | Switch section |
+| <kbd>Ctrl</kbd>+<kbd>1</kbd> … <kbd>5</kbd> | Switch screen |
 | <kbd>Ctrl</kbd>+<kbd>K</kbd> | Search |
 | <kbd>Ctrl</kbd>+<kbd>O</kbd> | Choose files |
-| <kbd>Ctrl</kbd>+<kbd>R</kbd> | Scan the network |
+| <kbd>Ctrl</kbd>+<kbd>R</kbd> | Look for devices again |
 | <kbd>Ctrl</kbd>+<kbd>V</kbd> | Paste files, a screenshot or text to send |
 | <kbd>Esc</kbd> | Close a dialog (approval dialogs need an answer) |
 
 ### Sending
 
-1. Add what you want to send. Any of these works:
-   - **Select Files to Send**, **Add Folder** or **Send Text / Link** on Home
-   - drag files or folders onto the window
-   - paste with <kbd>Ctrl</kbd>+<kbd>V</kbd>: copied files and screenshots are queued, copied text opens the note dialog
-2. Pick a device under **Nearby devices** and choose **Pick & Send** (it reads **Send (N)** once files are queued).
+Start from either end:
 
-Files dropped onto a device in the nearby list are sent to it at once. Files dropped anywhere else are staged.
+- **Device first.** On Home, click a device and drop files on its page, or use **Choose files to send**. They go out at once. You can also drop files straight onto a device in the menu.
+- **Files first.** Use **Send Files**, drop files anywhere in the window, or paste with <kbd>Ctrl</kbd>+<kbd>V</kbd>. They wait on Home and under *Transfers → Ready to send* until you click a device.
 
-Under **This device** on Home:
+Files leave **Ready to send** when they are sent. If the transfer fails, is declined or is cancelled, they come back.
 
-| Row | What it does |
-| :-- | :-- |
-| **Receiving** | Makes you visible to everyone for 10 minutes |
-| **Visibility** | Steps through *Everyone*, *Trusted Only*, *Hidden* |
-| **Auto-Accept** | Steps through *Ask First*, *Trusted Favorites*, *All Nearby* |
-| **Instant Pair Code** | Shows or hides your pairing code, or a QR instead |
+**Clear all** empties the files that wait. Text and links go out with **Text or link**.
 
-**Manual / Code** opens a dialog where you enter a pairing code or an `IP:port`. **Web Link** jumps to Web Share.
+A paired device that is not on the network is listed under **Paired, away now**. Files you choose for it wait here and go out when it comes back.
+
+**Add by code or address** connects a device that does not show up. **Send without the app** makes a [web link](#web-share-sharing-with-a-browser).
+
+The page of a device also has **Trust** (*My device*, *Paired*, *Not paired*, *Blocked*), the star for favorites, and what you shared with it.
 
 ### Receiving
 
@@ -111,17 +116,21 @@ An incoming transfer opens **Incoming Transfer from *name***. You can:
 
 If any file looks executable or installable, a security warning is shown. Accept only from people you trust.
 
-When the window is in the background, NexSend raises an operating-system notification for incoming requests, verification prompts and finished transfers.
+When the window is in the background, NexSend raises an operating-system notification for incoming requests, verification prompts and finished transfers. *Settings → Receiving → Notifications* turns them off.
 
-### Transfers & History
+### Transfers
 
-- **Active transfers**: progress, speed and time left, with **Pause** / **Resume** per transfer and per file, **Cancel** per transfer, plus **Pause All** / **Resume All**. A failed or cancelled outgoing transfer can be **Retried**.
-- **Staged Queue**: what you have added but not yet sent.
-- **Transfer History**: filter by *All*, *Completed*, *Failed / Stopped*, *Sent*, *Received*; search by device or file name; **Open**, **Show in Folder**, **Copy Path**, **Delete from history**, and **Clear History**.
+| Menu entry | What is in it |
+| :-- | :-- |
+| **In progress** | Progress, speed and time left, with **Pause** / **Resume** and **Cancel**, also per file. **Send this first** moves a waiting transfer to the front. A failed outgoing transfer can be **Retried** |
+| **Ready to send** | Files you chose but have not sent, with the device to send them to |
+| **All history**, **Sent**, **Received**, **Completed**, **Failed or stopped** | Past transfers: open the file, show it in its folder, retry, or delete the entry |
 
 ### Files
 
-A view of your downloads folder with filters (*Photos*, *Videos*, *Audio*, *Documents*, *Apps*, *Archives*, *Other*), sorting, and actions: **Open**, **Show in Folder**, **Stage to send**, **Move to Vault**, **Move to Trash**. Trash uses the operating system's Recycle Bin or Trash.
+Everything other devices sent you. Pick a category in the menu, sort the list, and click a file for its details: **Open**, **Send to a device**, **Show in folder**, **Share as web link**, **Move to Safe Vault**, **Move to Trash**. Tick several files to act on them together. Trash uses the operating system's Recycle Bin or Trash.
+
+The foot of the menu shows how full the disk is and offers to clean up what interrupted transfers left behind.
 
 #### Safe Vault
 
@@ -138,37 +147,39 @@ After three wrong passcodes the vault makes you wait: 2 seconds, then 4, 8, 16, 
 
 ### Connect
 
-The **Connect** section is about sharing with a browser; see [Web Share](#web-share-sharing-with-a-browser). Pairing with another NexSend device is in the header: **Pair QR** opens *Peer Pairing QR & Scanner*, where you can show your QR, scan one with the camera or from an image, and copy your pairing link or code.
+- **Web link**: share with a browser; see [Web Share](#web-share-sharing-with-a-browser).
+- **Pair a device**: show your QR code and pair code, scan the other device's code, or type its code or address.
+- **Group room** (advanced): everyone who enters the same code can share files and notes with the whole group.
 
 ### Settings
 
-| Group | What you can change |
+The search box at the top also finds settings.
+
+| Page | What you can change |
 | :-- | :-- |
-| **Appearance** | **Mode** (Light, Dark, Auto), **Theme** (Paper, Mist, Sage, Snow), **Accent** (Claret, Ochre, Pine, Azure, Iris, Mulberry), **Reduce motion** |
-| **Downloads folder** | The folder; optional sub-folders for images, videos, documents and audio, or one per sender; what to do with duplicates (*Rename (copy)*, *Overwrite*, *Skip identical*); clean up incomplete files |
-| **Paired & blocked devices** | Mark as My Device, trust or untrust, block or unblock |
-| **More** | **Show advanced options** |
+| **Receiving** | Who can find this computer, what happens when files arrive, the size above which you are always asked, notifications |
+| **My devices** | Trust, block or forget devices; **Clear devices** forgets the unpaired ones, or the paired ones too. NexSend remembers the last 100 devices. Those marked *My device* do not count and are never cleared; blocked devices are not cleared either |
+| **Downloads** | The folder; optional sub-folders by type or sender; what to do when a file already exists; remove unfinished files |
+| **Appearance** | Mode, theme, accent, reduce motion |
+| **Startup and tray** | Start when you sign in, start without a window, keep running when the window is closed |
+| **About** | Version and encryption |
 
-Your device name is changed from the device card at the bottom of the sidebar.
+**Show advanced options** at the foot of the menu adds:
 
-#### Advanced options
-
-Turning on **Show advanced options** adds:
-
-| Where | What appears |
+| Page | What you can change |
 | :-- | :-- |
-| Settings → **Advanced** | **LAN Share & Ports** (ports, multicast address, ignore VPN adapters, a ready-made firewall command, pause listeners) and **Network Diagnostics** |
-| Settings → **Speed & bandwidth** | **Speed Boost** and upload/download limits in MB/s |
-| Settings → **Identity** | **Regenerate Identity**. Other devices will see you as a new device |
-| Settings → **Clipboard, compatibility & relay** | Clipboard sync for My Devices, LocalSend and its PIN, PairDrop, and the relay address |
-| Home and Transfers | **Send Mode** (*One Device*, *Multiple Devices*, *Web Link*; on Transfers the same choice reads *Single*, *Multi*, *Web Link*) and **Sync Folder (Delta)** |
-| Connect | **Local LAN Group Room** |
+| **Speed** | Speed Boost and upload and download limits in MB/s |
+| **Clipboard sync** | Share the clipboard between your own devices |
+| **Other apps** | LocalSend and its PIN, PairDrop |
+| **Internet relay** | The relay server that connects your paired devices across networks |
+| **Network** | **Check my network**, ports, multicast address, VPN adapters, a ready-made firewall command, pause listeners |
+| **Security identity** | Create a new identity. Other devices will see you as a new device |
 
-A mode you chose while advanced options were on stays visible after you turn them off, so you can always switch it back.
+It also adds **Send to** (*One device*, *Several devices*, *Web link*) on Home and Transfers, **Sync a folder** on the page of a device, and the group room. A choice you made there stays visible after you turn advanced options off, so you can always switch it back.
 
 ### Tray and window
 
-Closing the window keeps NexSend running in the tray so it can still receive. The tray menu has **Show NexSend** and **Quit NexSend**.
+Closing the window keeps NexSend running in the tray so it can still receive, unless you turn that off under *Settings → Startup and tray*. The tray menu has **Show NexSend** and **Quit NexSend**.
 
 ### "Send with NexSend" in the file manager
 
@@ -192,29 +203,27 @@ Run either with `-Uninstall` / `--uninstall` to remove it. Files chosen this way
 
 ### Layout
 
-A floating dock at the bottom has **Home**, **Files**, **Transfer** and **Connect**, with a round **+** in the middle that opens the send sheet. The top bar shows your device name and visibility, a search button, and a button that opens **Settings**.
+A floating dock at the bottom has **Home**, **Files**, **Transfer** and **Connect**, with a round **+** in the middle that opens the send sheet. The top line shows your device name and who can find it: tap it to change that. Next to it are search and **Settings**.
 
 ### Home
 
 - **Send** and **Receive** tiles.
-- **Nearby devices** with a radar. Tap a device to send what you have staged, or to start choosing files. **+ Code** opens *Enter Peer Code or IP*.
-- **Quick connect**: **Scan QR**, **Web Share**, **Hotspot**, **Code / IP**.
-- **Instant pairing code**: **Reveal My Code**, **Enter Peer Code**.
-- **Recent transfers**.
+- **Nearby devices** on a radar. Tap a device to send the files you chose, or to start choosing. Devices beyond the first six are listed below it. The button beside **Search again** shows all of them as a list instead; NexSend remembers your choice.
+- **Paired, away now**: **Send later** keeps files until that device is back. **All devices** opens Connect.
+- **Other ways to connect**: **Scan QR**, **Web link**, **Hotspot**, **Code**.
+- **Your pair code** and the latest transfers. Tap one to open it; its three-dot menu has **Show in folder**, **Share**, **Retry** and **Remove from history**.
 
 ### Sending
 
-Tap **+** (or **Send**) and choose **Files**, **Folder**, **Photos**, **Videos**, **Paste from Clipboard**, or write a **Quick text note**. If no device is chosen yet, the items are staged and the Transfer screen offers **Send to *device***, **Scan QR**, **Enter Code** and **Web Link**.
+Tap **+** (or **Send**) and choose **Files**, **Folder**, **Photos**, **Videos**, **Music**, **Docs**, **Apps** or **Archives**, paste from the clipboard, or write a text. If you started from a device, it is sent there. If not, the Transfer screen opens and lists the devices you can send to.
 
-To send installed apps, go to **Files → Pick & stage → Apps**.
-
-You can also share into NexSend from any other app: choose **NexSend** in the system share sheet, or one of the nearby devices offered as a direct target. Files shared this way are sent straight away only to trusted or favorite devices; for anyone else you confirm with **Send** first.
+You can also share into NexSend from any other app: choose **NexSend** in the system share sheet, or one of the nearby devices offered as a direct target. Files shared this way are sent straight away only to paired or favorite devices; for anyone else you confirm with **Send** first.
 
 ### Receiving
 
-Tap **Receive** to open **Ready to Receive**: your QR, your pairing code, and **Who can find this device** (*Off*, *Contacts*, *Everyone*, or **Visible to Everyone for 10 min**).
+Tap **Receive**, or the line with your device name, to choose [who can find this device](#visibility) and [what happens when files arrive](#when-files-arrive). The same sheet shows your QR code and pair code.
 
-An incoming transfer shows ***name* wants to send** with the file list, the save location (**Save to…** changes it for this transfer), and **Decline**, **Accept**, **Always Accept from *name***. A security warning appears when the transfer contains an executable or an Android package.
+An incoming transfer shows ***name* wants to send** with the file list, the save location (**Save to…** changes it for this transfer), and **Decline**, **Accept**, **Always accept from *name***. A security warning appears when the transfer contains an executable or an Android package.
 
 **Where files go** (Android 10 and later):
 
@@ -225,54 +234,57 @@ An incoming transfer shows ***name* wants to send** with the file list, the save
 | Audio | `Music/NexSend` |
 | Everything else | `Download/NexSend` |
 
-Turn **Media to gallery** off to put everything in `Download/NexSend`, or pick your own folder under **Save location**.
+Turn **Show photos in the gallery** off to put everything in `Download/NexSend`, or pick your own folder under **Save files to**.
 
 **Installing apps.** A received `.apk` or split `.apks` bundle shows **Install**. The first time, Android asks you to allow NexSend to install unknown apps; then you confirm the installation in the system dialog.
 
 ### Transfer
 
-Three tabs: **Active**, **Queue**, **History**.
+Three pages. The screen opens on the one that matters: a transfer that starts, or files you just chose.
 
-- **Active**: a progress dial with speed and time left; **Pause** / **Resume**, **Cancel**, **Retry**; per-file progress under **Files in transfer**; **Pause All**, **Cancel All**, **Clear Finished** when several run at once.
-- **Queue**: tick or untick staged items, remove them, or **Clear Queue**.
-- **History**: **Open**, **Install** or **Retry** an entry; **Clear History**.
+- **In progress**: a progress dial with speed and time left; **Pause** / **Resume**, **Cancel**, **Retry**; progress per file; **Pause all**, **Cancel all**, **Clear finished** when several run at once.
+- **To send**: the devices you can send to, then the files. They leave the list, and the web link, when they are sent, and come back if the transfer fails. Untick a file to leave it out, or use **Clear all**. For a folder, **Sync folder, changes only** sends what is new.
+- **History**: tap an entry to open it, or use its three-dot menu; **Clear history**.
+
+### Files
+
+Search, then **Safe Vault**, **Trash** and **Storage**, then your received files and recent media. Filter by kind, sort, or tap **Select** to act on several files.
 
 ### Connect
 
-- **Web Share**: see [below](#web-share-sharing-with-a-browser).
-- **Hotspot** and **Room** tiles.
-- **Manual connect**: an address or a pairing code.
-- **Nearby & connected**: **Send**, **Mark as My Device**, **Trust**, favorite, and a quick text note to send to the device.
-- **Saved devices · Offline**: **Queue for later** holds files until that device is reachable again.
+Two pages:
+
+- **Web link**: see [below](#web-share-sharing-with-a-browser). **Share with another app** hands the files or the link to Android's share sheet.
+- **Devices**: **Scan QR** and **Show my code**; nearby devices with **Send**, their trust (tap it to change), favorite, and a text; **Paired, away now**; **Add by code or address**; **Hotspot** and **Room**.
 
 ### Without a router
 
-**Home → Hotspot** opens *Offline Direct & Hotspot*:
+**Home → Hotspot** opens *No Wi-Fi around?*:
 
 | Option | How to use it |
 | :-- | :-- |
-| **Local-Only Hotspot** | **Start Local-Only Hotspot**, then have the other device scan the Wi-Fi QR or join with the shown name and key |
+| **Hotspot** | **Start hotspot**, then have the other device scan the code or join with the shown name and password |
 | **Wi-Fi Direct** | **Start 5 GHz Wi-Fi Direct**; the group name, key and a QR are shown |
-| **BLE Fast Beacon** | A Bluetooth signal that prompts nearby NexSend devices to look for you. Files still travel over Wi-Fi |
+| **Find devices over Bluetooth** | A Bluetooth signal that prompts nearby NexSend devices to look for you. Files still travel over Wi-Fi |
 
 ### Settings
 
 | Group | What you can change |
 | :-- | :-- |
-| Identity card | Device name; visibility (*Everyone*, *Contacts*, *Hidden*) |
-| **Receiving** | **Save location**, **Media to gallery**, **Quick Save** (*Off*, *Trusted*, *All*), **Duplicate files** (*Rename*, *Overwrite*, *Skip*) |
+| Card at the top | The name of this phone |
+| **Receiving** | **Who can find this device**, **When files arrive**, **Save files to**, **Show photos in the gallery**, and what to do when a file with that name exists (*Keep both*, *Replace*, *Skip same*) |
 | **Privacy & security** | **Verify new devices**, **Private mode** (keeps no transfer history), **Clipboard sync** |
-| **Trusted & blocked peers** | Trust, block, mark as My Device, or forget a device |
+| **Paired and blocked devices** | Change the trust of a device, or forget it. **Clear devices** works as on the desktop, with the same limit of 100 |
 | **Appearance** | **Mode**, **Theme**, **Accent** (with **System colors** on Android 12 and later), **Reduce motion**, **Notifications**, **Sound & haptics** |
-| **More** | **Network and compatibility**, **Device migration**, **About NexSend** |
+| **More** | **Network and other apps**, **Move to a new phone**, **About NexSend** |
 
-**Network and compatibility** holds the listening ports, upload and download caps, **Speed boost**, **Ignore VPN adapters**, **Background reliability**, the **LocalSend v2**, **PairDrop** and **Relay server** switches, and **Diagnostics**.
+**Network and other apps** holds the ports, speed limits, **Speed boost**, **Ignore VPN adapters**, **Background reliability**, the **LocalSend**, **PairDrop** and relay server switches, and **Check my network**.
 
-**Stop Background Service & Exit** at the bottom shuts NexSend down completely.
+**Stop NexSend and close** at the bottom shuts NexSend down completely.
 
-### Phone Clone
+### Move to a new phone
 
-**Settings → Device migration** copies a phone's content to another device in one go: pick the target, switch on what to include (**Contacts (.vcf)**, **Photos**, **Videos**, **Audio & Music**, **Documents & Downloads**, **Installed Apps**, and the Safe Vault if you use it), then **Stream to *device***. Contacts arrive as a `.vcf` file that you import on the other phone.
+**Settings → Move to a new phone** copies a phone's content to another device in one go: pick the target, switch on what to include (**Contacts (.vcf)**, **Photos**, **Videos**, **Audio & Music**, **Documents & Downloads**, **Installed Apps**, and the Safe Vault if you use it), then **Send to *device***. Contacts arrive as a `.vcf` file that you import on the other phone.
 
 ### Quick Settings tile and notifications
 
@@ -289,8 +301,8 @@ NexSend asks for a permission only when you use the feature that needs it.
 | Notifications | The app is open while you are visible to others, sharing or transferring |
 | Camera | You open the QR scanner |
 | Nearby Wi-Fi devices (or Location on older Android) | You start a hotspot or Wi-Fi Direct |
-| Bluetooth | You turn on the BLE Fast Beacon |
-| Contacts | You include contacts in Phone Clone |
+| Bluetooth | You turn on finding devices over Bluetooth |
+| Contacts | You include contacts when moving to a new phone |
 | Photos, videos, audio | You ask for the recent-media feed or a media library scan. The system pickers need no permission |
 
 ---
@@ -299,18 +311,18 @@ NexSend asks for a permission only when you use the feature that needs it.
 
 Web Share turns your device into a small web page that anyone on the same network can open. Use it for a device that does not have NexSend.
 
-1. Open **Connect**. Start sharing if it is not already running (**Start Web Server** on desktop, **Start Sharing** on Android).
-2. Add files (**+ Share Files to Web** / **Manage Files**).
+1. Open **Connect → Web link** and turn it on if it is off.
+2. Add files.
 3. Give the other person the link, or let them scan the QR with their phone camera.
 
 By default **you approve each browser the first time it opens the page**, and **you approve each upload**. An approval can be for one visit or kept for 30 minutes.
 
 | Option | Effect |
 | :-- | :-- |
-| **PIN** (desktop: *Protect Web Share with PIN*) | Visitors must enter a PIN of 4 to 32 characters. Five wrong tries from one address in a minute locks that address out briefly |
-| **Link expiry** (desktop: *Expiry*) | *Unlimited*, *One-Time* (desktop: *One-Time Download*), *1 Hour*, *24 Hours* (default), *7 Days* |
-| **Approve first browser open** (desktop: *Require host approval on first webpage open*) | Ask before a new browser sees anything |
-| **Approve uploads** (desktop: *Require host approval for browser uploads*) | Ask before a visitor's files are saved |
+| **PIN** | Visitors must enter a PIN of 4 to 32 characters. Five wrong tries from one address in a minute locks that address out briefly |
+| **Expiry** | No limit, one download, 1 hour, 24 hours (default) or 7 days |
+| **Ask me before a new visitor gets in** | Ask before a new browser sees anything |
+| **Ask me before a visitor sends files here** (Android: *Ask me before I get files*) | Ask before a visitor's files are saved |
 
 Visitors can download single files, download a folder or everything as a ZIP, upload files (up to 8 GiB each) and send you a text note.
 
@@ -321,7 +333,7 @@ Visitors can download single files, download a folder or everything as a ZIP, up
 
 ## Sending to LocalSend and PairDrop
 
-- **LocalSend** devices on the same network appear among your nearby devices automatically. Send to them as you would to any other device. If the LocalSend device requires a PIN you are asked for it. You can require a PIN for LocalSend devices sending to you (desktop: advanced settings; Android: *Network and compatibility*).
+- **LocalSend** devices on the same network appear among your nearby devices automatically. Send to them as you would to any other device. If the LocalSend device requires a PIN you are asked for it. You can require a PIN for LocalSend devices sending to you (desktop: *Settings → Other apps*, an advanced page; Android: *Network and other apps*).
 - **PairDrop** is off by default because it needs a signalling server on the internet. Turn it on in the same place to exchange files with PairDrop in a browser.
 
 Transfers to and from these apps use their protocols, not NexSend's own encryption or verification code. See [Protocol adapters](PROTOCOL_ADAPTERS.md).
@@ -333,11 +345,11 @@ Transfers to and from these apps use their protocols, not NexSend's own encrypti
 **The devices do not see each other**
 
 - Check that both are on the same network, and not on a guest network that isolates clients from each other.
-- Check that neither is **Hidden**. Use *Visible to everyone for 10 minutes* on both.
+- Check that neither is **Hidden**. Choose *Everyone for 10 minutes* on both.
 - Allow NexSend through the firewall: UDP `53318` and TCP `53319` at least. See [Configuration](CONFIGURATION.md#firewall).
 - A VPN can hide the local network. NexSend ignores VPN adapters by default; try disconnecting the VPN.
 - Connect directly instead: enter the other device's pairing code or `IP:port`.
-- Run diagnostics: desktop *Settings → Advanced → Network Diagnostics* (advanced options on), Android *Settings → Network and compatibility → Diagnostics*, or `nexsend-cli diagnostics`.
+- Run **Check my network**: desktop *Settings → Network* (search for it, or turn advanced options on), Android *Settings → Network and other apps*, or `nexsend-cli diagnostics`.
 
 **The verification codes do not match**
 
@@ -345,7 +357,7 @@ Cancel. Make sure you picked the right device, and try again on a network you tr
 
 **A device I trusted shows up as new**
 
-A device's ID is derived from its identity key. After a reinstall, a reset or **Regenerate Identity** it has a new key and therefore a new ID, so it appears as an unknown device. Compare the verification code and trust it again; you can forget the old entry.
+A device's ID is derived from its identity key. After a reinstall, a reset or a new identity it has a new key and therefore a new ID, so it appears as an unknown device. Compare the verification code and trust it again; you can forget the old entry.
 
 **"Security alert: Identity public key mismatch"**
 
@@ -353,7 +365,7 @@ A device presented a key that differs from the one saved under the same ID, and 
 
 **A transfer stopped halfway**
 
-Start it again. Partial files are kept (as `*.nexsend.part`) and the transfer continues from where it stopped. Old partial files are cleaned up automatically; you can also remove them with **Clean Temp** (desktop).
+Start it again. Partial files are kept (as `*.nexsend.part`) and the transfer continues from where it stopped. Old partial files are cleaned up automatically; you can also remove them on the desktop with *Settings → Downloads → Remove unfinished files*.
 
 **The browser page says "This share link has expired" or that sharing is paused**
 

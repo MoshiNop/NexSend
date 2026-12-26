@@ -23,7 +23,9 @@ The visual language shared by the Android app, the desktop app and the Web Share
 2. **Type before decoration.** Large titles and one light figure, the transfer percentage, carry the hierarchy. There are no gradients, glows or illustrations beyond a faint wash of the accent in one corner.
 3. **Quiet surfaces.** Cards are a lighter sheet on the page with a hairline edge. On the desktop, light cards add one soft, low shadow; dark cards have none.
 4. **Everyday first.** Controls most people need are on the surface; the rest sit behind *Show advanced options*. Nothing a user has switched on is ever hidden from them.
-5. **The user chooses the colors.** Mode, surface palette and accent are settings. No screen may assume claret on paper.
+5. **Say it in plain words.** Labels name what happens ("Send later", "Only paired devices"), never how it works. No protocol names, addresses or ports outside the network pages.
+6. **A state is a choice in sight.** Whatever can be switched on is shown as one option of a list, so it can be switched to anything else from the same place.
+7. **The user chooses the colors.** Mode, surface palette and accent are settings. No screen may assume claret on paper.
 
 ## Color
 
@@ -74,7 +76,7 @@ Two bundled variable fonts, both under the SIL Open Font License: **Geist** for 
 
 | Role | Face | Android size | Notes |
 | :-- | :-- | :-- | :-- |
-| Display | Geist Medium | 54 sp | The Home title |
+| Display | Geist Medium | 54 sp | |
 | Screen title | Geist Medium | 40 sp | Steps down automatically on narrow screens |
 | Headline | Geist Medium | 34 sp | |
 | Dial figure | Geist Light | 84 sp | The transfer percentage |
@@ -121,8 +123,10 @@ Two springier variants are reserved for small parts that should land with a slig
 | :-- | :-- | :-- |
 | **Dock** | Android | A floating pill with four destinations and a round accent **+** in the middle. The active destination expands to show its label |
 | **Tick dial** | Transfer | 72 ticks around a large percentage; ticks light up in turn and the leading one takes the accent |
-| **Radar** | Home | Concentric rings with nearby devices placed around "you" and a slow sweep in the accent, one turn in 8 seconds |
+| **Radar** | Home | Concentric rings with nearby devices placed around "you" and a slow sweep in the accent, one turn in 8 seconds. A button above it switches to a plain list, and the choice is kept |
 | **Segmented control** | Everywhere | A pill track with a raised thumb for one-of-a-few choices |
+| **Option list** | Both apps | One of a few choices with a line of explanation each and a tick on the chosen one: visibility, when files arrive, trust |
+| **Panes** | Desktop | The menu of a screen, its view and, where it helps, a details pane. Each scrolls on its own |
 | **Skin swatch** | Appearance | A miniature page and card in the palette's colors with a stroke of the current accent. The page is washed with the palette's hue stated plainly (sand for Paper, blue for Mist, green for Sage, white or grey for Snow), so the four are told apart at a glance |
 | **Accent dot** | Appearance | A disc of the accent; the chosen one gains a ring and a check |
 | **Mono label** | Everywhere | Small uppercase Geist Mono, for section headers and metadata |
@@ -133,7 +137,7 @@ Two springier variants are reserved for small parts that should land with a slig
 | :-- | :-- |
 | **Android phone** | Top bar, scrolling content, floating dock. Settings and Network are pushed screens |
 | **Android, wide** | A side rail replaces the dock |
-| **Desktop** | Fixed sidebar and a content column with a header. The window can shrink to 720 × 520; the layout adapts at 1150, 1020, 920, 820 and 560 px |
+| **Desktop** | A frame that never scrolls: sidebar, toolbar, and the panes of the open screen. The window can shrink to 720 × 520, where the sidebar becomes a strip at the bottom; the layout adapts at 1100, 1000, 820 and 600 px |
 | **Web Share page** | A single centred column that works from a phone to a desktop browser |
 
 ## Accessibility
@@ -162,8 +166,8 @@ Also:
 
 | Platform | Tokens | Components |
 | :-- | :-- | :-- |
-| Android | `ui/theme/NexSendTheme.kt` (`SoftSkin`, `SoftAccent`, `SoftColors`, `SoftType`) | `ui/soft/SoftPrimitives.kt`, `ui/soft/SoftVisuals.kt` |
-| Desktop | `src/theme.ts` (`UI_SKINS`, `UI_ACCENTS`, `resolveDesktopTheme`) | `src/styles/nexsend.css`, `src/components/` |
+| Android | `ui/theme/NexSendTheme.kt` (`SoftSkin`, `SoftAccent`, `SoftColors`, `SoftType`) | `ui/soft/SoftPrimitives.kt`, `ui/soft/SoftVisuals.kt`, `ui/components/ReceiveChoices.kt` |
+| Desktop | `src/theme.ts` (`UI_SKINS`, `UI_ACCENTS`, `resolveDesktopTheme`) | `src/styles/nexsend.css`, `src/components/screens/` |
 | Web Share | CSS variables at the top of `apps/web-share/index.html` | Same file |
 | Engine | `ui_skin`, `ui_accent` and `theme` in `settings.rs` | |
 

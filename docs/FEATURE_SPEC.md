@@ -26,8 +26,8 @@ What NexSend does and where. Everything listed here is implemented in version `0
 | Feature | Android | Desktop | CLI | Notes |
 | :-- | :-: | :-: | :-: | :-- |
 | Automatic discovery on the local network | ● | ● | ● | Signed UDP beacons and mDNS. VPN and virtual adapters are ignored by default |
-| Visibility: Everyone, Contacts, Hidden | ● | ● | — | Hidden devices answer only their own pairing code |
-| Visible to everyone for 10 minutes | ● | ● | — | Falls back to Contacts |
+| Visibility: Everyone nearby, Paired devices only, Hidden | ● | ● | — | Hidden devices answer only their own pairing code |
+| Visible to everyone for 10 minutes | ● | ● | — | Can be changed or ended at any time. Returns to the earlier mode, or to paired devices only if that was Everyone |
 | Pair by QR code | ● | ● | ◐ | Scan with the camera or from an image. The CLI accepts the link text as a target |
 | Pair by 6-digit code | ● | ● | ● | |
 | Connect by address | ● | ● | ● | A handshake with the address fetches and pins the device's real identity |
@@ -44,7 +44,7 @@ What NexSend does and where. Everything listed here is implemented in version `0
 | Installed apps (APK) | ● | — | — | |
 | Clipboard contents | ● | ● | — | Desktop: paste files, screenshots or text with Ctrl+V |
 | Drag and drop | — | ● | — | |
-| Staging queue: collect first, choose the device later | ● | ● | — | |
+| Staging queue: collect first, choose the device later | ● | ● | — | Sent files leave it; after a failure they come back |
 | Several recipients at once | ◐ | ◐ | — | Android through a room; desktop through *Send Mode → Multiple Devices* |
 | Hold a send until the device is online | ● | ● | — | For trusted devices |
 | Incremental folder sync | ● | ◐ | ● | One-way; sends new and changed files only when the receiver trusts the sender |
