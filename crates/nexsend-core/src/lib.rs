@@ -55,7 +55,7 @@ pub use net_discovery::{enumerate_os_ipv4_broadcast_targets, enumerate_os_networ
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::{compute_blake3_hex, TrustLevel};
+    use crate::crypto::{compute_blake3_hex, TrustLevel, TrustStore};
     use crate::diagnostics::{DiagnosticProbeInput, DiagnosticSeverity};
     use crate::discovery::{
         is_safe_local_interface, DiscoveryMethod, ManualConnectTicket, NetworkInterfaceInfo,
@@ -185,6 +185,132 @@ mod tests {
             expires_at_unix_ms: now + 60_000,
         };
         assert_eq!(ticket.short_code, "NEX123");
+    }
+
+    #[test]
+    fn test_visibility_can_be_changed_while_the_ten_minute_timer_runs() {
+        let core = NexSendCore::new(
+            AppSettings::default(),
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "192.168.1.10",
+            None,
+        );
+        let now = 1_000_000;
+        for mode in [
+            VisibilityMode::Hidden,
+            VisibilityMode::ContactsOnly,
+            VisibilityMode::Everyone,
+        ] {
+            core.dispatch(CoreCommand::EnableEveryoneForTenMinutes, now)
+                .unwrap();
+            core.dispatch(CoreCommand::SetVisibilityMode { mode }, now + 1_000)
+                .unwrap();
+            let snap = core.state_snapshot(now + 2_000);
+            assert_eq!(snap.effective_visibility, mode);
+            assert_eq!(snap.settings.visibility_mode, mode);
+            assert_eq!(snap.visibility_timer_remaining_secs, None);
+        }
+    }
+
+    #[test]
+    fn test_ten_minute_timer_returns_to_the_earlier_mode_and_survives_other_settings() {
+        let core = NexSendCore::new(
+            AppSettings::default(),
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "192.168.1.10",
+            None,
+        );
+        let now = 1_000_000;
+        core.dispatch(
+            CoreCommand::SetVisibilityMode {
+                mode: VisibilityMode::Hidden,
+            },
+            now,
+        )
+        .unwrap();
+        core.dispatch(CoreCommand::EnableEveryoneForTenMinutes, now)
+            .unwrap();
+
+        // Saving an unrelated setting keeps the timer running.
+        let mut settings = core.state_snapshot(now + 1_000).settings;
+        assert_eq!(settings.visibility_mode, VisibilityMode::Hidden);
+        settings.close_to_tray = !settings.close_to_tray;
+        core.dispatch(CoreCommand::UpdateSettings { settings }, now + 1_000)
+            .unwrap();
+        let during = core.state_snapshot(now + 60_000);
+        assert_eq!(during.effective_visibility, VisibilityMode::Everyone);
+        assert_eq!(during.visibility_timer_remaining_secs, Some(540));
+
+        // A device that was hidden is hidden again, not visible to its contacts.
+        let after = core.state_snapshot(now + TEN_MINUTES_MS + 1);
+        assert_eq!(after.effective_visibility, VisibilityMode::Hidden);
+        assert_eq!(after.settings.visibility_mode, VisibilityMode::Hidden);
+    }
+
+    #[test]
+    fn test_remembered_devices_are_limited_and_can_be_cleared() {
+        use crate::crypto::MAX_REMEMBERED_DEVICES;
+        let template = LocalDeviceIdentity::generate(
+            "Peer",
+            "laptop",
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Linux,
+        )
+        .profile;
+        let peer = |id: &str| {
+            let mut profile = template.clone();
+            profile.device_id = id.to_string();
+            profile
+        };
+        let mut store = TrustStore::new();
+        for (id, level) in [
+            ("mine", TrustLevel::MyDevice),
+            ("paired", TrustLevel::Trusted),
+            ("blocked", TrustLevel::Blocked),
+        ] {
+            store.upsert_peer(peer(id), 1);
+            store.set_trust_level(id, level).unwrap();
+        }
+        store.upsert_peer(peer("starred"), 1);
+        store.set_favorite("starred", true).unwrap();
+        for i in 0..250u64 {
+            store.upsert_peer(peer(&format!("seen-{i}")), 100 + i);
+        }
+
+        // The own device comes on top of the limit; the others were chosen, so they outlast
+        // devices that were only seen, although nobody saw them for longer.
+        assert_eq!(store.all_records().len(), MAX_REMEMBERED_DEVICES + 1);
+        for id in ["mine", "paired", "blocked", "starred", "seen-249"] {
+            assert!(store.get(id).is_some(), "{id} was forgotten");
+        }
+        assert!(store.get("seen-0").is_none());
+
+        store.clear_known(false);
+        assert_eq!(store.all_records().len(), 4);
+        store.clear_known(true);
+        assert!(store.get("mine").is_some());
+        assert!(store.is_blocked("blocked"));
+        assert_eq!(store.all_records().len(), 2);
+        assert!(store.remove("blocked"));
+        assert!(!store.is_blocked("blocked"));
+
+        // The commands both apps send.
+        for json in [
+            r#"{"command":"remove_trust_record","device_id":"x"}"#,
+            r#"{"command":"clear_known_devices","include_paired":true}"#,
+        ] {
+            serde_json::from_str::<crate::boundary::CoreCommand>(json).unwrap();
+        }
+
+        // Own devices are never dropped, however many there are.
+        for i in 0..150u64 {
+            let id = format!("own-{i}");
+            store.upsert_peer(peer(&id), 1_000 + i);
+            store.set_trust_level(&id, TrustLevel::MyDevice).unwrap();
+        }
+        assert_eq!(store.all_records().len(), 151);
     }
 
     #[test]

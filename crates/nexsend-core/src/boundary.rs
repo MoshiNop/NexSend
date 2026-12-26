@@ -30,7 +30,8 @@ pub enum CoreCommand {
     /// Changes the permanent visibility mode (`Everyone`, `ContactsOnly`, `Hidden`).
     SetVisibilityMode { mode: VisibilityMode },
 
-    /// Turns on "Visible to everyone for 10 minutes" with automatic revert to `ContactsOnly`.
+    /// Turns on "Visible to everyone for 10 minutes" and then returns to the mode chosen before
+    /// it (`ContactsOnly` when that was `Everyone`).
     EnableEveryoneForTenMinutes,
 
     /// Connects to a peer using a 6-character pairing code or scanned QR code.
@@ -93,6 +94,13 @@ pub enum CoreCommand {
         device_id: DeviceId,
         is_favorite: bool,
     },
+
+    /// Forgets one remembered device: its trust, favorite mark, pinned key and block.
+    RemoveTrustRecord { device_id: DeviceId },
+
+    /// Forgets the remembered devices that are not paired, or with `include_paired` those too.
+    /// The user's own (`MyDevice`) and blocked devices stay.
+    ClearKnownDevices { include_paired: bool },
 
     /// Controls the embedded Browser Sharing server (`Running`, `Paused`, `Stopped`).
     SetBrowserShareStatus { status: BrowserShareStatus },
@@ -463,6 +471,9 @@ pub struct CoreStateSnapshot {
     #[serde(default)]
     pub local_pairing_uri: String,
     pub staged_send_items: Vec<TransferItemManifest>,
+    /// Files kept for paired devices that are away. They must stay on disk until delivered.
+    #[serde(default)]
+    pub offline_deliveries: Vec<crate::queue::PendingOfflineDelivery>,
     pub localized_bundle: LocalizedBundle,
     #[serde(default)]
     pub pairdrop_status: PairDropStatusSnapshot,

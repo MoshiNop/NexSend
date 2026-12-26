@@ -173,9 +173,18 @@ impl DiscoveryRegistry {
         self.temporary_everyone_until_ms = None;
     }
 
-    /// Enables "Everyone nearby for 10 minutes", automatically reverting to `ContactsOnly` afterward.
+    /// The mode that applies when no 10-minute timer is running.
+    pub fn base_visibility(&self) -> VisibilityMode {
+        self.base_visibility
+    }
+
+    /// Enables "Everyone nearby for 10 minutes". Afterward the device returns to the mode it had
+    /// before, so a hidden device is hidden again. From `Everyone` it falls back to `ContactsOnly`,
+    /// because asking for a limited time means the device should not stay open.
     pub fn enable_everyone_for_ten_minutes(&mut self, now_unix_ms: u64) {
-        self.base_visibility = VisibilityMode::ContactsOnly;
+        if self.base_visibility == VisibilityMode::Everyone {
+            self.base_visibility = VisibilityMode::ContactsOnly;
+        }
         self.temporary_everyone_until_ms = Some(now_unix_ms + TEN_MINUTES_MS);
     }
 
@@ -422,6 +431,14 @@ impl DiscoveryRegistry {
         self.short_code_tickets
             .retain(|_, ticket| ticket.profile.device_id != device_id);
         self.peers.remove(device_id)
+    }
+
+    /// Shows a device that is nearby right now as one nothing is remembered about.
+    pub fn reset_peer_trust(&mut self, device_id: &str) {
+        if let Some(peer) = self.peers.get_mut(device_id) {
+            peer.trust_level = TrustLevel::Unknown;
+            peer.is_favorite = false;
+        }
     }
 
     /// Enforces per-peer monotonic beacon timestamps so captured `Goodbye` or `Presence` datagrams

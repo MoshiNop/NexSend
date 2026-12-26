@@ -338,8 +338,10 @@ impl NexSendCore {
         let lan_ip = initial_lan_ip.into();
 
         if let Some((identity, persisted)) = mgr.load(form_factor, platform)? {
-            let (settings, trust_store, history, offline_deliveries) =
+            let (settings, mut trust_store, history, offline_deliveries) =
                 persisted.into_parts_with_offline();
+            // Older versions remembered every device they ever saw.
+            trust_store.enforce_limit();
             let core = Self::build_from_parts(
                 identity,
                 settings,
@@ -543,6 +545,7 @@ impl NexSendCore {
             local_ips: guard.local_ips.clone(),
             local_pairing_uri,
             staged_send_items: guard.staged_send_items.clone(),
+            offline_deliveries: guard.queue_scheduler.pending_offline_deliveries(),
             localized_bundle,
             pairdrop_status,
             pending_localsend_pin_prompts,
@@ -665,6 +668,8 @@ impl NexSendCore {
 
             CoreCommand::EnableEveryoneForTenMinutes => {
                 guard.discovery.enable_everyone_for_ten_minutes(now_unix_ms);
+                // Saved with the settings, so a restart keeps the mode the timer returns to.
+                guard.settings.visibility_mode = guard.discovery.base_visibility();
                 events.push(CoreEvent::VisibilityChanged {
                     effective_mode: guard.discovery.effective_visibility(now_unix_ms),
                     remaining_timer_secs: guard
@@ -1000,6 +1005,17 @@ impl NexSendCore {
                 guard.trust_store.set_favorite(&device_id, is_favorite)?;
             }
 
+            CoreCommand::RemoveTrustRecord { device_id } => {
+                guard.trust_store.remove(&device_id);
+                guard.discovery.reset_peer_trust(&device_id);
+            }
+
+            CoreCommand::ClearKnownDevices { include_paired } => {
+                for device_id in guard.trust_store.clear_known(include_paired) {
+                    guard.discovery.reset_peer_trust(&device_id);
+                }
+            }
+
             CoreCommand::SetBrowserShareStatus { status } => {
                 guard.browser_share.set_status(status);
                 events.push(CoreEvent::BrowserShareUpdated {
@@ -1125,7 +1141,10 @@ impl NexSendCore {
                 settings.normalize_consistency();
                 guard.identity.profile.display_name = settings.device_name.clone();
                 guard.identity.profile.avatar_icon = settings.avatar_icon.clone();
-                guard.discovery.set_visibility_mode(settings.visibility_mode);
+                // Saving some other setting must not end a running 10-minute timer.
+                if guard.discovery.base_visibility() != settings.visibility_mode {
+                    guard.discovery.set_visibility_mode(settings.visibility_mode);
+                }
                 sync_transport_manager_from_settings(&mut guard.transport_manager, &settings);
                 guard.clipboard_sync.enabled_opt_in = settings.enable_clipboard_sync;
                 if prev_localsend && !settings.enable_localsend_compat {
@@ -3681,6 +3700,15 @@ impl NexSendCore {
             .event_tx
             .send(CoreEvent::TransferProgressUpdated { progress: snap });
         Ok(())
+    }
+
+    /// Takes files out of the send queue once they were delivered. What the user published on the
+    /// Browser Sharing page stays there; `CoreCommand::RemoveStagedItem` removes from both.
+    pub fn unstage_sent_items(&self, file_ids: &[String]) {
+        let mut guard = self.inner.lock().expect("core mutex poisoned");
+        guard
+            .staged_send_items
+            .retain(|item| !file_ids.contains(&item.file_id));
     }
 
     /// Marks an outgoing transfer complete, records sender history, and emits `TransferCompleted`.

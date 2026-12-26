@@ -30,6 +30,10 @@ pub struct TrustRecord {
     pub last_seen_unix_ms: u64,
 }
 
+/// How many devices the trust store remembers besides the user's own (`TrustLevel::MyDevice`),
+/// which are never forgotten on their own.
+pub const MAX_REMEMBERED_DEVICES: usize = 100;
+
 /// Persistent registry of known peers indexed by cryptographic `DeviceId`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TrustStore {
@@ -53,16 +57,8 @@ impl TrustStore {
                 return Err(CoreError::AuthenticationFailed);
             }
         }
-        if self.records.len() >= 4096 && !self.records.contains_key(&profile.device_id) {
-            if let Some(evict_id) = self
-                .records
-                .iter()
-                .filter(|(_, r)| r.trust_level == TrustLevel::Unknown && !r.is_favorite)
-                .min_by_key(|(_, r)| r.last_seen_unix_ms)
-                .map(|(k, _)| k.clone())
-            {
-                self.records.remove(&evict_id);
-            }
+        if !self.records.contains_key(&profile.device_id) {
+            self.forget_oldest_beyond(MAX_REMEMBERED_DEVICES - 1);
         }
         let entry = self
             .records
@@ -100,7 +96,65 @@ impl TrustStore {
                 device_id: device_id.to_string(),
             })?;
         record.trust_level = level;
+        self.enforce_limit();
         Ok(())
+    }
+
+    /// Forgets devices until at most [`MAX_REMEMBERED_DEVICES`] are left besides the user's own.
+    pub fn enforce_limit(&mut self) {
+        self.forget_oldest_beyond(MAX_REMEMBERED_DEVICES);
+    }
+
+    /// Devices nobody chose anything for go first, then favorites, then paired and last blocked
+    /// ones; within each group the one seen longest ago.
+    fn forget_oldest_beyond(&mut self, limit: usize) {
+        let mut candidates: Vec<(u8, u64, DeviceId)> = self
+            .records
+            .iter()
+            .filter_map(|(id, r)| {
+                let rank = match (r.trust_level, r.is_favorite) {
+                    (TrustLevel::MyDevice, _) => return None,
+                    (TrustLevel::Unknown, false) => 0,
+                    (TrustLevel::Unknown, true) => 1,
+                    (TrustLevel::Trusted, _) => 2,
+                    (TrustLevel::Blocked, _) => 3,
+                };
+                Some((rank, r.last_seen_unix_ms, id.clone()))
+            })
+            .collect();
+        if candidates.len() <= limit {
+            return;
+        }
+        candidates.sort();
+        let excess = candidates.len() - limit;
+        for (_, _, id) in candidates.into_iter().take(excess) {
+            self.records.remove(&id);
+        }
+    }
+
+    /// Forgets one device with everything chosen for it, a pinned key and a block included.
+    pub fn remove(&mut self, device_id: &str) -> bool {
+        self.records.remove(device_id).is_some()
+    }
+
+    /// Forgets the devices nobody paired, favored or blocked, and with `include_paired` the
+    /// paired and favorite ones too. The user's own devices and blocked ones always stay.
+    /// Returns the ids that were forgotten.
+    pub fn clear_known(&mut self, include_paired: bool) -> Vec<DeviceId> {
+        let gone: Vec<DeviceId> = self
+            .records
+            .iter()
+            .filter(|(_, r)| match r.trust_level {
+                TrustLevel::MyDevice | TrustLevel::Blocked => false,
+                TrustLevel::Trusted => include_paired,
+                TrustLevel::Unknown => include_paired || !r.is_favorite,
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &gone {
+            self.records.remove(id);
+        }
+        gone
     }
 
     pub fn set_favorite(&mut self, device_id: &str, is_favorite: bool) -> CoreResult<()> {
