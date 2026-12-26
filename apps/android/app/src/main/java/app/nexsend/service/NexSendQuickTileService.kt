@@ -10,7 +10,7 @@ import android.service.quicksettings.TileService
 import app.nexsend.bridge.NexSendAppHolder
 import app.nexsend.bridge.NexSendDiagLog
 import app.nexsend.bridge.safeCatching
-import app.nexsend.ui.MainActivity
+import app.nexsend.ui.NexSendActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -137,7 +137,7 @@ class NexSendQuickTileService : TileService() {
             }
 
             if (!currentlyEveryone && !startedService) {
-                val openMain = Intent(this@NexSendQuickTileService, MainActivity::class.java).apply {
+                val openMain = Intent(this@NexSendQuickTileService, NexSendActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {

@@ -1,5 +1,11 @@
 package app.nexsend.ui.screens
 
+import app.nexsend.ui.art.ConnectWay
+import app.nexsend.ui.art.DevicePicture
+import app.nexsend.ui.art.WayPicture
+import app.nexsend.ui.art.WebLinkFlight
+import app.nexsend.ui.art.landing
+import app.nexsend.ui.art.rememberSceneryListState
 import app.nexsend.ui.components.trustLabel
 import app.nexsend.ui.components.countOf
 import app.nexsend.ui.soft.SoftSegmentedControl
@@ -80,9 +86,6 @@ import app.nexsend.ui.soft.SoftChip
 import app.nexsend.ui.soft.SoftFitText
 import app.nexsend.ui.soft.SoftCircleButton
 import app.nexsend.ui.soft.SoftEmptyState
-import app.nexsend.ui.soft.SoftAvatar
-import app.nexsend.ui.soft.softPlatformIcon
-import app.nexsend.ui.soft.softSeedTone
 import app.nexsend.ui.soft.SoftFileRow
 import app.nexsend.ui.soft.SoftPastelTile
 import app.nexsend.ui.soft.SoftPill
@@ -208,6 +211,7 @@ fun ConnectScreen(
     }
 
     LazyColumn(
+        state = rememberSceneryListState(),
         modifier = Modifier.fillMaxSize(),
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -339,6 +343,7 @@ fun ConnectScreen(
 
                         // Clean Web Share URL QR Code (native pairing lives in Pair QR)
                         if (canRenderWebQr && webShareQrPayload.isNotBlank()) {
+                            WebLinkFlight(live = true, name = state.alias.ifBlank { "NexSend" })
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.CenterHorizontally)
@@ -357,6 +362,11 @@ fun ConnectScreen(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         } else {
+                            WebLinkFlight(
+                                live = false,
+                                name = state.alias.ifBlank { "NexSend" },
+                                modifier = Modifier.padding(bottom = 10.dp),
+                            )
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -707,11 +717,8 @@ fun ConnectScreen(
             if (sortedNearbyPeers.isEmpty()) {
                 item(key = "emptyEndpoints") {
                     SoftEmptyState(
-                        icon = LucideIcons.Smartphone,
                         title = "No devices found yet",
                         subtitle = "Open NexSend on the other device, on the same Wi-Fi. Or pair the two with a QR code.",
-                        iconBg = soft.peach,
-                        iconTint = soft.peachInk,
                     )
                 }
             } else {
@@ -723,13 +730,7 @@ fun ConnectScreen(
                                 verticalAlignment = Alignment.Top,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                val (toneBg, toneInk) = softSeedTone(peer.displayName)
-                                SoftAvatar(
-                                    backgroundColor = toneBg,
-                                    icon = softPlatformIcon(peer.platform),
-                                    iconTint = toneInk,
-                                    size = 44.dp,
-                                )
+                                DevicePicture(peer.platform, peer.displayName, size = 50.dp, form = peer.formFactor)
                                 // The name keeps the full width; its status labels sit on their own line.
                                 Column(Modifier.weight(1f)) {
                                     Text(
@@ -938,6 +939,7 @@ fun ConnectScreen(
                             else -> "No Wi-Fi around? Make one."
                         },
                         backgroundColor = if (state.hotspotActive) soft.accentSoft else soft.card,
+                        picture = { WayPicture(ConnectWay.Hotspot, Modifier.landing(0), 46.dp) },
                         height = 128.dp,
                         onClick = {
                             if (state.hotspotActive) {
@@ -954,6 +956,7 @@ fun ConnectScreen(
                         title = "Room",
                         subtitle = state.activeRoomCode?.let { "$it · ${countOf(otherRoomPeersCount, "device")}" } ?: "Send to many at once",
                         backgroundColor = if (state.activeRoomCode != null) soft.accentSoft else soft.card,
+                        picture = { WayPicture(ConnectWay.Room, Modifier.landing(1), 48.dp) },
                         height = 128.dp,
                         onClick = onOpenGroupSheet,
                         modifier = Modifier

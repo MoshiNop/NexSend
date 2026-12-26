@@ -72,12 +72,20 @@
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/Theme.NexSend">
 
-        <!-- Main Compose Activity -->
+        <!-- Main Compose Activity. The entries below put it on the home screen. -->
         <activity
-            android:name=".ui.MainActivity"
+            android:name=".ui.NexSendActivity"
             android:exported="true"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
-            android:windowSoftInputMode="adjustResize">
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- One home screen entry for each icon; Settings switches between them. The first keeps
+             the activity's earlier name, so icons already on a home screen stay where they are. -->
+        <activity-alias
+            android:name=".ui.MainActivity"
+            android:enabled="true"
+            android:exported="true"
+            android:targetActivity=".ui.NexSendActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -85,7 +93,22 @@
             <meta-data
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
-        </activity>
+        </activity-alias>
+        <activity-alias
+            android:name=".ui.FoldedIcon"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_folded"
+            android:roundIcon="@mipmap/ic_launcher_folded"
+            android:targetActivity=".ui.NexSendActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity-alias>
 
         <!-- System Share Sheet Target (Send files, photos, videos, folders, or text with NexSend) -->
         <activity

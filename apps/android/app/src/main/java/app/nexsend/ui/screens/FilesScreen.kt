@@ -1,5 +1,7 @@
 package app.nexsend.ui.screens
 
+import app.nexsend.ui.components.FilePicture
+import app.nexsend.ui.art.rememberSceneryListState
 import app.nexsend.ui.soft.SoftSettingDivider
 import app.nexsend.ui.soft.SoftSettingRow
 import app.nexsend.ui.soft.SoftSettingGroup
@@ -11,20 +13,14 @@ import androidx.compose.foundation.layout.heightIn
 import android.Manifest
 import android.content.IntentSender
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
-import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
-import android.util.LruCache
-import android.util.Size
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -61,10 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -85,7 +78,6 @@ import app.nexsend.ui.soft.SoftCard
 import app.nexsend.ui.soft.SoftChip
 import app.nexsend.ui.soft.SoftCircleButton
 import app.nexsend.ui.soft.SoftEmptyState
-import app.nexsend.ui.soft.SoftFileIconBox
 import app.nexsend.ui.soft.SoftPill
 import app.nexsend.ui.soft.SoftPillTone
 import app.nexsend.ui.soft.SoftRiseIn
@@ -95,14 +87,10 @@ import app.nexsend.ui.soft.SoftStorageBars
 import app.nexsend.ui.soft.SoftTextField
 import app.nexsend.ui.theme.SoftType
 import app.nexsend.ui.theme.soft
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
 private val FILE_FILTER_CATEGORIES = listOf("All", "Photos", "Videos", "Documents", "Audio", "Apps", "Archives")
-
-private val fileThumbnailCache = LruCache<String, ImageBitmap>(96)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -251,6 +239,7 @@ fun FilesScreen(
     }
 
     LazyColumn(
+        state = rememberSceneryListState(),
         modifier = Modifier.fillMaxSize(),
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -701,15 +690,12 @@ fun FilesScreen(
         if (filteredReceived.isEmpty() && filteredRecent.isEmpty()) {
             item(key = "emptyFiles") {
                 SoftEmptyState(
-                    icon = LucideIcons.FolderOpen,
                     title = if (searchQuery.isBlank() && selectedCategoryFilter == "All") {
                         "No files yet"
                     } else {
                         "Nothing matches"
                     },
                     subtitle = "Files you receive show up here. To send something, tap the + button.",
-                    iconBg = soft.lavender,
-                    iconTint = soft.lavenderInk,
                 )
             }
         }
@@ -750,7 +736,11 @@ private fun SoftFileEntryRow(
         if (isSelectionMode) {
             Checkbox(checked = isSelected, onCheckedChange = null)
         }
-        SoftFileThumbnailBadge(entry = entry)
+        FilePicture(
+            name = entry.name,
+            saved = entry.contentUriString.ifBlank { entry.localPath },
+            category = classifyFileCategory(entry),
+        )
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -873,125 +863,3 @@ private fun classifyFileCategory(entry: RecentFileUiModel): String {
     }
 }
 
-private fun calculateInSampleSize(options: BitmapFactory.Options, reqWidth: Int, reqHeight: Int): Int {
-    val height = options.outHeight
-    val width = options.outWidth
-    var inSampleSize = 1
-    if (height > reqHeight || width > reqWidth) {
-        val halfHeight = height / 2
-        val halfWidth = width / 2
-        while ((halfHeight / inSampleSize) >= reqHeight && (halfWidth / inSampleSize) >= reqWidth) {
-            inSampleSize *= 2
-        }
-    }
-    return inSampleSize.coerceAtLeast(1)
-}
-
-@Composable
-private fun SoftFileThumbnailBadge(entry: RecentFileUiModel) {
-    val context = LocalContext.current
-    val resolvedCategory = remember(entry.id, entry.name, entry.category) { classifyFileCategory(entry) }
-    val cacheKey = remember(entry.id, entry.contentUriString, entry.localPath) {
-        "${entry.id}|${entry.contentUriString}|${entry.localPath}"
-    }
-    var thumb by remember(cacheKey) { mutableStateOf(fileThumbnailCache.get(cacheKey)) }
-
-    LaunchedEffect(cacheKey) {
-        if (thumb != null) return@LaunchedEffect
-        val bitmap: ImageBitmap? = withContext(Dispatchers.IO) {
-            fileThumbnailCache.get(cacheKey)?.let { return@withContext it }
-            val decoded = runCatching {
-                val uriStr = entry.contentUriString
-                if (uriStr.startsWith("content://") && (resolvedCategory == "Photos" || resolvedCategory == "Videos")) {
-                    val uri = Uri.parse(uriStr)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        return@runCatching context.contentResolver.loadThumbnail(uri, Size(128, 128), null).asImageBitmap()
-                    }
-                    if (resolvedCategory == "Photos") {
-                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        context.contentResolver.openInputStream(uri)?.use { inp ->
-                            BitmapFactory.decodeStream(inp, null, bounds)
-                        }
-                        val opts = BitmapFactory.Options().apply {
-                            inSampleSize = calculateInSampleSize(bounds, 128, 128)
-                            inPreferredConfig = Bitmap.Config.RGB_565
-                        }
-                        return@runCatching context.contentResolver.openInputStream(uri)?.use { inp ->
-                            BitmapFactory.decodeStream(inp, null, opts)?.asImageBitmap()
-                        }
-                    }
-                }
-                val localPath = entry.localPath
-                if (localPath.isNotBlank()) {
-                    val file = File(localPath)
-                    if (file.exists() && file.isFile) {
-                        when (resolvedCategory) {
-                            "Photos" -> {
-                                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                                BitmapFactory.decodeFile(file.absolutePath, bounds)
-                                val opts = BitmapFactory.Options().apply {
-                                    inSampleSize = calculateInSampleSize(bounds, 128, 128)
-                                    inPreferredConfig = Bitmap.Config.RGB_565
-                                }
-                                return@runCatching BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
-                            }
-                            "Videos" -> {
-                                val retriever = MediaMetadataRetriever()
-                                return@runCatching try {
-                                    retriever.setDataSource(file.absolutePath)
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                                        retriever.getScaledFrameAtTime(
-                                            0L,
-                                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                                            128,
-                                            128,
-                                        )?.asImageBitmap()
-                                    } else {
-                                        retriever.getFrameAtTime(0)?.asImageBitmap()
-                                    }
-                                } finally {
-                                    runCatching { retriever.release() }
-                                }
-                            }
-                            "Apps" -> {
-                                @Suppress("DEPRECATION")
-                                val pkgInfo = context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
-                                val appInfo = pkgInfo?.applicationInfo?.apply {
-                                    sourceDir = file.absolutePath
-                                    publicSourceDir = file.absolutePath
-                                }
-                                val drawable = appInfo?.loadIcon(context.packageManager) ?: return@runCatching null
-                                val w = drawable.intrinsicWidth.coerceIn(48, 128)
-                                val h = drawable.intrinsicHeight.coerceIn(48, 128)
-                                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                                val canvas = Canvas(bmp)
-                                drawable.setBounds(0, 0, w, h)
-                                drawable.draw(canvas)
-                                return@runCatching bmp.asImageBitmap()
-                            }
-                        }
-                    }
-                }
-                null
-            }.getOrNull()
-            if (decoded != null) {
-                fileThumbnailCache.put(cacheKey, decoded)
-            }
-            decoded
-        }
-        thumb = bitmap
-    }
-
-    if (thumb != null) {
-        Image(
-            bitmap = thumb!!,
-            contentDescription = entry.name,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(44.dp)
-                .clip(RoundedCornerShape(16.dp)),
-        )
-    } else {
-        SoftFileIconBox(categoryOrName = resolvedCategory, size = 44.dp)
-    }
-}

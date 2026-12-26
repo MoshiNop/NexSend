@@ -1,7 +1,9 @@
 package app.nexsend.ui
 
+import app.nexsend.ui.theme.AppIcon
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -36,7 +38,7 @@ import app.nexsend.ui.theme.resolveIsDarkTheme
 import app.nexsend.ui.viewmodel.FiveScreenTab
 import app.nexsend.ui.viewmodel.NexSendViewModel
 
-class MainActivity : ComponentActivity() {
+class NexSendActivity : ComponentActivity() {
     private val viewModel: NexSendViewModel by viewModels()
     private var requestedTabState by mutableStateOf<String?>(null)
 
@@ -52,6 +54,8 @@ class MainActivity : ComponentActivity() {
         NexSendAppHolder.warmUpAsync(applicationContext)
         app.nexsend.ui.theme.SoftMotionSettings.load(applicationContext)
         app.nexsend.ui.theme.SoftNearbyView.load(applicationContext)
+        AppIcon.load(applicationContext)
+        useFastestRefreshRate()
         // A share intent is acted on once. When the activity is recreated from saved state or
         // reopened from Recents, Android hands back the original intent; staging (and for a
         // direct share, sending) the same files again would be a duplicate the user never asked for.
@@ -107,7 +111,7 @@ class MainActivity : ComponentActivity() {
                     !askedNotificationPerm &&
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                     ContextCompat.checkSelfPermission(
-                        this@MainActivity,
+                        this@NexSendActivity,
                         Manifest.permission.POST_NOTIFICATIONS
                     ) != PackageManager.PERMISSION_GRANTED
                 ) {
@@ -305,7 +309,7 @@ class MainActivity : ComponentActivity() {
                 },
                 onRequestContactsPermission = { callback ->
                     if (ContextCompat.checkSelfPermission(
-                            this@MainActivity,
+                            this@NexSendActivity,
                             Manifest.permission.READ_CONTACTS
                         ) == PackageManager.PERMISSION_GRANTED
                     ) {
@@ -344,6 +348,7 @@ class MainActivity : ComponentActivity() {
         uiStoppedAtElapsedMs = SystemClock.elapsedRealtime()
         NexSendAppHolder.onUiStopped()
         super.onStop()
+        if (isLeftBehind()) AppIcon.apply(applicationContext)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -443,6 +448,35 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    /**
+     * Asks for the screen's fastest mode at its present resolution. Many phones hold an app at
+     * 60 Hz unless it asks, and everything that moves here follows the screen's own rhythm.
+     */
+    private fun useFastestRefreshRate() {
+        runCatching {
+            val screen = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            } ?: return
+            val now = screen.mode
+            val fastest = screen.supportedModes
+                .filter { it.physicalWidth == now.physicalWidth && it.physicalHeight == now.physicalHeight }
+                .maxByOrNull { it.refreshRate } ?: return
+            window.attributes = window.attributes.apply {
+                preferredDisplayModeId = fastest.modeId
+                preferredRefreshRate = fastest.refreshRate
+            }
+        }
+    }
+
+    /** True when the user has left the app, not when a file picker or another page is open over it. */
+    private fun isLeftBehind(): Boolean = !isChangingConfigurations && runCatching {
+        getSystemService(ActivityManager::class.java).appTasks.firstOrNull()
+            ?.taskInfo?.topActivity?.className == NexSendActivity::class.java.name
+    }.getOrDefault(false)
 
     override fun onDestroy() {
         super.onDestroy()

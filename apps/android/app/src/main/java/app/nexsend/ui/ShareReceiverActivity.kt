@@ -14,7 +14,7 @@ import app.nexsend.bridge.safeCatching
 /**
  * Receives system Share Sheet and Direct Share intents (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`)
  * for files, photos, videos, or text and forwards them—preserving `ClipData` + `FLAG_GRANT_READ_URI_PERMISSION`
- * and Direct Share shortcut target peer IDs—to `MainActivity` without blocking cold start.
+ * and Direct Share shortcut target peer IDs—to `NexSendActivity` without blocking cold start.
  */
 class ShareReceiverActivity : ComponentActivity() {
 
@@ -35,7 +35,7 @@ class ShareReceiverActivity : ComponentActivity() {
             }
         }
 
-        val launchMain = Intent(this, MainActivity::class.java).apply {
+        val launchMain = Intent(this, NexSendActivity::class.java).apply {
             action = incoming?.action ?: Intent.ACTION_MAIN
             type = incoming?.type
             incoming?.getStringExtra(Intent.EXTRA_TEXT)?.let { putExtra(Intent.EXTRA_TEXT, it) }

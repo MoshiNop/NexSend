@@ -2,16 +2,18 @@
 
 package app.nexsend.ui.sheets
 
+import app.nexsend.ui.art.FileCover
+import app.nexsend.ui.art.FileKind
+import app.nexsend.ui.art.FileKindCover
+import app.nexsend.ui.art.landing
 import app.nexsend.ui.soft.SoftQuickTileRow
 import app.nexsend.ui.soft.SoftQuickAction
 import app.nexsend.ui.components.countOf
 import app.nexsend.ui.components.ReceiveChoices
 import app.nexsend.bridge.MigrationCountKeys
 import app.nexsend.ui.soft.softSurface
-import app.nexsend.ui.soft.SoftIconBox
 import app.nexsend.ui.soft.SoftLabel
 import app.nexsend.ui.soft.SoftCheckMark
-import app.nexsend.ui.soft.SoftFileIconBox
 import app.nexsend.ui.soft.SoftButtonRow
 import app.nexsend.ui.soft.SoftFileRow
 import app.nexsend.ui.soft.SoftAvatar
@@ -125,11 +127,11 @@ fun SendPickerSheet(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             SoftSendOptionTile(
-                icon = LucideIcons.FileText,
+                kind = FileKind.Page,
+                sample = "a.pdf",
+                order = 0,
                 title = "Files",
                 subtitle = "Any kind",
-                bg = soft.butter,
-                tint = soft.butterInk,
                 onClick = {
                     onDismissForPicker()
                     onPickFiles()
@@ -139,11 +141,11 @@ fun SendPickerSheet(
                     .testTag("send_pick_files"),
             )
             SoftSendOptionTile(
-                icon = LucideIcons.Folder,
+                kind = FileKind.Folder,
+                sample = "",
+                order = 1,
                 title = "Folder",
                 subtitle = "With everything in it",
-                bg = soft.lavender,
-                tint = soft.lavenderInk,
                 onClick = {
                     onDismissForPicker()
                     onPickFolder()
@@ -158,11 +160,11 @@ fun SendPickerSheet(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             SoftSendOptionTile(
-                icon = LucideIcons.Image,
+                kind = FileKind.Photo,
+                sample = "b",
+                order = 2,
                 title = "Photos",
                 subtitle = "From your gallery",
-                bg = soft.peach,
-                tint = soft.peachInk,
                 onClick = {
                     onDismissForPicker()
                     onPickPhotos()
@@ -172,11 +174,11 @@ fun SendPickerSheet(
                     .testTag("send_pick_photos"),
             )
             SoftSendOptionTile(
-                icon = LucideIcons.Film,
+                kind = FileKind.Video,
+                sample = "",
+                order = 3,
                 title = "Videos",
                 subtitle = "Original quality",
-                bg = soft.blush,
-                tint = soft.blushInk,
                 onClick = {
                     onDismissForPicker()
                     onPickVideos()
@@ -193,10 +195,10 @@ fun SendPickerSheet(
         }
         SoftQuickTileRow(
             actions = listOf(
-                SoftQuickAction("Music", LucideIcons.Headphones, soft.pink, soft.pinkInk, "send_pick_audio", picker(onPickAudio)),
-                SoftQuickAction("Docs", LucideIcons.FileText, soft.butter, soft.butterInk, "send_pick_documents", picker(onPickDocuments)),
-                SoftQuickAction("Apps", LucideIcons.LayoutGrid, soft.lavender, soft.lavenderInk, "send_pick_apps", picker(onPickApps)),
-                SoftQuickAction("Archives", LucideIcons.FileArchive, soft.sky, soft.skyInk, "send_pick_archives", picker(onPickArchives)),
+                SoftQuickAction("Music", LucideIcons.Headphones, soft.pink, soft.pinkInk, "send_pick_audio", picker(onPickAudio)) { FileKindCover(FileKind.Audio, "", Modifier.landing(4), 46.dp) },
+                SoftQuickAction("Docs", LucideIcons.FileText, soft.butter, soft.butterInk, "send_pick_documents", picker(onPickDocuments)) { FileKindCover(FileKind.Page, "a.txt", Modifier.landing(5), 46.dp) },
+                SoftQuickAction("Apps", LucideIcons.LayoutGrid, soft.lavender, soft.lavenderInk, "send_pick_apps", picker(onPickApps)) { FileKindCover(FileKind.App, "", Modifier.landing(6), 46.dp) },
+                SoftQuickAction("Archives", LucideIcons.FileArchive, soft.sky, soft.skyInk, "send_pick_archives", picker(onPickArchives)) { FileKindCover(FileKind.Archive, "", Modifier.landing(7), 46.dp) },
             ),
         )
 
@@ -247,11 +249,11 @@ fun SendPickerSheet(
 
 @Composable
 private fun SoftSendOptionTile(
-    icon: ImageVector,
+    kind: FileKind,
+    sample: String,
+    order: Int,
     title: String,
     subtitle: String,
-    bg: Color,
-    tint: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -261,10 +263,12 @@ private fun SoftSendOptionTile(
             .softSurface(soft.card, RoundedCornerShape(22.dp), soft.line)
             .softPressable(onClick = onClick)
             .semantics { contentDescription = "$title, $subtitle" }
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(start = 14.dp, end = 12.dp, top = 12.dp, bottom = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        SoftIconBox(icon = icon, background = bg, tint = tint, size = 38.dp)
+        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.TopEnd) {
+            FileKindCover(kind, sample, Modifier.landing(order), 58.dp)
+        }
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = SoftType.itemTitle, color = soft.ink)
             Text(subtitle, style = SoftType.meta, color = soft.ink2)
@@ -739,9 +743,9 @@ fun SafeVaultSheet(
 
             if (state.vaultItems.isEmpty()) {
                 SoftEmptyState(
-                    icon = LucideIcons.Lock,
                     title = "Safe Vault is empty",
                     subtitle = "Tap Lock Files above or move any received item here from the Files tab.",
+                    sceneHeight = 116.dp,
                 )
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -820,11 +824,9 @@ fun TrashRestoreSheet(
     ) {
         if (state.trashItems.isEmpty()) {
             SoftEmptyState(
-                icon = LucideIcons.Trash2,
                 title = "Trash is empty",
                 subtitle = "Items deleted from NexSend appear here until you empty the bin.",
-                iconBg = soft.blush,
-                iconTint = soft.blushInk,
+                sceneHeight = 116.dp,
             )
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -832,7 +834,7 @@ fun TrashRestoreSheet(
                     SoftFileRow(
                         title = item.name,
                         meta = "${NexSendAndroidBridge.formatShortSize(item.sizeBytes)} • ${item.deletedAtFormatted}",
-                        leading = { SoftFileIconBox(categoryOrName = item.name) },
+                        leading = { FileCover(item.name, size = 44.dp) },
                         actions = {
                             SoftPill(
                                 text = "Restore",
@@ -896,11 +898,9 @@ fun AppsPickerSheet(
 
         if (filteredApps.isEmpty()) {
             SoftEmptyState(
-                icon = LucideIcons.Smartphone,
                 title = "No matching apps",
                 subtitle = "Try clearing the filter or installing user apps.",
-                iconBg = soft.sky,
-                iconTint = soft.skyInk,
+                sceneHeight = 116.dp,
             )
         } else {
             LazyColumn(

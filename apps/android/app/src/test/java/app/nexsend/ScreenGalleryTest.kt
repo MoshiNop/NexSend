@@ -186,6 +186,20 @@ class ScreenGalleryTest {
             overlay = false,
             variants = listOf(Variant("rich", rich.copy(activeTransfers = emptyList(), stagedItems = emptyList()))),
         ) { state, bridge, _ -> AppRoot(state, bridge, FiveScreenTab.TRANSFER) },
+        // A transfer that has just finished: the ring is full and the sun carries the check mark.
+        Spec(
+            name = "transfer-done",
+            group = "screens",
+            overlay = false,
+            variants = listOf(Variant("", rich.copy(activeTransfers = rich.activeTransfers.filter { it.isTerminal }))),
+        ) { state, bridge, _ -> AppRoot(state, bridge, FiveScreenTab.TRANSFER) },
+        // The landscape of every theme.
+        Spec(
+            name = "scenery",
+            group = "screens",
+            overlay = false,
+            variants = app.nexsend.ui.theme.SoftSkin.entries.map { Variant(it.id, rich.copy(uiSkin = it.id)) },
+        ) { state, bridge, _ -> AppRoot(state, bridge, FiveScreenTab.HOME) },
         screen("connect", FiveScreenTab.CONNECT),
         screen("settings", FiveScreenTab.SETTINGS),
         screen("network", FiveScreenTab.NETWORK),

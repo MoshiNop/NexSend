@@ -94,7 +94,7 @@ inline fun <T> safeCatching(tag: String, contextMessage: String = "", block: () 
 }
 
 /**
- * Process-scoped holder ensuring MainActivity, ShareReceiverActivity, NexSendTransferService,
+ * Process-scoped holder ensuring NexSendActivity, ShareReceiverActivity, NexSendTransferService,
  * and NexSendQuickTileService share one live Rust core instance and recover cleanly if `ACTION_STOP`
  * shuts down the background service while or before the UI is reopened.
  */

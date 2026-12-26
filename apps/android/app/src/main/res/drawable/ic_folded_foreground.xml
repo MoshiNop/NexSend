@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The N, folded from one strip of paper. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:pivotX="54"
+        android:pivotY="53.5"
+        android:scaleX="0.92"
+        android:scaleY="0.92">
+        <path android:fillColor="#33000000" android:pathData="M33,33H48V84H33ZM48,33L81,84H66L33,33ZM66,33H81V84H66Z" />
+        <path android:fillColor="#EFE6D8" android:pathData="M30,28H45V79H30Z" />
+        <path android:fillColor="#EFE6D8" android:pathData="M63,28H78V79H63Z" />
+        <path android:fillColor="#1F000000" android:pathData="M45,51V28H30Z" />
+        <path android:fillColor="#29000000" android:pathData="M63,56V79H78Z" />
+        <path android:fillColor="#FFFFFF" android:pathData="M30,28H45L78,79H63Z" />
+    </group>
+</vector>

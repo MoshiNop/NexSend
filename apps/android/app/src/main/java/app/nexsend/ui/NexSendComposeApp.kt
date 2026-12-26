@@ -1,13 +1,20 @@
 package app.nexsend.ui
 
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
+import app.nexsend.ui.art.DevicePicture
+import app.nexsend.ui.art.LocalScenery
+import app.nexsend.ui.art.LocalSceneryPage
+import app.nexsend.ui.art.PageScenery
+import app.nexsend.ui.art.SceneryHost
+import app.nexsend.ui.art.SceneryPage
 import app.nexsend.ui.components.visibilityChoiceOf
 import app.nexsend.ui.components.VisibilityChoice
 import app.nexsend.ui.screens.CONNECT_WEB_LINK
 import app.nexsend.ui.screens.CONNECT_DEVICES
 import app.nexsend.ui.components.trustLabel
 import app.nexsend.ui.components.visibilitySummary
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.draw.drawBehind
 import app.nexsend.ui.soft.SoftEase
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.slideInVertically
@@ -51,7 +58,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
@@ -69,8 +75,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -128,7 +132,6 @@ import app.nexsend.bridge.HistoryUiModel
 import app.nexsend.ui.components.HistoryAction
 import app.nexsend.ui.theme.SoftMotionSettings
 import app.nexsend.ui.theme.SoftNearbyView
-import app.nexsend.ui.theme.SoftPalette
 import app.nexsend.ui.theme.SoftType
 import app.nexsend.ui.theme.resolveSoftWindowLayout
 import app.nexsend.ui.theme.soft
@@ -318,22 +321,10 @@ fun NexSendComposeRoot(
                 val contentFrameMaxWidth = windowLayout.maxContentWidth + windowLayout.horizontalMargin * 2
 
                 CompositionLocalProvider(LocalSoftWindowLayout provides windowLayout) {
-                // A faint wash of the accent in the top corner of the paper. Drawn once.
-                val washColor = s.accent.copy(alpha = s.glowAlpha)
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .drawBehind {
-                            val origin = Offset(size.width * 0.88f, 0f)
-                            drawRect(
-                                brush = Brush.radialGradient(
-                                    colors = listOf(washColor, Color.Transparent),
-                                    center = origin,
-                                    radius = size.width * 0.78f,
-                                ),
-                            )
-                        },
-                )
+                // The landscape behind every page. It stands under the page's title and leaves with it.
+                val scenery = remember { SceneryHost() }
+                val density = LocalDensity.current
+                PageScenery(host = scenery, page = currentTab.scenery)
 
                 Row(modifier = Modifier.fillMaxSize()) {
                     if (useNavigationRail) {
@@ -452,8 +443,19 @@ fun NexSendComposeRoot(
                                 label = "soft_screen_transition",
                                 modifier = Modifier
                                     .weight(1f)
-                                    .fillMaxWidth(),
+                                    .fillMaxWidth()
+                                    .onGloballyPositioned { at ->
+                                        val origin = at.positionInRoot()
+                                        val frame = minOf(at.size.width.toFloat(), with(density) { contentFrameMaxWidth.toPx() })
+                                        scenery.pageTop = origin.y
+                                        scenery.pageStart = origin.x + (at.size.width - frame) / 2f +
+                                            with(density) { windowLayout.horizontalMargin.toPx() }
+                                    },
                             ) { targetTab ->
+                                CompositionLocalProvider(
+                                    LocalScenery provides scenery,
+                                    LocalSceneryPage provides targetTab.scenery,
+                                ) {
                                 Box(
                                     modifier = Modifier.fillMaxSize(),
                                     contentAlignment = Alignment.TopCenter,
@@ -624,6 +626,7 @@ fun NexSendComposeRoot(
                                             }
                                         }
                                     }
+                                }
                                 }
                             }
                         }
@@ -910,6 +913,9 @@ fun NexSendComposeRoot(
                         }
                         IncomingTransferConsentDialog(
                             prompt = incomingPrompt,
+                            senderPlatform = state.nearbyPeers.firstOrNull { it.deviceId == incomingPrompt.senderDeviceId }
+                                ?.platform
+                                ?: state.trustedDevices.firstOrNull { it.deviceId == incomingPrompt.senderDeviceId }?.platform,
                             defaultDownloadDir = state.downloadDir,
                             storageFreeGb = state.storageFreeGb,
                             inlineSasPrompt = inlineSas,
@@ -990,6 +996,17 @@ fun NexSendComposeRoot(
     }
 }
 
+/** The part of the landscape that a page looks out on. */
+private val FiveScreenTab.scenery: SceneryPage
+    get() = when (this) {
+        FiveScreenTab.HOME -> SceneryPage.Home
+        FiveScreenTab.FILES -> SceneryPage.Files
+        FiveScreenTab.TRANSFER -> SceneryPage.Transfer
+        FiveScreenTab.CONNECT -> SceneryPage.Connect
+        FiveScreenTab.SETTINGS -> SceneryPage.Settings
+        FiveScreenTab.NETWORK -> SceneryPage.Network
+    }
+
 @Composable
 private fun SoftTabletCompanionPane(
     state: AndroidUiState,
@@ -1063,12 +1080,7 @@ private fun SoftTabletCompanionPane(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(9.dp)
-                                .clip(CircleShape)
-                                .background(SoftPalette.OnlineDot),
-                        )
+                        DevicePicture(peer.platform, peer.displayName, size = 40.dp, form = peer.formFactor)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = peer.displayName,

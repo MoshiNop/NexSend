@@ -1,5 +1,19 @@
 package app.nexsend.ui.screens
 
+import app.nexsend.ui.art.ConnectWay
+import app.nexsend.ui.art.DevicePair
+import app.nexsend.ui.art.DevicePicture
+import app.nexsend.ui.art.FileKind
+import app.nexsend.ui.art.FileKindCover
+import app.nexsend.ui.art.FilePile
+import app.nexsend.ui.art.WayPicture
+import app.nexsend.ui.art.landing
+import app.nexsend.ui.art.rememberSceneClock
+import app.nexsend.ui.components.FilePicture
+import app.nexsend.ui.theme.LocalSoftWindowLayout
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import app.nexsend.ui.art.rememberSceneryListState
 import app.nexsend.ui.components.HistoryAction
 import app.nexsend.ui.components.HistoryMenuButton
 import app.nexsend.ui.soft.SoftSettingRow
@@ -52,10 +66,6 @@ import app.nexsend.ui.soft.SoftCard
 import app.nexsend.ui.soft.SoftChip
 import app.nexsend.ui.soft.SoftCircleButton
 import app.nexsend.ui.soft.SoftCodeBoxes
-import app.nexsend.ui.soft.SoftAvatar
-import app.nexsend.ui.soft.softPlatformIcon
-import app.nexsend.ui.soft.softSeedTone
-import app.nexsend.ui.soft.SoftFileIconBox
 import app.nexsend.ui.soft.SoftFileRow
 import app.nexsend.ui.soft.SoftNearbyArea
 import app.nexsend.ui.soft.SoftPastelTile
@@ -108,14 +118,27 @@ fun HomeScreen(
 
     val stagedCount = state.stagedItems.size
 
+    val window = LocalSoftWindowLayout.current
+    val fontScale = LocalDensity.current.fontScale
+    val sceneryRoom = if (window.isCompactHeight) 26.dp else 76.dp
+    // The tiles show their pictures beside the text where there is room, and small above it otherwise.
+    val screenWidth = LocalConfiguration.current.screenWidthDp
+    val roomyTiles = screenWidth >= 380 && fontScale <= 1.16f
+    val tileClock = rememberSceneClock()
+
     LazyColumn(
+        state = rememberSceneryListState(),
         modifier = Modifier.fillMaxSize(),
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item(key = "title") {
             SoftRiseIn(index = 0) {
-                SoftScreenTitle(title = "Share", muted = "anything.")
+                Column {
+                    SoftScreenTitle(title = "Share", muted = "anything.")
+                    // Room for the landscape between the title and the tiles.
+                    Spacer(Modifier.height(sceneryRoom))
+                }
             }
         }
 
@@ -137,6 +160,14 @@ fun HomeScreen(
                             else -> "files ready to send"
                         },
                         backgroundColor = soft.card,
+                        pictureWidth = if (roomyTiles) 80.dp else 0.dp,
+                        picture = {
+                            if (roomyTiles) {
+                                FilePile(clock = tileClock, size = 46.dp)
+                            } else {
+                                FileKindCover(FileKind.Photo, "b", Modifier.landing(1), if (fontScale > 1.16f) 28.dp else 38.dp)
+                            }
+                        },
                         onClick = onClickSend,
                         modifier = Modifier
                             .weight(1f)
@@ -148,7 +179,14 @@ fun HomeScreen(
                         value = sortedNearbyPeers.size.toString(),
                         subtitle = if (sortedNearbyPeers.size == 1) "device nearby" else "devices nearby",
                         backgroundColor = soft.accentSoft,
-                        arrow = LucideIcons.ArrowDownLeft,
+                        pictureWidth = if (roomyTiles) 80.dp else 0.dp,
+                        picture = {
+                            if (roomyTiles) {
+                                DevicePair(clock = tileClock, size = 66.dp)
+                            } else {
+                                DevicePicture("Windows", "laptop", Modifier.landing(2), if (fontScale > 1.16f) 28.dp else 40.dp)
+                            }
+                        },
                         onClick = onClickReceive,
                         modifier = Modifier
                             .weight(1f)
@@ -219,19 +257,13 @@ fun HomeScreen(
         val listedPeers = if (nearbyAsList) sortedNearbyPeers else sortedNearbyPeers.drop(SoftRadarCapacity)
         itemsIndexed(listedPeers, key = { _, p -> "peer-row-${p.deviceId}" }) { _, peer ->
             SoftAnimatedItem {
-                val (toneBg, toneInk) = softSeedTone(peer.displayName)
                 SoftFileRow(
                     title = peer.displayName,
                     meta = "${peer.platform} · ${trustLabel(peer.trustLevel)}",
                     metaCaps = false,
                     onClick = { onSelectRadarPeer(peer) },
                     leading = {
-                        SoftAvatar(
-                            backgroundColor = toneBg,
-                            icon = softPlatformIcon(peer.platform),
-                            iconTint = toneInk,
-                            size = 44.dp,
-                        )
+                        DevicePicture(peer.platform, peer.displayName, size = 48.dp, form = peer.formFactor)
                     },
                     trailing = { SoftPill(text = "Send", tone = SoftPillTone.Ink, onClick = { onSelectRadarPeer(peer) }) },
                 )
@@ -252,12 +284,7 @@ fun HomeScreen(
                     meta = "${dev.platform} · ${trustLabel(dev.trustLevel)}",
                     metaCaps = false,
                     leading = {
-                        SoftAvatar(
-                            backgroundColor = soft.muted,
-                            icon = softPlatformIcon(dev.platform),
-                            iconTint = soft.ink2,
-                            size = 44.dp,
-                        )
+                        DevicePicture(dev.platform, dev.displayName, size = 48.dp, away = true)
                     },
                     trailing = {
                         SoftPill(
@@ -292,10 +319,10 @@ fun HomeScreen(
                     SoftSectionHeader(title = "Other ways to connect")
                     SoftQuickTileRow(
                         actions = listOf(
-                            SoftQuickAction("Scan QR", LucideIcons.QrCode, soft.mint, soft.mintInk, "quick_scan_qr", onScanQr),
-                            SoftQuickAction("Web link", LucideIcons.Globe, soft.lavender, soft.lavenderInk, "quick_web_share", onWebLink),
-                            SoftQuickAction("Hotspot", LucideIcons.Wifi, soft.butter, soft.butterInk, "quick_hotspot", onWifiDirect),
-                            SoftQuickAction("Code", LucideIcons.Key, soft.peach, soft.peachInk, "quick_code_ip", onAddManualPeer),
+                            SoftQuickAction("Scan QR", LucideIcons.QrCode, soft.mint, soft.mintInk, "quick_scan_qr", onScanQr) { WayPicture(ConnectWay.ScanQr, Modifier.landing(0)) },
+                            SoftQuickAction("Web link", LucideIcons.Globe, soft.lavender, soft.lavenderInk, "quick_web_share", onWebLink) { WayPicture(ConnectWay.WebLink, Modifier.landing(1)) },
+                            SoftQuickAction("Hotspot", LucideIcons.Wifi, soft.butter, soft.butterInk, "quick_hotspot", onWifiDirect) { WayPicture(ConnectWay.Hotspot, Modifier.landing(2)) },
+                            SoftQuickAction("Code", LucideIcons.Key, soft.peach, soft.peachInk, "quick_code_ip", onAddManualPeer) { WayPicture(ConnectWay.Code, Modifier.landing(3)) },
                         ),
                     )
                 }
@@ -393,7 +420,7 @@ fun HomeScreen(
                         ).joinToString(" · "),
                         metaCaps = false,
                         onClick = if (canOpen) ({ onOpenHistoryItem(h) }) else null,
-                        leading = { SoftFileIconBox(categoryOrName = h.fileName) },
+                        leading = { FilePicture(h.fileName, saved = h.savedPaths.firstOrNull { it.isNotBlank() }, category = h.kind) },
                         end = {
                             HistoryMenuButton(h, state.retryableTransferIds, onHistoryAction)
                         },

@@ -1,12 +1,23 @@
 package app.nexsend.ui.screens
 
+import app.nexsend.R
+import app.nexsend.ui.theme.AppIcon
+import app.nexsend.ui.art.DevicePicture
+import app.nexsend.ui.art.SceneColors
+import app.nexsend.ui.art.StillLandscape
+import app.nexsend.ui.art.rememberMotionStill
+import androidx.compose.animation.core.snap
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.TransformOrigin
+import app.nexsend.ui.art.rememberSceneryListState
 import androidx.compose.runtime.saveable.rememberSaveable
 import app.nexsend.ui.soft.SoftSheetContainer
 import app.nexsend.ui.components.visibilitySummary
 import app.nexsend.ui.components.trustLabel
 import app.nexsend.ui.components.acceptLabel
 import app.nexsend.ui.components.ReceiveChoices
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
@@ -133,6 +144,7 @@ fun SettingsScreen(
     val selectedThemeIdx = primaryThemeValues.indexOfFirst { it.equals(state.themeMode, ignoreCase = true) }
 
     LazyColumn(
+        state = rememberSceneryListState(),
         modifier = Modifier.fillMaxSize(),
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -376,6 +388,9 @@ fun SettingsScreen(
                                 icon = softPlatformIcon(rec.platform),
                                 iconBg = if (isBlocked) s.muted else toneBg,
                                 iconTint = if (isBlocked) s.ink2 else toneInk,
+                                picture = {
+                                    DevicePicture(rec.platform, rec.displayName, size = 46.dp, away = isBlocked)
+                                },
                                 title = rec.displayName,
                                 subtitle = "${rec.platform} · ${trustLabel(rec.trustLevel)}",
                                 onClick = { trustDialogDevice = rec },
@@ -493,6 +508,41 @@ fun SettingsScreen(
                             )
                         }
                     }
+                }
+
+                SoftSettingDivider()
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("App icon", style = SoftType.itemTitle, color = s.ink)
+                    val context = LocalContext.current
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AppIconChoice(
+                            label = "Original",
+                            background = R.drawable.ic_launcher_background,
+                            foreground = R.drawable.ic_launcher_foreground,
+                            selected = !AppIcon.folded,
+                            onClick = { AppIcon.setFolded(context, false) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        AppIconChoice(
+                            label = "Folded",
+                            background = R.drawable.ic_folded_background,
+                            foreground = R.drawable.ic_folded_foreground,
+                            selected = AppIcon.folded,
+                            onClick = { AppIcon.setFolded(context, true) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Text(
+                        text = "The icon on your home screen changes when you leave the app.",
+                        style = SoftType.meta,
+                        color = s.ink2,
+                    )
                 }
 
                 if (onToggleReduceMotion != null) {
@@ -640,10 +690,7 @@ private fun SoftTextWithPillRow(title: String, value: String) {
     }
 }
 
-/**
- * A small picture of a surface palette: its page washed with the palette's own hue, a card on it
- * and a stroke of the accent.
- */
+/** A theme to pick, shown by its landscape. The view draws closer when it is the chosen one. */
 @Composable
 private fun SoftSkinSwatch(
     skin: SoftSkin,
@@ -652,11 +699,18 @@ private fun SoftSkinSwatch(
     modifier: Modifier = Modifier,
 ) {
     val s = soft
+    val still = rememberMotionStill()
     val edge by animateColorAsState(
         targetValue = if (selected) s.accent else s.line,
         animationSpec = tween(250, easing = SoftEase),
         label = "skinEdge",
     )
+    val closer by animateFloatAsState(
+        targetValue = if (selected) 1.16f else 1f,
+        animationSpec = if (still) snap() else tween(700, easing = SoftEase),
+        label = "skinZoom",
+    )
+    val scene = remember(skin, s.isDark, s.accent) { SceneColors(skin, s.isDark, s.accent, skin.canvas(s.isDark)) }
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
@@ -667,43 +721,85 @@ private fun SoftSkinSwatch(
                 role = Role.RadioButton
                 this.selected = selected
             }
-            .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 9.dp),
+            .padding(start = 5.dp, end = 5.dp, top = 5.dp, bottom = 9.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
-                .clip(RoundedCornerShape(11.dp))
-                .background(
-                    Brush.linearGradient(
-                        0f to skin.wash(s.isDark),
-                        1f to skin.canvas(s.isDark),
-                    ),
-                )
-                .border(1.dp, s.line, RoundedCornerShape(11.dp)),
+                .height(82.dp)
+                .clip(RoundedCornerShape(12.dp)),
         ) {
-            Box(
-                modifier = Modifier
-                    .padding(start = 7.dp, end = 7.dp, top = 8.dp)
-                    .fillMaxWidth()
-                    .height(19.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(skin.card(s.isDark))
-                    .border(1.dp, s.line, RoundedCornerShape(6.dp)),
-            )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = 7.dp, bottom = 8.dp)
-                    .size(width = 22.dp, height = 5.dp)
-                    .clip(CircleShape)
-                    .background(s.accent),
+            StillLandscape(
+                colors = scene,
+                modifier = Modifier.graphicsLayer {
+                    scaleX = closer
+                    scaleY = closer
+                    transformOrigin = TransformOrigin(0.62f, 0.5f)
+                },
             )
         }
         SoftLabel(
             text = skin.label,
+            color = if (selected) s.ink else s.ink3,
+            maxLines = 1,
+            modifier = Modifier.clearAndSetSemantics { },
+        )
+    }
+}
+
+/** One of the two home screen icons, as a launcher shows it. */
+@Composable
+private fun AppIconChoice(
+    label: String,
+    background: Int,
+    foreground: Int,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val s = soft
+    val edge by animateColorAsState(
+        targetValue = if (selected) s.accent else s.line,
+        animationSpec = tween(250, easing = SoftEase),
+        label = "iconEdge",
+    )
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .border(1.5.dp, edge, RoundedCornerShape(16.dp))
+            .softPressable(onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "$label app icon"
+                role = Role.RadioButton
+                this.selected = selected
+            }
+            .padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(46.dp)
+                .clip(RoundedCornerShape(13.dp)),
+        ) {
+            // An icon's outer edge is cut off by the launcher; the same share is cut here.
+            for (layer in listOf(background, foreground)) {
+                Image(
+                    painter = painterResource(layer),
+                    contentDescription = null,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = 1.5f
+                            scaleY = 1.5f
+                        },
+                )
+            }
+        }
+        SoftLabel(
+            text = label,
             color = if (selected) s.ink else s.ink3,
             maxLines = 1,
             modifier = Modifier.clearAndSetSemantics { },

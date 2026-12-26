@@ -695,6 +695,12 @@ class NexSendAndroidBridge(
         get() = initCompleted.get()
 
     private val localStagedPaths = ConcurrentHashMap<String, String>()
+
+    /** Where the files of recent sends are, kept after they leave the queue so they can be shown. */
+    private val sentPaths = android.util.LruCache<String, String>(512)
+
+    /** The file on this phone behind an item that is being sent, when it is known. */
+    fun outgoingPath(fileId: String): String? = localStagedPaths[fileId] ?: sentPaths.get(fileId)
     private val pausedFileIds = ConcurrentHashMap.newKeySet<String>()
     private val progressByFileId = ConcurrentHashMap<String, Float>()
     private val outgoingRetryRegistry = OutgoingRetryRegistry()
@@ -5602,7 +5608,7 @@ class NexSendAndroidBridge(
                             name = sObj.optString("relative_path"),
                             sizeBytes = sObj.optLong("size_bytes", 0L),
                             kind = sObj.optString("content_kind", "File"),
-                            localPath = localStagedPaths[fid] ?: "",
+                            localPath = localStagedPaths[fid]?.also { sentPaths.put(fid, it) } ?: "",
                             progressFraction = progressByFileId[fid] ?: 1.0f,
                             isPaused = pausedFileIds.contains(fid)
                         )

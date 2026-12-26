@@ -103,6 +103,8 @@ data class SoftColors(
     val sky: Color,
     val skyInk: Color,
     val glowAlpha: Float,
+    /** The surface palette these colors come from; it also chooses the landscape. */
+    val skin: SoftSkin = SoftSkin.Paper,
 )
 
 /** The hue of each tone, as the ink drawn on it: deep on light surfaces, bright on dark ones. */
@@ -275,6 +277,7 @@ private fun softColors(
         sky = tone(inks.sky),
         skyInk = inks.sky,
         glowAlpha = glowAlpha,
+        skin = skin,
     )
 }
 
