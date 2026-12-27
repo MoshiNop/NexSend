@@ -445,6 +445,28 @@ pub async fn collect_zip_sources(root: &Path, prefix: &str, out: &mut Vec<(Strin
     }
 }
 
+/// Gives every entry a name of its own. Two shared files or folders may have the same name, and
+/// unpacking would then keep only one of them. Upper and lower case count as the same, as on
+/// Windows.
+pub fn make_zip_names_unique(sources: &mut [(String, PathBuf)]) {
+    let mut taken = std::collections::HashSet::new();
+    for (name, _) in sources {
+        if taken.insert(name.to_lowercase()) {
+            continue;
+        }
+        let file_start = name.rfind('/').map_or(0, |slash| slash + 1);
+        let file_end = match name.rfind('.') {
+            Some(dot) if dot > file_start => dot,
+            _ => name.len(),
+        };
+        let (stem, extension) = name.split_at(file_end);
+        let unique = (1u32..)
+            .map(|number| format!("{stem} ({number}){extension}"))
+            .find(|candidate| taken.insert(candidate.to_lowercase()));
+        *name = unique.expect("there are more numbers than files");
+    }
+}
+
 /// Estimates the resulting ZIP64 archive byte size from `sources` without reading file contents.
 pub async fn estimate_zip_bytes(sources: &[(String, PathBuf)]) -> u64 {
     let mut total = 98u64; // ZIP64 EOCD + Locator + EOCD

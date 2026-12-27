@@ -17,10 +17,11 @@ Settings, their defaults, the ports NexSend uses, and where it keeps its data.
 | Port | Protocol | Direction | Purpose | Can be changed |
 | :-- | :-- | :-- | :-- | :-- |
 | `53318` | UDP | in and out | Discovery: multicast group `224.0.0.167` and per-subnet broadcast | Yes |
-| `5353` | UDP | in and out | mDNS, service `_nexsend._tcp.local` | No |
+| `5353` | UDP | in and out | mDNS, service `_nexsend._tcp.local`, and Quick Share while it is on | No |
 | `53319` | TCP | in | Encrypted transfers between NexSend devices | Yes |
 | `53320` | TCP | in | Web Share page (HTTP) | Yes |
 | `53317` | TCP and UDP | in and out | LocalSend compatibility | No |
+| `53321` | TCP | in | Quick Share compatibility, only while it is on. A free port is used if this one is taken | No |
 | `53325` | TCP | in | Relay server, only where you run `nexsend-cli serve-relay` | Yes (`--port`) |
 
 If the Web Share port is busy, the apps and `daemon` choose a free one and show it in the link.
@@ -29,24 +30,27 @@ Change the discovery, transfer and Web Share ports in **Settings → Advanced �
 
 ## Firewall
 
-Discovery needs UDP `53318`; receiving needs TCP `53319`. Open `53320` if you use Web Share and `53317` for LocalSend.
+Discovery needs UDP `53318`; receiving needs TCP `53319`. Open `53320` if you use Web Share and `53317` for LocalSend. Quick Share needs UDP `5353` and TCP `53321`.
 
-**Windows** (PowerShell as administrator; limits the rules to networks marked *Private*)
+**Windows**: when the firewall keeps other devices out, the app says so on its Home screen. **Allow in firewall** adds the rule after Windows asks for your permission. On networks marked *Public*, which is how Windows marks a phone hotspot, only devices on the same subnet are let in.
+
+To do it by hand (PowerShell as administrator; limits the rules to networks marked *Private*):
 
 ```powershell
 New-NetFirewallRule -DisplayName "NexSend (TCP)" -Direction Inbound -Protocol TCP `
-  -LocalPort 53317,53319,53320 -Action Allow -Profile Private
+  -LocalPort 53317,53319,53320,53321 -Action Allow -Profile Private
 New-NetFirewallRule -DisplayName "NexSend (UDP)" -Direction Inbound -Protocol UDP `
   -LocalPort 53317,53318,5353 -Action Allow -Profile Private
 ```
 
-The desktop app can produce the command for your current ports: **Settings → Advanced → LAN Share & Ports → Copy Firewall Cmd**. The context-menu installer also accepts `-ConfigureFirewall`.
+The desktop app can also show its own command: **Settings → Advanced → LAN Share & Ports → Copy Firewall Cmd**. The context-menu installer also accepts `-ConfigureFirewall`.
 
 **Linux** (ufw)
 
 ```bash
 sudo ufw allow 53319/tcp
 sudo ufw allow 53320/tcp
+sudo ufw allow 53321/tcp
 sudo ufw allow 53317
 sudo ufw allow 53318/udp
 sudo ufw allow 5353/udp
@@ -111,8 +115,9 @@ Settings live in the engine and are the same on every platform, although each ap
 | `localsend_pin` | none | PIN that LocalSend devices must supply to send to you |
 | `enable_pairdrop_compat` | `false` | Talk to PairDrop. **Connects to the signalling server below** |
 | `pairdrop_server_url` | `https://pairdrop.net` | PairDrop server to use |
+| `enable_quickshare_compat` | `true` | Talk to Quick Share on Android phones |
 | `enable_internet_relay_opt_in` | `false` | Use a relay for paired devices on other networks |
-| `relay_server_url` | empty | Relay address: an IP address with an optional port (`53325` if omitted), or `localhost`. Other host names are not accepted |
+| `relay_server_url` | empty | Relay address: a host name or IP address with an optional port (`53325` if omitted), such as `relay.example.com:53325` |
 | `enable_clipboard_sync` | `false` | Share copied text with your own devices. Both sides must turn it on and mark each other as My Device |
 
 ### Privacy, appearance and desktop behaviour

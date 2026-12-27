@@ -58,6 +58,7 @@ class RealAndroidHardwareAdapter(private val context: Context) : AndroidPlatform
     private var engineWantsMulticast = false
     private var appOnScreen = false
     private var localHotspotReservation: WifiManager.LocalOnlyHotspotReservation? = null
+    private var onHotspotEnded: (() -> Unit)? = null
     private var activeAdvertiser: BluetoothLeAdvertiser? = null
     private var activeAdvertiseCallback: AdvertiseCallback? = null
     private var activeAdvertisedPayload: ByteArray = ByteArray(0)
@@ -686,16 +687,30 @@ class RealAndroidHardwareAdapter(private val context: Context) : AndroidPlatform
         val preHotspotIps = snapshotActiveIpv4Map().mapTo(HashSet()) { it.second }
         val latch = CountDownLatch(1)
         val credsRef = AtomicReference<Pair<String, String>?>(null)
+        var gaveUp = false
 
         try {
             wifi.startLocalOnlyHotspot(
                 object : WifiManager.LocalOnlyHotspotCallback() {
                     override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation?) {
                         synchronized(lock) {
+                            if (gaveUp) {
+                                // Nobody waits for it any more, and nothing in the app could stop it.
+                                reservation?.close()
+                                return
+                            }
                             localHotspotReservation = reservation
                         }
                         credsRef.set(extractCredentials(reservation))
                         latch.countDown()
+                    }
+
+                    override fun onStopped() {
+                        val onEnded = synchronized(lock) {
+                            localHotspotReservation = null
+                            onHotspotEnded
+                        }
+                        onEnded?.invoke()
                     }
 
                     override fun onFailed(reason: Int) {
@@ -705,7 +720,7 @@ class RealAndroidHardwareAdapter(private val context: Context) : AndroidPlatform
                 },
                 Handler(Looper.getMainLooper())
             )
-            latch.await(6, TimeUnit.SECONDS)
+            if (!latch.await(6, TimeUnit.SECONDS)) synchronized(lock) { gaveUp = localHotspotReservation == null }
         } catch (e: Exception) {
             NexSendDiagLog.error("HardwareAdapter", "startLocalOnlyHotspot failed", e)
             stopLocalHotspot()
@@ -723,6 +738,10 @@ class RealAndroidHardwareAdapter(private val context: Context) : AndroidPlatform
 
         val gatewayIp = pollHotspotGatewayIp(preHotspotIps, maxWaitMs = 1_500L, pollStepMs = 100L)
         return Triple(ssid, pass, gatewayIp)
+    }
+
+    override fun setHotspotEndedCallback(onEnded: (() -> Unit)?) {
+        synchronized(lock) { onHotspotEnded = onEnded }
     }
 
     override fun stopLocalHotspot() {
@@ -929,14 +948,7 @@ class RealAndroidHardwareAdapter(private val context: Context) : AndroidPlatform
         }
 
         private fun isVpnOrCellularInterfaceName(rawName: String): Boolean {
-            val n = rawName.lowercase(Locale.US)
-            return n.startsWith("tun") ||
-                n.startsWith("tap") ||
-                n.startsWith("wg") ||
-                n.startsWith("rmnet") ||
-                n.startsWith("ccmni") ||
-                n.startsWith("ppp") ||
-                n.startsWith("dummy")
+            return LocalNetworks.isMobileData(rawName) || LocalNetworks.isVpnOrVirtual(rawName)
         }
 
         /**

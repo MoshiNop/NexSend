@@ -15,6 +15,7 @@ use crate::compat_io::{
 };
 use crate::crypto::compute_blake3_hex;
 use crate::discovery::{is_safe_local_interface, DiscoveryMethod, PeerProtocolKind, VisibilityMode};
+use crate::subnet_sweep::{sweep_targets, SweepNetwork, REPEATED_SWEEP_HOSTS};
 use crate::engine::{NexSendCore, SenderIdentityProof};
 use crate::error::{CoreError, CoreResult};
 use crate::identity::{DeviceFormFactor, DevicePlatform, DeviceProfile};
@@ -73,6 +74,8 @@ const MAX_JSON_BODY_BYTES: usize = 512 * 1024;
 const MAX_UPLOAD_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 const STREAM_BUF_BYTES: usize = 256 * 1024;
 const SESSION_TTL: Duration = Duration::from_secs(1800);
+/// A sender that sends nothing for this long between two files is gone.
+const UPLOAD_IDLE_LIMIT: Duration = Duration::from_secs(120);
 const MAX_PIN_ATTEMPTS: u32 = 3;
 const MAX_UPLOAD_ATTEMPTS: u32 = 3;
 const PROGRESS_REPORT_STEP_BYTES: u64 = 256 * 1024;
@@ -748,9 +751,44 @@ struct ActiveLocalSendSession {
     sender_ip: IpAddr,
     files: BTreeMap<String, PendingLocalSendFile>,
     saved_paths: Vec<String>,
-    created_at: Instant,
+    last_activity: Instant,
     cancel_tx: watch::Sender<bool>,
     active_parts: Vec<PathBuf>,
+}
+
+impl ActiveLocalSendSession {
+    fn is_abandoned(&self) -> bool {
+        self.active_parts.is_empty() && self.last_activity.elapsed() >= UPLOAD_IDLE_LIMIT
+    }
+}
+
+/// Ends an accepted transfer whose sender disappeared, so that it does not stay "in progress" and
+/// keep other senders out.
+fn watch_for_abandoned_upload(
+    core: NexSendCore,
+    state: &Arc<Mutex<ServerRuntimeState>>,
+    session_id: String,
+) {
+    let state = Arc::downgrade(state);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            let Some(state) = state.upgrade() else {
+                break;
+            };
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            match &st.active_upload {
+                Some((id, session)) if *id == session_id => {
+                    if session.is_abandoned() {
+                        st.active_upload = None;
+                        break;
+                    }
+                }
+                _ => return,
+            }
+        }
+        core.fail_transfer(&session_id, "The sender stopped sending.");
+    });
 }
 
 struct PendingPrepareSlot {
@@ -1118,16 +1156,16 @@ async fn handle_localsend_http(
             let (cancel_tx, mut cancel_rx) = watch::channel(false);
             let blocked_by_session = {
                 let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some((_, ref active)) = st.active_upload {
-                    if active.created_at.elapsed() < SESSION_TTL {
-                        true
-                    } else {
-                        st.active_upload = None;
-                        false
+                let is_over = st.active_upload.as_ref().is_some_and(|(id, active)| {
+                    active.is_abandoned() || core.is_transfer_stopped(id)
+                });
+                if is_over {
+                    if let Some((id, ended)) = st.active_upload.take() {
+                        let _ = ended.cancel_tx.send(true);
+                        core.fail_transfer(&id, "The sender stopped sending.");
                     }
-                } else {
-                    false
                 }
+                st.active_upload.is_some()
             };
             let blocked = blocked_by_session || {
                 let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1398,12 +1436,14 @@ async fn handle_localsend_http(
                         sender_ip: peer_addr.ip(),
                         files: pending_files,
                         saved_paths: Vec::new(),
-                        created_at: Instant::now(),
+                        last_activity: Instant::now(),
                         cancel_tx,
                         active_parts: Vec::new(),
                     },
                 ));
             }
+
+            watch_for_abandoned_upload(core.clone(), state, session_id.clone());
 
             let resp = LocalSendPrepareUploadResponse {
                 session_id,
@@ -1478,7 +1518,8 @@ async fn handle_localsend_http(
                 &clean_rel,
                 "ls",
             )
-            .await?;
+            .await
+            .inspect_err(|e| core.fail_transfer(&session_id, e.to_string()))?;
             let part_path = staged.part_path.clone();
             {
                 let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1510,6 +1551,7 @@ async fn handle_localsend_http(
                 if let Some((sid, sess)) = st.active_upload.as_mut() {
                     if sid == &session_id {
                         sess.active_parts.retain(|p| p != &part_path);
+                        sess.last_activity = Instant::now();
                     }
                 }
             }
@@ -1561,7 +1603,8 @@ async fn handle_localsend_http(
                 Some(&actual_sha256),
                 incoming_mtime_ms,
             )
-            .await?;
+            .await
+            .inspect_err(|e| core.fail_transfer(&session_id, e.to_string()))?;
 
             let _ = core.ingest_transfer_chunk_preverified(&session_id, &file_id, 0, now_unix_ms());
 
@@ -2346,7 +2389,8 @@ async fn resolve_or_probe_peer_meta(
     get_localsend_endpoint_meta(target_addr)
 }
 
-/// Triggers an on-demand `/24` HTTP+HTTPS LocalSend probe scan when UDP multicast is blocked.
+/// Asks up to 254 of the nearest addresses of each local network over HTTP and HTTPS for
+/// LocalSend, for networks that block UDP multicast.
 pub async fn scan_localsend_subnets(
     core: &NexSendCore,
     local_ips: &[String],
@@ -2358,19 +2402,21 @@ pub async fn scan_localsend_subnets(
     let mut handles = Vec::new();
     let now = now_unix_ms();
 
-    for ip_str in local_ips.iter().take(3) {
-        let Ok(ipv4_addr_val) = ip_str.parse::<Ipv4Addr>() else {
-            continue;
-        };
-        if ipv4_addr_val.is_loopback() || ipv4_addr_val.is_unspecified() {
-            continue;
-        }
-        let oct = ipv4_addr_val.octets();
-        for host in 1u8..=254 {
-            let cand_ip = Ipv4Addr::new(oct[0], oct[1], oct[2], host);
-            if cand_ip == ipv4_addr_val {
-                continue;
-            }
+    let own: Vec<Ipv4Addr> = local_ips
+        .iter()
+        .filter_map(|ip| ip.parse().ok())
+        .filter(|ip: &Ipv4Addr| !ip.is_loopback() && !ip.is_unspecified())
+        .collect();
+    let masks = crate::net_discovery::enumerate_os_ipv4_interfaces_with_mask();
+    for around in own.iter().take(3).copied() {
+        let mask = masks
+            .iter()
+            .find(|(iface, _)| iface.ip_address == around.to_string())
+            .map(|(_, mask)| *mask)
+            .or_else(|| crate::local_routes::mask_of(around))
+            .unwrap_or_else(|| Ipv4Addr::new(255, 255, 255, 0));
+        let network = SweepNetwork { around, mask, gateway: None };
+        for cand_ip in sweep_targets(&[network], &[], &own, REPEATED_SWEEP_HOSTS) {
             let target = SocketAddr::new(IpAddr::V4(cand_ip), LOCALSEND_DEFAULT_PORT);
             if !probed.insert(target) {
                 continue;
@@ -2721,7 +2767,7 @@ pub(crate) fn spawn_runtime_localsend_loop(
                             }
                         }
                         // Lightweight HTTP/HTTPS /info keepalive probe on discovered LocalSend peers so
-                        // quiet peers stay visible beyond NexSend's 6s native UDP timer.
+                        // quiet peers stay visible beyond NexSend's 18s native UDP timer.
                         let metas = localsend_endpoints_found_by(core.instance_token());
                         for meta in metas {
                             let core_p = core.clone();
@@ -2894,7 +2940,8 @@ async fn bind_localsend_multicast_sockets(local_ips: &[String]) -> Vec<(Ipv4Addr
             }
         }
     }
-    if candidate_ips.is_empty() {
+    // Binding on `0.0.0.0` lets the OS pick the interface, which must not be mobile data.
+    if candidate_ips.is_empty() && crate::net_discovery::default_route_is_local_only() {
         candidate_ips.push(Ipv4Addr::UNSPECIFIED);
     }
 
@@ -3486,7 +3533,7 @@ pub(crate) async fn connect_localsend_client_stream(
     expected_fp: Option<String>,
     timeout: Duration,
 ) -> CoreResult<(BoxedStream, Option<String>)> {
-    let tcp = tokio::time::timeout(timeout, TcpStream::connect(addr))
+    let tcp = tokio::time::timeout(timeout, crate::local_routes::connect_tcp(addr))
         .await
         .map_err(|_| CoreError::ConnectionTimedOut)?
         .map_err(|e| CoreError::ConnectionFailed {

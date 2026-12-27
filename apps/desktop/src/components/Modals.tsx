@@ -36,6 +36,7 @@ export type ActiveModal =
   | { type: "trash" }
   | { type: "lan_config" }
   | { type: "pairdrop_settings" }
+  | { type: "quickshare_code" }
   | { type: "diagnostics" };
 
 const openModalStack: symbol[] = [];
@@ -46,7 +47,17 @@ export interface IncomingTextModalState {
   savedPath: string | null;
 }
 
-export function QrSvgPreview({ svg, size = 176 }: { svg: string; size?: number }) {
+export function QrSvgPreview({
+  svg,
+  size = 176,
+  alt = "NexSend Pairing QR Code",
+  emptyText = "QR unavailable",
+}: {
+  svg: string;
+  size?: number;
+  alt?: string;
+  emptyText?: string;
+}) {
   if (!svg) {
     return (
       <div
@@ -61,7 +72,7 @@ export function QrSvgPreview({ svg, size = 176 }: { svg: string; size?: number }
           fontSize: 13,
         }}
       >
-        QR unavailable
+        {emptyText}
       </div>
     );
   }
@@ -69,7 +80,7 @@ export function QrSvgPreview({ svg, size = 176 }: { svg: string; size?: number }
   return (
     <img
       src={src}
-      alt="NexSend Pairing QR Code"
+      alt={alt}
       style={{
         width: size,
         height: size,
@@ -559,7 +570,7 @@ export function IncomingConsentModal({
             <div style={{ fontSize: 12.5, fontWeight: 500, color: theme.accentText }}>
               Security verification code
             </div>
-            <div style={{ fontSize: 20 }}>{prompt.sas.emojis.join(" ")}</div>
+            <div style={{ fontSize: 20 }}>{prompt.sas.emojis.join(" ").trim()}</div>
           </div>
           <SegmentedCodeStrip code={prompt.sas.digits} dark={theme.isDark} />
         </div>
@@ -1041,6 +1052,7 @@ export interface UtilityModalsProps {
   snapshot: CoreStateSnapshot;
   qrSvg: string;
   pairingQrSvg: string;
+  quickShareQrSvg?: string;
   pairingUri: string;
   downloads: DesktopFileEntry[];
   storageReport: DesktopStorageReport | null;
@@ -1953,6 +1965,50 @@ export function UtilityModals(props: UtilityModalsProps) {
     );
   }
 
+  if (modal.type === "quickshare_code") {
+    return (
+      <ModalShell
+        theme={theme}
+        title="Quick Share"
+        subtitle="Scan this code with the phone you want to send to"
+        onClose={props.onClose}
+      >
+        <div style={{ display: "grid", justifyItems: "center", gap: 14 }}>
+          <div className="ns-qr">
+            <QrSvgPreview
+              svg={props.quickShareQrSvg ?? ""}
+              size={220}
+              alt="Quick Share QR code"
+              emptyText="The code has expired"
+            />
+          </div>
+          <p style={{ margin: 0, fontSize: 13, lineHeight: 1.5, color: theme.textMuted, textAlign: "center" }}>
+            The phone then appears among your devices. The code works for 10 minutes. To receive
+            from a phone, set your visibility to Everyone.
+          </p>
+        </div>
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className="ns-modal-btn ns-pressable"
+            style={pillButtonStyle(theme, "secondary")}
+            onClick={() => void props.onDispatch({ command: "quickshare_show_qr" })}
+          >
+            New code
+          </button>
+          <button
+            type="button"
+            className="ns-modal-btn ns-pressable"
+            style={pillButtonStyle(theme, "primary")}
+            onClick={props.onClose}
+          >
+            Done
+          </button>
+        </div>
+      </ModalShell>
+    );
+  }
+
   if (modal.type === "diagnostics") {
     const rep = props.diagnosticReport;
     return (
@@ -1962,7 +2018,9 @@ export function UtilityModals(props: UtilityModalsProps) {
         subtitle={
           rep
             ? rep.overall_healthy
-              ? "All local discovery and transfer checks passed"
+              ? rep.others_heard
+                ? "Everything works"
+                : "No problem found, but no other device was heard yet"
               : "One or more items need attention"
             : "Inspecting local interfaces, ports, and firewall state..."
         }
@@ -1976,12 +2034,16 @@ export function UtilityModals(props: UtilityModalsProps) {
               const badgeColor =
                 f.severity === "Healthy"
                   ? theme.okText
+                  : f.severity === "NotConfirmed"
+                  ? theme.textMuted
                   : f.severity === "Warning"
                   ? theme.accentText
                   : theme.dangerText;
               const badgeBg =
                 f.severity === "Healthy"
                   ? theme.okBg
+                  : f.severity === "NotConfirmed"
+                  ? theme.bgCard
                   : f.severity === "Warning"
                   ? theme.brandBlueSoft
                   : theme.dangerBg;
@@ -2008,7 +2070,11 @@ export function UtilityModals(props: UtilityModalsProps) {
                         color: badgeColor,
                       }}
                     >
-                      {f.severity === "ActionRequired" ? "Action Required" : f.severity}
+                      {f.severity === "ActionRequired"
+                        ? "Action required"
+                        : f.severity === "NotConfirmed"
+                        ? "Not confirmed"
+                        : f.severity}
                     </span>
                   </div>
                   <div style={{ fontSize: 13, color: theme.textMuted, lineHeight: 1.4 }}>{f.plain_explanation}</div>

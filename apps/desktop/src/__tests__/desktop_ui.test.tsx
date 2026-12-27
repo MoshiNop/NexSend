@@ -499,6 +499,11 @@ test("A recent transfer opens in its folder and offers the actions of the histor
 test("Devices around this one are drawn as a radar or, when chosen, as a list of all of them", () => {
   const nearby_devices = Array.from({ length: 12 }, (_, idx) => makeMockPeer(idx + 1));
   const radar = renderToStaticMarkup(<StartScreen {...makeScreenProps({ nearby_devices })} />);
+  assert.doesNotMatch(radar, /Allow in firewall/);
+  const blocked = renderToStaticMarkup(
+    <StartScreen {...makeScreenProps({ nearby_devices }, { firewallBlocked: true })} />,
+  );
+  assert.match(blocked, /role="alert"[\s\S]*Your firewall blocks other devices[\s\S]*Allow in firewall/);
   assert.match(radar, /ns-radar-canvas/);
   assert.doesNotMatch(radar, /ns-nearby-list/);
   const list = renderToStaticMarkup(<StartScreen {...makeScreenProps({ nearby_devices }, { nearbyView: "list" })} />);
@@ -913,6 +918,15 @@ test("UtilitiesScreen renders Clipboard Sync, LocalSend v2 (:53317) toggle and R
   const relay = settingsPage("relay", props);
   assert.match(relay, /Use a relay server/);
   assert.match(relay, /aria-label="Relay server URL"[^>]*value="127\.0\.0\.1:53325"/);
+  assert.match(relay, /placeholder="relay\.example\.com:53325"/);
+  const withStatus = (relay_status: { phase: "connecting" | "connected" | "failed"; reason?: string }) =>
+    settingsPage("relay", makeScreenProps({ relay_status }));
+  assert.match(withStatus({ phase: "connecting" }), /role="status"[^>]*>Connecting to the relay/);
+  assert.match(withStatus({ phase: "connected" }), /role="status"[^>]*>Connected to the relay</);
+  assert.match(
+    withStatus({ phase: "failed", reason: "No relay server is running at relay.example.com:53325." }),
+    /role="status"[^>]*>No relay server is running at relay\.example\.com:53325\.</,
+  );
   // English is the only language, so Settings has no language selector.
   for (const label of menuLabels(relay)) assert.doesNotMatch(label, /language/i);
   assert.doesNotMatch(settingsPage("appearance", props), /aria-label="Language"/);
@@ -1125,6 +1139,14 @@ test("UtilitiesScreen hides LocalSend PIN by default, moves PairDrop settings to
   assert.match(cleanHtml, /Connected to http:\/\/127\.0\.0\.1:3000 as Azure Fox/);
   assert.match(cleanHtml, />PairDrop settings</);
   assert.doesNotMatch(cleanHtml, /aria-label="PairDrop Server URL"/);
+
+  // Quick Share sits beside the other apps, off at first; its code is offered once it is on.
+  assert.match(cleanHtml, />Quick Share</);
+  assert.doesNotMatch(cleanHtml, />Quick Share code</);
+  const quickShareOn = makeScreenProps({
+    settings: { ...base.settings, enable_quickshare_compat: true },
+  });
+  assert.match(settingsPage("apps", quickShareOn), />Quick Share code</);
 
   // When an incoming LocalSend PIN IS configured, the incoming PIN input appears
   const withPinProps = makeScreenProps({

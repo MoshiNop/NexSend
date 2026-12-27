@@ -36,6 +36,7 @@ class NativeBridgeAndInstallerTest {
             "nativeStageItemsBatchJson",
             "nativeCopyFdToFile",
             "nativeScanNetwork",
+            "nativeSetLocalRoutes",
             "nativeStartSendFilesAsync",
             "nativeStartSendTextAsync",
             "nativeGetPairingUri",

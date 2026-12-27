@@ -311,7 +311,11 @@ fun ConnectScreen(
                                 modifier = Modifier.size(18.dp),
                             )
                             SoftFitText(
-                                text = if (canRenderWebQr) state.browserShareUrl else "The link appears here when you turn it on",
+                                text = when {
+                                    canRenderWebQr -> state.browserShareUrl
+                                    state.browserShareRunning -> "Join a Wi-Fi network or start a hotspot to get a link"
+                                    else -> "The link appears here when you turn it on"
+                                },
                                 style = SoftType.body.copy(
                                     fontSize = 14.sp,
                                     lineHeight = 19.sp,
@@ -743,7 +747,11 @@ fun ConnectScreen(
                                     Text(
                                         text = listOfNotNull(
                                             peer.platform,
-                                            peer.protocolKind.takeIf { it != "NexSend" },
+                                            when (peer.protocolKind) {
+                                                "NexSend" -> null
+                                                "QuickShare" -> "Quick Share"
+                                                else -> peer.protocolKind
+                                            },
                                             peer.transportLabel.takeIf { it.isNotBlank() },
                                         ).joinToString(" · "),
                                         style = SoftType.meta.copy(fontSize = 12.5.sp, lineHeight = 17.sp),

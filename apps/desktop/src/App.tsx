@@ -126,6 +126,7 @@ export function NexSendDesktopApp({
   const quietSnapshot = useProgressQuietSnapshot(snapshot);
   const [qrSvg, setQrSvg] = useState<string>("");
   const [pairingQrSvg, setPairingQrSvg] = useState<string>("");
+  const [quickShareQrSvg, setQuickShareQrSvg] = useState<string>("");
   const [pairingUri, setPairingUri] = useState<string>("");
   const [retryableTransferIds, setRetryableTransferIds] = useState<string[]>([]);
   const [tab, setTab] = useState<TabId>("start");
@@ -145,6 +146,7 @@ export function NexSendDesktopApp({
   const [vaultItems, setVaultItems] = useState<VaultItem[]>([]);
   const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
   const [firewallCommand, setFirewallCommand] = useState("");
+  const [firewallBlocked, setFirewallBlocked] = useState(false);
   const [modal, setModal] = useState<ActiveModal>(null);
   const [sasQueue, setSasQueue] = useState<SasPairingPrompt[]>([]);
   const [localSendPinQueue, setLocalSendPinQueue] = useState<LocalSendPinPrompt[]>([]);
@@ -285,6 +287,7 @@ export function NexSendDesktopApp({
     setSnapshot(res.snapshot);
     setQrSvg(res.qr_svg);
     setPairingQrSvg(res.pairing_qr_svg ?? "");
+    setQuickShareQrSvg(res.quickshare_qr_svg ?? "");
     setPairingUri(res.pairing_uri);
     setRetryableTransferIds(res.retryable_transfer_ids ?? []);
 
@@ -475,6 +478,10 @@ export function NexSendDesktopApp({
       }
       if (ev.event === "pairdrop_status_updated") {
         setSnapshot((prev) => (prev ? { ...prev, pairdrop_status: ev.status } : prev));
+        return;
+      }
+      if (ev.event === "relay_status_changed") {
+        setSnapshot((prev) => (prev ? { ...prev, relay_status: ev.status } : prev));
         return;
       }
       void refreshSnapshot();
@@ -881,6 +888,39 @@ export function NexSendDesktopApp({
       notify(err instanceof Error ? err.message : String(err));
     } finally {
       setDiagnosticLoading(false);
+    }
+  }, [notify]);
+
+  // Checked a little after the start, because Windows may be asking its own question then, and again
+  // on every new network and when the window gets the focus while the notice shows.
+  const localAddresses = (snapshot?.local_ips ?? []).join();
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let current = true;
+    const check = () => {
+      desktopApi
+        .isFirewallBlocking()
+        .then((blocked) => {
+          if (current) setFirewallBlocked(blocked);
+        })
+        .catch(() => {});
+    };
+    const timer = window.setTimeout(check, 8000);
+    if (firewallBlocked) window.addEventListener("focus", check);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", check);
+    };
+  }, [localAddresses, firewallBlocked]);
+
+  const handleAllowInFirewall = useCallback(async () => {
+    try {
+      await desktopApi.allowInFirewall();
+      setFirewallBlocked(false);
+      notify("Other devices can reach this computer now");
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err));
     }
   }, [notify]);
 
@@ -1377,6 +1417,8 @@ export function NexSendDesktopApp({
     onUpdateBandwidthLimits: handleUpdateBandwidthLimits,
     onCleanTempFiles: handleCleanTempFiles,
     onRunDiagnostics: openDiagnostics,
+    firewallBlocked,
+    onAllowInFirewall: handleAllowInFirewall,
     onVaultLockPath: handleVaultLockPath,
     onTrashMovePath: handleTrashMovePath,
     onQueueForOfflinePeer: handleQueueForOfflinePeer,
@@ -1872,6 +1914,7 @@ export function NexSendDesktopApp({
           snapshot={snapshot}
           qrSvg={qrSvg}
           pairingQrSvg={pairingQrSvg}
+          quickShareQrSvg={quickShareQrSvg}
           pairingUri={pairingUri}
           downloads={downloads}
           storageReport={storageReport}

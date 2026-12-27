@@ -34,14 +34,25 @@ unicode-normalization.workspace = true
 tokio-tungstenite.workspace = true
 futures-util.workspace = true
 str0m.workspace = true
+p256.workspace = true
+aes.workspace = true
+cbc.workspace = true
+aes-gcm.workspace = true
+hmac.workspace = true
+hkdf.workspace = true
+sha2-current.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Networking_WinSock",
     "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
     "Win32_System_IO",
 ] }
+
+[target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))'.dependencies]
+netwatcher = "0.7"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

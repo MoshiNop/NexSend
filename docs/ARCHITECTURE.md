@@ -44,7 +44,7 @@ flowchart TB
         Disc["Discovery"]
         Xfer["Encrypted transport and transfer"]
         Web["Web Share server"]
-        Adapt["Protocol adapters<br/>LocalSend, PairDrop"]
+        Adapt["Protocol adapters<br/>LocalSend, PairDrop, Quick Share"]
         Store["Persistence, trust store, history"]
     end
 
@@ -101,6 +101,8 @@ All under `crates/nexsend-core/src/`.
 | | `crypto.rs` | Trust store with key pinning, rate limiter, hashing helpers |
 | **Discovery** | `discovery.rs` | Visibility modes, the device registry, pairing codes and links, adapter filter |
 | | `net_discovery.rs` | Interface enumeration, signed UDP beacons, mDNS, contact rendezvous |
+| | `subnet_sweep.rs` | Which addresses to ask on networks that drop broadcasts, and how fast |
+| | `network_watch.rs` | Noticing on a computer that the network changed |
 | | `radio_coordinator.rs` | Hotspot session and the Bluetooth beacon format |
 | | `qr.rs` | QR code encoder and SVG renderer |
 | **Transport** | `protocol.rs` | Frame types, version and capability negotiation |
@@ -119,13 +121,13 @@ All under `crates/nexsend-core/src/`.
 | **Reach** | `relay_net.rs` | Relay server and client |
 | | `rooms_and_relay.rs` | Group rooms, clipboard sync, relay envelopes |
 | **Interoperability** | `protocol_adapter.rs` | The adapter trait and registry |
-| | `localsend_compat.rs`, `pairdrop_compat.rs` | The two adapters |
+| | `localsend_compat.rs`, `pairdrop_compat.rs`, `quickshare_compat.rs` | The code of the three protocols |
 | | `compat_io.rs` | Safe file staging shared by the adapters |
 | **State** | `settings.rs` | `AppSettings` and its rules |
 | | `persistence.rs` | Reading and atomically writing `nexsend-state.json` |
 | | `history.rs` | Transfer history |
 | | `vault.rs` | Streaming file encryption used by the Safe Vault |
-| | `diagnostics.rs` | Connectivity checks and their report |
+| | `diagnostics.rs` | Connectivity checks and their report, based on what arrived from other devices |
 | | `i18n.rs` | The English string catalog |
 
 `lib.rs` and `compat_tests.rs` hold the integration tests, which run real sockets on the loopback interface.
@@ -134,17 +136,33 @@ All under `crates/nexsend-core/src/`.
 
 ### Finding interfaces
 
-NexSend asks the operating system for its network interfaces directly (`GetAdaptersAddresses` on Windows, `getifaddrs` elsewhere), without running command-line tools whose output depends on the system language. Loopback and link-local addresses are skipped, and so is any adapter that looks like a VPN, a container bridge or a virtual machine network. The main name patterns are:
+NexSend asks the operating system for its network interfaces directly (`GetAdaptersAddresses` on Windows, `getifaddrs` elsewhere), without running command-line tools whose output depends on the system language. Loopback addresses are skipped, and so is any adapter that looks like a VPN, a container bridge or a virtual machine network. The main name patterns are:
 
-`tun` `tap` `wg` `utun` `tailscale` `zerotier` `proton` `nordlynx` `docker` `veth` `wsl` `hyper-v` `virtualbox` `virbr` `br-` `vmnet` `vboxnet`
+`tun` `tap` `wg` `tailscale` `zerotier` `proton` `nordlynx` `ppp` `docker` `veth` `wsl` `hyper-v` `virtualbox` `vbox` `virbr` `br-` `vmnet` `vmware`
 
-On Windows the adapter's description and type are checked as well, which catches WireGuard, OpenVPN and similar tunnels whatever they are named. Beacons, multicast and mDNS always apply this filter. The setting `ignore_virtual_vpn_interfaces` decides only whether an active scan also probes those adapters.
+On Windows the adapter's description and type are checked as well, which catches WireGuard, OpenVPN and similar tunnels whatever they are named. When Hyper-V shares a network card with its virtual machines, the computer's own address moves to an adapter named `vEthernet (...)`. Such an adapter is used if it has a default gateway and is not the "Default Switch" or WSL.
+
+A self-assigned `169.254.x.x` address, as on a cable between two computers, is used only if its adapter has no other address, and is listed after all others. Beacons, multicast and mDNS always apply this filter. The setting `ignore_virtual_vpn_interfaces` decides only whether an active scan also probes those adapters.
+
+Mobile data interfaces (`rmnet*`, `ccmni*`, `pdp*`, `wwan*` and mobile broadband adapters on Windows) are never used, whatever that setting says. While one is up, NexSend also stops sending multicast and broadcast packets for which the operating system would choose the interface.
 
 ### Beacons
 
-Every 2 seconds a visible device sends a signed beacon on UDP `53318`, to the multicast group `224.0.0.167` and to each subnet's broadcast address, on every eligible interface. It also announces `_nexsend._tcp.local` over mDNS on port `5353`, sharing that port with any other mDNS software on the machine.
+Every 2 seconds a visible device sends a signed beacon on UDP `53318`, to the multicast group `224.0.0.167` and to each subnet's broadcast address, on every eligible interface. While the app is in the background it does so every 10 seconds, except during a transfer, for a minute after a search, and for ten minutes after hearing a version that expects a beacon every 2 seconds. Coming back to the front, it asks everyone to answer at once. The CLI always uses 2 seconds. It also announces `_nexsend._tcp.local` over mDNS on port `5353`, sharing that port with any other mDNS software on the machine.
 
-A beacon carries the device profile, the transfer port, the device's current pairing code, an optional room code and a timestamp, and is signed with the device's Ed25519 key under the label `NEXSEND-BEACON-V2`. A receiver drops beacons whose device ID does not match the key, whose timestamp is more than 120 seconds off, or whose timestamp is older than the last one from that device. A device is forgotten after 6 seconds without a beacon, or immediately when it says goodbye.
+A beacon carries the device profile, the transfer port, the device's current pairing code, an optional room code and a timestamp, and is signed with the device's Ed25519 key under the label `NEXSEND-BEACON-V2`. A receiver drops beacons whose device ID does not match the key, whose timestamp is more than 120 seconds off, or whose timestamp is older than the last one from that device. A correctly signed beacon with a wrong time still adds nothing, but the user is told, at most once in ten minutes, to check the clocks.
+
+Two unsigned fields go with a beacon: `next_beacon_secs`, the time until the next one, and `announcement`, whether it was sent to everyone or to one address. Older versions ignore them. A receiver limits the first to 2 to 30 seconds and uses it only for the times below; the second is used only by the network check.
+
+A device that is silent for 6 seconds is asked directly whether it is still there, and forgotten after 18 seconds without an answer (15 and 35 seconds if it sends a beacon every 10), or immediately when it says goodbye. While contacts-only visibility is on, only paired devices are asked, and a hidden device asks nobody.
+
+Some networks drop broadcasts. So the addresses of the local networks are asked one by one (`subnet_sweep.rs`), once on each new network and again while nobody is in view: after 15 seconds, then at growing intervals up to 2 minutes. The real size of the network counts. The first round asks up to 1,024 addresses and later ones 254, 150 a second, starting with the last known addresses of paired devices, the gateway and the nearest addresses. Only private ranges are asked, and only one round runs at a time; a search by the user or for a pairing code replaces an automatic one. With contacts-only visibility this uses the anonymous datagram, and a hidden device does not do it.
+
+Android sends an app's traffic over its default network, which is mobile data when the Wi-Fi has no internet. The Android app therefore reports its Wi-Fi and Ethernet networks to the engine (`local_routes.rs`), which ties its sockets to the network the other device is on.
+
+Computers learn from the operating system that their addresses changed (`network_watch.rs`, with the `netwatcher` library) and check every 60 seconds as a fallback. Android uses `ConnectivityManager`.
+
+A device can be heard on several addresses. They are listed by transport, then by how recently they were heard, and an address that has been silent for 10 seconds (25 for a device that sends a beacon every 10) is dropped while another one is alive. A connection tries them in that order, 4 seconds each; once one of them answers, the transfer stays on it.
 
 ### Visibility modes
 

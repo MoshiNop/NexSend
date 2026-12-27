@@ -71,6 +71,9 @@ export interface ScreenSharedProps {
   onUpdateBandwidthLimits: (maxUploadBytesPerSec: number, maxDownloadBytesPerSec: number) => Promise<void>;
   onCleanTempFiles: () => Promise<void>;
   onRunDiagnostics: () => void;
+  /** The system firewall keeps other devices from reaching this computer. */
+  firewallBlocked?: boolean;
+  onAllowInFirewall?: () => Promise<void>;
   onVaultLockPath: (path: string) => Promise<void>;
   onTrashMovePath: (path: string) => Promise<void>;
   onQueueForOfflinePeer?: (deviceId: string) => Promise<void>;
@@ -332,6 +335,20 @@ export function platformLabel(platform: string): string {
     default:
       return platform;
   }
+}
+
+/** The name of the app or function a device was found through. */
+export function protocolName(kind: string): string {
+  return kind === "QuickShare" ? "Quick Share" : kind;
+}
+
+/** The code to compare with the other device, until the first bytes are sent. */
+export function codeToCompare(transfer: TransferProgressSnapshot): string | null {
+  const isWaiting =
+    transfer.status === "Queued" ||
+    transfer.status === "AwaitingReceiverApproval" ||
+    transfer.status === "InProgress";
+  return isWaiting && transfer.bytes_transferred === 0 ? transfer.verification_code ?? null : null;
 }
 
 /** How a device stands with the user, in plain words. */

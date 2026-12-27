@@ -17,7 +17,7 @@ Start with the guide that matches what you want to do.
 | :-- | :-- |
 | [Privacy and security](PRIVACY_AND_SECURITY.md) | Know what is protected, what is not, and the known limits |
 | [Architecture](ARCHITECTURE.md) | See how the engine, the apps and the wire protocol fit together |
-| [Protocol adapters](PROTOCOL_ADAPTERS.md) | Learn how LocalSend and PairDrop support works |
+| [Protocol adapters](PROTOCOL_ADAPTERS.md) | Learn how LocalSend, PairDrop and Quick Share support works |
 | [Design system](DESIGN_SYSTEM.md) | Understand the colors, type and components |
 
 ## Working on NexSend
@@ -33,7 +33,7 @@ Start with the guide that matches what you want to do.
 
 | Question | Answer |
 | :-- | :-- |
-| Which ports does it use? | UDP `53318` and `5353`, TCP `53319` and `53320`, and `53317` for LocalSend. [Details](CONFIGURATION.md#ports) |
+| Which ports does it use? | UDP `53318` and `5353`, TCP `53319` and `53320`, `53317` for LocalSend, and TCP `53321` for Quick Share. [Details](CONFIGURATION.md#ports) |
 | Is everything encrypted? | Transfers between NexSend apps, yes. Web Share is plain HTTP. [Details](PRIVACY_AND_SECURITY.md#what-is-protected-and-against-whom) |
 | Does it use the internet? | Not by default. PairDrop and the relay do, and both are opt-in. [Details](PRIVACY_AND_SECURITY.md#privacy-in-plain-language) |
 | Why can the devices not see each other? | Usually a firewall, a guest network or a VPN. [Troubleshooting](USER_GUIDE.md#troubleshooting) |

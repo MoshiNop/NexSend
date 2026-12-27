@@ -794,8 +794,13 @@ struct IncomingBatchPending {
     total_size: u64,
     total_bytes_received: u64,
     saved_paths: Vec<String>,
+    /// Number of files that have arrived, whether kept or not.
+    received_files: usize,
     save_dir: Option<PathBuf>,
     accepted: bool,
+    /// The files the user wants. PairDrop can only take or refuse all of them, so the others are
+    /// received and thrown away. `None` means all.
+    accepted_file_ids: Option<Vec<String>>,
     current_file: Option<IncomingActiveFile>,
 }
 
@@ -1018,6 +1023,7 @@ async fn run_ws_peer_actor(
                 save_dir,
             } => {
                 handle_consent_resolved(
+                    &core,
                     &session_id,
                     accepted,
                     save_dir,
@@ -1029,7 +1035,9 @@ async fn run_ws_peer_actor(
                 );
             }
         }
-        pump_outgoing_file(
+        // Nothing else wakes this loop until the other side has something to say, so send on until
+        // its answer is needed.
+        while pump_outgoing_file(
             &core,
             &peer_profile,
             &mut outgoing_file,
@@ -1048,7 +1056,9 @@ async fn run_ws_peer_actor(
                 }
             },
         )
-        .await;
+        .await
+        .0
+        {}
     }
 }
 
@@ -1492,6 +1502,7 @@ async fn run_rtc_peer_actor(
                     }
                     PeerTaskMsg::ConsentResolved { session_id, accepted, save_dir } => {
                         handle_consent_resolved(
+                            &core,
                             &session_id,
                             accepted,
                             save_dir,
@@ -1735,6 +1746,7 @@ fn start_outgoing_text(
 }
 
 fn handle_consent_resolved(
+    core: &NexSendCore,
     session_id: &str,
     accepted: bool,
     save_dir: PathBuf,
@@ -1752,8 +1764,10 @@ fn handle_consent_resolved(
         "accepted": accepted,
     }));
     if accepted {
+        let (chosen_dir, accepted_file_ids) = core.incoming_transfer_consent_options(session_id);
         inc.accepted = true;
-        inc.save_dir = Some(save_dir);
+        inc.save_dir = Some(chosen_dir.unwrap_or(save_dir));
+        inc.accepted_file_ids = accepted_file_ids;
     } else {
         *incoming = None;
     }
@@ -2156,6 +2170,8 @@ async fn handle_pairdrop_app_message(
                 total_size: req.total_size,
                 total_bytes_received: 0,
                 saved_paths: Vec::new(),
+                received_files: 0,
+                accepted_file_ids: None,
                 save_dir: auto_accepted.then_some(effective_save_dir.clone()),
                 accepted: auto_accepted,
                 current_file: None,
@@ -2239,7 +2255,7 @@ async fn handle_pairdrop_app_message(
                 );
                 return;
             }
-            let idx = inc.saved_paths.len();
+            let idx = inc.received_files;
             let file_id = format!("pd-{idx}");
             let base_dir = inc
                 .save_dir
@@ -2451,6 +2467,17 @@ async fn finalize_incoming_pairdrop_file(
             "Received file size differed from PairDrop header declaration.",
         );
         return false;
+    }
+
+    inc.received_files += 1;
+    let is_wanted =
+        inc.accepted_file_ids.as_ref().is_none_or(|wanted| wanted.contains(&file.file_id));
+    if !is_wanted {
+        let _ = fs::remove_file(&file.staged.part_path).await;
+        let _ = send_frame(OutboundTransportFrame::Json(serde_json::json!({
+            "type": "file-transfer-complete"
+        })));
+        return true;
     }
 
     let Ok(final_path) =
@@ -3209,4 +3236,152 @@ fn register_or_update_pairdrop_peer(
 fn _unused_const_guard() {
     let _ = PAIRDROP_CONTROL_TIMEOUT;
     let _ = PAIRDROP_TRANSFER_RESPONSE_TIMEOUT;
+}
+
+#[cfg(test)]
+mod ws_peer_tests {
+    use super::*;
+    use crate::boundary::{CoreCommand, CoreEvent};
+    use crate::identity::{DeviceFormFactor, DevicePlatform, LocalDeviceIdentity};
+    use crate::settings::AppSettings;
+
+    struct Peer {
+        core: NexSendCore,
+        dir: PathBuf,
+        tasks: mpsc::UnboundedSender<PeerTaskMsg>,
+        sent: mpsc::UnboundedReceiver<String>,
+    }
+
+    fn start_peer() -> Peer {
+        let core = NexSendCore::new(
+            AppSettings::default(),
+            DeviceFormFactor::Desktop,
+            DevicePlatform::Windows,
+            "127.0.0.1",
+            None,
+        );
+        let dir = std::env::temp_dir().join(format!("nexsend_ws_peer_{}", rand::random::<u32>()));
+        std::fs::create_dir_all(dir.join("default")).unwrap();
+        let (tasks, mut task_rx) = mpsc::unbounded_channel();
+        let (ws_out_tx, sent) = mpsc::unbounded_channel();
+        let relay = WsRelaySender {
+            peer_id: "peer".to_string(),
+            room_shared: Arc::new(Mutex::new(("ip".to_string(), "room".to_string()))),
+            ws_out_tx,
+        };
+        let profile = LocalDeviceIdentity::generate(
+            "Browser",
+            "laptop",
+            DeviceFormFactor::Laptop,
+            DevicePlatform::Linux,
+        )
+        .profile;
+        let (actor_core, self_tx, save_dir) = (core.clone(), tasks.clone(), dir.join("default"));
+        tokio::spawn(async move {
+            let id = "peer".to_string();
+            let name = "Desk".to_string();
+            run_ws_peer_actor(
+                actor_core, id, profile, false, relay, name, save_dir, self_tx, &mut task_rx,
+            )
+            .await;
+        });
+        Peer { core, dir, tasks, sent }
+    }
+
+    impl Peer {
+        fn say(&self, message: serde_json::Value) {
+            let _ = self.tasks.send(PeerTaskMsg::WsRelayedMessage(message, None));
+        }
+
+        async fn next(&mut self, kind: &str) -> serde_json::Value {
+            loop {
+                let text = tokio::time::timeout(Duration::from_secs(5), self.sent.recv())
+                    .await
+                    .unwrap_or_else(|_| panic!("no {kind} arrived"))
+                    .unwrap();
+                let message: serde_json::Value = serde_json::from_str(&text).unwrap();
+                if message["type"] == kind {
+                    return message;
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_partition_is_sent_without_waiting_for_the_other_side() {
+        let mut peer = start_peer();
+        let path = peer.dir.join("large.bin");
+        std::fs::write(&path, vec![7u8; 2_500_000]).unwrap();
+        let (reply_tx, _reply_rx) = oneshot::channel();
+        let file = OutgoingFileSpec {
+            file_id: "f1".to_string(),
+            relative_path: "large.bin".to_string(),
+            local_disk_path: path,
+            mime_type: "application/octet-stream".to_string(),
+            content_kind: TransferContentKind::File,
+        };
+        let start = PeerTaskMsg::StartSendFiles {
+            transfer_id: "t1".to_string(),
+            files: vec![file],
+            reply_tx,
+        };
+        assert!(peer.tasks.send(start).is_ok());
+        peer.say(serde_json::json!({ "type": "files-transfer-response", "accepted": true }));
+        for _ in 0..2 {
+            let partition = peer.next("partition").await;
+            peer.say(serde_json::json!({
+                "type": "partition-received",
+                "offset": partition["offset"],
+            }));
+        }
+        std::fs::remove_dir_all(&peer.dir).unwrap_or_default();
+    }
+
+    #[tokio::test]
+    async fn only_the_chosen_files_are_kept_in_the_chosen_folder() {
+        let mut peer = start_peer();
+        let mut events = peer.core.subscribe_events();
+        let headers = ["first.bin", "second.bin"].map(|name| {
+            serde_json::json!({ "name": name, "mime": "application/octet-stream", "size": 4 })
+        });
+        peer.say(serde_json::json!({
+            "type": "request", "header": headers, "totalSize": 8, "imagesOnly": false,
+        }));
+        let transfer_id = loop {
+            if let CoreEvent::IncomingTransferRequest { transfer_id, .. } =
+                tokio::time::timeout(Duration::from_secs(5), events.recv()).await.unwrap().unwrap()
+            {
+                break transfer_id;
+            }
+        };
+        let chosen = peer.dir.join("chosen");
+        peer.core
+            .dispatch(
+                CoreCommand::RespondToIncomingTransferWithOptions {
+                    transfer_id,
+                    decision: ReceiverDecisionChoice::Accept,
+                    override_save_dir: Some(chosen.display().to_string()),
+                    accepted_file_ids: Some(vec!["pd-1".to_string()]),
+                },
+                now_unix_ms(),
+            )
+            .unwrap();
+        assert_eq!(peer.next("files-transfer-response").await["accepted"], true);
+        for header in headers {
+            let mut message = header.clone();
+            message["type"] = "header".into();
+            peer.say(message);
+            let bytes = Some(b"data".to_vec());
+            let chunk = serde_json::json!({ "type": "ws-chunk" });
+            let _ = peer.tasks.send(PeerTaskMsg::WsRelayedMessage(chunk, bytes));
+            peer.next("file-transfer-complete").await;
+        }
+        let names = |dir: PathBuf| -> Vec<String> {
+            let entries = std::fs::read_dir(dir).unwrap();
+            entries.map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect()
+        };
+        assert_eq!(names(chosen), ["second.bin"]);
+        assert!(names(peer.dir.join("default")).is_empty());
+        std::fs::remove_dir_all(&peer.dir).unwrap_or_default();
+    }
 }

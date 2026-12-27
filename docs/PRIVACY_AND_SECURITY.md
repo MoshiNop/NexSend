@@ -10,7 +10,7 @@ What NexSend protects, how, and where the protection ends. The limits are stated
 - [Trust levels and what they unlock](#trust-levels-and-what-they-unlock)
 - [Web Share](#web-share)
 - [Relay](#relay)
-- [LocalSend and PairDrop](#localsend-and-pairdrop)
+- [LocalSend, PairDrop and Quick Share](#localsend-pairdrop-and-quick-share)
 - [Visibility is not anonymity](#visibility-is-not-anonymity)
 - [Data at rest](#data-at-rest)
 - [Android permissions](#android-permissions)
@@ -79,7 +79,7 @@ Six digits and four emoji together are about 40 bits. Compare all of it.
 Auto-accept is **off** by default. Choosing *Always accept* (or *Always Trust*) on an incoming transfer marks the sender as Trusted.
 
 > [!WARNING]
-> Auto-accept set to *All* saves files from any device that can reach yours, including unverified LocalSend senders, without asking. Use it only on a network where you trust every device.
+> Auto-accept set to *All* saves files from any device that can reach yours, including unverified LocalSend and Quick Share senders, without asking. Use it only on a network where you trust every device.
 
 ## Web Share
 
@@ -117,9 +117,9 @@ Other points:
 
 - Devices use a relay only for peers they hold as Trusted or My Device.
 - The server does not authenticate its users; anyone who can reach it can use it as a rendezvous point. It enforces connection and rate limits.
-- Run your own (`nexsend-cli serve-relay`) on a machine you control. The address is an IP address, with an optional port (`53325` if omitted), or `localhost`. Other host names are not accepted.
+- Run your own (`nexsend-cli serve-relay`) on a machine you control. The address is a host name or an IP address, with an optional port (`53325` if omitted). A host name is looked up with the DNS server of the network the device is on.
 
-## LocalSend and PairDrop
+## LocalSend, PairDrop and Quick Share
 
 These adapters speak other projects' protocols, with those protocols' security properties. NexSend's verification code and encryption do not apply to them.
 
@@ -134,6 +134,12 @@ These adapters speak other projects' protocols, with those protocols' security p
 - Contacts the signalling server to find peers, and its STUN servers to establish a connection.
 - Files normally go device to device over an encrypted WebRTC data channel.
 - If the other side has no WebRTC and the server allows the WebSocket fallback, **file data passes through the server**.
+
+**Quick Share** (on by default, local network only)
+
+- The connection is encrypted, but nothing proves who is at the other end. NexSend treats every Quick Share device as Unknown, and its name is only a claim. **Compare the four-digit code** both devices show before you accept.
+- While it is on and your visibility is *Everyone*, the device announces its name to every Quick Share device on the network. In the other modes it does not announce itself and accepts no connections.
+- The QR code for a phone is valid for 10 minutes. Anyone on your network who scans it can show themselves to you as the phone, so do not post it.
 
 Turn off whichever you do not use.
 
@@ -193,7 +199,7 @@ The notification permission is requested at first launch on Android 13 and later
 - **Web Share has no transport encryption** (above).
 - **A relay learns device identities** (above).
 - **Device IDs are 64 bits.** Enough to tell devices apart; pinning the full public key is what prevents impersonation.
-- **Unverified LocalSend senders** can offer files under any name (above).
+- **Unverified LocalSend and Quick Share senders** can offer files under any name (above).
 - **The state file is not encrypted**, and outside the Windows desktop app the identity key is stored in it.
 - **Vault strength depends on the passcode.** A new vault needs at least 6 characters.
 - **No malware scanning.** A warning is shown for executable types; the decision is yours.

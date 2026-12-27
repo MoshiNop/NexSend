@@ -528,7 +528,7 @@ async fn test_localsend_text_204_prepare_download_and_client_sender() {
         )
         .is_none());
 
-    // Genuine LocalSend peer persists past NexSend's 6s timeout up to 120s
+    // Genuine LocalSend peer persists past NexSend's native timeout up to 120s
     let real_ls = DeviceProfile {
         device_id: "LS-REAL1".to_string(),
         display_name: "Official LocalSend App".to_string(),
@@ -1313,6 +1313,14 @@ fn test_compat_wire_json_serde_contracts_and_legacy_aliases() {
             "set_pair_drop_compat",
         ),
         (
+            r#"{"command":"set_quickshare_compat","enabled":true}"#,
+            "set_quickshare_compat",
+        ),
+        (
+            r#"{"command":"quickshare_show_qr"}"#,
+            "quickshare_show_qr",
+        ),
+        (
             r#"{"command":"pairdrop_initiate_pair"}"#,
             "pairdrop_initiate_pair",
         ),
@@ -1900,6 +1908,25 @@ async fn test_localsend_decline_403_and_midtransfer_cancel_cleanup() {
         .filter(|e| e.file_name().to_string_lossy().contains(".part"))
         .collect();
     assert!(leftover_parts.is_empty(), "No dangling .part files allowed after cancel");
+
+    // Ended on this side, the transfer must not keep the next sender out.
+    for _ in 0..2 {
+        let (code, body, _) = send_localsend_request_once(
+            addr,
+            "POST",
+            "/api/localsend/v2/prepare-upload",
+            "application/json",
+            &serde_json::to_vec(&multi_payload).unwrap(),
+            true,
+            Some(server.fingerprint().unwrap().to_string()),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        assert_eq!(code, 200);
+        let answer: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        receiver.fail_transfer(answer["sessionId"].as_str().unwrap(), "Disk full");
+    }
 
     srv_task.abort();
     let _ = tokio::fs::remove_dir_all(&rx_dir).await;
@@ -2613,6 +2640,7 @@ async fn test_compat_defaults_and_preserves_explicit_false() {
         !defaults.enable_pairdrop_compat,
         "PairDrop compatibility contacts an outside signalling server, so it must be opt-in"
     );
+    assert!(defaults.enable_quickshare_compat, "Quick Share must be enabled by default");
     assert!(defaults.localsend_pin.is_none());
 
     // Legacy JSON without the compat fields: LocalSend (local network only) defaults on,
@@ -2620,6 +2648,10 @@ async fn test_compat_defaults_and_preserves_explicit_false() {
     let legacy_settings: AppSettings = serde_json::from_str("{}").unwrap();
     assert!(legacy_settings.enable_localsend_compat);
     assert!(!legacy_settings.enable_pairdrop_compat);
+    assert!(legacy_settings.enable_quickshare_compat);
+    let opted_out: AppSettings =
+        serde_json::from_str(r#"{"enable_quickshare_compat":false}"#).unwrap();
+    assert!(!opted_out.enable_quickshare_compat);
 
     // An explicit opt-in survives a round trip.
     let opted_in: AppSettings =
@@ -3153,7 +3185,18 @@ fn nearby_ids(core: &NexSendCore) -> Vec<String> {
 }
 
 fn see_peer(core: &NexSendCore, id: &str, address: SocketAddr, protocol: PeerProtocolKind) {
-    let now = SystemTime::now()
+    see_peer_since(core, id, address, protocol, Duration::ZERO);
+}
+
+/// Records a device that was last heard from `silent_for` ago.
+fn see_peer_since(
+    core: &NexSendCore,
+    id: &str,
+    address: SocketAddr,
+    protocol: PeerProtocolKind,
+    silent_for: Duration,
+) {
+    let now = (SystemTime::now() - silent_for)
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64;
@@ -3198,11 +3241,12 @@ async fn test_switched_off_device_leaves_the_nearby_list_by_itself() {
     .await
     .unwrap();
     let mut events = core.subscribe_events();
-    see_peer(
+    see_peer_since(
         &core,
         "SWITCHED-OFF",
         SocketAddr::from(([127, 0, 0, 1], 9)),
         PeerProtocolKind::NexSend,
+        Duration::from_millis(STALE_DEVICE_TIMEOUT_MS - 5_000),
     );
     assert_eq!(nearby_ids(&core), ["SWITCHED-OFF"]);
 

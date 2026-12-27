@@ -108,6 +108,7 @@ import app.nexsend.ui.sheets.IncomingTransferConsentDialog
 import app.nexsend.ui.sheets.LanConfigSheet
 import app.nexsend.ui.sheets.LocalSendPinDialog
 import app.nexsend.ui.sheets.PairDropSettingsDialog
+import app.nexsend.ui.sheets.QuickShareCodeDialog
 import app.nexsend.ui.sheets.PhoneCloneSheet
 import app.nexsend.ui.sheets.ProfileSheet
 import app.nexsend.ui.sheets.ReceiveRadarSheet
@@ -187,6 +188,7 @@ fun NexSendComposeRoot(
     var showHotspotSheet by rememberSaveable { mutableStateOf(false) }
     var showLanConfigSheet by rememberSaveable { mutableStateOf(false) }
     var showPairDropSettingsDialog by rememberSaveable { mutableStateOf(false) }
+    var showQuickShareCodeDialog by rememberSaveable { mutableStateOf(false) }
     var showGroupSheet by rememberSaveable { mutableStateOf(false) }
     var showVaultSheet by rememberSaveable { mutableStateOf(false) }
     var showTrashSheet by rememberSaveable { mutableStateOf(false) }
@@ -622,6 +624,7 @@ fun NexSendComposeRoot(
                                                     onBack = { onSelectTab(FiveScreenTab.SETTINGS) },
                                                     onOpenLanConfig = { showLanConfigSheet = true },
                                                     onOpenPairDropSettings = { showPairDropSettingsDialog = true },
+                                                    onOpenQuickShareCode = { showQuickShareCodeDialog = true },
                                                 )
                                             }
                                         }
@@ -818,6 +821,14 @@ fun NexSendComposeRoot(
                     )
                 }
 
+                if (showQuickShareCodeDialog) {
+                    QuickShareCodeDialog(
+                        qrUrl = state.quickShareQrUrl,
+                        onNewCode = { bridge.showQuickShareQr() },
+                        onDismiss = { showQuickShareCodeDialog = false },
+                    )
+                }
+
                 if (showGroupSheet) {
                     GroupRoomSheet(
                         state = state,
@@ -919,7 +930,7 @@ fun NexSendComposeRoot(
                             defaultDownloadDir = state.downloadDir,
                             storageFreeGb = state.storageFreeGb,
                             inlineSasPrompt = inlineSas,
-                            onDecision = { decision, overrideTreeUri, overrideLabel, acceptedIds, acceptedPaths ->
+                            onDecision = { decision, overrideTreeUri, overrideLabel, acceptedIds ->
                                 bridge.respondToIncomingTransferWithOptions(
                                     transferId = incomingPrompt.transferId,
                                     decision = decision,
@@ -927,7 +938,6 @@ fun NexSendComposeRoot(
                                     overrideTreeUri = overrideTreeUri,
                                     overrideSaveDirLabel = overrideLabel,
                                     acceptedFileIds = acceptedIds,
-                                    acceptedRelativePaths = acceptedPaths,
                                 )
                             },
                         )

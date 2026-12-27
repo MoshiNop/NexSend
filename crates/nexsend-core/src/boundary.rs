@@ -152,6 +152,9 @@ pub enum CoreCommand {
         interfaces: Vec<NetworkInterfaceInfo>,
     },
 
+    /// Tells whether nobody is looking at the app, so beacons may go out less often.
+    SetAppInBackground { in_background: bool },
+
     /// Toggles Dark, Light, or System theme preference across all UI shells.
     SetThemePreference { theme: ThemePreference },
 
@@ -290,6 +293,14 @@ pub enum CoreCommand {
         server_url: Option<String>,
     },
 
+    /// Turns Quick Share compatibility on or off.
+    #[serde(rename = "set_quickshare_compat", alias = "set_quick_share_compat")]
+    SetQuickShareCompat { enabled: bool },
+
+    /// Makes a QR code that lets an Android phone show itself to this device.
+    #[serde(rename = "quickshare_show_qr", alias = "quick_share_show_qr")]
+    QuickShareShowQr,
+
     /// Generates a 6-digit PairDrop pairing key to trust a PairDrop browser or peer.
     #[serde(rename = "pairdrop_initiate_pair", alias = "pair_drop_initiate_pair")]
     PairDropInitiatePair,
@@ -413,6 +424,9 @@ pub enum CoreEvent {
     #[serde(rename = "pairdrop_status_updated", alias = "pair_drop_status_updated")]
     PairDropStatusUpdated { status: PairDropStatusSnapshot },
 
+    /// The connection to the relay server came up, went down or failed.
+    RelayStatusChanged { status: RelayConnectionStatus },
+
     /// A remote LocalSend receiver returned HTTP 401 and requires a PIN for this transfer.
     #[serde(rename = "localsend_pin_required", alias = "local_send_pin_required")]
     LocalSendPinRequired {
@@ -454,6 +468,28 @@ pub struct PairDropStatusSnapshot {
     pub last_error: Option<String>,
 }
 
+/// How far this device got with the relay server the user configured.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelayConnectionPhase {
+    /// The relay is switched off.
+    #[default]
+    Off,
+    Connecting,
+    Connected,
+    /// Not connected. Attempts go on in the background unless the address itself is unusable.
+    Failed,
+}
+
+/// Live state of the relay connection, for the relay settings screens.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayConnectionStatus {
+    pub phase: RelayConnectionPhase,
+    /// Why the connection failed, in plain language.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// Full atomic state snapshot so any UI screen can render immediately on mount or resume.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CoreStateSnapshot {
@@ -482,7 +518,12 @@ pub struct CoreStateSnapshot {
     #[serde(default)]
     pub pairdrop_status: PairDropStatusSnapshot,
     #[serde(default)]
+    pub relay_status: RelayConnectionStatus,
+    #[serde(default)]
     pub pending_localsend_pin_prompts: Vec<PendingLocalSendPinPrompt>,
+    /// Content of the Quick Share QR code while one is valid.
+    #[serde(default)]
+    pub quickshare_qr_url: Option<String>,
 }
 
 /// Hotspot credentials created by the OS hardware adapter when entering Guided Hotspot Mode.

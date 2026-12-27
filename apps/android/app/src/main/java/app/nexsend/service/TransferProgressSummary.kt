@@ -38,7 +38,7 @@ private fun summarizeDevice(transfer: ActiveTransferUiModel): TransferProgressSu
         "VerifyingIntegrity" -> "Checking the files"
         else -> null
     }
-    val text = waiting ?: progressText(
+    val text = transfer.codeToCompare?.let { "Code $it. Waiting for the other device to accept" } ?: waiting ?: progressText(
         transfer.bytesTransferred,
         transfer.totalBytes,
         if (transfer.isPaused) 0L else transfer.speedBytesPerSec,

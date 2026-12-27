@@ -38,6 +38,7 @@ import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import app.nexsend.R
 import app.nexsend.service.ApkBundleInstaller
+import app.nexsend.service.LocalNetworks
 import app.nexsend.service.NexSendQuickTileService
 import app.nexsend.service.NexSendTransferService
 import app.nexsend.service.RealAndroidHardwareAdapter
@@ -65,12 +66,8 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.net.DatagramPacket
-import java.net.DatagramSocket
 import java.net.Inet4Address
-import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.MulticastSocket
 import java.net.NetworkInterface
 import java.net.Socket
 import java.net.URLDecoder
@@ -150,6 +147,7 @@ object NexSendNative {
     external fun nativeStageItemsBatchJson(handle: Long, batchJson: String): String
     external fun nativeCopyFdToFile(detachedFd: Int, dstPath: String): Long
     external fun nativeScanNetwork(handle: Long, subnetPrefix: String): Boolean
+    external fun nativeSetLocalRoutes(routesJson: String): Boolean
     external fun nativeStartSendFilesAsync(handle: Long, targetAddr: String, pathsNewlineSep: String): String
     external fun nativeStartSendTextAsync(handle: Long, targetAddr: String, textContent: String): String
     external fun nativeGetPairingUri(handle: Long): String
@@ -192,6 +190,9 @@ interface AndroidPlatformHardwareCallbacks {
     fun setBleWakeCallback(localDeviceIdHex: String, onWake: ((ParsedBleFastBeacon) -> Unit)?) {}
     fun isBleDiscoveryActive(): Boolean = false
     fun startLocalHotspot(): Triple<String, String, String>
+
+    /** Called when the system ends the hotspot, not when the app does. */
+    fun setHotspotEndedCallback(onEnded: (() -> Unit)?) {}
     fun stopLocalHotspot()
     fun startWifiDirect5GhzGroup(): WifiDirectGroupResult? = null
     fun stopWifiDirectGroup() {}
@@ -301,8 +302,17 @@ data class ActiveTransferUiModel(
     val itemCount: Int,
     val items: List<TransferItemProgressUiModel> = emptyList(),
     val speedBytesPerSec: Long = 0L,
-    val peerDeviceId: String = ""
+    val peerDeviceId: String = "",
+    /** A code that the other device shows too. Set until the first bytes are sent. */
+    val codeToCompare: String? = null
 )
+
+/** Whether every running transfer is paused, or the queue while none is running. */
+val AndroidUiState.isEverythingPaused: Boolean
+    get() {
+        val running = activeTransfers.filterNot { it.isTerminal }
+        return if (running.isEmpty()) isAllPaused else running.all { it.isPaused }
+    }
 
 /** A browser upload or download running through the web link. */
 data class BrowserTransferUiModel(
@@ -598,6 +608,11 @@ data class AndroidUiState(
     val maxDownloadBytesPerSec: Long = 0L,
     val enableInternetRelayOptIn: Boolean = false,
     val relayServerUrl: String = "",
+    /** `off`, `connecting`, `connected` or `failed`. */
+    val relayPhase: String = "off",
+    val relayFailureReason: String? = null,
+    /** Why the last relay address was not saved. */
+    val relaySaveError: String? = null,
     val enableClipboardSync: Boolean = false,
     val enableLocalSendCompat: Boolean = true,
     val localSendPin: String = "",
@@ -609,6 +624,9 @@ data class AndroidUiState(
     val pairDropPublicRoomId: String? = null,
     val pairDropPairedRoomCount: Int = 0,
     val pairDropLastError: String? = null,
+    val enableQuickShareCompat: Boolean = true,
+    /** Content of the Quick Share QR code while one is valid. */
+    val quickShareQrUrl: String? = null,
     val enableBluetoothDiscovery: Boolean = true,
     val bleDiscoveryActive: Boolean = false,
     val wifiDirectActive: Boolean = false,
@@ -644,6 +662,7 @@ data class AndroidUiState(
     val pendingTargetPeer: PeerUiModel? = null,
     val isRunningDiagnostics: Boolean = false,
     val diagnosticOverallHealthy: Boolean? = null,
+    val diagnosticOthersHeard: Boolean = false,
     val diagnosticFindings: List<DiagnosticFindingUiModel> = emptyList(),
     val diagnosticScrubbedLog: String = "",
     val isAllPaused: Boolean = false,
@@ -728,7 +747,6 @@ class NexSendAndroidBridge(
     private var offlineDeliveryPaths: Set<String> = emptySet()
     private val localFailedHistory = ConcurrentHashMap<String, HistoryUiModel>()
     private val perTransferSaveTreeUri = ConcurrentHashMap<String, String>()
-    private val perTransferAcceptedRelPaths = ConcurrentHashMap<String, Set<String>>()
     private val stagedIdCounter = AtomicLong(0L)
     private val failedVaultAttempts = AtomicLong(0L)
     private val lastAppliedRevision = AtomicLong(0L)
@@ -815,6 +833,10 @@ class NexSendAndroidBridge(
 
     @Volatile
     private var primaryIp: String = "127.0.0.1"
+
+    /** Local addresses the engine was last told about. */
+    @Volatile
+    private var announcedIps: Set<String>? = null
 
     // 3-second TTL network interface cache invalidated on ConnectivityManager callbacks.
     private val netCacheLock = Any()
@@ -918,6 +940,9 @@ class NexSendAndroidBridge(
                             nativeHandleRef.set(createdHandle)
                             if (createdHandle != 0L) {
                                 hardwareCallbacks.setBleWakeCallback(_uiState.value.deviceId, bleBeaconWakeHandler)
+                                hardwareCallbacks.setHotspotEndedCallback {
+                                    dispatchCommand("""{"command":"stop_guided_hotspot"}""", "The system turned the hotspot off")
+                                }
                                 NexSendNative.nativeSetHardwareBridge(createdHandle, hardwareCallbacks)
                                 NexSendNative.nativeSetEventListener(createdHandle, eventCallbackBridge)
                             }
@@ -936,17 +961,22 @@ class NexSendAndroidBridge(
 
             if (isClosed.get()) return@launch
 
+            // The service can start this without anyone opening the app.
+            reportAppOnScreen()
             refreshFromRustSuspend()
             sweepOrphanedStagedFiles()
             syncIncomingFilesToPublicDownloads()
             refreshStorageAndLocalCollections()
             loadInstalledApps()
-            scanNetworkInternal()
+            notifyOsNetworkChanged()
+            // Looking around tells the others this phone's name, so only when everyone may see it.
+            if (_uiState.value.visibilityMode == "Everyone") scanNetworkInternal()
 
             while (!isClosed.get()) {
                 delay(15_000)
                 if (isClosed.get()) break
                 syncIncomingFilesToPublicDownloads()
+                announceAddressChange()
                 refreshFromRustSuspend()
             }
         }
@@ -1068,7 +1098,9 @@ class NexSendAndroidBridge(
                         val emojis = mutableListOf<String>()
                         val emoArr = sasObj?.optJSONArray("emojis")
                         if (emoArr != null) {
-                            for (i in 0 until emoArr.length()) emojis.add(emoArr.getString(i))
+                            for (i in 0 until emoArr.length()) {
+                                emoArr.getString(i).takeIf { it.isNotBlank() }?.let { emojis.add(it) }
+                            }
                         } else if (matchingSas != null) {
                             emojis.addAll(matchingSas.sasEmojis)
                         }
@@ -1293,7 +1325,6 @@ class NexSendAndroidBridge(
                         syncIncomingFilesToPublicDownloads(completedTransferId = completedId, transferSavedPaths = txSavedPaths)
                         if (completedId.isNotBlank()) {
                             perTransferSaveTreeUri.remove(completedId)
-                            perTransferAcceptedRelPaths.remove(completedId)
                         }
                         refreshFromRustSuspend("Transfer complete ✓")
                     }
@@ -1310,6 +1341,17 @@ class NexSendAndroidBridge(
                                     pairDropPublicRoomId = pdObj.optCleanString("public_room_id"),
                                     pairDropPairedRoomCount = pdObj.optInt("paired_room_count", state.pairDropPairedRoomCount),
                                     pairDropLastError = pdObj.optCleanString("last_error")
+                                )
+                            }
+                        }
+                    }
+
+                    "relay_status_changed" -> {
+                        obj.optJSONObject("status")?.let { status ->
+                            _uiState.update {
+                                it.copy(
+                                    relayPhase = status.optString("phase", "off"),
+                                    relayFailureReason = status.optCleanString("reason")
                                 )
                             }
                         }
@@ -1346,10 +1388,10 @@ class NexSendAndroidBridge(
                         }
                         if (failedId.isNotBlank()) {
                             perTransferSaveTreeUri.remove(failedId)
-                            perTransferAcceptedRelPaths.remove(failedId)
                         }
                         _uiState.update { state ->
                             state.copy(
+                                incomingPrompts = state.incomingPrompts.filterNot { it.transferId == failedId },
                                 localSendPinPrompts = state.localSendPinPrompts.filterNot { it.transferId == failedId },
                                 isTransferringNow = state.activeTransfers.any { it.transferId != failedId && !it.isTerminal },
                                 activeTransferSpeedMbPerSec = 0,
@@ -1391,6 +1433,7 @@ class NexSendAndroidBridge(
                                 state.copy(
                                     isRunningDiagnostics = false,
                                     diagnosticOverallHealthy = rep.optBoolean("overall_healthy", true),
+                                    diagnosticOthersHeard = rep.optBoolean("others_heard", false),
                                     diagnosticFindings = parsedFindings,
                                     diagnosticScrubbedLog = combinedLog
                                 )
@@ -1440,8 +1483,7 @@ class NexSendAndroidBridge(
         _uiState.value.nearbyPeers.firstOrNull { it.deviceId == targetId }?.let { return it }
 
         // Trigger a quick UDP discovery probe if the shortcut peer hasn't beaconed yet on cold start.
-        val subnetPrefix = (_uiState.value.localIps.firstOrNull() ?: primaryIp)
-            .substringBeforeLast('.', "192.168.1")
+        val subnetPrefix = LocalNetworks.subnetPrefixToScan(_uiState.value.localIps)
         withNativeHandle { h -> NexSendNative.nativeScanNetwork(h, subnetPrefix) }
         delay(350)
         refreshFromRustSuspend()
@@ -1561,7 +1603,6 @@ class NexSendAndroidBridge(
         var newlySynced = false
         val normalizedTransferPaths = transferSavedPaths.map { it.replace('\\', '/') }.toSet()
         val perTxOverrideUri = completedTransferId?.let { perTransferSaveTreeUri[it] }
-        val perTxAcceptedRel = completedTransferId?.let { perTransferAcceptedRelPaths[it] }
         exportMutex.withLock {
             safeCatching("CoreBridge", "syncIncomingFilesToPublicDownloads") {
                 if (!rustIncomingDir.exists()) return@safeCatching
@@ -1573,19 +1614,13 @@ class NexSendAndroidBridge(
                     val belongsToCompletedTx = !completedTransferId.isNullOrBlank() &&
                         (normalizedTransferPaths.isEmpty() ||
                             normalizedTransferPaths.contains(srcFile.absolutePath.replace('\\', '/')))
-                    val cleanRel = relPath.replace('\\', '/').trimStart('/')
-                    if (belongsToCompletedTx && perTxAcceptedRel != null &&
-                        cleanRel !in perTxAcceptedRel && srcFile.name !in perTxAcceptedRel
-                    ) {
-                        safeCatching("CoreBridge", "delete unchecked incoming file") {
-                            if (srcFile.delete()) pruneEmptyIncomingParents(srcFile.parentFile)
-                        }
-                        continue
-                    }
                     val sig = "${srcFile.length()}:${srcFile.lastModified()}"
                     val prefKey = "$SYNC_PREF_PREFIX$relPath"
                     val existingUri = syncPrefs.getString("$EXPORTED_URI_PREFIX$relPath", null)
-                    if (syncPrefs.getString(prefKey, null) == sig && !existingUri.isNullOrBlank() && perTxOverrideUri == null) {
+                    // The same file may be sent again because the saved one was deleted since.
+                    if (syncPrefs.getString(prefKey, null) == sig && !existingUri.isNullOrBlank() &&
+                        perTxOverrideUri == null && isExportedTargetAccessible(existingUri)
+                    ) {
                         persistExportedUriMappings(
                             relPath = relPath,
                             srcFile = srcFile,
@@ -2433,17 +2468,54 @@ class NexSendAndroidBridge(
                 put("command", "notify_network_changed")
                 put("interfaces", ifaces)
             }
+            // The engine looks for devices on a new network by itself, as far as visibility allows.
             withNativeHandle { h ->
+                NexSendNative.nativeSetLocalRoutes(localRoutesJson())
                 NexSendNative.nativeDispatchCommandJson(h, cmd.toString())
             }
             val currentIps = detectLocalIpv4AddressesCached(forceRefresh = true)
-            val firstIp = currentIps.firstOrNull() ?: primaryIp
-            primaryIp = firstIp
-            val subnetPrefix = firstIp.substringBeforeLast('.', "192.168.1")
-            withNativeHandle { h ->
-                NexSendNative.nativeScanNetwork(h, subnetPrefix)
-            }
+            announcedIps = currentIps.toSet()
+            primaryIp = currentIps.firstOrNull() ?: primaryIp
             refreshFromRustSuspend()
+        }
+    }
+
+    /**
+     * The phone's Wi-Fi and Ethernet addresses with the network each is on. Android sends an app's
+     * traffic over mobile data when the Wi-Fi has no internet, such as another phone's hotspot; with
+     * these the engine reaches the devices on that Wi-Fi all the same.
+     */
+    @Suppress("DEPRECATION") // The callbacks that replace allNetworks report one network at a time.
+    private fun localRoutesJson(): String {
+        val routes = JSONArray()
+        safeCatching("CoreBridge", "localRoutesJson") {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            for (network in cm?.allNetworks.orEmpty()) {
+                val caps = cm?.getNetworkCapabilities(network) ?: continue
+                val isLocal = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                if (!isLocal || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+                for (link in cm.getLinkProperties(network)?.linkAddresses.orEmpty()) {
+                    val address = link.address as? Inet4Address ?: continue
+                    routes.put(
+                        JSONObject()
+                            .put("ip_address", address.hostAddress)
+                            .put("prefix_len", link.prefixLength)
+                            .put("network_handle", network.networkHandle)
+                    )
+                }
+            }
+        }
+        return routes.toString()
+    }
+
+    /**
+     * Tells the engine about addresses that came or went without Android reporting a network change.
+     * A hotspot switched on in the system settings is one: it is not a network this phone is on.
+     */
+    private fun announceAddressChange() {
+        if (detectLocalIpv4AddressesCached(forceRefresh = true).toSet() != announcedIps) {
+            notifyOsNetworkChanged()
         }
     }
 
@@ -2453,19 +2525,8 @@ class NexSendAndroidBridge(
             val interfaces = NetworkInterface.getNetworkInterfaces() ?: return arr
             for (nif in interfaces) {
                 val name = nif.name ?: ""
-                val lower = name.lowercase(Locale.US)
-                val isVpn = lower.startsWith("tun") ||
-                    lower.startsWith("tap") ||
-                    lower.startsWith("wg") ||
-                    lower.startsWith("utun") ||
-                    lower.startsWith("tailscale") ||
-                    lower.startsWith("zerotier") ||
-                    lower.startsWith("ppp") ||
-                    lower.startsWith("rmnet") ||
-                    lower.startsWith("dummy") ||
-                    lower.startsWith("veth") ||
-                    lower.startsWith("docker") ||
-                    lower.startsWith("br-")
+                if (LocalNetworks.isMobileData(name)) continue
+                val isVpn = LocalNetworks.isVpnOrVirtual(name)
                 for (addr in nif.inetAddresses) {
                     if (addr is Inet4Address) {
                         val ip = addr.hostAddress ?: continue
@@ -2485,13 +2546,37 @@ class NexSendAndroidBridge(
         return arr
     }
 
+    @Volatile private var appOnScreen = false
+    private val appOnScreenLock = Any()
+
+    /** Lets the engine announce this phone less often while nobody looks at the app. */
+    private fun reportAppOnScreen() {
+        // Read under the lock, so the last report always carries the last state.
+        synchronized(appOnScreenLock) {
+            withNativeHandle { h ->
+                NexSendNative.nativeDispatchCommandJson(
+                    h,
+                    """{"command":"set_app_in_background","in_background":${!appOnScreen}}"""
+                )
+            }
+        }
+    }
+
     /** Keeps the phone listening for other devices for as long as the app is on screen. */
     fun setAppOnScreen(onScreen: Boolean) {
         if (isClosed.get()) return
         // Not handed to another thread: leaving and coming back quickly must stay in that order.
         safeCatching("CoreBridge", "setAppOnScreen") { hardwareCallbacks.setAppOnScreen(onScreen) }
+        appOnScreen = onScreen
+        scope.launch(Dispatchers.IO) {
+            awaitNativeReady()
+            reportAppOnScreen()
+        }
         // What came or went while the app was away shows at once.
-        if (onScreen) requestRefreshFromRust()
+        if (onScreen) {
+            scope.launch(Dispatchers.IO) { announceAddressChange() }
+            requestRefreshFromRust()
+        }
     }
 
     fun scanNetwork() {
@@ -2507,7 +2592,7 @@ class NexSendAndroidBridge(
         val currentIps = detectLocalIpv4AddressesCached(forceRefresh = true)
         val firstIp = currentIps.firstOrNull() ?: primaryIp
         primaryIp = firstIp
-        val subnetPrefix = firstIp.substringBeforeLast('.', "192.168.1")
+        val subnetPrefix = LocalNetworks.subnetPrefixToScan(currentIps)
         val compatActive = _uiState.value.enableLocalSendCompat || _uiState.value.enablePairDropCompat
         withNativeHandle { h ->
             NexSendNative.nativeScanNetwork(h, subnetPrefix)
@@ -2516,7 +2601,13 @@ class NexSendAndroidBridge(
             }
         }
         delay(500)
-        refreshFromRustSuspend("Scanned $subnetPrefix.1–254 on UDP ${_uiState.value.discoveryPort}")
+        refreshFromRustSuspend(
+            if (subnetPrefix.isEmpty()) {
+                "Not connected to a local network. Join a Wi-Fi network or start a hotspot."
+            } else {
+                "Looking for devices around $subnetPrefix.x"
+            }
+        )
         _uiState.update { it.copy(isScanning = false, localIps = currentIps) }
     }
 
@@ -2996,7 +3087,7 @@ class NexSendAndroidBridge(
     }
 
     fun togglePauseAllTransfers() {
-        val nextPaused = !_uiState.value.isAllPaused
+        val nextPaused = !_uiState.value.isEverythingPaused
         val cmd = if (nextPaused) {
             """{"command":"pause_all_transfers"}"""
         } else {
@@ -3019,6 +3110,7 @@ class NexSendAndroidBridge(
             activeOutgoingTransferId?.let { add(it) }
         }
         activeOutgoingTransferId = null
+        pausedFileIds.clear()
         for (tid in activeIds) {
             controlTransfer(tid, cancelReason = "Cancelled from notification")
         }
@@ -4346,8 +4438,7 @@ class NexSendAndroidBridge(
             senderDeviceId = null,
             overrideTreeUri = null,
             overrideSaveDirLabel = null,
-            acceptedFileIds = null,
-            acceptedRelativePaths = null
+            acceptedFileIds = null
         )
     }
 
@@ -4357,8 +4448,7 @@ class NexSendAndroidBridge(
         senderDeviceId: String? = null,
         overrideTreeUri: Uri? = null,
         overrideSaveDirLabel: String? = null,
-        acceptedFileIds: List<String>? = null,
-        acceptedRelativePaths: List<String>? = null
+        acceptedFileIds: List<String>? = null
     ) {
         val normalizedDecision = normalizeIncomingDecision(decision)
         val matchingSasDevice = senderDeviceId?.takeIf { sid ->
@@ -4383,11 +4473,6 @@ class NexSendAndroidBridge(
                     context.contentResolver.takePersistableUriPermission(overrideTreeUri, flags)
                 }
                 perTransferSaveTreeUri[transferId] = overrideTreeUri.toString()
-            }
-            if (acceptedRelativePaths != null) {
-                perTransferAcceptedRelPaths[transferId] = acceptedRelativePaths
-                    .map { it.replace('\\', '/').trimStart('/') }
-                    .toSet()
             }
         }
 
@@ -4809,6 +4894,7 @@ class NexSendAndroidBridge(
                     .build()
                 activeWifiRequestCallback?.let { prev ->
                     safeCatching("CoreBridge", "unregister previous wifi callback") {
+                        cm.bindProcessToNetwork(null)
                         cm.unregisterNetworkCallback(prev)
                     }
                 }
@@ -4818,6 +4904,14 @@ class NexSendAndroidBridge(
                             cm.bindProcessToNetwork(network)
                         }
                         notifyOsNetworkChanged("Connected to Wi-Fi \"$ssid\"")
+                    }
+
+                    // The app would stay tied to a network that is gone and reach nobody anymore.
+                    override fun onLost(network: Network) {
+                        safeCatching("CoreBridge", "release lost network") {
+                            if (cm.boundNetworkForProcess == network) cm.bindProcessToNetwork(null)
+                        }
+                        notifyOsNetworkChanged()
                     }
 
                     override fun onUnavailable() {
@@ -5860,6 +5954,7 @@ class NexSendAndroidBridge(
                 val pairDropUrl = settings?.optCleanString("pairdrop_server_url")
                     ?: "https://pairdrop.net"
                 val pdStatusObj = root.optJSONObject("pairdrop_status")
+                val relayStatusObj = root.optJSONObject("relay_status")
                 val pdConnected = pairDropCompat && (pdStatusObj?.optBoolean("connected", false) ?: false)
 
                 _uiState.update { prev ->
@@ -5900,11 +5995,16 @@ class NexSendAndroidBridge(
                         maxDownloadBytesPerSec = settings?.optLong("max_download_bytes_per_sec", 0L)?.coerceAtLeast(0L) ?: 0L,
                         enableInternetRelayOptIn = relayOptIn,
                         relayServerUrl = relayUrl,
+                        relayPhase = relayStatusObj?.optString("phase", "off") ?: "off",
+                        relayFailureReason = relayStatusObj?.optCleanString("reason"),
                         enableClipboardSync = clipboardSync,
                         enableLocalSendCompat = localSendCompat,
                         localSendPin = localSendPinVal,
                         enablePairDropCompat = pairDropCompat,
                         pairDropServerUrl = pairDropUrl,
+                        enableQuickShareCompat = settings?.optBoolean("enable_quickshare_compat", true)
+                            ?: prev.enableQuickShareCompat,
+                        quickShareQrUrl = root.optCleanString("quickshare_qr_url"),
                         pairDropConnected = pdConnected,
                         pairDropDisplayName = if (pdConnected) pdStatusObj?.optCleanString("display_name") else null,
                         pairDropActivePairKey = if (pairDropCompat) pdStatusObj?.optCleanString("active_pair_key") else null,
@@ -6082,24 +6182,33 @@ class NexSendAndroidBridge(
             itemCount = totalFiles,
             items = parsedItems,
             speedBytesPerSec = speedBps.coerceAtLeast(0L),
-            peerDeviceId = tObj.optString("peer_device_id")
+            peerDeviceId = tObj.optString("peer_device_id"),
+            codeToCompare = tObj.optCleanString("verification_code")
+                ?.takeIf { doneBytes == 0L && !isTerminal }
         )
     }
 
     private fun updateCoreSettings(toastMessage: String, mutator: (JSONObject) -> Unit) {
-        scope.launch {
-            awaitNativeReady()
-            val rawSnap = withNativeHandle { h -> NexSendNative.nativeGetSnapshotJson(h) } ?: return@launch
-            val settingsObj = safeCatching("CoreBridge", "read settings for updateCoreSettings") {
-                JSONObject(rawSnap).optJSONObject("settings")
-            } ?: return@launch
-            mutator(settingsObj)
-            val cmd = JSONObject().apply {
-                put("command", "update_settings")
-                put("settings", settingsObj)
-            }
-            dispatchCommandSuspend(cmd.toString(), toastMessage)
+        scope.launch { saveCoreSettings(toastMessage, mutator) }
+    }
+
+    /** Returns why the engine refused the settings, or null when they were saved. */
+    private suspend fun saveCoreSettings(
+        toastMessage: String,
+        mutator: (JSONObject) -> Unit
+    ): String? {
+        awaitNativeReady()
+        val notReady = "Settings could not be saved. Try again."
+        val rawSnap = withNativeHandle { h -> NexSendNative.nativeGetSnapshotJson(h) } ?: return notReady
+        val settingsObj = safeCatching("CoreBridge", "read settings for updateCoreSettings") {
+            JSONObject(rawSnap).optJSONObject("settings")
+        } ?: return notReady
+        mutator(settingsObj)
+        val cmd = JSONObject().apply {
+            put("command", "update_settings")
+            put("settings", settingsObj)
         }
+        return dispatchCommandWithResult(cmd.toString(), toastMessage).second
     }
 
     fun setPrivacyNoHistoryMode(enabled: Boolean) {
@@ -6176,22 +6285,22 @@ class NexSendAndroidBridge(
     // =========================================================================
     fun setRelaySettings(optInEnabled: Boolean, relayServerUrl: String) {
         val cleanUrl = relayServerUrl.trim()
-        syncPrefs.edit()
-            .putBoolean(KEY_RELAY_OPT_IN_MIRROR, optInEnabled)
-            .putString(KEY_RELAY_URL_MIRROR, cleanUrl)
-            .apply()
-        _uiState.update {
-            it.copy(
-                enableInternetRelayOptIn = optInEnabled,
-                relayServerUrl = cleanUrl
-            )
-        }
-        updateCoreSettings(
-            if (optInEnabled) "Cross-Network Relay enabled (E2EE)"
-            else "Cross-Network Relay disabled"
-        ) { settings ->
-            settings.put("enable_internet_relay_opt_in", optInEnabled)
-            settings.put("relay_server_url", cleanUrl)
+        scope.launch {
+            // The engine checks the address, so nothing is kept until it has accepted it.
+            val refused = saveCoreSettings(
+                if (optInEnabled) "Relay turned on" else "Relay turned off"
+            ) { settings ->
+                settings.put("enable_internet_relay_opt_in", optInEnabled)
+                settings.put("relay_server_url", cleanUrl)
+            }
+            if (refused == null) {
+                syncPrefs.edit()
+                    .putBoolean(KEY_RELAY_OPT_IN_MIRROR, optInEnabled)
+                    .putString(KEY_RELAY_URL_MIRROR, cleanUrl)
+                    .apply()
+                refreshFromRustSuspend()
+            }
+            _uiState.update { it.copy(relaySaveError = refused) }
         }
     }
 
@@ -6365,6 +6474,24 @@ class NexSendAndroidBridge(
         )
     }
 
+    fun setQuickShareCompatEnabled(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                enableQuickShareCompat = enabled,
+                quickShareQrUrl = if (enabled) it.quickShareQrUrl else null
+            )
+        }
+        dispatchCommand(
+            """{"command":"set_quickshare_compat","enabled":$enabled}""",
+            if (enabled) "Quick Share is on" else "Quick Share is off"
+        )
+    }
+
+    /** Makes a new QR code that lets a phone show itself to this device through Quick Share. */
+    fun showQuickShareQr() {
+        dispatchCommand("""{"command":"quickshare_show_qr"}""")
+    }
+
     fun pairDropInitiatePair() {
         dispatchCommand("""{"command":"pairdrop_initiate_pair"}""", "Requesting 6-digit PairDrop key...")
     }
@@ -6473,7 +6600,9 @@ class NexSendAndroidBridge(
         dispatchCommand(clearKnownDevicesCommandJson(includePaired), "Devices cleared")
     }
 
-    fun stopServiceAndExit(onExited: () -> Unit = {}) {
+    /** [onExit] closes the window first, so that it does not start the engine again. */
+    fun stopServiceAndExit(onExit: () -> Unit = {}) {
+        onExit()
         safeCatching("CoreBridge", "stopServiceAndExit") {
             val stopIntent = Intent(context, NexSendTransferService::class.java).apply {
                 action = NexSendTransferService.ACTION_STOP
@@ -6482,9 +6611,6 @@ class NexSendAndroidBridge(
         }
         CoroutineScope(Dispatchers.IO).launch {
             NexSendAppHolder.shutdown()
-            withContext(Dispatchers.Main) {
-                onExited()
-            }
         }
     }
 
@@ -6626,24 +6752,14 @@ class NexSendAndroidBridge(
             awaitNativeReady()
             _uiState.update { it.copy(isRunningDiagnostics = true) }
             val ifaces = detectLocalInterfaceDescriptorsJsonCached(forceRefresh = true)
-            val hasUpLan = (0 until ifaces.length()).any { idx ->
-                val obj = ifaces.optJSONObject(idx) ?: return@any false
-                obj.optBoolean("is_up", false) &&
-                    !obj.optBoolean("is_loopback", false) &&
-                    !obj.optBoolean("is_vpn_or_tunnel", false)
-            }
             val currentState = _uiState.value
             val isMulticastHeld = hardwareCallbacks.isMulticastLockHeld()
             val tcpReachable = currentState.serverRunning &&
                 probeLocalTcpListener(currentState.localIps.firstOrNull() ?: "127.0.0.1", currentState.transferPort)
-            val udpHealthy = hasUpLan && probeLocalUdpLoopbackAndBroadcast()
-            val multicastHealthy = hasUpLan && isMulticastHeld && probeMulticastGroupJoin(currentState.multicastAddress)
 
             val probe = JSONObject().apply {
                 put("platform", "Android")
                 put("interfaces", ifaces)
-                put("multicast_receiving", multicastHealthy)
-                put("udp_broadcast_receiving", udpHealthy)
                 put("tcp_listener_reachable", tcpReachable)
                 put("android_multicast_lock_held", isMulticastHeld)
                 put("firewall_rule_installed", true)
@@ -6674,41 +6790,11 @@ class NexSendAndroidBridge(
         } ?: false
     }
 
-    private fun probeLocalUdpLoopbackAndBroadcast(): Boolean {
-        return safeCatching("Diagnostics", "probe UDP socket") {
-            DatagramSocket(0).use { sock ->
-                sock.soTimeout = 300
-                sock.broadcast = true
-                val payload = "NXPROBE".toByteArray(Charsets.US_ASCII)
-                val loopback = InetAddress.getByName("127.0.0.1")
-                sock.send(DatagramPacket(payload, payload.size, loopback, sock.localPort))
-                val recvBuf = ByteArray(16)
-                val recvPkt = DatagramPacket(recvBuf, recvBuf.size)
-                sock.receive(recvPkt)
-                recvPkt.length == payload.size
-            }
-        } ?: false
-    }
-
-    private fun probeMulticastGroupJoin(multicastAddr: String): Boolean {
-        return safeCatching("Diagnostics", "probe MulticastSocket joinGroup") {
-            val group = InetAddress.getByName(multicastAddr.ifBlank { "224.0.0.167" })
-            if (!group.isMulticastAddress) return@safeCatching false
-            MulticastSocket(0).use { ms ->
-                ms.soTimeout = 250
-                @Suppress("DEPRECATION")
-                ms.joinGroup(group)
-                @Suppress("DEPRECATION")
-                ms.leaveGroup(group)
-                true
-            }
-        } ?: false
-    }
-
     fun clearDiagnosticReport() {
         _uiState.update {
             it.copy(
                 diagnosticOverallHealthy = null,
+                diagnosticOthersHeard = false,
                 diagnosticFindings = emptyList(),
                 diagnosticScrubbedLog = ""
             )
@@ -6724,6 +6810,7 @@ class NexSendAndroidBridge(
         activeWifiRequestCallback?.let { cb ->
             safeCatching("CoreBridge", "unregister wifi callback on close") {
                 val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                cm?.bindProcessToNetwork(null)
                 cm?.unregisterNetworkCallback(cb)
             }
         }
@@ -6731,6 +6818,7 @@ class NexSendAndroidBridge(
         scope.cancel()
         synchronized(nativeLock) {
             safeCatching("CoreBridge", "stop BLE discovery on close") {
+                hardwareCallbacks.setHotspotEndedCallback(null)
                 hardwareCallbacks.setBleWakeCallback("", null)
                 hardwareCallbacks.setBleDiscovery(false, ByteArray(0))
             }
@@ -7444,18 +7532,7 @@ class NexSendAndroidBridge(
                 val interfaces = NetworkInterface.getNetworkInterfaces() ?: return listOf("127.0.0.1")
                 for (nif in interfaces) {
                     if (!nif.isUp || nif.isLoopback) continue
-                    val name = nif.name.lowercase(Locale.US)
-                    if (name.startsWith("dummy") ||
-                        name.startsWith("rmnet") ||
-                        name.startsWith("tun") ||
-                        name.startsWith("tap") ||
-                        name.startsWith("ppp") ||
-                        name.startsWith("wg") ||
-                        name.startsWith("tailscale") ||
-                        name.startsWith("veth") ||
-                        name.startsWith("docker") ||
-                        name.startsWith("br-")
-                    ) {
+                    if (LocalNetworks.isMobileData(nif.name) || LocalNetworks.isVpnOrVirtual(nif.name)) {
                         continue
                     }
                     for (addr in nif.inetAddresses) {

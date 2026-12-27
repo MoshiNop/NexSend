@@ -85,6 +85,7 @@ fun NetworkScreen(
     onBack: () -> Unit,
     onOpenLanConfig: () -> Unit,
     onOpenPairDropSettings: () -> Unit,
+    onOpenQuickShareCode: () -> Unit,
 ) {
     val s = soft
     val context = LocalContext.current
@@ -148,10 +149,13 @@ fun NetworkScreen(
                                 color = s.ink2,
                             )
                         }
-                        SoftPill(
-                            text = if (state.diagnosticOverallHealthy == false) "Problem" else "Working",
-                            tone = if (state.diagnosticOverallHealthy == false) SoftPillTone.Bad else SoftPillTone.Ok,
-                        )
+                        // Nothing is claimed before the network was checked.
+                        state.diagnosticOverallHealthy?.let { healthy ->
+                            SoftPill(
+                                text = if (healthy) "Working" else "Problem",
+                                tone = if (healthy) SoftPillTone.Ok else SoftPillTone.Bad,
+                            )
+                        }
                     }
 
                     Spacer(Modifier.height(14.dp))
@@ -486,6 +490,35 @@ fun NetworkScreen(
 
                 SoftSettingDivider()
                 SoftSettingRow(
+                    icon = LucideIcons.Smartphone,
+                    iconBg = soft.mint,
+                    iconTint = soft.mintInk,
+                    title = "Quick Share",
+                    subtitle = "Send to and receive from Android phones with Quick Share",
+                    trailing = {
+                        SoftSwitch(
+                            checked = state.enableQuickShareCompat,
+                            contentDesc = "Quick Share compatibility",
+                            onCheckedChange = { bridge.setQuickShareCompatEnabled(it) },
+                        )
+                    },
+                )
+                if (state.enableQuickShareCompat) {
+                    SoftButton(
+                        label = "Quick Share code",
+                        variant = SoftButtonVariant.Soft,
+                        onClick = {
+                            bridge.showQuickShareQr()
+                            onOpenQuickShareCode()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                    )
+                }
+
+                SoftSettingDivider()
+                SoftSettingRow(
                     icon = LucideIcons.Link2,
                     iconBg = soft.peach,
                     iconTint = soft.peachInk,
@@ -505,10 +538,23 @@ fun NetworkScreen(
                 ) {
                     SoftTextField(
                         value = relayUrlDraft,
-                        onValueChange = { relayUrlDraft = it.take(128) },
-                        placeholder = "relay.nexsend.app:53321",
+                        onValueChange = { relayUrlDraft = it.take(300) },
+                        placeholder = "relay.example.com:53325",
                         backgroundColor = s.canvas,
                     )
+                    val relayNote = relayStatusNote(state)
+                    if (relayNote != null) {
+                        Text(
+                            text = relayNote,
+                            style = SoftType.meta,
+                            color = when {
+                                state.relaySaveError != null || state.relayPhase == "failed" -> s.bad
+                                state.relayPhase == "connected" -> s.ok
+                                else -> s.ink2
+                            },
+                            modifier = Modifier.testTag("relay_status"),
+                        )
+                    }
                     if (relayUrlDraft.trim() != state.relayServerUrl) {
                         SoftButton(
                             label = "Save server",
@@ -551,18 +597,34 @@ fun NetworkScreen(
                 }
 
                 state.diagnosticOverallHealthy?.let { healthy ->
+                    val confirmed = healthy && state.diagnosticOthersHeard
                     Spacer(Modifier.height(12.dp))
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
-                            .background(if (healthy) s.okSoft else s.badSoft, RoundedCornerShape(16.dp))
+                            .background(
+                                when {
+                                    confirmed -> s.okSoft
+                                    healthy -> s.canvas
+                                    else -> s.badSoft
+                                },
+                                RoundedCornerShape(16.dp),
+                            )
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                     ) {
                         Text(
-                            text = if (healthy) "Everything works" else "Something needs your attention",
+                            text = when {
+                                confirmed -> "Everything works"
+                                healthy -> "No problem found, but no other device was heard yet"
+                                else -> "Something needs your attention"
+                            },
                             style = SoftType.meta.copy(fontWeight = FontWeight.Medium),
-                            color = if (healthy) s.ok else s.bad,
+                            color = when {
+                                confirmed -> s.ok
+                                healthy -> s.ink
+                                else -> s.bad
+                            },
                         )
                     }
                 }
@@ -571,7 +633,6 @@ fun NetworkScreen(
                     Spacer(Modifier.height(10.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         state.diagnosticFindings.forEach { finding ->
-                            val isHealthy = finding.severity.equals("Healthy", ignoreCase = true)
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -592,8 +653,16 @@ fun NetworkScreen(
                                         modifier = Modifier.weight(1f),
                                     )
                                     SoftPill(
-                                        text = finding.severity,
-                                        tone = if (isHealthy) SoftPillTone.Ok else SoftPillTone.Bad,
+                                        text = when (finding.severity) {
+                                            "NotConfirmed" -> "Not confirmed"
+                                            "ActionRequired" -> "Action required"
+                                            else -> finding.severity
+                                        },
+                                        tone = when (finding.severity) {
+                                            "Healthy" -> SoftPillTone.Ok
+                                            "NotConfirmed" -> SoftPillTone.Ghost
+                                            else -> SoftPillTone.Bad
+                                        },
                                     )
                                 }
                                 Text(finding.plainExplanation, style = SoftType.meta, color = s.ink2)
@@ -617,6 +686,18 @@ fun NetworkScreen(
                 }
             }
         }
+    }
+}
+
+/** One line under the relay address: what went wrong, or how far the connection got. */
+internal fun relayStatusNote(state: AndroidUiState): String? {
+    state.relaySaveError?.let { return it }
+    if (!state.enableInternetRelayOptIn) return null
+    return when (state.relayPhase) {
+        "connecting" -> "Connecting to the relay…"
+        "connected" -> "Connected to the relay"
+        "failed" -> state.relayFailureReason ?: "The relay server could not be reached."
+        else -> null
     }
 }
 

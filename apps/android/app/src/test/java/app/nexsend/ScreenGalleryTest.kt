@@ -41,6 +41,7 @@ import app.nexsend.ui.sheets.GroupRoomSheet
 import app.nexsend.ui.sheets.HotspotAndBluetoothSheet
 import app.nexsend.ui.sheets.LanConfigSheet
 import app.nexsend.ui.sheets.PairDropSettingsDialog
+import app.nexsend.ui.sheets.QuickShareCodeDialog
 import app.nexsend.ui.sheets.PeerTrustDialog
 import app.nexsend.ui.sheets.PhoneCloneSheet
 import app.nexsend.ui.sheets.ProfileSheet
@@ -179,6 +180,22 @@ class ScreenGalleryTest {
         },
         screen("files", FiveScreenTab.FILES),
         screen("transfer", FiveScreenTab.TRANSFER),
+        // Waiting for a Quick Share device to accept: the code takes the place of the speed.
+        Spec(
+            name = "transfer-code",
+            group = "screens",
+            overlay = false,
+            variants = listOf(
+                Variant(
+                    "",
+                    rich.copy(
+                        activeTransfers = rich.activeTransfers.take(1).map {
+                            it.copy(bytesTransferred = 0, percentComplete = 0f, codeToCompare = "4821")
+                        },
+                    ),
+                ),
+            ),
+        ) { state, bridge, _ -> AppRoot(state, bridge, FiveScreenTab.TRANSFER) },
         // With nothing in progress the Transfer page shows the last transfers.
         Spec(
             name = "transfer-history",
@@ -319,6 +336,13 @@ class ScreenGalleryTest {
             ),
         ) { state, bridge, _ ->
             PairDropSettingsDialog(state = state, bridge = bridge, onDismiss = {})
+        },
+        sheet("dialog-quickshare", group = "dialogs") { _, _, _ ->
+            QuickShareCodeDialog(
+                qrUrl = "https://quickshare.google/qrcode#key=AAACLgkCAQYFBAMCAQ8ODQwLCgkIBwYFBAMCAQAAAAA",
+                onNewCode = {},
+                onDismiss = {},
+            )
         },
         sheet("dialog-clear-devices", group = "dialogs") { state, _, _ ->
             app.nexsend.ui.sheets.ClearDevicesSheet(

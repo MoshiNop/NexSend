@@ -25,6 +25,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::fs;
 use tokio::net::TcpStream;
 
+fn unix_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
 const DIRECTORY_SENTINEL_HASH: &str = "inode/directory";
 
 /// Summary returned after completing an incremental folder delta synchronization.
@@ -320,11 +324,7 @@ pub async fn sync_folder_delta_over_stream(
 
     if needed_relative_paths.is_empty() {
         // Complete any pre-registered UI session cleanly with 0 transferred bytes.
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-        sender_core.complete_outgoing_transfer(&tid, now);
+        sender_core.complete_outgoing_transfer(&tid, unix_ms());
         return Ok(FolderSyncSummary {
             transfer_id: tid,
             root_folder,
@@ -353,6 +353,7 @@ pub async fn sync_folder_delta_over_stream(
                 transfer_id: tid.clone(),
             })
             .await;
+        sender_core.complete_outgoing_transfer(&tid, unix_ms());
         return Ok(FolderSyncSummary {
             transfer_id: tid,
             root_folder,

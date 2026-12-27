@@ -35,7 +35,7 @@ cargo build --release -p nexsend-cli
 | [`daemon [save_dir]`](#daemon) | Runs discovery, receiving, Web Share and the compatibility adapters | <kbd>Ctrl</kbd>+<kbd>C</kbd> |
 | [`serve-web [paths...]`](#serve-web) | Hosts the Web Share page | <kbd>Ctrl</kbd>+<kbd>C</kbd> |
 | [`serve-relay`](#serve-relay) | Hosts a relay for paired devices | <kbd>Ctrl</kbd>+<kbd>C</kbd> |
-| [`diagnostics`](#diagnostics) | Checks sockets and firewall reachability | Immediately |
+| [`diagnostics`](#diagnostics) | Checks ports and firewall, and whether other devices are heard | After a few seconds |
 | [`snapshot`](#snapshot) | Prints the engine state as JSON | Immediately |
 | [`locales`](#locales) | Shows the interface language and its strings | Immediately |
 | [`demo`](#demo) | Runs a self-test on this machine | Immediately |
@@ -156,7 +156,7 @@ The headless equivalent of leaving the app open. It starts:
 - discovery on UDP `53318`
 - the transfer listener (TCP `53319` unless changed)
 - Web Share on `53320`, or a free port if that one is taken
-- LocalSend compatibility (on by default) and PairDrop compatibility if it is enabled in the saved settings
+- LocalSend and Quick Share compatibility (on by default), and PairDrop compatibility if it is enabled in the saved settings
 
 It prints its addresses, the Web Share link and access code, the save folder and the auto-accept state, then runs until <kbd>Ctrl</kbd>+<kbd>C</kbd>.
 
@@ -178,7 +178,7 @@ Hosts the Web Share page with the given files and folders available for download
 nexsend-cli serve-relay [--port 53325] [--json]
 ```
 
-Hosts a relay that lets paired devices reach each other from different networks. On each device, turn the relay on in settings and enter this machine's IP address, with the port if it is not `53325` (host names other than `localhost` are not accepted). See [what a relay can and cannot see](PRIVACY_AND_SECURITY.md#relay).
+Hosts a relay that lets paired devices reach each other from different networks. On each device, turn the relay on in settings and enter this machine's host name or IP address, with the port if it is not `53325`. See [what a relay can and cannot see](PRIVACY_AND_SECURITY.md#relay).
 
 ### `diagnostics`
 
@@ -186,7 +186,7 @@ Hosts a relay that lets paired devices reach each other from different networks.
 nexsend-cli diagnostics [--json]
 ```
 
-Tests the sockets NexSend needs and reports likely blockers such as a firewall or a VPN adapter.
+Reports likely blockers such as a firewall, a VPN or a port that does not answer, and listens for other devices for 4 seconds. If none is heard, the report says `Not Confirmed`: nothing is known to be wrong, but it is not proven that devices reach each other on this network. A copy of NexSend on the same computer does not count. With *Everyone* visibility the command also asks nearby devices to answer.
 
 ### `snapshot`
 

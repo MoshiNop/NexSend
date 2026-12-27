@@ -4,6 +4,7 @@ import android.app.Notification
 import app.nexsend.bridge.ActiveTransferUiModel
 import app.nexsend.bridge.AndroidUiState
 import app.nexsend.bridge.BrowserTransferUiModel
+import app.nexsend.bridge.isEverythingPaused
 import app.nexsend.service.NexSendTransferService
 import app.nexsend.service.summarizeTransferProgress
 import org.junit.Assert.assertEquals
@@ -70,6 +71,11 @@ class TransferNotificationTest {
             AndroidUiState(activeTransfers = listOf(device(direction = "Receiving")))
         )!!
         assertEquals("Receiving from Pixel 9 (45%)", receiving.title)
+
+        val comparing = summarizeTransferProgress(
+            AndroidUiState(activeTransfers = listOf(device(done = 0).copy(codeToCompare = "0482")))
+        )!!
+        assertEquals("Code 0482. Waiting for the other device to accept", comparing.text)
     }
 
     @Test
@@ -131,5 +137,17 @@ class TransferNotificationTest {
         val idle = service.buildNotification(AndroidUiState())
         assertEquals(0, idle.extras.getInt(Notification.EXTRA_PROGRESS_MAX))
         assertEquals(0xFFA3423F.toInt(), idle.color)
+    }
+
+    @Test
+    fun `pause and resume follow the transfers that run, not the last tap`() {
+        val pausedOne = AndroidUiState(activeTransfers = listOf(device(paused = true)))
+        assertTrue("paused one by one in the app", pausedOne.isEverythingPaused)
+        val oneStillRuns = AndroidUiState(
+            isAllPaused = true,
+            activeTransfers = listOf(device(paused = true), device(direction = "Receiving"), device(terminal = true))
+        )
+        assertFalse(oneStillRuns.isEverythingPaused)
+        assertTrue(AndroidUiState(isAllPaused = true).isEverythingPaused)
     }
 }

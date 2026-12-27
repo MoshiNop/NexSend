@@ -8,7 +8,8 @@ use crate::boundary::CoreEvent;
 use crate::engine::NexSendCore;
 use crate::transfer::TransferDirection;
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const EMIT_INTERVAL: Duration = Duration::from_millis(250);
@@ -59,46 +60,127 @@ impl BatchPosition {
     }
 }
 
-struct MeterState {
+/// How long a split download may pause between two parts and still count as the same download.
+const DOWNLOAD_GAP: Duration = Duration::from_secs(20);
+
+/// Split downloads in progress, by visitor and file.
+pub(crate) type BrowserDownloads = HashMap<String, Arc<Mutex<TransferState>>>;
+
+/// One upload or download, which may arrive over several streams at once.
+pub(crate) struct TransferState {
     progress: BrowserTransferProgress,
+    /// Bytes each stream has moved, as `start..end` positions in the whole transfer.
+    spans: Vec<(u64, u64)>,
+    open_streams: usize,
+    last_activity: Instant,
     last_emit: Option<Instant>,
     bytes_at_last_emit: u64,
 }
 
-/// Counts the bytes of one stream. Dropping it reports the stream as finished.
+impl TransferState {
+    fn new(progress: BrowserTransferProgress) -> Self {
+        Self {
+            bytes_at_last_emit: progress.bytes_transferred,
+            progress,
+            spans: Vec::new(),
+            open_streams: 0,
+            last_activity: Instant::now(),
+            last_emit: None,
+        }
+    }
+
+    /// Bytes the other side has by now. Whatever comes before the first position any stream asked
+    /// for was fetched earlier: that is how a browser resumes a download.
+    fn bytes_present(&self) -> u64 {
+        let mut spans = self.spans.clone();
+        spans.sort_unstable();
+        let mut present = spans.first().map_or(0, |(start, _)| *start);
+        let mut reached = present;
+        for (start, end) in spans {
+            present += end.saturating_sub(start.max(reached));
+            reached = reached.max(end);
+        }
+        present.min(self.progress.total_bytes)
+    }
+}
+
+/// Counts the bytes of one stream. Dropping it reports the transfer as finished once no other
+/// stream of the same transfer is open.
 pub(crate) struct BrowserTransferMeter {
     core: NexSendCore,
-    state: Mutex<MeterState>,
+    transfer: Arc<Mutex<TransferState>>,
+    span: usize,
 }
 
 impl BrowserTransferMeter {
+    /// Follows a transfer that consists of a single stream.
     pub(crate) fn start(core: &NexSendCore, progress: BrowserTransferProgress) -> Arc<Self> {
-        let bytes_at_last_emit = progress.bytes_transferred;
+        let first_byte = progress.bytes_transferred;
+        let transfer = Arc::new(Mutex::new(TransferState::new(progress)));
+        Self::attach(core, transfer, first_byte)
+    }
+
+    /// Follows one part of a download. Browsers fetch large files in several parts at once, and
+    /// those belong together: `key` names the visitor and the file, `progress` describes the whole
+    /// file, and this part begins at `first_byte`.
+    pub(crate) fn start_part(
+        core: &NexSendCore,
+        key: String,
+        progress: BrowserTransferProgress,
+        first_byte: u64,
+    ) -> Arc<Self> {
+        let mut downloads = core.browser_downloads();
+        downloads.retain(|_, transfer| {
+            let state = transfer.lock().unwrap_or_else(|e| e.into_inner());
+            state.open_streams > 0
+                || (state.last_activity.elapsed() < DOWNLOAD_GAP
+                    && state.bytes_present() < state.progress.total_bytes)
+        });
+        let transfer = downloads
+            .entry(key)
+            .or_insert_with(|| Arc::new(Mutex::new(TransferState::new(progress))))
+            .clone();
+        // `downloads` stays locked until the stream is counted in.
+        Self::attach(core, transfer, first_byte)
+    }
+
+    fn attach(
+        core: &NexSendCore,
+        transfer: Arc<Mutex<TransferState>>,
+        first_byte: u64,
+    ) -> Arc<Self> {
+        let span = {
+            let mut state = transfer.lock().unwrap_or_else(|e| e.into_inner());
+            state.open_streams += 1;
+            state.progress.finished = false;
+            state.last_activity = Instant::now();
+            state.spans.push((first_byte, first_byte));
+            state.spans.len() - 1
+        };
         Arc::new(Self {
             core: core.clone(),
-            state: Mutex::new(MeterState {
-                progress,
-                last_emit: None,
-                bytes_at_last_emit,
-            }),
+            transfer,
+            span,
         })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, TransferState> {
+        self.transfer.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub(crate) fn add(&self, bytes: u64) {
         let now = Instant::now();
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let total = state.progress.total_bytes;
-        state.progress.bytes_transferred = state
-            .progress
-            .bytes_transferred
-            .saturating_add(bytes)
-            .min(total);
+        let mut state = self.lock();
+        let end = &mut state.spans[self.span].1;
+        *end = end.saturating_add(bytes);
+        state.last_activity = now;
         if let Some(last) = state.last_emit {
             let elapsed = now.duration_since(last);
             if elapsed < EMIT_INTERVAL {
                 return;
             }
-            let moved = state.progress.bytes_transferred - state.bytes_at_last_emit;
+            let present = state.bytes_present();
+            let moved = present.saturating_sub(state.bytes_at_last_emit);
             let current = (moved as f64 / elapsed.as_secs_f64()) as u64;
             let previous = state.progress.bytes_per_sec;
             state.progress.bytes_per_sec = if previous == 0 {
@@ -107,31 +189,123 @@ impl BrowserTransferMeter {
                 (previous * 7 + current * 3) / 10
             };
         }
+        state.progress.bytes_transferred = state.bytes_present();
         state.last_emit = Some(now);
         state.bytes_at_last_emit = state.progress.bytes_transferred;
-        self.core.emit_event(CoreEvent::BrowserTransferProgress {
-            progress: state.progress.clone(),
-        });
+        let progress = state.progress.clone();
+        drop(state);
+        self.core
+            .emit_event(CoreEvent::BrowserTransferProgress { progress });
     }
 }
 
 impl Drop for BrowserTransferMeter {
     fn drop(&mut self) {
-        let state = self.state.get_mut().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.lock();
+        state.open_streams = state.open_streams.saturating_sub(1);
+        state.last_activity = Instant::now();
         // Nothing was reported yet, so there is nothing to take back.
-        if state.last_emit.is_none() {
+        if state.open_streams > 0 || state.last_emit.is_none() {
             return;
         }
+        state.progress.bytes_transferred = state.bytes_present();
+        state.bytes_at_last_emit = state.progress.bytes_transferred;
         state.progress.finished = true;
-        self.core.emit_event(CoreEvent::BrowserTransferProgress {
-            progress: state.progress.clone(),
-        });
+        let progress = state.progress.clone();
+        drop(state);
+        self.core
+            .emit_event(CoreEvent::BrowserTransferProgress { progress });
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::BatchPosition;
+    use super::{BatchPosition, BrowserTransferMeter, BrowserTransferProgress};
+    use crate::boundary::CoreEvent;
+    use crate::engine::NexSendCore;
+    use crate::identity::{DeviceFormFactor, DevicePlatform};
+    use crate::settings::AppSettings;
+    use crate::transfer::TransferDirection;
+    use tokio::sync::broadcast::Receiver;
+
+    fn whole_file(id: &str) -> BrowserTransferProgress {
+        BrowserTransferProgress {
+            transfer_id: id.to_string(),
+            visitor_label: "Browser".to_string(),
+            direction: TransferDirection::Sending,
+            file_name: "film.mp4".to_string(),
+            file_index: 1,
+            file_count: 1,
+            bytes_transferred: 0,
+            total_bytes: 1_000,
+            bytes_per_sec: 0,
+            finished: false,
+        }
+    }
+
+    fn core_with_events() -> (NexSendCore, Receiver<CoreEvent>) {
+        let core = NexSendCore::new(
+            AppSettings::default(),
+            DeviceFormFactor::Phone,
+            DevicePlatform::Android,
+            "127.0.0.1",
+            None,
+        );
+        let events = core.subscribe_events();
+        (core, events)
+    }
+
+    fn reported(events: &mut Receiver<CoreEvent>) -> Vec<(String, u64, u64, bool)> {
+        let mut seen = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let CoreEvent::BrowserTransferProgress { progress: p } = event {
+                seen.push((p.transfer_id, p.bytes_transferred, p.total_bytes, p.finished));
+            }
+        }
+        seen
+    }
+
+    /// A browser that fetches a file in several parts at once is one download, whose total is the
+    /// file and which ends when its last part does.
+    #[test]
+    fn parts_of_a_split_download_are_counted_together() {
+        let (core, mut events) = core_with_events();
+        let part = |id: &str, first| {
+            BrowserTransferMeter::start_part(&core, "visitor/film".into(), whole_file(id), first)
+        };
+        let first = part("a", 0);
+        first.add(100);
+        let second = part("b", 500);
+        second.add(500);
+        first.add(300);
+        drop(first);
+        assert!(reported(&mut events).iter().all(|(_, _, _, finished)| !finished));
+
+        // The missing middle part comes after a pause and overlaps what is already there.
+        drop(second);
+        assert_eq!(reported(&mut events), [("a".to_string(), 900, 1_000, true)]);
+        let third = part("c", 300);
+        third.add(200);
+        drop(third);
+        assert_eq!(
+            reported(&mut events).last(),
+            Some(&("a".to_string(), 1_000, 1_000, true))
+        );
+
+        // Fetching the complete file again is a new download.
+        let again = part("d", 0);
+        again.add(10);
+        assert_eq!(reported(&mut events), [("d".to_string(), 10, 1_000, false)]);
+    }
+
+    #[test]
+    fn a_resumed_download_counts_what_the_browser_already_had() {
+        let (core, mut events) = core_with_events();
+        let rest =
+            BrowserTransferMeter::start_part(&core, "visitor/film".into(), whole_file("a"), 700);
+        rest.add(100);
+        assert_eq!(reported(&mut events), [("a".to_string(), 800, 1_000, false)]);
+    }
 
     #[test]
     fn batch_position_accepts_only_numbers_that_agree() {

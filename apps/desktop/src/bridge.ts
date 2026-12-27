@@ -10,7 +10,7 @@ export type ConflictResolutionPolicy = "Rename" | "Overwrite" | "SkipIdentical";
 export type SendMode = "SingleRecipient" | "MultipleRecipients" | "ShareViaLink";
 export type TrustLevel = "Unknown" | "Trusted" | "MyDevice" | "Blocked";
 export type TransportKind = "Lan" | "WifiDirect" | "Hotspot" | "Relay" | "Bluetooth";
-export type PeerProtocolKind = "NexSend" | "LocalSend" | "PairDrop";
+export type PeerProtocolKind = "NexSend" | "LocalSend" | "PairDrop" | "QuickShare";
 export type DeviceFormFactor = "Phone" | "Tablet" | "Laptop" | "Desktop" | "Browser" | "Tv";
 export type DevicePlatform = "Android" | "Windows" | "Linux" | "Browser" | "MacOs" | "Ios" | "ChromeOs";
 export type BrowserShareStatus = "Running" | "Paused" | "Stopped";
@@ -122,6 +122,8 @@ export interface TransferProgressSnapshot {
   files_completed: number;
   total_files: number;
   items?: TransferItemProgress[];
+  /** A code that the other device shows too, for the user to compare. */
+  verification_code?: string | null;
 }
 
 export interface BrowserSharedItem {
@@ -214,7 +216,7 @@ export interface SaveLocationRules {
   create_per_sender_subfolder: boolean;
 }
 
-export type DiagnosticSeverity = "Healthy" | "Warning" | "ActionRequired";
+export type DiagnosticSeverity = "Healthy" | "NotConfirmed" | "Warning" | "ActionRequired";
 
 export interface DiagnosticFinding {
   check_id: string;
@@ -226,6 +228,8 @@ export interface DiagnosticFinding {
 
 export interface DiagnosticReport {
   overall_healthy: boolean;
+  /** Another device was heard on this network a short time ago. */
+  others_heard: boolean;
   findings: DiagnosticFinding[];
   privacy_scrubbed_log: string;
 }
@@ -267,6 +271,7 @@ export interface AppSettings {
   localsend_pin?: string | null;
   enable_pairdrop_compat?: boolean;
   pairdrop_server_url?: string;
+  enable_quickshare_compat?: boolean;
   locale_code?: string;
   theme: ThemePreference;
   /** Surface palette: "paper", "mist", "sage" or "snow". */
@@ -279,6 +284,12 @@ export interface LocalizedBundle {
   locale_code: string;
   is_rtl: boolean;
   strings: Record<string, string>;
+}
+
+/** How far this device got with the relay server set in the settings. */
+export interface RelayConnectionStatus {
+  phase: "off" | "connecting" | "connected" | "failed";
+  reason?: string | null;
 }
 
 export interface CoreStateSnapshot {
@@ -299,7 +310,9 @@ export interface CoreStateSnapshot {
   local_pairing_uri?: string;
   staged_send_items: TransferItemManifest[];
   pairdrop_status?: PairDropStatusSnapshot | null;
+  relay_status?: RelayConnectionStatus | null;
   pending_localsend_pin_prompts?: LocalSendPinPrompt[];
+  quickshare_qr_url?: string | null;
   localized_bundle?: LocalizedBundle;
 }
 
@@ -308,6 +321,7 @@ export interface SnapshotWithQr {
   qr_svg: string;
   pairing_qr_svg: string;
   pairing_uri: string;
+  quickshare_qr_svg?: string | null;
   retryable_transfer_ids?: string[];
 }
 
@@ -425,6 +439,7 @@ export type CoreEvent =
   | { event: "error_banner"; user_message: string }
   | { event: "visibility_timer_tick"; remaining_seconds: number | null }
   | { event: "pairdrop_status_updated"; status: PairDropStatusSnapshot }
+  | { event: "relay_status_changed"; status: RelayConnectionStatus }
   | {
       event: "localsend_pin_required";
       transfer_id: string;
@@ -493,6 +508,8 @@ export type CoreCommand =
   | { command: "send_text_snippet"; target_device_ids: string[]; text_content: string }
   | { command: "set_localsend_compat"; enabled: boolean; pin: string | null }
   | { command: "set_pairdrop_compat"; enabled: boolean; server_url: string }
+  | { command: "set_quickshare_compat"; enabled: boolean }
+  | { command: "quickshare_show_qr" }
   | { command: "pairdrop_initiate_pair" }
   | { command: "pairdrop_join_pair_key"; pair_key: string }
   | { command: "pairdrop_cancel_pair" }
@@ -595,6 +612,8 @@ export const desktopApi = {
   trashRestoreItem: (id: string) => tauriInvoke<TrashItem[]>("cmd_trash_restore", { id }),
   trashEmpty: () => tauriInvoke<TrashItem[]>("cmd_trash_empty"),
   getFirewallCommand: () => tauriInvoke<string>("cmd_firewall_command"),
+  isFirewallBlocking: () => tauriInvoke<boolean>("cmd_firewall_blocked"),
+  allowInFirewall: () => tauriInvoke<void>("cmd_firewall_allow"),
   openDownloadsFolder: () => tauriInvoke<void>("cmd_open_downloads"),
   openExternalUrl: (url: string) => tauriInvoke<void>("cmd_open_external_url", { url }),
   openFile: (path: string) => tauriInvoke<void>("cmd_open_file", { path }),

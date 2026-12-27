@@ -6,6 +6,7 @@
 //! `ChaCha20-Poly1305` + `BLAKE3`) runs end-to-end between the peers. The relay server never sees
 //! plaintext bytes, filenames, device identities, or cryptographic keys.
 
+use crate::boundary::RelayConnectionPhase;
 use crate::crypto::compute_blake3_hex;
 use crate::discovery::DiscoveryMethod;
 use crate::engine::NexSendCore;
@@ -16,7 +17,7 @@ use crate::rooms_and_relay::RelayEnvelope;
 use crate::transport::{TransportEndpoint, TransportKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -31,6 +32,12 @@ pub const DEFAULT_RELAY_PORT: u16 = 53325;
 const MAX_RELAY_CONTROL_BYTES: usize = 64 * 1024;
 const RELAY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const RELAY_ROOM_IDLE_TTL: Duration = Duration::from_secs(300);
+const RELAY_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
+/// The relay answers every poll, and polls go out every few seconds. Silence for this long means
+/// the connection is dead even though the operating system has not noticed.
+const RELAY_CLIENT_SILENCE_LIMIT: Duration = Duration::from_secs(30);
+const RELAY_RETRY_MIN: Duration = Duration::from_millis(500);
+const RELAY_RETRY_MAX: Duration = Duration::from_secs(15);
 const MAX_TOTAL_RELAY_CONNECTIONS: usize = 256;
 const MAX_PER_IP_CONNECTIONS: usize = 24;
 const MAX_PER_IP_RATE_PER_MIN: u32 = 120;
@@ -140,60 +147,130 @@ fn derive_presence_envelope_secret(device_id: &str, public_key_hex: &str) -> [u8
     blake3::derive_key("NEXSEND-MYDEV-PRESENCE-SECRET-V1", mat.as_bytes())
 }
 
-/// Parses a configured relay server address (`"host:port"`, `"relay://host:port"`, `"127.0.0.1"`, etc.).
-pub fn parse_relay_server_addr(raw: &str) -> CoreResult<SocketAddr> {
-    let mut s = raw.trim();
-    if s.is_empty() {
-        return Err(CoreError::InvalidConfiguration {
-            reason: "Relay server URL is empty. Configure a Relay Server in Settings first."
-                .to_string(),
+/// A relay server address as the user typed it, checked but not looked up yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelayServerAddress {
+    host: String,
+    port: u16,
+}
+
+impl RelayServerAddress {
+    /// Accepts a DNS name, an IPv4 address or an IPv6 address, each with an optional port
+    /// (`relay.example.com:53325`, `192.168.1.4`, `[::1]:53325`) and an optional `relay://` or
+    /// similar prefix.
+    pub fn parse(raw: &str) -> CoreResult<Self> {
+        let invalid = |reason: String| CoreError::InvalidConfiguration { reason };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(invalid("Enter the address of a relay server.".to_string()));
+        }
+        let without_scheme = match trimmed.split_once("://") {
+            Some((scheme, rest))
+                if ["relay", "tcp", "http", "https"]
+                    .iter()
+                    .any(|known| scheme.eq_ignore_ascii_case(known)) =>
+            {
+                rest
+            }
+            Some((scheme, _)) => {
+                return Err(invalid(format!(
+                    "Relay server addresses cannot start with '{scheme}://'."
+                )))
+            }
+            None => trimmed,
+        };
+        let authority = without_scheme.split('/').next().unwrap_or("").trim();
+
+        // An IPv6 address without a port contains colons itself.
+        if let Ok(ip) = authority
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+        {
+            return Ok(Self { host: ip.to_string(), port: DEFAULT_RELAY_PORT });
+        }
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((host, port)) => {
+                let port = port.parse::<u16>().ok().filter(|p| *p > 0).ok_or_else(|| {
+                    invalid(format!(
+                        "'{port}' is not a valid port. Use a number from 1 to 65535."
+                    ))
+                })?;
+                (host, port)
+            }
+            None => (authority, DEFAULT_RELAY_PORT),
+        };
+        let bare = host.trim_start_matches('[').trim_end_matches(']');
+        if bare.parse::<IpAddr>().is_ok() || is_dns_name(host) {
+            return Ok(Self { host: bare.to_ascii_lowercase(), port });
+        }
+        Err(invalid(format!(
+            "'{trimmed}' is not a valid relay server address. Use a form like relay.example.com:{DEFAULT_RELAY_PORT}."
+        )))
+    }
+
+    /// Looks the host up. Runs outside the async worker threads and gives up after a few seconds.
+    pub async fn resolve(&self) -> CoreResult<Vec<SocketAddr>> {
+        if let Ok(ip) = self.host.parse::<IpAddr>() {
+            return Ok(vec![SocketAddr::new(ip, self.port)]);
+        }
+        let not_found = || CoreError::ConnectionFailed {
+            detail: format!("The relay server '{}' was not found.", self.host),
+        };
+        let found = tokio::time::timeout(
+            RELAY_LOOKUP_TIMEOUT,
+            tokio::net::lookup_host((self.host.as_str(), self.port)),
+        )
+        .await
+        .map_err(|_| not_found())?
+        .map_err(|_| not_found())?;
+        let mut addrs: Vec<SocketAddr> = found.collect();
+        // Many home networks have no IPv6 route, so IPv4 is tried first.
+        addrs.sort_by_key(SocketAddr::is_ipv6);
+        addrs.dedup();
+        addrs.truncate(4);
+        if addrs.is_empty() {
+            return Err(not_found());
+        }
+        Ok(addrs)
+    }
+}
+
+impl std::fmt::Display for RelayServerAddress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.host.contains(':') {
+            write!(f, "[{}]:{}", self.host, self.port)
+        } else {
+            write!(f, "{}:{}", self.host, self.port)
+        }
+    }
+}
+
+fn is_dns_name(host: &str) -> bool {
+    let name = host.strip_suffix('.').unwrap_or(host);
+    let labels_ok = !name.is_empty()
+        && name.len() <= 253
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         });
-    }
-    for prefix in [
-        "relay://", "RELAY://", "tcp://", "TCP://", "http://", "HTTP://", "https://", "HTTPS://",
-    ] {
-        if let Some(rest) = s.strip_prefix(prefix) {
-            s = rest;
-            break;
-        }
-    }
-    s = s.split('/').next().unwrap_or(s).trim();
-    if let Ok(sock) = s.parse::<SocketAddr>() {
-        if sock.port() == 0 {
-            return Err(CoreError::InvalidConfiguration {
-                reason: "Relay server port must be non-zero.".to_string(),
-            });
-        }
-        return Ok(sock);
-    }
-    if let Some(port_str) = s
-        .strip_prefix("localhost:")
-        .or_else(|| s.strip_prefix("LOCALHOST:"))
-    {
-        let port: u16 = port_str
-            .parse()
-            .ok()
-            .filter(|&p| p > 0)
-            .ok_or_else(|| CoreError::InvalidConfiguration {
-                reason: format!("Invalid relay port in '{raw}'."),
-            })?;
-        return Ok(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port));
-    }
-    if s.eq_ignore_ascii_case("localhost") {
-        return Ok(SocketAddr::new(
-            IpAddr::V4(Ipv4Addr::LOCALHOST),
-            DEFAULT_RELAY_PORT,
-        ));
-    }
-    if let Ok(ip) = s.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>() {
-        return Ok(SocketAddr::new(ip, DEFAULT_RELAY_PORT));
-    }
-    Err(CoreError::InvalidConfiguration {
-        reason: format!("Invalid relay server address '{raw}' (expected HOST:PORT)."),
-    })
+    // A name that ends in a number is a mistyped IP address, such as `192.168.1` or `10.0.0.300`.
+    let ends_in_number = name
+        .rsplit('.')
+        .next()
+        .is_some_and(|label| label.bytes().all(|b| b.is_ascii_digit()));
+    labels_ok && !ends_in_number
 }
 
 struct RegisteredPresenceEntry {
+    /// The connection this entry belongs to. A device that reconnects gets a new entry, and its
+    /// old connection must not touch that one.
+    connection_id: u64,
     sealed_presence: RelayEnvelope,
     notify_tx: mpsc::Sender<RelayServerControl>,
     last_seen: Instant,
@@ -206,6 +283,7 @@ struct PendingPresenceConnect {
 }
 
 struct RelayState {
+    next_connection_id: u64,
     presence_entries: HashMap<String, RegisteredPresenceEntry>,
     pending_connects: HashMap<String, PendingPresenceConnect>,
     ip_active_counts: HashMap<IpAddr, usize>,
@@ -215,6 +293,7 @@ struct RelayState {
 impl RelayState {
     fn new() -> Self {
         Self {
+            next_connection_id: 0,
             presence_entries: HashMap::new(),
             pending_connects: HashMap::new(),
             ip_active_counts: HashMap::new(),
@@ -230,6 +309,40 @@ impl RelayState {
             .retain(|_, c| now.duration_since(c.created_at) < Duration::from_secs(30));
         self.ip_rate_window
             .retain(|_, (_, win)| now.duration_since(*win) < Duration::from_secs(60));
+    }
+}
+
+/// Owns one presence registration and takes it back when the connection ends for any reason.
+struct PresenceRegistration {
+    state: Arc<Mutex<RelayState>>,
+    rendezvous_id: String,
+    connection_id: u64,
+}
+
+impl PresenceRegistration {
+    /// Runs `update` on the entry, unless a newer connection has replaced it.
+    fn update_own_entry(&self, update: impl FnOnce(&mut RegisteredPresenceEntry)) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = guard
+            .presence_entries
+            .get_mut(&self.rendezvous_id)
+            .filter(|entry| entry.connection_id == self.connection_id)
+        {
+            update(entry);
+        }
+    }
+}
+
+impl Drop for PresenceRegistration {
+    fn drop(&mut self) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let still_ours = guard
+            .presence_entries
+            .get(&self.rendezvous_id)
+            .is_some_and(|entry| entry.connection_id == self.connection_id);
+        if still_ours {
+            guard.presence_entries.remove(&self.rendezvous_id);
+        }
     }
 }
 
@@ -433,22 +546,30 @@ async fn handle_relay_client(
                 return Ok(());
             }
             let (notify_tx, mut notify_rx) = mpsc::channel::<RelayServerControl>(32);
-            {
+            let registration = {
                 let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
                 guard.sweep_expired(Instant::now());
                 if guard.presence_entries.len() >= 2048 && !guard.presence_entries.contains_key(&norm_id)
                 {
                     return Ok(());
                 }
+                guard.next_connection_id += 1;
+                let connection_id = guard.next_connection_id;
                 guard.presence_entries.insert(
                     norm_id.clone(),
                     RegisteredPresenceEntry {
+                        connection_id,
                         sealed_presence,
                         notify_tx,
                         last_seen: Instant::now(),
                     },
                 );
-            }
+                PresenceRegistration {
+                    state: state.clone(),
+                    rendezvous_id: norm_id,
+                    connection_id,
+                }
+            };
 
             write_json_packet(
                 &mut stream,
@@ -457,6 +578,7 @@ async fn handle_relay_client(
             )
             .await?;
 
+            let mut packets = JsonPacketReader::default();
             loop {
                 tokio::select! {
                     _ = shutdown_rx.changed() => {
@@ -469,18 +591,16 @@ async fn handle_relay_client(
                             break;
                         }
                     }
-                    poll_res = read_json_packet::<RelayClientControl>(&mut stream, RELAY_ROOM_IDLE_TTL) => {
+                    poll_res = packets.next::<RelayClientControl>(&mut stream, RELAY_ROOM_IDLE_TTL) => {
                         let Ok(cmd) = poll_res else {
                             break;
                         };
                         match cmd {
                             RelayClientControl::PresencePoll { target_rendezvous_ids } => {
+                                let now = Instant::now();
+                                registration.update_own_entry(|entry| entry.last_seen = now);
                                 let online = {
-                                    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-                                    let now = Instant::now();
-                                    if let Some(me) = guard.presence_entries.get_mut(&norm_id) {
-                                        me.last_seen = now;
-                                    }
+                                    let guard = state.lock().unwrap_or_else(|e| e.into_inner());
                                     let mut list = Vec::new();
                                     for tid in target_rendezvous_ids.into_iter().take(256) {
                                         let key = tid.trim().to_ascii_lowercase();
@@ -501,20 +621,16 @@ async fn handle_relay_client(
                                 }
                             }
                             RelayClientControl::PresenceRegister { sealed_presence: updated, .. } => {
-                                let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-                                if let Some(me) = guard.presence_entries.get_mut(&norm_id) {
-                                    me.sealed_presence = updated;
-                                    me.last_seen = Instant::now();
-                                }
+                                registration.update_own_entry(|entry| {
+                                    entry.sealed_presence = updated;
+                                    entry.last_seen = Instant::now();
+                                });
                             }
                             _ => {}
                         }
                     }
                 }
             }
-
-            let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-            guard.presence_entries.remove(&norm_id);
             Ok(())
         }
 
@@ -711,34 +827,34 @@ pub(crate) fn spawn_runtime_relay_presence_loop(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut peer_forwarders: HashMap<String, (SocketAddr, JoinHandle<()>)> = HashMap::new();
+        let mut retry_delay = RELAY_RETRY_MIN;
 
         loop {
             if *shutdown_rx.borrow() {
                 break;
             }
             let snap = core.state_snapshot(now_unix_ms());
-            let active_relay_addr = if core.is_server_running()
-                && snap.settings.enable_internet_relay_opt_in
-                && !snap.settings.relay_server_url.trim().is_empty()
-            {
-                parse_relay_server_addr(&snap.settings.relay_server_url).ok()
-            } else {
-                None
-            };
-
-            let Some(relay_addr) = active_relay_addr else {
-                for (_, (_, h)) in peer_forwarders.drain() {
-                    h.abort();
-                }
-                tokio::select! {
-                    _ = shutdown_rx.changed() => {
-                        if *shutdown_rx.borrow() {
-                            break;
-                        }
+            let relay_wanted =
+                core.is_server_running() && snap.settings.enable_internet_relay_opt_in;
+            let relay_url = snap.settings.relay_server_url.trim().to_string();
+            let server = match relay_wanted.then(|| RelayServerAddress::parse(&relay_url)) {
+                Some(Ok(server)) => server,
+                unusable => {
+                    match unusable {
+                        Some(Err(e)) => core
+                            .update_relay_status(RelayConnectionPhase::Failed, Some(plain_reason(&e))),
+                        _ => core.update_relay_status(RelayConnectionPhase::Off, None),
                     }
-                    _ = reconfig_rx.changed() => continue,
+                    retry_delay = RELAY_RETRY_MIN;
+                    for (_, (_, h)) in peer_forwarders.drain() {
+                        h.abort();
+                    }
+                    tokio::select! {
+                        _ = shutdown_rx.changed() => {}
+                        _ = reconfig_rx.changed() => {}
+                    }
+                    continue;
                 }
-                continue;
             };
 
             let save_dir = {
@@ -750,9 +866,13 @@ pub(crate) fn spawn_runtime_relay_presence_loop(
                 }
             };
 
+            // A failure stays on screen until an attempt succeeds, instead of blinking.
+            if retry_delay == RELAY_RETRY_MIN {
+                core.update_relay_status(RelayConnectionPhase::Connecting, None);
+            }
             let session_res = run_single_presence_session(
                 &core,
-                relay_addr,
+                &server,
                 &save_dir,
                 heartbeat_interval,
                 &mut peer_forwarders,
@@ -764,41 +884,80 @@ pub(crate) fn spawn_runtime_relay_presence_loop(
             if *shutdown_rx.borrow() {
                 break;
             }
-            if session_res.is_err() {
-                tokio::select! {
-                    _ = shutdown_rx.changed() => {
-                        if *shutdown_rx.borrow() {
-                            break;
+            let was_connected = core.state_snapshot(now_unix_ms()).relay_status.phase
+                == RelayConnectionPhase::Connected;
+            if was_connected {
+                retry_delay = RELAY_RETRY_MIN;
+            }
+            // The next session may reach the relay on another address.
+            for (_, (_, h)) in peer_forwarders.drain() {
+                h.abort();
+            }
+            match session_res {
+                Ok(()) => retry_delay = RELAY_RETRY_MIN,
+                Err(e) => {
+                    core.update_relay_status(RelayConnectionPhase::Failed, Some(plain_reason(&e)));
+                    tokio::select! {
+                        _ = shutdown_rx.changed() => {}
+                        _ = reconfig_rx.changed() => retry_delay = RELAY_RETRY_MIN,
+                        _ = tokio::time::sleep(retry_delay) => {
+                            retry_delay = (retry_delay * 2).min(RELAY_RETRY_MAX);
                         }
                     }
-                    _ = reconfig_rx.changed() => {}
-                    _ = tokio::time::sleep(Duration::from_millis(500)) => {}
                 }
             }
         }
 
+        core.update_relay_status(RelayConnectionPhase::Off, None);
         for (_, (_, h)) in peer_forwarders.drain() {
             h.abort();
         }
     })
 }
 
+/// The part of an error that is worth showing next to the relay address.
+fn plain_reason(error: &CoreError) -> String {
+    match error {
+        CoreError::ConnectionTimedOut => "The relay server did not answer.".to_string(),
+        CoreError::ConnectionFailed { detail } => detail.clone(),
+        CoreError::InvalidConfiguration { reason } => reason.clone(),
+        CoreError::IoError { .. } => "The connection to the relay server was lost.".to_string(),
+        other => other.user_message(),
+    }
+}
+
+/// Looks the relay up and connects to the first of its addresses that answers.
+async fn connect_relay(server: &RelayServerAddress) -> CoreResult<(TcpStream, SocketAddr)> {
+    let mut last_error = CoreError::ConnectionTimedOut;
+    for addr in server.resolve().await? {
+        last_error =
+            match tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(addr)).await {
+                Ok(Ok(stream)) => return Ok((stream, addr)),
+                Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                    CoreError::ConnectionFailed {
+                        detail: format!("No relay server is running at {server}."),
+                    }
+                }
+                Ok(Err(_)) => CoreError::ConnectionFailed {
+                    detail: format!("The relay server at {server} could not be reached."),
+                },
+                Err(_) => CoreError::ConnectionTimedOut,
+            };
+    }
+    Err(last_error)
+}
+
 async fn run_single_presence_session(
     core: &NexSendCore,
-    relay_addr: SocketAddr,
+    server: &RelayServerAddress,
     save_dir: &Path,
     heartbeat_interval: Duration,
     peer_forwarders: &mut HashMap<String, (SocketAddr, JoinHandle<()>)>,
     shutdown_rx: &mut watch::Receiver<bool>,
     reconfig_rx: &mut watch::Receiver<u64>,
 ) -> CoreResult<()> {
-    let mut ctrl_stream =
-        tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(relay_addr))
-            .await
-            .map_err(|_| CoreError::ConnectionTimedOut)?
-            .map_err(|e| CoreError::ConnectionFailed {
-                detail: e.to_string(),
-            })?;
+    let network_at_start = core.state_snapshot(now_unix_ms()).local_ips;
+    let (mut ctrl_stream, relay_addr) = connect_relay(server).await?;
 
     let local_id = core.local_identity();
     let local_rv = derive_presence_rendezvous_id(&local_id.profile.device_id);
@@ -827,15 +986,26 @@ async fn run_single_presence_session(
 
     let ack: RelayServerControl =
         read_json_packet(&mut ctrl_stream, RELAY_HANDSHAKE_TIMEOUT).await?;
-    if !matches!(ack, RelayServerControl::PresenceRegistered) {
-        return Err(CoreError::ConnectionFailed {
-            detail: "Relay presence registration rejected".to_string(),
-        });
+    match ack {
+        RelayServerControl::PresenceRegistered => {}
+        RelayServerControl::Error { message } => {
+            return Err(CoreError::ConnectionFailed {
+                detail: format!("The relay server refused the connection: {message}"),
+            })
+        }
+        _ => {
+            return Err(CoreError::ConnectionFailed {
+                detail: "The relay server refused the connection.".to_string(),
+            })
+        }
     }
+    core.update_relay_status(RelayConnectionPhase::Connected, None);
 
     let poll_every = heartbeat_interval.clamp(Duration::from_millis(250), Duration::from_secs(5));
     let mut ticker = tokio::time::interval(poll_every);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut packets = JsonPacketReader::default();
+    let mut last_heard = Instant::now();
 
     loop {
         tokio::select! {
@@ -848,12 +1018,17 @@ async fn run_single_presence_session(
                 let s = core.state_snapshot(now_unix_ms());
                 let still_same = core.is_server_running()
                     && s.settings.enable_internet_relay_opt_in
-                    && parse_relay_server_addr(&s.settings.relay_server_url).ok() == Some(relay_addr);
+                    && s.local_ips == network_at_start
+                    && RelayServerAddress::parse(&s.settings.relay_server_url)
+                        .is_ok_and(|wanted| wanted == *server);
                 if !still_same {
                     return Ok(());
                 }
             }
             _ = ticker.tick() => {
+                if last_heard.elapsed() > RELAY_CLIENT_SILENCE_LIMIT {
+                    return Err(CoreError::ConnectionTimedOut);
+                }
                 let trusted = core.state_snapshot(now_unix_ms()).trusted_devices;
                 let target_ids: Vec<String> = trusted
                     .iter()
@@ -874,8 +1049,11 @@ async fn run_single_presence_session(
                 )
                 .await?;
             }
-            msg_res = read_json_packet::<RelayServerControl>(&mut ctrl_stream, RELAY_ROOM_IDLE_TTL) => {
-                let msg = msg_res?;
+            msg_res = packets.next::<RelayServerControl>(&mut ctrl_stream, RELAY_ROOM_IDLE_TTL) => {
+                let msg = msg_res.map_err(|_| CoreError::ConnectionFailed {
+                    detail: "The connection to the relay server was lost.".to_string(),
+                })?;
+                last_heard = Instant::now();
                 match msg {
                     RelayServerControl::PresenceSnapshot { online } => {
                         let snap = core.state_snapshot(now_unix_ms());
@@ -1031,6 +1209,62 @@ async fn run_single_presence_session(
     }
 }
 
+/// Reads length-prefixed JSON packets and keeps a half-received one between calls.
+///
+/// `next` can be dropped at any point, as `tokio::select!` does when another branch is ready, and
+/// the following call goes on where it stopped. Reading with `read_json_packet` in a `select!`
+/// would lose the bytes read so far and take the rest of the packet for a new one.
+#[derive(Default)]
+struct JsonPacketReader {
+    buffered: Vec<u8>,
+}
+
+impl JsonPacketReader {
+    async fn next<T: for<'de> Deserialize<'de>>(
+        &mut self,
+        stream: &mut TcpStream,
+        timeout: Duration,
+    ) -> CoreResult<T> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if let Some(packet) = self.take_packet()? {
+                return serde_json::from_slice(&packet).map_err(|e| CoreError::IoError {
+                    message: format!("Malformed relay control JSON: {e}"),
+                });
+            }
+            let read = tokio::time::timeout_at(deadline, stream.read_buf(&mut self.buffered))
+                .await
+                .map_err(|_| CoreError::ConnectionTimedOut)?
+                .map_err(|e| CoreError::ConnectionFailed {
+                    detail: e.to_string(),
+                })?;
+            if read == 0 {
+                return Err(CoreError::ConnectionFailed {
+                    detail: "The connection was closed.".to_string(),
+                });
+            }
+        }
+    }
+
+    fn take_packet(&mut self) -> CoreResult<Option<Vec<u8>>> {
+        let Some(header) = self.buffered.first_chunk::<4>() else {
+            return Ok(None);
+        };
+        let len = u32::from_be_bytes(*header) as usize;
+        if len == 0 || len > MAX_RELAY_CONTROL_BYTES {
+            return Err(CoreError::IoError {
+                message: format!("Invalid relay control frame length: {len}"),
+            });
+        }
+        if self.buffered.len() < 4 + len {
+            return Ok(None);
+        }
+        let packet = self.buffered[4..4 + len].to_vec();
+        self.buffered.drain(..4 + len);
+        Ok(Some(packet))
+    }
+}
+
 async fn write_json_packet<T: Serialize>(
     stream: &mut TcpStream,
     msg: &T,
@@ -1088,4 +1322,188 @@ fn now_unix_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIMIT: Duration = Duration::from_secs(5);
+
+    fn envelope(tag: &[u8]) -> RelayEnvelope {
+        RelayEnvelope::seal("0123456789abcdef", &[7u8; 32], 1, tag).unwrap()
+    }
+
+    async fn start_relay() -> RelayServerHandle {
+        RelayServer::bind("127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap()
+            .spawn()
+    }
+
+    async fn send(stream: &mut TcpStream, msg: RelayClientControl) {
+        write_json_packet(stream, &msg, LIMIT).await.unwrap();
+    }
+
+    async fn register(relay: SocketAddr, id: &str, tag: &[u8]) -> TcpStream {
+        let mut stream = TcpStream::connect(relay).await.unwrap();
+        send(
+            &mut stream,
+            RelayClientControl::PresenceRegister {
+                rendezvous_id: id.to_string(),
+                sealed_presence: envelope(tag),
+            },
+        )
+        .await;
+        let ack: RelayServerControl = read_json_packet(&mut stream, LIMIT).await.unwrap();
+        assert!(matches!(ack, RelayServerControl::PresenceRegistered));
+        stream
+    }
+
+    /// The presence the relay hands out for `id`, or `None` while that device is offline.
+    async fn presence_of(relay: SocketAddr, id: &str) -> Option<Vec<u8>> {
+        let mut stream = TcpStream::connect(relay).await.unwrap();
+        send(
+            &mut stream,
+            RelayClientControl::PresencePoll {
+                target_rendezvous_ids: vec![id.to_string()],
+            },
+        )
+        .await;
+        let RelayServerControl::PresenceSnapshot { online } =
+            read_json_packet(&mut stream, LIMIT).await.unwrap()
+        else {
+            panic!("expected a snapshot");
+        };
+        online.first().map(|(_, env)| env.open(&[7u8; 32]).unwrap())
+    }
+
+    async fn wait_until_offline(relay: SocketAddr, id: &str) {
+        tokio::time::timeout(LIMIT, async {
+            while presence_of(relay, id).await.is_some() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the device is still listed after its connection ended");
+    }
+
+    #[tokio::test]
+    async fn closing_the_old_connection_keeps_a_reconnected_device_online() {
+        let relay = start_relay().await;
+        let addr = relay.local_addr;
+        let id = "a".repeat(32);
+        let mut old = register(addr, &id, b"old").await;
+        let new = register(addr, &id, b"new").await;
+
+        // The old connection is still open and must not write over the new registration.
+        send(
+            &mut old,
+            RelayClientControl::PresenceRegister {
+                rendezvous_id: id.clone(),
+                sealed_presence: envelope(b"old again"),
+            },
+        )
+        .await;
+        send(&mut old, RelayClientControl::PresencePoll { target_rendezvous_ids: vec![] }).await;
+        let _: RelayServerControl = read_json_packet(&mut old, LIMIT).await.unwrap();
+        assert_eq!(presence_of(addr, &id).await.as_deref(), Some(&b"new"[..]));
+
+        // The relay closes its side once it has let go of the old connection.
+        old.shutdown().await.unwrap();
+        let mut rest = Vec::new();
+        let _ = tokio::time::timeout(LIMIT, old.read_to_end(&mut rest)).await.unwrap();
+        assert_eq!(presence_of(addr, &id).await.as_deref(), Some(&b"new"[..]));
+
+        drop(new);
+        wait_until_offline(addr, &id).await;
+        relay.shutdown().await;
+    }
+
+    /// Something for the device arrives while half of its own message is still on the way.
+    #[tokio::test]
+    async fn a_push_in_the_middle_of_a_message_does_not_break_the_connection() {
+        let relay = start_relay().await;
+        let addr = relay.local_addr;
+        let id = "b".repeat(32);
+        let mut device = register(addr, &id, b"here").await;
+        let body = serde_json::to_vec(&RelayClientControl::PresencePoll {
+            target_rendezvous_ids: vec![id.clone()],
+        })
+        .unwrap();
+        let mut packet = (body.len() as u32).to_be_bytes().to_vec();
+        packet.extend_from_slice(&body);
+
+        for cut in [2, 4, 14] {
+            device.write_all(&packet[..cut]).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let mut caller = TcpStream::connect(addr).await.unwrap();
+            send(
+                &mut caller,
+                RelayClientControl::PresenceConnect {
+                    target_rendezvous_id: id.clone(),
+                    requester_rendezvous_id: "c".repeat(32),
+                    sealed_hello: envelope(b"hello"),
+                },
+            )
+            .await;
+            let push: RelayServerControl = read_json_packet(&mut device, LIMIT).await.unwrap();
+            assert!(matches!(push, RelayServerControl::IncomingChannelRequest { .. }));
+
+            device.write_all(&packet[cut..]).await.unwrap();
+            let reply: RelayServerControl = read_json_packet(&mut device, LIMIT).await.unwrap();
+            assert!(
+                matches!(reply, RelayServerControl::PresenceSnapshot { online } if online.len() == 1),
+                "cut after {cut} bytes"
+            );
+        }
+        relay.shutdown().await;
+    }
+
+    #[test]
+    fn relay_addresses_are_checked_before_they_are_used() {
+        for (typed, understood) in [
+            ("relay.example.com:53325", "relay.example.com:53325"),
+            ("  Relay.Example.com ", "relay.example.com:53325"),
+            ("relay://relay.example.com:4000/path", "relay.example.com:4000"),
+            ("HTTPS://relay.example.com", "relay.example.com:53325"),
+            ("localhost", "localhost:53325"),
+            ("192.168.1.4", "192.168.1.4:53325"),
+            ("192.168.1.4:9000", "192.168.1.4:9000"),
+            ("::1", "[::1]:53325"),
+            ("[::1]:9000", "[::1]:9000"),
+        ] {
+            assert_eq!(
+                RelayServerAddress::parse(typed).map(|a| a.to_string()),
+                Ok(understood.to_string()),
+                "{typed:?}"
+            );
+        }
+        for typed in [
+            "", "   ", "relay.example.com:0", "relay.example.com:99999", "relay.example.com:port",
+            "relay example.com", "-relay.example.com", "relay..example.com", "192.168.1",
+            "10.0.0.300", "ftp://relay.example.com", ":53325", "relay.example.com:",
+        ] {
+            assert!(
+                matches!(
+                    RelayServerAddress::parse(typed),
+                    Err(CoreError::InvalidConfiguration { .. })
+                ),
+                "{typed:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn host_names_are_looked_up() {
+        let found = RelayServerAddress::parse("localhost:4000")
+            .unwrap()
+            .resolve()
+            .await
+            .unwrap();
+        assert_eq!(found[0], "127.0.0.1:4000".parse().unwrap());
+        // `.invalid` never resolves (RFC 6761).
+        let missing = RelayServerAddress::parse("relay.invalid").unwrap().resolve().await;
+        assert!(matches!(missing, Err(CoreError::ConnectionFailed { .. })));
+    }
 }

@@ -4,12 +4,15 @@
 use crate::boundary::{
     CoreCommand, CoreEvent, CoreStateSnapshot, HotspotCredentials, NoopHardwareAdapter,
     PairDropStatusSnapshot, PendingLocalSendPinPrompt, PlatformHardwareAdapter,
+    RelayConnectionPhase, RelayConnectionStatus,
 };
+use crate::browser_progress::BrowserDownloads;
 use crate::crypto::{compute_blake3_hex, PeerRateLimiter, TrustLevel, TrustStore};
-use crate::diagnostics::analyze_diagnostics;
+use crate::diagnostics::{analyze_diagnostics, Evidence, NetworkEvidence};
 use crate::discovery::{
-    is_safe_local_interface, is_self_endpoint, self_pairing_error, DiscoveredDevice,
-    DiscoveryMethod, DiscoveryRegistry, PeerProtocolKind,
+    is_self_endpoint, is_usable_local_interface, self_pairing_error,
+    settle_self_assigned_addresses, DiscoveredDevice, DiscoveryMethod, DiscoveryRegistry, NetworkInterfaceInfo,
+    PeerProtocolKind, VisibilityMode,
 };
 use crate::error::{CoreError, CoreResult};
 use crate::history::{HistoryEntry, HistoryQuery, HistoryStore};
@@ -76,6 +79,60 @@ struct CoreInner {
     sse_active_by_ip: HashMap<std::net::IpAddr, usize>,
     state_revision: u64,
     pairdrop_status: PairDropStatusSnapshot,
+    relay_status: RelayConnectionStatus,
+    clock_skew: ClockSkewWatch,
+    evidence: NetworkEvidence,
+    /// The network adapters last reported, to choose again when a network setting changes.
+    known_interfaces: Vec<NetworkInterfaceInfo>,
+    /// Counts how often the local addresses changed.
+    address_changes: u64,
+    /// Last address of each paired device on a local network, asked first when it is searched.
+    paired_addresses: HashMap<DeviceId, std::net::Ipv4Addr>,
+    app_in_background: bool,
+    quickshare_qr: Option<Arc<crate::quickshare_compat::QrSession>>,
+    last_scan_ms: Option<u64>,
+    /// When a beacon last came from a version that forgets this device within seconds if beacons
+    /// come less often.
+    older_version_seen_ms: Option<u64>,
+}
+
+/// Most paired devices whose last address is remembered.
+const MAX_PAIRED_ADDRESSES: usize = 64;
+
+/// How long beacons keep their full rate after someone searched for devices.
+const SCAN_ATTENTION_MS: u64 = 60_000;
+
+/// How long beacons keep their full rate for an older version. A hidden one may still be there
+/// long after it was last heard.
+const OLDER_VERSION_ATTENTION_MS: u64 = 10 * 60 * 1_000;
+
+/// Limits what beacons with a wrong time may cost and how often the user hears about them.
+#[derive(Debug, Default)]
+struct ClockSkewWatch {
+    last_checked_ms: Option<u64>,
+    last_seen_ms: Option<u64>,
+    last_notice_ms: Option<u64>,
+}
+
+/// Shortest time between two signature checks of beacons whose time is off.
+const CLOCK_SKEW_CHECK_INTERVAL_MS: u64 = 1_000;
+/// Shortest time between two notices about a wrong clock.
+const CLOCK_SKEW_NOTICE_INTERVAL_MS: u64 = 10 * 60 * 1_000;
+
+impl ClockSkewWatch {
+    fn elapsed(since: Option<u64>, now_unix_ms: u64) -> u64 {
+        since.map_or(u64::MAX, |then| now_unix_ms.saturating_sub(then))
+    }
+
+    fn seen_recently(&self, now_unix_ms: u64) -> bool {
+        Self::elapsed(self.last_seen_ms, now_unix_ms) < CLOCK_SKEW_NOTICE_INTERVAL_MS
+    }
+}
+
+impl CoreInner {
+    fn network_generation(&self) -> u64 {
+        self.address_changes.wrapping_add(crate::local_routes::changes())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -129,6 +186,7 @@ pub(crate) enum RuntimeOutboundTask {
         target_device_id: DeviceId,
         target_addr: SocketAddr,
         paths: Vec<String>,
+        interruptions: u32,
     },
     ProbeManualPeer {
         target_addr: SocketAddr,
@@ -155,9 +213,13 @@ pub struct NexSendCore {
     event_tx: broadcast::Sender<CoreEvent>,
     decision_tx: watch::Sender<u64>,
     reconfig_tx: watch::Sender<u64>,
+    /// Signals that the app came to the front or left it.
+    attention_tx: watch::Sender<u64>,
+    mdns_answer_tx: broadcast::Sender<(Vec<u8>, SocketAddr)>,
     outbound_tx: mpsc::UnboundedSender<RuntimeOutboundTask>,
     outbound_rx: Arc<Mutex<Option<mpsc::UnboundedReceiver<RuntimeOutboundTask>>>>,
     pairdrop_hub_tx: Arc<Mutex<Option<mpsc::UnboundedSender<crate::pairdrop_compat::PairDropHubCommand>>>>,
+    browser_downloads: Arc<Mutex<BrowserDownloads>>,
 }
 
 impl NexSendCore {
@@ -263,6 +325,16 @@ impl NexSendCore {
             sse_active_by_ip: HashMap::new(),
             state_revision: 1,
             pairdrop_status: initial_pd_status,
+            relay_status: RelayConnectionStatus::default(),
+            clock_skew: ClockSkewWatch::default(),
+            evidence: NetworkEvidence::default(),
+            known_interfaces: Vec::new(),
+            address_changes: 0,
+            paired_addresses: HashMap::new(),
+            app_in_background: false,
+            quickshare_qr: None,
+            last_scan_ms: None,
+            older_version_seen_ms: None,
         };
         let created_ms = inner.browser_share.created_unix_ms;
         sync_local_pairing_ticket(&mut inner, created_ms);
@@ -275,10 +347,19 @@ impl NexSendCore {
             event_tx,
             decision_tx,
             reconfig_tx,
+            attention_tx: watch::channel(0).0,
+            mdns_answer_tx: broadcast::channel(32).0,
             outbound_tx,
             outbound_rx: Arc::new(Mutex::new(Some(outbound_rx))),
             pairdrop_hub_tx: Arc::new(Mutex::new(None)),
+            browser_downloads: Arc::default(),
         }
+    }
+
+    pub(crate) fn browser_downloads(&self) -> std::sync::MutexGuard<'_, BrowserDownloads> {
+        self.browser_downloads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     pub(crate) fn set_pairdrop_hub_tx(
@@ -517,6 +598,7 @@ impl NexSendCore {
         let localized_bundle = crate::i18n::get_localized_bundle(&guard.settings.locale_code);
         let local_pairing_uri = format_pairing_uri(&guard);
         let pairdrop_status = guard.pairdrop_status.clone();
+        let relay_status = guard.relay_status.clone();
         let mut pending_localsend_pin_prompts: Vec<PendingLocalSendPinPrompt> = guard
             .pending_localsend_pins
             .values()
@@ -524,6 +606,9 @@ impl NexSendCore {
             .map(|slot| slot.prompt.clone())
             .collect();
         pending_localsend_pin_prompts.sort_by(|a, b| a.transfer_id.cmp(&b.transfer_id));
+
+        let quickshare_qr_url =
+            guard.quickshare_qr.as_ref().filter(|qr| qr.is_valid(now_unix_ms)).map(|qr| qr.url());
 
         guard.state_revision = guard.state_revision.wrapping_add(1);
         let revision = guard.state_revision;
@@ -548,7 +633,9 @@ impl NexSendCore {
             offline_deliveries: guard.queue_scheduler.pending_offline_deliveries(),
             localized_bundle,
             pairdrop_status,
+            relay_status,
             pending_localsend_pin_prompts,
+            quickshare_qr_url,
         }
     }
 
@@ -618,11 +705,7 @@ impl NexSendCore {
                         restored = os_interfaces
                             .iter()
                             .filter(|iface| {
-                                if ignore_vpn {
-                                    is_safe_local_interface(iface)
-                                } else {
-                                    iface.is_up && !iface.is_loopback && !iface.ip_address.is_empty()
-                                }
+                                is_usable_local_interface(iface, ignore_vpn)
                             })
                             .map(|iface| iface.ip_address.clone())
                             .collect();
@@ -737,6 +820,7 @@ impl NexSendCore {
                             target_device_id: item.target_device_id,
                             target_addr,
                             paths: item.paths,
+                            interruptions: item.interruptions,
                         });
                     }
                 }
@@ -1115,8 +1199,16 @@ impl NexSendCore {
             }
 
             CoreCommand::UpdateSettings { mut settings } => {
+                settings.relay_server_url = settings.relay_server_url.trim().to_string();
+                // An address that was stored earlier must not block saving other settings.
+                if settings.relay_server_url != guard.settings.relay_server_url
+                    && !settings.relay_server_url.is_empty()
+                {
+                    crate::relay_net::RelayServerAddress::parse(&settings.relay_server_url)?;
+                }
                 let prev_localsend = guard.settings.enable_localsend_compat;
                 let prev_pairdrop = guard.settings.enable_pairdrop_compat;
+                let prev_quickshare = guard.settings.enable_quickshare_compat;
                 let reconfig_needed = guard.settings.discovery_port != settings.discovery_port
                     || guard.settings.transfer_port != settings.transfer_port
                     || guard.settings.browser_share_port != settings.browser_share_port
@@ -1135,6 +1227,7 @@ impl NexSendCore {
                     || guard.settings.localsend_pin != settings.localsend_pin
                     || prev_pairdrop != settings.enable_pairdrop_compat
                     || guard.settings.pairdrop_server_url != settings.pairdrop_server_url
+                    || prev_quickshare != settings.enable_quickshare_compat
                     || guard.settings.preferred_network_interface
                         != settings.preferred_network_interface;
 
@@ -1152,6 +1245,14 @@ impl NexSendCore {
                     remove_peers_by_protocol_locked(
                         &mut guard.discovery,
                         PeerProtocolKind::LocalSend,
+                        &mut events,
+                    );
+                }
+                if prev_quickshare && !settings.enable_quickshare_compat {
+                    guard.quickshare_qr = None;
+                    remove_peers_by_protocol_locked(
+                        &mut guard.discovery,
+                        PeerProtocolKind::QuickShare,
                         &mut events,
                     );
                 }
@@ -1281,50 +1382,32 @@ impl NexSendCore {
             }
 
             CoreCommand::RunDiagnostics { probe } => {
-                let report = analyze_diagnostics(&probe);
+                let network = guard.network_generation();
+                let evidence = guard.evidence.on_network(network);
+                let receiving = guard.server_running;
+                let mut report =
+                    analyze_diagnostics(&probe, &evidence, receiving, now_unix_ms);
+                if guard.clock_skew.seen_recently(now_unix_ms) {
+                    report.overall_healthy = false;
+                    report.findings.push(crate::diagnostics::clock_skew_finding());
+                }
                 events.push(CoreEvent::DiagnosticReportReady { report });
             }
 
-            CoreCommand::NotifyNetworkChanged { mut interfaces } => {
-                crate::net_discovery::prioritize_interfaces_by_preference(
-                    &mut interfaces,
-                    guard.settings.preferred_network_interface.as_deref(),
-                );
-                let mut valid_ips: Vec<String> = interfaces
-                    .iter()
-                    .filter(|iface| {
-                        if guard.settings.ignore_virtual_vpn_interfaces {
-                            is_safe_local_interface(iface)
-                        } else {
-                            iface.is_up && !iface.is_loopback && !iface.ip_address.is_empty()
-                        }
-                    })
-                    .map(|iface| iface.ip_address.clone())
-                    .collect();
-                if let Some(gw) = guard
-                    .active_hotspot
-                    .as_ref()
-                    .map(|hs| hs.gateway_ip.clone())
-                {
-                    if !valid_ips.is_empty() {
-                        guard.pre_hotspot_local_ips = Some(valid_ips.clone());
-                    }
-                    if !gw.trim().is_empty() {
-                        valid_ips.retain(|ip| ip != &gw);
-                        valid_ips.insert(0, gw);
-                    }
+            CoreCommand::SetAppInBackground { in_background } => {
+                if guard.app_in_background != in_background {
+                    guard.app_in_background = in_background;
+                    self.attention_tx.send_modify(|v| *v = v.wrapping_add(1));
                 }
-                if let Some(best_ip) = valid_ips.first().cloned() {
-                    guard.local_ips = valid_ips;
-                    guard
-                        .browser_share
-                        .update_network_address(best_ip, None);
-                    sync_local_pairing_ticket(&mut guard, now_unix_ms);
-                    events.push(CoreEvent::BrowserShareUpdated {
-                        snapshot: browser_share_snapshot_with_smart_qr(&guard, now_unix_ms),
-                    });
-                    notify_reconfig = true;
-                }
+            }
+
+            CoreCommand::NotifyNetworkChanged { interfaces } => {
+                apply_local_interfaces(&mut guard, interfaces);
+                sync_local_pairing_ticket(&mut guard, now_unix_ms);
+                events.push(CoreEvent::BrowserShareUpdated {
+                    snapshot: browser_share_snapshot_with_smart_qr(&guard, now_unix_ms),
+                });
+                notify_reconfig = true;
             }
 
             CoreCommand::SetThemePreference { theme } => {
@@ -1545,9 +1628,14 @@ impl NexSendCore {
                 guard.settings.discovery_port = discovery_port;
                 guard.settings.transfer_port = transfer_port;
                 guard.settings.browser_share_port = browser_share_port;
+                let is_new_filter = guard.settings.ignore_virtual_vpn_interfaces != ignore_vpn;
                 guard.settings.ignore_virtual_vpn_interfaces = ignore_vpn;
                 guard.settings.encryption_enabled = encryption_enabled;
                 guard.settings.normalize_consistency();
+                if is_new_filter && !guard.known_interfaces.is_empty() {
+                    let interfaces = std::mem::take(&mut guard.known_interfaces);
+                    apply_local_interfaces(&mut guard, interfaces);
+                }
                 let current_ip = guard
                     .local_ips
                     .first()
@@ -1868,6 +1956,7 @@ impl NexSendCore {
                         target_device_id,
                         target_addr,
                         paths,
+                        interruptions: 0,
                     });
                 } else {
                     guard.queue_scheduler.enqueue_offline_delivery(
@@ -1876,6 +1965,7 @@ impl NexSendCore {
                             target_device_id,
                             paths,
                             created_unix_ms: now_unix_ms,
+                            interruptions: 0,
                         },
                     );
                 }
@@ -1930,6 +2020,34 @@ impl NexSendCore {
                 events.push(CoreEvent::PairDropStatusUpdated {
                     status: guard.pairdrop_status.clone(),
                 });
+                notify_reconfig = true;
+            }
+
+            CoreCommand::SetQuickShareCompat { enabled } => {
+                guard.settings.enable_quickshare_compat = enabled;
+                if !enabled {
+                    guard.quickshare_qr = None;
+                    remove_peers_by_protocol_locked(
+                        &mut guard.discovery,
+                        PeerProtocolKind::QuickShare,
+                        &mut events,
+                    );
+                }
+                events.push(CoreEvent::SettingsUpdated {
+                    settings: guard.settings.clone(),
+                });
+                notify_reconfig = true;
+            }
+
+            CoreCommand::QuickShareShowQr => {
+                if !guard.settings.enable_quickshare_compat {
+                    return Err(CoreError::ActionUnavailable {
+                        message: "Turn on Quick Share first.".to_string(),
+                    });
+                }
+                // A new code each time: an old one could still be in a photo of the screen.
+                guard.quickshare_qr =
+                    Some(Arc::new(crate::quickshare_compat::QrSession::new(now_unix_ms)));
                 notify_reconfig = true;
             }
 
@@ -2144,6 +2262,23 @@ impl NexSendCore {
                 }
             };
 
+            let nearby_ip = dev.endpoints.iter().find_map(|ep| {
+                match ep.address.parse::<SocketAddr>().ok()?.ip() {
+                    std::net::IpAddr::V4(ip) if ep.kind == TransportKind::Lan => Some(ip),
+                    _ => None,
+                }
+            });
+            if let Some(ip) = nearby_ip {
+                let id = &dev.profile.device_id;
+                let is_paired =
+                    matches!(dev.trust_level, TrustLevel::Trusted | TrustLevel::MyDevice);
+                let has_room = guard.paired_addresses.len() < MAX_PAIRED_ADDRESSES
+                    || guard.paired_addresses.contains_key(id);
+                if is_paired && has_room {
+                    guard.paired_addresses.insert(id.clone(), ip);
+                }
+            }
+
             if let Some(new_ep) = upgraded_ep {
                 for session in guard.transfers.values_mut() {
                     if session.peer_device_id == dev.profile.device_id
@@ -2174,6 +2309,7 @@ impl NexSendCore {
                         target_device_id: item.target_device_id,
                         target_addr,
                         paths: item.paths,
+                        interruptions: item.interruptions,
                     });
                 }
             }
@@ -2217,6 +2353,247 @@ impl NexSendCore {
         for ev in events {
             let _ = self.event_tx.send(ev);
         }
+    }
+
+    /// Remembers how often a device says it sends a beacon.
+    pub(crate) fn note_beacon_interval(
+        &self,
+        device_id: &str,
+        interval_secs: Option<u64>,
+        now_unix_ms: u64,
+    ) {
+        let mut guard = self.inner.lock().expect("core mutex poisoned");
+        guard.discovery.note_beacon_interval(device_id, interval_secs);
+        if interval_secs.is_none() {
+            guard.older_version_seen_ms = Some(now_unix_ms);
+        }
+    }
+
+    /// Whether beacons may go out less often: nobody looks at the app, nothing is being sent and
+    /// no device in view depends on frequent beacons.
+    pub(crate) fn beacons_may_rest(&self, now_unix_ms: u64) -> bool {
+        let guard = self.inner.lock().expect("core mutex poisoned");
+        let is_recent = |at: Option<u64>, limit_ms| {
+            at.is_some_and(|at| now_unix_ms.saturating_sub(at) < limit_ms)
+        };
+        let is_transferring = guard.transfers.values().any(|transfer| {
+            matches!(
+                transfer.status,
+                TransferStatus::Queued
+                    | TransferStatus::AwaitingReceiverApproval
+                    | TransferStatus::InProgress
+                    | TransferStatus::VerifyingIntegrity
+            )
+        });
+        guard.app_in_background
+            && !is_recent(guard.last_scan_ms, SCAN_ATTENTION_MS)
+            && !is_recent(guard.older_version_seen_ms, OLDER_VERSION_ATTENTION_MS)
+            && !is_transferring
+    }
+
+    pub(crate) fn is_app_in_background(&self) -> bool {
+        self.inner.lock().expect("core mutex poisoned").app_in_background
+    }
+
+    /// Subscribes to the app coming to the front or leaving it.
+    /// Hands an answer about a NexSend device, received by another part of the app, to discovery.
+    pub(crate) fn pass_on_mdns_answer(&self, packet: &[u8], source: SocketAddr) {
+        let _ = self.mdns_answer_tx.send((packet.to_vec(), source));
+    }
+
+    pub(crate) fn subscribe_mdns_answers(&self) -> broadcast::Receiver<(Vec<u8>, SocketAddr)> {
+        self.mdns_answer_tx.subscribe()
+    }
+
+    pub(crate) fn subscribe_attention(&self) -> watch::Receiver<u64> {
+        self.attention_tx.subscribe()
+    }
+
+    /// Notes that someone searches for devices.
+    pub(crate) fn note_scan(&self, now_unix_ms: u64) {
+        self.inner.lock().expect("core mutex poisoned").last_scan_ms = Some(now_unix_ms);
+    }
+
+    pub(crate) fn current_settings(&self) -> AppSettings {
+        self.inner.lock().expect("core mutex poisoned").settings.clone()
+    }
+
+    pub(crate) fn local_ips(&self) -> Vec<String> {
+        self.inner.lock().expect("core mutex poisoned").local_ips.clone()
+    }
+
+    /// The Quick Share QR code that is valid now.
+    pub(crate) fn quickshare_qr(&self) -> Option<Arc<crate::quickshare_compat::QrSession>> {
+        let guard = self.inner.lock().expect("core mutex poisoned");
+        guard.quickshare_qr.clone().filter(|qr| qr.is_valid(wall_clock_ms()))
+    }
+
+    /// Sets the code both devices show for an outgoing transfer.
+    pub(crate) fn set_transfer_verification_code(
+        &self,
+        transfer_id: &str,
+        code: Option<String>,
+        now_unix_ms: u64,
+    ) {
+        let progress = {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            let Some(session) = guard.transfers.get_mut(transfer_id) else {
+                return;
+            };
+            session.verification_code = code;
+            session.snapshot(now_unix_ms)
+        };
+        let _ = self.event_tx.send(CoreEvent::TransferProgressUpdated { progress });
+    }
+
+    pub(crate) fn effective_visibility(&self, now_unix_ms: u64) -> VisibilityMode {
+        self.inner
+            .lock()
+            .expect("core mutex poisoned")
+            .discovery
+            .effective_visibility(now_unix_ms)
+    }
+
+    pub(crate) fn trusted_contact_ids(&self) -> Vec<String> {
+        let guard = self.inner.lock().expect("core mutex poisoned");
+        crate::net_discovery::trusted_contact_device_ids(&guard.trust_store.all_records())
+    }
+
+    /// Where paired devices were last seen, this run only.
+    pub(crate) fn known_lan_addresses(&self) -> Vec<std::net::Ipv4Addr> {
+        let guard = self.inner.lock().expect("core mutex poisoned");
+        guard.paired_addresses.values().copied().collect()
+    }
+
+    /// A number that changes whenever this device joins, leaves or switches a network.
+    pub(crate) fn network_generation(&self) -> u64 {
+        self.inner.lock().expect("core mutex poisoned").network_generation()
+    }
+
+    /// Notes that `evidence` arrived from `source`, unless that is this device itself or a
+    /// virtual machine on it.
+    pub(crate) fn note_evidence(
+        &self,
+        evidence: Evidence,
+        source: std::net::IpAddr,
+        now_unix_ms: u64,
+    ) {
+        {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            let network = guard.network_generation();
+            // Looking up the addresses of this device costs time, so not for every packet.
+            if !guard.evidence.is_due(evidence, network, now_unix_ms) {
+                return;
+            }
+        }
+        if !crate::net_discovery::is_other_device_nearby(source) {
+            return;
+        }
+        let mut guard = self.inner.lock().expect("core mutex poisoned");
+        let network = guard.network_generation();
+        guard.evidence.note(evidence, network, now_unix_ms);
+    }
+
+    /// Native devices that went quiet and should be asked whether they are still there.
+    pub(crate) fn silent_peers(&self, now_unix_ms: u64) -> Vec<DiscoveredDevice> {
+        self.inner
+            .lock()
+            .expect("core mutex poisoned")
+            .discovery
+            .silent_peers(now_unix_ms)
+    }
+
+    /// Records how the relay connection is doing and tells the apps when that changed.
+    pub(crate) fn update_relay_status(&self, phase: RelayConnectionPhase, reason: Option<String>) {
+        let status = RelayConnectionStatus { phase, reason };
+        {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            if guard.relay_status == status {
+                return;
+            }
+            guard.relay_status = status.clone();
+        }
+        let _ = self.event_tx.send(CoreEvent::RelayStatusChanged { status });
+    }
+
+    /// Tells the user when a beacon was refused only because of its time.
+    ///
+    /// The beacon may be an old recording, so it never adds a device or touches a trust record.
+    pub(crate) fn note_rejected_beacon(
+        &self,
+        beacon: &crate::net_discovery::DiscoveryBeacon,
+        now_unix_ms: u64,
+    ) {
+        let skew_ms = now_unix_ms.abs_diff(beacon.timestamp_unix_ms);
+        if skew_ms <= crate::net_discovery::MAX_BEACON_SKEW_MS {
+            return;
+        }
+        {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            let since_check =
+                ClockSkewWatch::elapsed(guard.clock_skew.last_checked_ms, now_unix_ms);
+            if since_check < CLOCK_SKEW_CHECK_INTERVAL_MS
+                || guard.trust_store.is_blocked(&beacon.profile.device_id)
+            {
+                return;
+            }
+            guard.clock_skew.last_checked_ms = Some(now_unix_ms);
+        }
+        if !beacon.verify() {
+            return;
+        }
+        let notify = {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            guard.clock_skew.last_seen_ms = Some(now_unix_ms);
+            let since_notice =
+                ClockSkewWatch::elapsed(guard.clock_skew.last_notice_ms, now_unix_ms);
+            let due = since_notice >= CLOCK_SKEW_NOTICE_INTERVAL_MS;
+            if due {
+                guard.clock_skew.last_notice_ms = Some(now_unix_ms);
+            }
+            due
+        };
+        if notify {
+            tracing::warn!(skew_ms, "Refused a correctly signed beacon with a wrong time");
+            let _ = self.event_tx.send(CoreEvent::ErrorBanner {
+                user_message: crate::diagnostics::CLOCK_SKEW_MESSAGE.to_string(),
+            });
+        }
+    }
+
+    /// Addresses to try for a connection to `first`: that one, then the other addresses of the
+    /// same device, best first.
+    pub(crate) fn connect_candidates(
+        &self,
+        transfer_id: Option<&str>,
+        first: SocketAddr,
+    ) -> Vec<SocketAddr> {
+        const MAX_CANDIDATES: usize = 4;
+        let guard = self.inner.lock().expect("core mutex poisoned");
+        let first_str = first.to_string();
+        let peer = transfer_id
+            .and_then(|tid| guard.transfers.get(tid))
+            .and_then(|session| guard.discovery.get_peer(&session.peer_device_id))
+            .cloned()
+            .or_else(|| {
+                guard.discovery.sorted_peers().into_iter().find(|peer| {
+                    peer.endpoints.iter().any(|ep| ep.address == first_str)
+                })
+            })
+            .filter(|peer| peer.protocol_kind == PeerProtocolKind::NexSend);
+        let mut candidates = vec![first];
+        for endpoint in peer.iter().flat_map(|peer| &peer.endpoints) {
+            if !guard.transport_manager.enabled_transports.contains(&endpoint.kind) {
+                continue;
+            }
+            if let Ok(addr) = endpoint.address.parse::<SocketAddr>() {
+                if !candidates.contains(&addr) {
+                    candidates.push(addr);
+                }
+            }
+        }
+        candidates.truncate(MAX_CANDIDATES);
+        candidates
     }
 
     /// Updates live PairDrop adapter status and emits `PairDropStatusUpdated`.
@@ -2795,6 +3172,69 @@ impl NexSendCore {
         override_save_dir: Option<&Path>,
         now_unix_ms: u64,
     ) -> CoreResult<Vec<CoreEvent>> {
+        self.register_incoming_offer(
+            transfer_id.into(),
+            sender,
+            sender_proof,
+            items,
+            text_preview,
+            transport,
+            chunk_size_bytes,
+            session_nonce,
+            None,
+            verify_storage,
+            override_save_dir,
+            now_unix_ms,
+        )
+    }
+
+    /// Registers an incoming offer of a protocol that has its own code for the user to compare.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn handle_incoming_transfer_offer_with_code(
+        &self,
+        transfer_id: &str,
+        sender: DeviceProfile,
+        sender_proof: SenderIdentityProof,
+        items: Vec<TransferItemManifest>,
+        text_preview: Option<String>,
+        transport: TransportKind,
+        chunk_size_bytes: u32,
+        code: Option<SasVerification>,
+        override_save_dir: Option<&Path>,
+        now_unix_ms: u64,
+    ) -> CoreResult<Vec<CoreEvent>> {
+        self.register_incoming_offer(
+            transfer_id.to_string(),
+            sender,
+            sender_proof,
+            items,
+            text_preview,
+            transport,
+            chunk_size_bytes,
+            b"",
+            code,
+            false,
+            override_save_dir,
+            now_unix_ms,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn register_incoming_offer(
+        &self,
+        transfer_id: String,
+        sender: DeviceProfile,
+        sender_proof: SenderIdentityProof,
+        items: Vec<TransferItemManifest>,
+        text_preview: Option<String>,
+        transport: TransportKind,
+        chunk_size_bytes: u32,
+        session_nonce: &[u8],
+        code: Option<SasVerification>,
+        verify_storage: bool,
+        override_save_dir: Option<&Path>,
+        now_unix_ms: u64,
+    ) -> CoreResult<Vec<CoreEvent>> {
         let sender_is_verified = sender_proof == SenderIdentityProof::Verified;
         let mut total_bytes = 0u64;
         let mut sanitized_items = Vec::with_capacity(items.len());
@@ -2883,7 +3323,7 @@ impl NexSendCore {
             QuickSaveMode::On => total_bytes <= max_auto_bytes,
         };
 
-        let tid = transfer_id.into();
+        let tid = transfer_id;
         // The transfer id is chosen by the sender. Replacing a live session under the same id
         // would let a second offer ride on the consent given to the first, or overwrite one of
         // our own outgoing transfers.
@@ -2918,7 +3358,9 @@ impl NexSendCore {
             guard.transfers.insert(tid, session);
             events.push(CoreEvent::TransferProgressUpdated { progress: snap });
         } else {
-            let sas = if !session_nonce.is_empty()
+            let sas = if code.is_some() {
+                code
+            } else if !session_nonce.is_empty()
                 && guard.settings.require_sas_verification_on_first_connect
                 && trust_level == TrustLevel::Unknown
             {
@@ -2960,6 +3402,11 @@ impl NexSendCore {
             }
         })?;
         session.restore_verified_chunks(bitmap);
+        // Everything may have arrived in an earlier attempt. The files are still to be checked and
+        // saved, and that can fail.
+        if session.status == TransferStatus::Completed {
+            session.status = TransferStatus::VerifyingIntegrity;
+        }
         Ok(())
     }
 
@@ -4343,6 +4790,7 @@ impl NexSendCore {
                     target_device_id: item.target_device_id,
                     target_addr,
                     paths: item.paths,
+                    interruptions: item.interruptions,
                 });
             }
             dev
@@ -4485,8 +4933,28 @@ impl NexSendCore {
     }
 
     /// Re-queues an offline delivery if a transient connection attempt failed while the peer flapped.
-    pub(crate) fn requeue_offline_delivery(&self, delivery: crate::queue::PendingOfflineDelivery) {
+    /// Keeps a delivery whose connection failed for the next time the device is seen.
+    ///
+    /// A transfer that had already begun has ended as failed, so the next attempt needs an id of
+    /// its own. It continues where this one stopped.
+    pub(crate) fn requeue_offline_delivery(
+        &self,
+        mut delivery: crate::queue::PendingOfflineDelivery,
+    ) {
         let mut guard = self.inner.lock().expect("core mutex poisoned");
+        match guard.transfers.get(&delivery.queue_id).map(|session| &session.status) {
+            None => {}
+            Some(TransferStatus::Cancelled | TransferStatus::Declined) => return,
+            Some(_) => {
+                delivery.interruptions += 1;
+                if delivery.interruptions > crate::queue::MAX_OFFLINE_DELIVERY_INTERRUPTIONS {
+                    return;
+                }
+                guard.transfer_counter += 1;
+                delivery.queue_id =
+                    format!("offline-q-{}-{}", guard.transfer_counter, delivery.created_unix_ms);
+            }
+        }
         guard.queue_scheduler.enqueue_offline_delivery(delivery);
     }
 
@@ -4575,6 +5043,43 @@ fn compute_ble_discovery_state(guard: &mut CoreInner, now_unix_ms: u64) -> (bool
     (should_enable, bytes)
 }
 
+/// Takes over the network adapters of this device and keeps the usable addresses, best one first.
+fn apply_local_interfaces(guard: &mut CoreInner, mut interfaces: Vec<NetworkInterfaceInfo>) {
+    settle_self_assigned_addresses(&mut interfaces, |iface| iface);
+    crate::net_discovery::prioritize_interfaces_by_preference(
+        &mut interfaces,
+        guard.settings.preferred_network_interface.as_deref(),
+    );
+    let mut valid_ips: Vec<String> = interfaces
+        .iter()
+        .filter(|iface| {
+            is_usable_local_interface(iface, guard.settings.ignore_virtual_vpn_interfaces)
+        })
+        .map(|iface| iface.ip_address.clone())
+        .collect();
+    guard.known_interfaces = interfaces;
+    if let Some(gw) = guard.active_hotspot.as_ref().map(|hs| hs.gateway_ip.clone()) {
+        if !valid_ips.is_empty() {
+            guard.pre_hotspot_local_ips = Some(valid_ips.clone());
+        }
+        if !gw.trim().is_empty() {
+            valid_ips.retain(|ip| ip != &gw);
+            valid_ips.insert(0, gw);
+        }
+    }
+    // Without a local network the old address must go: a web link or QR code made from it would
+    // point at a device that is not there.
+    if valid_ips.is_empty() {
+        valid_ips.push("127.0.0.1".to_string());
+    }
+    if guard.local_ips != valid_ips {
+        guard.address_changes = guard.address_changes.wrapping_add(1);
+    }
+    let best_ip = valid_ips[0].clone();
+    guard.local_ips = valid_ips;
+    guard.browser_share.update_network_address(best_ip, None);
+}
+
 fn sync_local_pairing_ticket(guard: &mut CoreInner, _now_unix_ms: u64) {
     // Never insert this device's own 6-digit code or profile into `short_code_tickets` or `peers`
     // so local manual-code lookups can never self-pair.
@@ -4661,6 +5166,22 @@ fn apply_incoming_transfer_response(
                 transfer_id: transfer_id.to_string(),
             }
         })?;
+
+        // The sender gave up, or the request was answered or ran out of time.
+        if matches!(
+            session.status,
+            TransferStatus::Declined
+                | TransferStatus::Cancelled
+                | TransferStatus::Completed
+                | TransferStatus::Failed { .. }
+        ) {
+            if decision == ReceiverDecisionChoice::Decline {
+                return Ok(());
+            }
+            return Err(CoreError::ActionUnavailable {
+                message: "This request has ended. Ask the sender to send it again.".to_string(),
+            });
+        }
 
         if decision != ReceiverDecisionChoice::Decline {
             if let Some(subset) = accepted_file_ids {

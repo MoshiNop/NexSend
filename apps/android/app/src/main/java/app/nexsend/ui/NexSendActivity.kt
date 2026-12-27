@@ -64,7 +64,12 @@ class NexSendActivity : ComponentActivity() {
 
         setContent {
             val liveBridgeOpt by viewModel.bridgeFlow.collectAsState()
-            val activeBridge = liveBridgeOpt ?: viewModel.ensureLiveBridge()
+            // While the app is closing the last engine stays on screen instead of a new one starting.
+            val lastBridge = remember { arrayOfNulls<NexSendAndroidBridge>(1) }
+            val activeBridge = liveBridgeOpt
+                ?: lastBridge[0]?.takeIf { isFinishing }
+                ?: viewModel.ensureLiveBridge()
+            SideEffect { lastBridge[0] = activeBridge }
             val uiState by viewModel.uiState.collectAsState()
             val currentTabName by viewModel.currentTabName.collectAsState()
             val searchQuery by viewModel.searchQuery.collectAsState()

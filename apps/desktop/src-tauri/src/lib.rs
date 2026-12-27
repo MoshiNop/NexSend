@@ -5,19 +5,24 @@
 //! encrypted Safe Vault (Argon2id key file), OS Recycle Bin / FreeDesktop Trash, Storage Summary,
 //! native clipboard paste, polite OS notifications, autostart, system tray, and single-instance handoff.
 
+pub mod firewall;
 pub mod tools;
 
 use nexsend_core::boundary::{CoreEvent, HotspotCredentials, PlatformHardwareAdapter};
-use nexsend_core::diagnostics::{analyze_diagnostics, DiagnosticProbeInput, DiagnosticReport};
+use nexsend_core::diagnostics::{DiagnosticProbeInput, DiagnosticReport};
 use nexsend_core::discovery::{is_safe_local_interface, DiscoveredDevice, NetworkInterfaceInfo};
 use nexsend_core::error::{CoreError, CoreResult};
 use nexsend_core::folder_scanner::scan_paths_for_transfer;
 use nexsend_core::identity::{DeviceFormFactor, DevicePlatform};
-use nexsend_core::net_discovery::{probe_resolved_events, BeaconKind, UdpDiscoveryNode};
+use nexsend_core::net_discovery::{
+    enumerate_os_network_interfaces, probe_resolved_events, UdpDiscoveryNode,
+};
 use nexsend_core::net_transport::{
     send_files_over_lan, CompletedLanTransfer, OutgoingFileSpec,
 };
 use nexsend_core::net_web_share::generate_qr_svg;
+use nexsend_core::qr::QrMatrix;
+use nexsend_core::network_watch::watch_local_networks;
 use nexsend_core::protocol_adapter::{PeerTransferTarget, ProtocolRegistry};
 use nexsend_core::runtime::{NexSendRuntime, RuntimeConfig};
 use nexsend_core::settings::{AppSettings, SaveLocationRules};
@@ -27,7 +32,7 @@ use nexsend_core::{CoreCommand, CoreStateSnapshot, NexSendCore};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -48,7 +53,6 @@ use tools::{
 
 const PROGRESS_IPC_THROTTLE: Duration = Duration::from_millis(65); // ~15 Hz max per transfer_id
 const STATE_SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
-const NETWORK_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 const CLIPBOARD_SYNC_POLL_INTERVAL: Duration = Duration::from_millis(1500);
 const NOTIFICATION_COOLDOWN: Duration = Duration::from_secs(2);
 const AUTO_RECONNECT_RETRY_DELAY: Duration = Duration::from_millis(1500);
@@ -79,6 +83,9 @@ pub struct SnapshotWithQr {
     pub qr_svg: String,
     pub pairing_qr_svg: String,
     pub pairing_uri: String,
+    /// The Quick Share code while one is valid.
+    #[serde(default)]
+    pub quickshare_qr_svg: Option<String>,
     #[serde(default)]
     pub retryable_transfer_ids: Vec<String>,
 }
@@ -619,6 +626,11 @@ impl DesktopShellState {
         };
         let pairing_qr_svg =
             generate_qr_svg(&pairing_uri, &snapshot.browser_share.short_access_code);
+        let quickshare_qr_svg = snapshot
+            .quickshare_qr_url
+            .as_deref()
+            .and_then(|url| QrMatrix::encode_text(url).ok())
+            .map(|matrix| matrix.to_svg(None));
         let mut retryable_transfer_ids: Vec<String> = self
             .outgoing_retry_specs
             .lock()
@@ -632,6 +644,7 @@ impl DesktopShellState {
             qr_svg,
             pairing_qr_svg,
             pairing_uri,
+            quickshare_qr_svg,
             retryable_transfer_ids,
         }
     }
@@ -1434,7 +1447,7 @@ impl DesktopShellState {
                 rt_guard.as_ref().map(|rt| rt.udp_node())
             };
             if let Some(node) = udp_node {
-                node.probe_local_subnets_for_core(&self.core).await;
+                node.scan_in_background(&self.core, None).await;
             }
         }
         Ok(())
@@ -1528,15 +1541,13 @@ impl DesktopShellState {
 
     pub fn firewall_remediation_command(executable_path: &str) -> String {
         if cfg!(target_os = "windows") {
-            format!(
-                "netsh advfirewall firewall add rule name=\"NexSend Local Sharing\" dir=in action=allow program=\"{executable_path}\" enable=yes profile=private"
-            )
+            firewall::allow_commands("netsh", executable_path, false)
         } else if cfg!(target_os = "macos") {
             format!(
                 "sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add \"{executable_path}\" && sudo /usr/libexec/ApplicationFirewall/socketfilterfw --unblockapp \"{executable_path}\""
             )
         } else {
-            "sudo ufw allow 53318:53320/tcp && sudo ufw allow 53318:53320/udp".to_string()
+            "sudo ufw allow 53318:53321/tcp && sudo ufw allow 53318:53320/udp".to_string()
         }
     }
 
@@ -1555,266 +1566,30 @@ impl DesktopShellState {
 // Native GetAdaptersAddresses (Windows) & Network Interface Detection
 // ============================================================================
 
-#[cfg(target_os = "windows")]
-unsafe fn pwstr_to_string(ptr: *const u16) -> String {
-    if ptr.is_null() {
-        return String::new();
-    }
-    let mut len = 0usize;
-    while len < 512 && *ptr.add(len) != 0 {
-        len += 1;
-    }
-    String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
-}
-
-#[cfg(target_os = "windows")]
-fn is_windows_vpn_description(friendly: &str, description: &str) -> bool {
-    let combined = format!(
-        "{} {}",
-        friendly.to_ascii_lowercase(),
-        description.to_ascii_lowercase()
-    );
-    const VPN_TOKENS: &[&str] = &[
-        "wireguard",
-        "wintun",
-        "tailscale",
-        "zerotier",
-        "tap-windows",
-        "tap-win32",
-        "openvpn",
-        "protonvpn",
-        "nordlynx",
-        "cisco anyconnect",
-        "fortinet",
-        "pangp",
-        "hyper-v",
-        "vethernet",
-        "vmware",
-        "virtualbox",
-        "wsl",
-    ];
-    VPN_TOKENS.iter().any(|tok| combined.contains(tok))
-}
-
-/// Enumerates detected local IPv4 network interfaces with VPN/tunnel metadata
-/// (using native `GetAdaptersAddresses` on Windows — locale-independent, zero child processes).
+/// Lists the local IPv4 addresses with the name of their network adapter.
 pub fn detect_network_interfaces() -> Vec<NetworkInterfaceInfo> {
-    let mut interfaces = Vec::new();
-    let mut seen_ips = BTreeSet::new();
-
-    #[cfg(target_os = "windows")]
-    {
-        use windows_sys::Win32::Foundation::ERROR_BUFFER_OVERFLOW;
-        use windows_sys::Win32::NetworkManagement::IpHelper::{
-            GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IF_TYPE_PPP,
-            IF_TYPE_SOFTWARE_LOOPBACK, IF_TYPE_TUNNEL, IP_ADAPTER_UNICAST_ADDRESS_LH,
-        };
-        use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
-
-        const IF_OPER_STATUS_UP: i32 = 1;
-
-        #[repr(C)]
-        struct IpAdapterAddressesHead {
-            alignment: u64,
-            next: *mut IpAdapterAddressesHead,
-            adapter_name: *mut u8,
-            first_unicast_address: *mut IP_ADAPTER_UNICAST_ADDRESS_LH,
-            first_anycast_address: *mut core::ffi::c_void,
-            first_multicast_address: *mut core::ffi::c_void,
-            first_dns_server_address: *mut core::ffi::c_void,
-            dns_suffix: *mut u16,
-            description: *mut u16,
-            friendly_name: *mut u16,
-            physical_address: [u8; 8],
-            physical_address_length: u32,
-            flags: u32,
-            mtu: u32,
-            if_type: u32,
-            oper_status: i32,
-        }
-
-        #[link(name = "iphlpapi")]
-        extern "system" {
-            fn GetAdaptersAddresses(
-                family: u32,
-                flags: u32,
-                reserved: *const core::ffi::c_void,
-                adapter_addresses: *mut IpAdapterAddressesHead,
-                size_pointer: *mut u32,
-            ) -> u32;
-        }
-
-        let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
-        let mut buf_len: u32 = 32 * 1024;
-        // u64-aligned backing buffer for IP_ADAPTER_ADDRESSES_LH linked list
-        let mut buf: Vec<u64> = vec![0u64; (buf_len as usize).div_ceil(8)];
-
-        let mut ret = unsafe {
-            GetAdaptersAddresses(
-                AF_INET as u32,
-                flags,
-                std::ptr::null(),
-                buf.as_mut_ptr() as *mut IpAdapterAddressesHead,
-                &mut buf_len,
-            )
-        };
-        if ret == ERROR_BUFFER_OVERFLOW && buf_len <= 512 * 1024 {
-            buf.resize((buf_len as usize).div_ceil(8), 0);
-            ret = unsafe {
-                GetAdaptersAddresses(
-                    AF_INET as u32,
-                    flags,
-                    std::ptr::null(),
-                    buf.as_mut_ptr() as *mut IpAdapterAddressesHead,
-                    &mut buf_len,
-                )
-            };
-        }
-
-        if ret == 0 {
-            let mut cur = buf.as_ptr() as *const IpAdapterAddressesHead;
-            while !cur.is_null() {
-                let adapter = unsafe { &*cur };
-                let friendly = unsafe { pwstr_to_string(adapter.friendly_name) };
-                let description = unsafe { pwstr_to_string(adapter.description) };
-                let is_up = adapter.oper_status == IF_OPER_STATUS_UP;
-                let if_loopback = adapter.if_type == IF_TYPE_SOFTWARE_LOOPBACK;
-                let if_tunnel =
-                    adapter.if_type == IF_TYPE_TUNNEL || adapter.if_type == IF_TYPE_PPP;
-
-                let mut ua_ptr = adapter.first_unicast_address;
-                while !ua_ptr.is_null() {
-                    let ua = unsafe { &*ua_ptr };
-                    let sa_ptr = ua.Address.lpSockaddr;
-                    if !sa_ptr.is_null() && unsafe { (*sa_ptr).sa_family } == AF_INET {
-                        let sin = unsafe { &*(sa_ptr as *const SOCKADDR_IN) };
-                        let octets = unsafe { sin.sin_addr.S_un.S_un_b };
-                        let ip = Ipv4Addr::new(octets.s_b1, octets.s_b2, octets.s_b3, octets.s_b4);
-                        let ip_str = ip.to_string();
-                        if !ip.is_link_local() && seen_ips.insert(ip_str.clone()) {
-                            let is_loopback = if_loopback || ip.is_loopback();
-                            let base_info = NetworkInterfaceInfo {
-                                name: if friendly.is_empty() {
-                                    description.clone()
-                                } else {
-                                    friendly.clone()
-                                },
-                                ip_address: ip_str,
-                                is_loopback,
-                                is_up,
-                                is_vpn_or_tunnel: false,
-                            };
-                            let is_vpn = !is_loopback
-                                && (if_tunnel
-                                    || is_windows_vpn_description(&friendly, &description)
-                                    || !is_safe_local_interface(&base_info));
-                            interfaces.push(NetworkInterfaceInfo {
-                                is_vpn_or_tunnel: is_vpn,
-                                ..base_info
-                            });
-                        }
-                    }
-                    ua_ptr = ua.Next;
-                }
-                cur = adapter.next;
-            }
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(out) = std::process::Command::new("ifconfig").output() {
-            let txt = String::from_utf8_lossy(&out.stdout);
-            let mut iface_name = String::new();
-            let mut iface_up = true;
-            for line in txt.lines() {
-                if !line.starts_with('\t') && !line.starts_with(' ') {
-                    if let Some((name, rest)) = line.split_once(':') {
-                        iface_name = name.trim().to_string();
-                        iface_up = rest.contains("<UP") || rest.contains(",UP,");
-                    }
-                    continue;
-                }
-                let trimmed = line.trim();
-                if let Some(rest) = trimmed.strip_prefix("inet ") {
-                    let ip_str = rest.split_whitespace().next().unwrap_or("");
-                    if let Ok(ip) = ip_str.parse::<Ipv4Addr>() {
-                        if !ip.is_link_local() && seen_ips.insert(ip_str.to_string()) {
-                            let info = NetworkInterfaceInfo {
-                                name: iface_name.clone(),
-                                ip_address: ip_str.to_string(),
-                                is_loopback: ip.is_loopback(),
-                                is_up: iface_up,
-                                is_vpn_or_tunnel: false,
-                            };
-                            interfaces.push(NetworkInterfaceInfo {
-                                is_vpn_or_tunnel: !ip.is_loopback()
-                                    && !is_safe_local_interface(&info),
-                                ..info
-                            });
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        if let Ok(out) = std::process::Command::new("ip")
-            .args(["-4", "-o", "addr", "show", "up"])
-            .output()
-        {
-            let txt = String::from_utf8_lossy(&out.stdout);
-            for line in txt.lines() {
-                let cols: Vec<&str> = line.split_whitespace().collect();
-                if cols.len() >= 4 {
-                    let if_name = cols[1];
-                    let ip_str = cols[3].split('/').next().unwrap_or("");
-                    if let Ok(ip) = ip_str.parse::<Ipv4Addr>() {
-                        if !ip.is_link_local() && seen_ips.insert(ip_str.to_string()) {
-                            let info = NetworkInterfaceInfo {
-                                name: if_name.to_string(),
-                                ip_address: ip_str.to_string(),
-                                is_loopback: ip.is_loopback(),
-                                is_up: true,
-                                is_vpn_or_tunnel: false,
-                            };
-                            interfaces.push(NetworkInterfaceInfo {
-                                is_vpn_or_tunnel: !ip.is_loopback()
-                                    && !is_safe_local_interface(&info),
-                                ..info
-                            });
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    interfaces
+    enumerate_os_network_interfaces()
 }
 
-/// Enumerates non-loopback local LAN IPv4 addresses without requiring internet connectivity.
+/// Lists the LAN addresses of this computer, the best one first. Works without internet.
 pub fn detect_local_ips() -> Vec<String> {
-    let mut found = Vec::new();
-    let mut seen = BTreeSet::new();
-
-    for iface in detect_network_interfaces() {
-        if iface.is_up && is_safe_local_interface(&iface) && seen.insert(iface.ip_address.clone()) {
-            found.push(iface.ip_address);
+    let interfaces = detect_network_interfaces();
+    let mut found: Vec<String> = Vec::new();
+    for iface in interfaces.iter().filter(|iface| is_safe_local_interface(iface)) {
+        if !found.contains(&iface.ip_address) {
+            found.push(iface.ip_address.clone());
         }
     }
 
-    // UDP outbound socket fallback (prefers RFC1918 offline LAN routes before internet fallback)
-    for target in ["192.168.1.1:80", "10.0.0.1:80", "172.16.0.1:80", "8.8.8.8:80"] {
-        if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
-            if sock.connect(target).is_ok() {
-                if let Ok(local) = sock.local_addr() {
-                    let ip = local.ip().to_string();
-                    if !ip.starts_with("127.") && !ip.contains(':') && seen.insert(ip.clone()) {
-                        found.push(ip);
-                    }
+    // If the system lists no adapters at all, ask which address it would use for a local one.
+    if interfaces.is_empty() {
+        for target in ["192.168.1.1:80", "10.0.0.1:80", "172.16.0.1:80"] {
+            let local = UdpSocket::bind("0.0.0.0:0")
+                .and_then(|sock| sock.connect(target).and_then(|()| sock.local_addr()));
+            if let Ok(local) = local {
+                let ip = local.ip().to_string();
+                if !local.ip().is_loopback() && !found.contains(&ip) {
+                    found.push(ip);
                 }
             }
         }
@@ -2236,9 +2011,6 @@ async fn cmd_scan_network(
     state: tauri::State<'_, Arc<DesktopShellState>>,
     subnet_prefix: Option<String>,
 ) -> Result<bool, String> {
-    let snap = state.core.state_snapshot(now_ms());
-    let disc_port = snap.settings.discovery_port;
-
     let udp_node = {
         let rt_guard = state.runtime.lock().await;
         rt_guard.as_ref().map(|rt| rt.udp_node())
@@ -2247,56 +2019,13 @@ async fn cmd_scan_network(
         return Ok(false);
     };
 
-    if let Some(prefix_str) = subnet_prefix {
-        let mcast_ip: [u8; 4] = snap
-            .settings
-            .multicast_address
-            .parse::<Ipv4Addr>()
-            .map(|ip| ip.octets())
-            .unwrap_or([224, 0, 0, 167]);
-        let identity = state.core.local_identity();
-        let tx_port = snap.settings.transfer_port;
-        let room = state.core.active_room_code();
-        let short_code = Some(state.core.local_short_access_code());
-        let _ = node
-            .send_beacon_with_identity_and_code(
-                BeaconKind::Probe,
-                SocketAddr::from(([255, 255, 255, 255], disc_port)),
-                &identity,
-                tx_port,
-                room.clone(),
-                short_code.clone(),
-            )
-            .await;
-        let _ = node
-            .send_beacon_with_identity_and_code(
-                BeaconKind::Probe,
-                SocketAddr::from((mcast_ip, disc_port)),
-                &identity,
-                tx_port,
-                room.clone(),
-                short_code.clone(),
-            )
-            .await;
-        let octets: Vec<u8> = prefix_str
-            .trim_end_matches('.')
-            .split('.')
-            .filter_map(|p| p.parse::<u8>().ok())
-            .collect();
-        if octets.len() == 3 {
-            node.scan_subnet_with_identity_and_code(
-                &identity,
-                tx_port,
-                [octets[0], octets[1], octets[2]],
-                disc_port,
-                room,
-                short_code,
-            )
-            .await;
-        }
-    } else {
-        node.probe_local_subnets_for_core(&state.core).await;
-    }
+    let octets: Vec<u8> = subnet_prefix
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .split('.')
+        .filter_map(|p| p.parse::<u8>().ok())
+        .collect();
+    node.scan_in_background(&state.core, <[u8; 3]>::try_from(octets).ok()).await;
     let _ = state.dispatch(CoreCommand::ScanCompatPeers);
     Ok(true)
 }
@@ -2730,6 +2459,32 @@ async fn cmd_trash_empty(
         .map_err(|e| e.to_string())?
 }
 
+/// Whether the system firewall keeps other devices from reaching this computer right now.
+#[tauri::command]
+async fn cmd_firewall_blocked(
+    state: tauri::State<'_, Arc<DesktopShellState>>,
+) -> Result<bool, String> {
+    let settings = state.core.state_snapshot(now_ms()).settings;
+    tokio::task::spawn_blocking(move || {
+        firewall::blocks_other_devices(settings.discovery_port, settings.transfer_port)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Opens the Windows permission window and, if the user agrees, adds the firewall rule.
+#[tauri::command]
+async fn cmd_firewall_allow(
+    state: tauri::State<'_, Arc<DesktopShellState>>,
+) -> Result<(), String> {
+    let settings = state.core.state_snapshot(now_ms()).settings;
+    tokio::task::spawn_blocking(move || {
+        firewall::allow_other_devices(settings.discovery_port, settings.transfer_port)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn cmd_firewall_command() -> String {
     let exe = std::env::current_exe()
@@ -2987,70 +2742,61 @@ async fn cmd_run_diagnostics(
     let transfer_port = snap.settings.transfer_port;
     let discovery_port = snap.settings.discovery_port;
     let core = state.core.clone();
-    let (probe, report) = tokio::task::spawn_blocking(move || {
+    let probe = tokio::task::spawn_blocking(move || {
         let interfaces = detect_network_interfaces();
         let tcp_listener_reachable = TcpStream::connect_timeout(
             &SocketAddr::from(([127, 0, 0, 1], transfer_port)),
             Duration::from_millis(300),
         )
         .is_ok();
-        let udp_broadcast_receiving = UdpSocket::bind("0.0.0.0:0")
-            .and_then(|sock| {
-                sock.send_to(
-                    b"NEXSEND_DIAG",
-                    SocketAddr::from(([127, 0, 0, 1], discovery_port)),
-                )
-            })
-            .is_ok();
-        let multicast_receiving = interfaces.iter().any(|i| i.is_up && is_safe_local_interface(i))
-            && udp_broadcast_receiving;
         let firewall_rule_installed =
             check_os_firewall_rule_installed(discovery_port, transfer_port);
-        let probe = DiagnosticProbeInput {
+        DiagnosticProbeInput {
             platform: DesktopShellState::host_platform(),
             interfaces,
-            multicast_receiving,
-            udp_broadcast_receiving,
             tcp_listener_reachable,
             android_multicast_lock_held: true,
             firewall_rule_installed,
-        };
-        let report = analyze_diagnostics(&probe);
-        (probe, report)
+        }
     })
     .await
     .map_err(|e| e.to_string())?;
 
-    if let Ok(events) = core.dispatch(CoreCommand::RunDiagnostics { probe }, now_ms()) {
-        for ev in events {
-            let _ = app.emit("nexsend-event", &ev);
+    let events = core
+        .dispatch(CoreCommand::RunDiagnostics { probe }, now_ms())
+        .map_err(|e| e.user_message())?;
+    let mut report = None;
+    for ev in events {
+        let _ = app.emit("nexsend-event", &ev);
+        if let CoreEvent::DiagnosticReportReady { report: ready } = ev {
+            report = Some(ready);
         }
     }
-    Ok(report)
+    report.ok_or_else(|| "The network check gave no result.".to_string())
+}
+
+/// Tells the engine whether someone can see the window. Runs a moment after the event that caused
+/// it, because the window is not hidden or shown yet when the event arrives.
+fn report_window_visibility(app: &tauri::AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let Some(window) = app.get_webview_window("main") else {
+            return;
+        };
+        let in_background =
+            !window.is_visible().unwrap_or(true) || window.is_minimized().unwrap_or(false);
+        let shell = app.state::<Arc<DesktopShellState>>().inner().clone();
+        let _ = shell
+            .core
+            .dispatch(CoreCommand::SetAppInBackground { in_background }, now_ms());
+    });
 }
 
 fn check_os_firewall_rule_installed(discovery_port: u16, transfer_port: u16) -> bool {
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = (discovery_port, transfer_port);
-        if let Ok(out) = std::process::Command::new("netsh")
-            .args([
-                "advfirewall",
-                "firewall",
-                "show",
-                "rule",
-                "name=NexSend Local Sharing",
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-        {
-            if out.status.success() {
-                return true;
-            }
-        }
-        false
+        !firewall::blocks_other_devices(discovery_port, transfer_port)
     }
     #[cfg(target_os = "macos")]
     {
@@ -3104,7 +2850,9 @@ fn cmd_consume_launch_route(state: tauri::State<'_, Arc<DesktopShellState>>) -> 
 
 #[tauri::command]
 fn cmd_hide_to_tray(window: tauri::Window) -> Result<(), String> {
-    window.hide().map_err(|e| e.to_string())
+    window.hide().map_err(|e| e.to_string())?;
+    report_window_visibility(window.app_handle());
+    Ok(())
 }
 
 /// Flushes `save_state()`, broadcasts UDP `Goodbye` via `shutdown_runtime().await` off the UI thread,
@@ -3521,6 +3269,7 @@ pub fn run() {
                 if let Some(win) = app.get_webview_window("main") {
                     let _ = win.hide();
                 }
+                report_window_visibility(&handle);
             }
 
             if let Some(lock_file) =
@@ -3578,39 +3327,26 @@ pub fn run() {
 
             update_tray_tooltip(&handle, &shell_bg);
 
-            // Periodic 15-second background LAN interface refresh
+            // Follow this computer from one network to the next.
             {
                 let net_handle = handle.clone();
                 let net_shell = shell_bg.clone();
-                tauri::async_runtime::spawn(async move {
-                    let mut last_ifaces: Vec<NetworkInterfaceInfo> = Vec::new();
-                    let mut ticker = tokio::time::interval(NETWORK_REFRESH_INTERVAL);
-                    loop {
-                        ticker.tick().await;
-                        if net_shell.shutting_down.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        let Ok(detected) =
-                            tokio::task::spawn_blocking(detect_network_interfaces).await
-                        else {
-                            continue;
-                        };
-                        if !detected.is_empty() && detected != last_ifaces {
-                            last_ifaces = detected.clone();
-                            if let Ok(evs) = net_shell.core.dispatch(
-                                CoreCommand::NotifyNetworkChanged {
-                                    interfaces: detected,
-                                },
-                                now_ms(),
-                            ) {
-                                for ev in evs {
-                                    let _ = net_handle.emit("nexsend-event", &ev);
-                                }
-                                update_tray_tooltip(&net_handle, &net_shell);
-                            }
-                        }
+                tauri::async_runtime::spawn(watch_local_networks(move |interfaces| {
+                    if net_shell.shutting_down.load(Ordering::Relaxed) {
+                        return false;
                     }
-                });
+                    // An empty list counts too: the old address must not stay in the web link.
+                    if let Ok(evs) = net_shell
+                        .core
+                        .dispatch(CoreCommand::NotifyNetworkChanged { interfaces }, now_ms())
+                    {
+                        for ev in evs {
+                            let _ = net_handle.emit("nexsend-event", &ev);
+                        }
+                        update_tray_tooltip(&net_handle, &net_shell);
+                    }
+                    true
+                }));
             }
 
             // Lightweight 1.5s opt-in E2EE clipboard poller (active ONLY when
@@ -3828,6 +3564,9 @@ pub fn run() {
                     .state::<Arc<DesktopShellState>>()
                     .record_user_approved_paths(paths.iter().cloned());
             }
+            if matches!(event, tauri::WindowEvent::Focused(_)) {
+                report_window_visibility(window.app_handle());
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let s = window.state::<Arc<DesktopShellState>>().inner().clone();
                 if s.allow_close_once.swap(false, Ordering::SeqCst) {
@@ -3840,6 +3579,7 @@ pub fn run() {
                         let _ = window.emit("nexsend-close-requested", ());
                     } else {
                         let _ = window.hide();
+                        report_window_visibility(window.app_handle());
                     }
                     return;
                 }
@@ -3878,6 +3618,8 @@ pub fn run() {
             cmd_trash_restore,
             cmd_trash_empty,
             cmd_firewall_command,
+            cmd_firewall_blocked,
+            cmd_firewall_allow,
             cmd_open_downloads,
             cmd_open_external_url,
             cmd_open_file,
@@ -4675,7 +4417,26 @@ mod tests {
             }))
             .await
             .unwrap();
+        // The code for a phone needs Quick Share, and is gone when it is turned off.
+        let show_code = serde_json::json!({ "command": "quickshare_show_qr" });
+        assert!(shell.snapshot_with_qr().quickshare_qr_svg.is_none());
+        for enabled in [true, false] {
+            shell
+                .execute_json_command(serde_json::json!({
+                    "command": "set_quickshare_compat",
+                    "enabled": enabled,
+                }))
+                .await
+                .unwrap();
+            if enabled {
+                shell.execute_json_command(show_code.clone()).await.unwrap();
+            }
+            let svg = shell.snapshot_with_qr().quickshare_qr_svg;
+            assert_eq!(svg.is_some_and(|svg| svg.contains("<svg")), enabled);
+        }
+        assert!(shell.execute_json_command(show_code).await.is_err());
         let compat_snap = shell.core.state_snapshot(now_ms());
+        assert!(!compat_snap.settings.enable_quickshare_compat);
         assert!(compat_snap.settings.enable_localsend_compat);
         assert_eq!(compat_snap.settings.localsend_pin.as_deref(), Some("4242"));
         assert!(compat_snap.settings.enable_pairdrop_compat);
