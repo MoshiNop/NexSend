@@ -360,7 +360,7 @@ Transfers to and from these apps use their protocols, not NexSend's own encrypti
 - On Windows, press **Allow in firewall** if the Home screen shows it. Otherwise allow UDP `53318` and TCP `53319` at least. See [Configuration](CONFIGURATION.md#firewall).
 - A VPN can hide the local network. NexSend ignores VPN adapters by default; try disconnecting the VPN.
 - Connect directly instead: enter the other device's pairing code or `IP:port`.
-- Run **Check my network**: desktop *Settings → Network* (search for it, or turn advanced options on), Android *Settings → Network and other apps*, or `nexsend-cli diagnostics`.
+- Run **Check my network**: desktop *Settings → Network* (search for it, or turn advanced options on), Android *Settings → Network and other apps*, or `nexsend-cli diagnostics`. **Not confirmed** means that no other device has been heard on this network in the last 10 minutes. Open NexSend on another device and check again.
 
 **The verification codes do not match**
 

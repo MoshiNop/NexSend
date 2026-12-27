@@ -55,6 +55,7 @@ import app.nexsend.bridge.HistoryUiModel
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.PeerUiModel
 import app.nexsend.bridge.TransferItemProgressUiModel
+import app.nexsend.bridge.isEverythingPaused
 import app.nexsend.service.ApkBundleInstaller
 import app.nexsend.ui.components.HistoryAction
 import app.nexsend.ui.components.HistoryMenuButton
@@ -404,7 +405,7 @@ fun TransferScreen(
                     ) {
                         if (hasMultipleRunning) {
                             SoftButton(
-                                label = if (state.isAllPaused) "Resume all" else "Pause all",
+                                label = if (state.isEverythingPaused) "Resume all" else "Pause all",
                                 variant = SoftButtonVariant.Ink,
                                 onClick = { bridge.togglePauseAllTransfers() },
                                 modifier = Modifier.weight(1f),

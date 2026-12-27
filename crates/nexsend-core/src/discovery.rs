@@ -33,6 +33,10 @@ pub const STALE_ENDPOINT_TIMEOUT_MS: u64 = 10_000;
 /// is really reachable on two networks does not switch between them with every beacon.
 const ENDPOINT_RECENCY_TOLERANCE_MS: u64 = 3_000;
 
+/// Shortest and longest time a device may announce between two of its beacons.
+pub(crate) const MIN_BEACON_INTERVAL_SECS: u64 = 2;
+pub(crate) const MAX_BEACON_INTERVAL_SECS: u64 = 30;
+
 /// Longer refresh window for LocalSend peers (which announce in bursts rather than 2s heartbeats).
 pub const LOCALSEND_STALE_TIMEOUT_MS: u64 = 120_000;
 
@@ -103,6 +107,84 @@ pub(crate) fn is_hotspot_interface_name(name: &str) -> bool {
     name.trim().to_ascii_lowercase().starts_with("softap")
 }
 
+/// Name parts of virtual machine and container networks that only exist inside this computer.
+const MACHINE_NETWORK_NAME_PARTS: [&str; 9] = [
+    "docker",
+    "wsl",
+    "hyper-v",
+    "virtualbox",
+    "virbr",
+    "br-",
+    "vmnet",
+    "vmware",
+    "vbox",
+];
+
+/// Name parts of VPNs and tunnels.
+const VPN_NAME_PARTS: [&str; 9] = [
+    "tun",
+    "tap",
+    "wg",
+    "tailscale",
+    "zerotier",
+    "proton",
+    "nordlynx",
+    "ppp",
+    "loopback",
+];
+
+/// Whether `name` is an adapter of Hyper-V. A network card that Hyper-V shares with its virtual
+/// machines moves its address to such an adapter, so the name alone does not make it virtual.
+pub(crate) fn is_hyper_v_adapter_name(name: &str) -> bool {
+    name.trim().to_ascii_lowercase().starts_with("vethernet")
+}
+
+/// Whether `name` belongs to a virtual machine or container network, which is not a VPN.
+pub(crate) fn is_machine_network_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.starts_with("veth") {
+        return true;
+    }
+    MACHINE_NETWORK_NAME_PARTS.iter().any(|part| lower.contains(part))
+}
+
+/// Whether `name` alone tells that an adapter leads to a VPN, a container or a virtual machine.
+pub(crate) fn is_virtual_adapter_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if is_hotspot_interface_name(&lower) {
+        return false;
+    }
+    if is_hyper_v_adapter_name(&lower) {
+        return lower.contains("wsl") || lower.contains("default switch");
+    }
+    is_machine_network_name(&lower) || VPN_NAME_PARTS.iter().any(|part| lower.contains(part))
+}
+
+/// Whether `address` is one a device gave itself because nothing on the network handed one out,
+/// as on a cable between two computers.
+pub(crate) fn is_self_assigned_address(address: &str) -> bool {
+    address.starts_with("169.254.")
+}
+
+/// Drops self-assigned addresses of adapters that also have a real one, and moves the remaining
+/// ones to the end, so a real network is always preferred.
+pub(crate) fn settle_self_assigned_addresses<T>(
+    list: &mut Vec<T>,
+    info: impl Fn(&T) -> &NetworkInterfaceInfo,
+) {
+    let with_real_address: HashSet<String> = list
+        .iter()
+        .map(&info)
+        .filter(|iface| iface.is_up && !is_self_assigned_address(&iface.ip_address))
+        .map(|iface| iface.name.clone())
+        .collect();
+    list.retain(|item| {
+        let iface = info(item);
+        !is_self_assigned_address(&iface.ip_address) || !with_real_address.contains(&iface.name)
+    });
+    list.sort_by_key(|item| is_self_assigned_address(&info(item).ip_address));
+}
+
 /// Whether discovery may use `iface`. Mobile data is refused even when the user chose to use VPN
 /// and virtual interfaces too.
 pub fn is_usable_local_interface(
@@ -124,42 +206,9 @@ pub fn is_safe_local_interface(iface: &NetworkInterfaceInfo) -> bool {
     if !iface.is_up || iface.is_loopback || iface.is_vpn_or_tunnel {
         return false;
     }
-    if is_cellular_interface_name(&iface.name) {
-        return false;
-    }
-
-    let lower = iface.name.to_ascii_lowercase();
-    let blocked_prefixes = [
-        "tun",
-        "tap",
-        "wg",
-        "utun",
-        "tailscale",
-        "zerotier",
-        "proton",
-        "nordlynx",
-        "docker",
-        "veth",
-        "wsl",
-        "hyper-v",
-        "virtualbox",
-        "virbr",
-        "br-",
-        "vmnet",
-        "vboxnet",
-    ];
-    if !is_hotspot_interface_name(&lower)
-        && blocked_prefixes.iter().any(|p| lower.starts_with(p) || lower.contains(p))
-    {
-        return false;
-    }
-
-    // Reject link-local 169.254.x.x auto-configuration addresses when evaluating primary LAN interfaces.
-    if iface.ip_address.starts_with("169.254.") || iface.ip_address.starts_with("127.") {
-        return false;
-    }
-
-    true
+    !is_cellular_interface_name(&iface.name)
+        && !is_virtual_adapter_name(&iface.name)
+        && !iface.ip_address.starts_with("127.")
 }
 
 /// Representation of a nearby device surfaced to the UI (native NexSend or compatible peer).
@@ -205,6 +254,10 @@ pub struct DiscoveryRegistry {
     /// When each address of each peer was last heard from.
     #[serde(skip)]
     endpoint_seen_ms: HashMap<DeviceId, HashMap<EndpointKey, u64>>,
+    /// Time between two beacons of each device that states it. Older versions do not, and send
+    /// one every 2 seconds.
+    #[serde(skip)]
+    beacon_interval_ms: HashMap<DeviceId, u64>,
 }
 
 type EndpointKey = (TransportKind, String);
@@ -217,11 +270,13 @@ fn endpoint_key(endpoint: &TransportEndpoint) -> EndpointKey {
 /// the rest best first: fastest transport, then most recently heard, then lowest latency.
 ///
 /// `keep_silent_ms` is `None` for protocols that manage the lifetime of their addresses themselves.
+/// Addresses heard within `tolerance_ms` of the newest one count as equally recent.
 fn merge_endpoints(
     known: &mut Vec<TransportEndpoint>,
     seen_ms: &mut HashMap<EndpointKey, u64>,
     heard: Vec<TransportEndpoint>,
     keep_silent_ms: Option<u64>,
+    tolerance_ms: u64,
     now_unix_ms: u64,
 ) {
     let heard_something = !heard.is_empty();
@@ -252,7 +307,7 @@ fn merge_endpoints(
         let silent_ms = newest.saturating_sub(last_seen(seen_ms, endpoint));
         (
             std::cmp::Reverse(endpoint.kind.speed_rank()),
-            if silent_ms <= ENDPOINT_RECENCY_TOLERANCE_MS { 0 } else { silent_ms },
+            if silent_ms <= tolerance_ms { 0 } else { silent_ms },
             endpoint.rtt_ms.unwrap_or(u32::MAX),
         )
     });
@@ -270,6 +325,7 @@ impl Default for DiscoveryRegistry {
             short_code_tickets: HashMap::new(),
             last_beacon_ts_by_peer: HashMap::new(),
             endpoint_seen_ms: HashMap::new(),
+            beacon_interval_ms: HashMap::new(),
         }
     }
 }
@@ -478,6 +534,11 @@ impl DiscoveryRegistry {
             entry.protocol_label = protocol_label;
         }
         entry.discovery_methods.insert(method);
+        let interval_ms = self
+            .beacon_interval_ms
+            .get(&entry.profile.device_id)
+            .copied()
+            .unwrap_or(0);
         merge_endpoints(
             &mut entry.endpoints,
             self.endpoint_seen_ms
@@ -485,10 +546,13 @@ impl DiscoveryRegistry {
                 .or_default(),
             endpoints,
             match protocol_kind {
-                PeerProtocolKind::NexSend => Some(STALE_ENDPOINT_TIMEOUT_MS),
+                PeerProtocolKind::NexSend => {
+                    Some(STALE_ENDPOINT_TIMEOUT_MS.max(interval_ms * 5 / 2))
+                }
                 PeerProtocolKind::LocalSend => Some(LOCALSEND_STALE_TIMEOUT_MS),
                 PeerProtocolKind::PairDrop => None,
             },
+            ENDPOINT_RECENCY_TOLERANCE_MS.max(interval_ms + 1_000),
             now_unix_ms,
         );
         entry.best_transport = entry.endpoints.first().map(|ep| ep.kind);
@@ -561,14 +625,38 @@ impl DiscoveryRegistry {
         self.peers.remove(device_id)
     }
 
+    /// Remembers how often a device says it sends a beacon. `None` comes from an older version,
+    /// which sends one every 2 seconds.
+    pub(crate) fn note_beacon_interval(&mut self, device_id: &str, interval_secs: Option<u64>) {
+        match interval_secs {
+            Some(secs) => {
+                let secs = secs.clamp(MIN_BEACON_INTERVAL_SECS, MAX_BEACON_INTERVAL_SECS);
+                self.beacon_interval_ms.insert(device_id.to_string(), secs * 1_000);
+            }
+            None => {
+                self.beacon_interval_ms.remove(device_id);
+            }
+        }
+    }
+
+    /// Time between two beacons of a device that sends them less often than usual.
+    fn slow_beacon_interval_ms(&self, device_id: &str) -> Option<u64> {
+        self.beacon_interval_ms
+            .get(device_id)
+            .copied()
+            .filter(|ms| *ms > MIN_BEACON_INTERVAL_SECS * 1_000)
+    }
+
     /// Native devices that have been silent for a while but are not pruned yet.
     pub fn silent_peers(&self, now_unix_ms: u64) -> Vec<DiscoveredDevice> {
-        let quiet_since = now_unix_ms.saturating_sub(SILENT_DEVICE_PROBE_AFTER_MS);
         self.peers
             .values()
             .filter(|dev| {
+                let expected_ms = self.slow_beacon_interval_ms(&dev.profile.device_id);
+                let patience_ms =
+                    expected_ms.map_or(SILENT_DEVICE_PROBE_AFTER_MS, |ms| ms + 5_000);
                 dev.protocol_kind == PeerProtocolKind::NexSend
-                    && dev.last_seen_unix_ms <= quiet_since
+                    && dev.last_seen_unix_ms <= now_unix_ms.saturating_sub(patience_ms)
             })
             .cloned()
             .collect()
@@ -614,14 +702,17 @@ impl DiscoveryRegistry {
     /// - `LocalSend` peers prune after `LOCALSEND_STALE_TIMEOUT_MS` (120s without refresh).
     /// - `PairDrop` peers are lifecycle-managed by WebSocket presence and never UDP-timeout pruned.
     pub fn prune_stale_peers(&mut self, now_unix_ms: u64) -> Vec<DeviceId> {
-        let native_cutoff = now_unix_ms.saturating_sub(STALE_DEVICE_TIMEOUT_MS);
         let localsend_cutoff = now_unix_ms.saturating_sub(LOCALSEND_STALE_TIMEOUT_MS);
         let stale_ids: Vec<DeviceId> = self
             .peers
             .iter()
             .filter_map(|(id, dev)| {
                 let expired = match dev.protocol_kind {
-                    PeerProtocolKind::NexSend => dev.last_seen_unix_ms < native_cutoff,
+                    PeerProtocolKind::NexSend => {
+                        let interval_ms = self.slow_beacon_interval_ms(id).unwrap_or(0);
+                        let timeout_ms = STALE_DEVICE_TIMEOUT_MS.max(interval_ms * 7 / 2);
+                        dev.last_seen_unix_ms < now_unix_ms.saturating_sub(timeout_ms)
+                    }
                     PeerProtocolKind::LocalSend => dev.last_seen_unix_ms < localsend_cutoff,
                     PeerProtocolKind::PairDrop => false,
                 };
@@ -637,6 +728,7 @@ impl DiscoveryRegistry {
             self.peers.remove(id);
             self.endpoint_seen_ms.remove(id);
         }
+        self.beacon_interval_ms.retain(|id, _| self.peers.contains_key(id));
         if !stale_ids.is_empty() {
             // A code must stop resolving once the device that announced it is gone.
             self.short_code_tickets

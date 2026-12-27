@@ -1962,7 +1962,9 @@ export function UtilityModals(props: UtilityModalsProps) {
         subtitle={
           rep
             ? rep.overall_healthy
-              ? "All local discovery and transfer checks passed"
+              ? rep.others_heard
+                ? "Everything works"
+                : "No problem found, but no other device was heard yet"
               : "One or more items need attention"
             : "Inspecting local interfaces, ports, and firewall state..."
         }
@@ -1976,12 +1978,16 @@ export function UtilityModals(props: UtilityModalsProps) {
               const badgeColor =
                 f.severity === "Healthy"
                   ? theme.okText
+                  : f.severity === "NotConfirmed"
+                  ? theme.textMuted
                   : f.severity === "Warning"
                   ? theme.accentText
                   : theme.dangerText;
               const badgeBg =
                 f.severity === "Healthy"
                   ? theme.okBg
+                  : f.severity === "NotConfirmed"
+                  ? theme.bgCard
                   : f.severity === "Warning"
                   ? theme.brandBlueSoft
                   : theme.dangerBg;
@@ -2008,7 +2014,11 @@ export function UtilityModals(props: UtilityModalsProps) {
                         color: badgeColor,
                       }}
                     >
-                      {f.severity === "ActionRequired" ? "Action Required" : f.severity}
+                      {f.severity === "ActionRequired"
+                        ? "Action required"
+                        : f.severity === "NotConfirmed"
+                        ? "Not confirmed"
+                        : f.severity}
                     </span>
                   </div>
                   <div style={{ fontSize: 13, color: theme.textMuted, lineHeight: 1.4 }}>{f.plain_explanation}</div>

@@ -30,7 +30,14 @@ pub struct PendingOfflineDelivery {
     pub target_device_id: DeviceId,
     pub paths: Vec<String>,
     pub created_unix_ms: u64,
+    /// How often the connection broke after the transfer had begun.
+    #[serde(default)]
+    pub interruptions: u32,
 }
+
+/// After this many the delivery stays failed, so that a device that always hangs up is not asked
+/// for ever.
+pub(crate) const MAX_OFFLINE_DELIVERY_INTERRUPTIONS: u32 = 5;
 
 /// Scheduler controlling how many transfers run simultaneously across fast vs. slow transports.
 #[derive(Debug, Clone, Serialize, Deserialize)]

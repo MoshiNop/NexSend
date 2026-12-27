@@ -131,6 +131,8 @@ object NexSendAppHolder {
             )
             bridgeInstance = created
             _bridgeFlow.value = created
+            // An app that is already open does not report itself again.
+            if (isUiVisible()) created.setAppOnScreen(true)
             return created
         }
     }

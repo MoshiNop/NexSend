@@ -1111,40 +1111,19 @@ impl NexSendFfiHandle {
             .collect();
 
         // Clone Arc<UdpDiscoveryNode> and release net_runtime lock immediately so shutdown_runtime never deadlocks.
-        let scanner_parts = {
+        let udp_node = {
             let rt_guard = self.net_runtime.lock().unwrap_or_else(|e| e.into_inner());
-            rt_guard
-                .as_ref()
-                .map(|rt| (rt.udp_node(), rt.transfer_addr.port()))
+            rt_guard.as_ref().map(|rt| rt.udp_node())
         };
-        let Some((udp_node, tx_port)) = scanner_parts else {
+        let Some(udp_node) = udp_node else {
             return false;
         };
 
-        self.tokio_rt.block_on(async move {
-            // Every local network, not only the first: a phone can be on Wi-Fi and share a hotspot.
-            udp_node.probe_local_subnets_for_core(&self.core).await;
-
-            let snap = self.core.state_snapshot(current_unix_ms());
-            let covered = snap.local_ips.iter().any(|ip| {
-                ip.parse::<std::net::Ipv4Addr>()
-                    .is_ok_and(|ip| !ip.is_loopback() && ip.octets()[..3] == prefix[..])
-            });
-            if let (&[a, b, c], false) = (prefix.as_slice(), covered) {
-                let hidden = snap.effective_visibility == VisibilityMode::Hidden;
-                udp_node
-                    .scan_subnet_with_identity_and_code(
-                        &self.core.local_identity(),
-                        tx_port,
-                        [a, b, c],
-                        snap.settings.discovery_port,
-                        self.core.active_room_code(),
-                        (!hidden).then(|| self.core.local_short_access_code()),
-                    )
-                    .await;
-            }
-            true
-        })
+        // Every local network, not only the first: a phone can be on Wi-Fi and share a hotspot.
+        self.tokio_rt.block_on(
+            udp_node.scan_in_background(&self.core, <[u8; 3]>::try_from(prefix).ok()),
+        );
+        true
     }
 
     /// Registers a queued outgoing file transfer immediately and spawns non-blocking execution

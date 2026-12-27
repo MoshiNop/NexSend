@@ -16,7 +16,8 @@ use crate::rate_limit::AsyncBandwidthLimiter;
 use crate::transfer::{sanitize_relative_path, TransferContentKind, TransferDirection};
 use crate::web_share::{BrowserShareStatus, PublicBrowserSharedItem};
 use crate::zip_stream::{
-    collect_zip_sources, estimate_zip_bytes, stream_store_zip64, AsyncChunkedAdapter,
+    collect_zip_sources, estimate_zip_bytes, make_zip_names_unique, stream_store_zip64,
+    AsyncChunkedAdapter,
 };
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -791,6 +792,7 @@ async fn handle_http_connection(
                 collect_zip_sources(Path::new(&item.local_path), &item.display_name, &mut sources)
                     .await;
             }
+            make_zip_names_unique(&mut sources);
             let estimated_bytes = estimate_zip_bytes(&sources).await;
             let json = serde_json::json!({
                 "ok": true,
@@ -1119,6 +1121,7 @@ async fn handle_http_connection(
                 collect_zip_sources(Path::new(&item.local_path), &item.display_name, &mut sources)
                     .await;
             }
+            make_zip_names_unique(&mut sources);
             let progress = browser_download(
                 peer_addr,
                 "NexSend_Shared_Items.zip",

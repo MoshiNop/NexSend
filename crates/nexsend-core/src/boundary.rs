@@ -152,6 +152,9 @@ pub enum CoreCommand {
         interfaces: Vec<NetworkInterfaceInfo>,
     },
 
+    /// Tells whether nobody is looking at the app, so beacons may go out less often.
+    SetAppInBackground { in_background: bool },
+
     /// Toggles Dark, Light, or System theme preference across all UI shells.
     SetThemePreference { theme: ThemePreference },
 

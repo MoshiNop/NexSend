@@ -9,6 +9,7 @@
 use serde::Deserialize;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
 use tokio::net::{TcpSocket, TcpStream};
 
@@ -25,19 +26,41 @@ pub struct LocalRoute {
 }
 
 impl LocalRoute {
-    fn contains(&self, ip: Ipv4Addr) -> bool {
+    fn mask(&self) -> u32 {
         let shift = 32 - u32::from(self.prefix_len.min(32));
-        let mask = u32::MAX.checked_shl(shift).unwrap_or(0);
+        u32::MAX.checked_shl(shift).unwrap_or(0)
+    }
+
+    fn contains(&self, ip: Ipv4Addr) -> bool {
+        let mask = self.mask();
         // A prefix of 0 would claim every address, the internet included.
         mask != 0 && u32::from(self.ip_address) & mask == u32::from(ip) & mask
     }
 }
 
 static ROUTES: RwLock<Vec<LocalRoute>> = RwLock::new(Vec::new());
+/// Counts how often the networks changed.
+static CHANGES: AtomicU64 = AtomicU64::new(0);
 
 /// Replaces the known local networks.
 pub fn set_local_routes(routes: Vec<LocalRoute>) {
-    *ROUTES.write().unwrap_or_else(|e| e.into_inner()) = routes;
+    let mut known = ROUTES.write().unwrap_or_else(|e| e.into_inner());
+    if *known != routes {
+        *known = routes;
+        CHANGES.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// A number that changes with the networks, also when the address stays the same.
+pub(crate) fn changes() -> u64 {
+    CHANGES.load(Ordering::Relaxed)
+}
+
+/// The mask of the network this device has the address `ip` on, if the app reported it.
+pub(crate) fn mask_of(ip: Ipv4Addr) -> Option<Ipv4Addr> {
+    let routes = ROUTES.read().unwrap_or_else(|e| e.into_inner());
+    let route = routes.iter().find(|route| route.ip_address == ip)?;
+    Some(Ipv4Addr::from(route.mask()))
 }
 
 /// The network `ip` is on, or [`SYSTEM_CHOICE`].

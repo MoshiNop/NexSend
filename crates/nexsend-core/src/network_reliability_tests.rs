@@ -2,15 +2,19 @@
 
 use crate::boundary::{CoreCommand, CoreEvent, RelayConnectionPhase, RelayConnectionStatus};
 use crate::crypto::{TrustLevel, TrustStore};
-use crate::diagnostics::{DiagnosticProbeInput, CLOCK_SKEW_MESSAGE};
+use crate::diagnostics::{
+    analyze_diagnostics, DiagnosticFinding, DiagnosticProbeInput, DiagnosticReport,
+    DiagnosticSeverity, Evidence, NetworkEvidence, CLOCK_SKEW_MESSAGE,
+};
 use crate::discovery::{
     is_cellular_interface_name, is_safe_local_interface, is_usable_local_interface,
-    DiscoveryMethod, DiscoveryRegistry, NetworkInterfaceInfo, VisibilityMode,
+    settle_self_assigned_addresses, DiscoveryMethod, DiscoveryRegistry, NetworkInterfaceInfo, VisibilityMode,
 };
 use crate::error::CoreError;
 use crate::identity::{DeviceFormFactor, DevicePlatform, LocalDeviceIdentity};
 use crate::net_discovery::{
-    arrived_over_mobile_data, broadcast_targets_from, looks_like_vpn_or_virtual_adapter, mdns_socket_hears_announcements,
+    arrived_over_mobile_data, broadcast_targets_from, is_other_device_among, looks_like_vpn_or_virtual_adapter, machine_adapter_name,
+    mdns_socket_hears_announcements,
     refresh_mdns_socket, silent_peer_probe_targets, BeaconKind,
     DiscoveryBeacon, UdpDiscoveryNode,
 };
@@ -20,6 +24,7 @@ use crate::protocol_adapter::ProtocolRegistry;
 use crate::relay_net::RelayServer;
 use crate::runtime::{NexSendRuntime, RuntimeConfig, SweepSchedule};
 use crate::settings::{AppSettings, QuickSaveMode};
+use crate::subnet_sweep::SweepKind;
 use crate::transfer::TransferContentKind;
 use crate::transport::{TransportEndpoint, TransportKind, TransportManager};
 use crate::NexSendCore;
@@ -320,19 +325,25 @@ fn every_new_network_is_swept_and_then_only_while_nobody_is_in_view() {
     let everyone = VisibilityMode::Everyone;
     let mut sweeps = SweepSchedule::default();
 
-    assert!(!sweeps.is_due(0, &ips[..1], everyone, false), "no network");
-    assert!(!sweeps.is_due(0, &ips, VisibilityMode::Hidden, false), "hidden asks nobody");
-    let due: Vec<u64> = (0..400)
+    assert_eq!(sweeps.hosts_due(0, 1, &ips[..1], everyone, false), None, "no network");
+    assert_eq!(sweeps.hosts_due(0, 1, &ips, VisibilityMode::Hidden, false), None, "hidden");
+    let due: Vec<(u64, usize)> = (0..400)
         .map(|tick| tick * 1_000)
-        .filter(|&now| sweeps.is_due(now, &ips, everyone, false))
+        .filter_map(|now| Some((now, sweeps.hosts_due(now, 1, &ips, everyone, false)?)))
         .collect();
-    assert_eq!(due, [0, 15_000, 45_000, 105_000, 225_000, 345_000]);
+    let repeats = [15_000, 45_000, 105_000, 225_000, 345_000].map(|at| (at, 254));
+    assert_eq!(due[0], (0, 1_024));
+    assert_eq!(due[1..], repeats);
 
-    assert!(!sweeps.is_due(500_000, &ips, everyone, true), "someone is in view");
-    assert!(!sweeps.is_due(514_000, &ips, everyone, false));
-    assert!(sweeps.is_due(515_000, &ips, everyone, false), "they left");
-    assert!(sweeps.is_due(516_000, &other, everyone, true), "another network");
-    assert!(sweeps.is_due(517_000, &other, VisibilityMode::ContactsOnly, true));
+    let mut due = |now, network, ips: &[String], mode, in_view| {
+        sweeps.hosts_due(now, network, ips, mode, in_view)
+    };
+    assert_eq!(due(500_000, 1, &ips, everyone, true), None, "someone is in view");
+    assert_eq!(due(514_000, 1, &ips, everyone, false), None);
+    assert_eq!(due(515_000, 1, &ips, everyone, false), Some(254), "they left");
+    assert_eq!(due(516_000, 1, &other, everyone, true), Some(1_024), "another network");
+    assert_eq!(due(517_000, 2, &other, everyone, true), Some(1_024), "same address, new network");
+    assert_eq!(due(518_000, 2, &other, VisibilityMode::ContactsOnly, true), Some(1_024));
 }
 
 /// On Android a Wi-Fi without internet is not the default network, so sockets are tied to it.
@@ -370,7 +381,7 @@ fn strangers_on_the_same_carrier_are_not_answered() {
 #[test]
 fn a_hotspot_works_while_mobile_data_is_on() {
     for hotspot in ["ap0", "swlan0", "wlan1", "softap0", "ap_br_swlan0"] {
-        assert!(!looks_like_vpn_or_virtual_adapter(hotspot, ""), "{hotspot}");
+        assert!(!looks_like_vpn_or_virtual_adapter(hotspot, "", false), "{hotspot}");
         let interfaces =
             vec![interface("rmnet_data0", "10.44.1.7"), interface(hotspot, "192.168.43.1")];
         let targets = broadcast_targets_from(
@@ -387,6 +398,67 @@ fn a_hotspot_works_while_mobile_data_is_on() {
         assert_eq!(state.local_ips, ["192.168.43.1"], "{hotspot}");
         assert!(state.browser_share.url.contains("192.168.43.1"), "{hotspot}");
     }
+}
+
+/// A network card shared with Hyper-V moves its address to an adapter of Hyper-V.
+#[test]
+fn a_network_card_shared_with_virtual_machines_stays_usable() {
+    let virtual_switch = "Hyper-V Virtual Ethernet Adapter #2";
+    let is_virtual = looks_like_vpn_or_virtual_adapter;
+    for name in ["vEthernet (External LAN)", "vEthernet (Hyper-V bridge)", "Office LAN"] {
+        assert!(!is_virtual(name, virtual_switch, true), "{name}");
+        assert!(is_virtual(name, virtual_switch, false), "{name} without a gateway");
+        assert!(is_safe_local_interface(&interface(name, "192.168.1.7")), "{name}");
+    }
+    for name in ["vEthernet (Default Switch)", "vEthernet (WSL (Hyper-V firewall))"] {
+        assert!(is_virtual(name, virtual_switch, true), "{name}");
+        assert!(!is_safe_local_interface(&interface(name, "172.27.224.1")), "{name}");
+    }
+    for name in ["veth12ab", "br-4f1", "docker0", "tun0", "wg0", "ppp0", "VMware Network Adapter VMnet8"] {
+        assert!(is_virtual(name, "", true), "{name}");
+        assert!(!is_safe_local_interface(&interface(name, "172.17.0.1")), "{name}");
+    }
+    for (name, description) in [
+        ("Ethernet 3", "Npcap Loopback Adapter"),
+        ("Work", "WireGuard Tunnel"),
+        ("Ethernet 4", "TAP-Windows Adapter V9"),
+    ] {
+        assert!(is_virtual(name, description, true), "{description}");
+    }
+    let named = |name: &str, description| machine_adapter_name(name.to_string(), description);
+    assert_eq!(
+        named("Ethernet 2", "VirtualBox Host-Only Ethernet Adapter"),
+        "VirtualBox (Ethernet 2)"
+    );
+    assert_eq!(named("vEthernet (WSL)", virtual_switch), "vEthernet (WSL)");
+    assert_eq!(named("Work", "WireGuard Tunnel"), "Work");
+    // A computer that is itself a virtual machine.
+    assert!(!is_virtual("Ethernet", "Microsoft Hyper-V Network Adapter", true));
+}
+
+/// Two computers joined by a cable give themselves an address.
+#[test]
+fn a_self_assigned_address_counts_only_where_there_is_no_better_one() {
+    let mut list = vec![
+        interface("Ethernet", "169.254.10.1"),
+        interface("Wi-Fi", "169.254.20.1"),
+        interface("Wi-Fi", "192.168.1.7"),
+        interface("vEthernet (WSL)", "169.254.30.1"),
+    ];
+    settle_self_assigned_addresses(&mut list, |iface| iface);
+    let order: Vec<_> = list.iter().map(|iface| iface.ip_address.as_str()).collect();
+    assert_eq!(order, ["192.168.1.7", "169.254.10.1", "169.254.30.1"]);
+
+    let core = core_named("Laptop");
+    let interfaces = vec![interface("Ethernet", "169.254.10.1"), interface("Wi-Fi", "192.168.1.7")];
+    core.dispatch(CoreCommand::NotifyNetworkChanged { interfaces }, T0).unwrap();
+    let state = core.state_snapshot(T0);
+    assert_eq!(state.local_ips, ["192.168.1.7", "169.254.10.1"]);
+    assert!(state.browser_share.url.contains("192.168.1.7"));
+
+    let interfaces = vec![interface("Ethernet", "169.254.10.1")];
+    core.dispatch(CoreCommand::NotifyNetworkChanged { interfaces }, T0).unwrap();
+    assert_eq!(core.state_snapshot(T0).local_ips, ["169.254.10.1"]);
 }
 
 #[test]
@@ -457,8 +529,6 @@ async fn a_wrong_clock_is_reported_but_the_device_is_not_added() {
                 probe: DiagnosticProbeInput {
                     platform: DevicePlatform::Windows,
                     interfaces: vec![interface("Wi-Fi", "192.168.1.7")],
-                    multicast_receiving: true,
-                    udp_broadcast_receiving: true,
                     tcp_listener_reachable: true,
                     android_multicast_lock_held: true,
                     firewall_rule_installed: true,
@@ -472,6 +542,244 @@ async fn a_wrong_clock_is_reported_but_the_device_is_not_added() {
     };
     assert!(!report.overall_healthy);
     assert!(report.findings.iter().any(|f| f.check_id == "network.clock"));
+}
+
+// --- Beacons that go out less often ----------------------------------------------------------
+
+#[test]
+fn a_device_that_announces_itself_rarely_is_not_forgotten_early() {
+    let core = core_named("Watcher");
+    let slow = identity("Slow");
+    let usual = identity("Usual");
+    core.note_beacon_interval(&slow.profile.device_id, Some(10), T0);
+    core.note_beacon_interval(&usual.profile.device_id, Some(2), T0);
+    for peer in [&slow, &usual] {
+        hear(&core, peer, TransportKind::Lan, LIVE, T0);
+    }
+    let silent = |at: u64| -> Vec<String> {
+        core.silent_peers(T0 + at).into_iter().map(|d| d.profile.display_name).collect()
+    };
+    assert_eq!(silent(6_000), ["Usual"]);
+    assert_eq!(silent(14_999), ["Usual"]);
+    assert_eq!(silent(15_000).len(), 2);
+    assert_eq!(core.prune_stale_peers(T0 + 18_001), [usual.profile.device_id]);
+    assert!(core.prune_stale_peers(T0 + 35_000).is_empty());
+    assert_eq!(core.prune_stale_peers(T0 + 35_001).len(), 1);
+
+    // Whatever a device claims, it is not kept for ever.
+    core.note_beacon_interval(&slow.profile.device_id, Some(u64::MAX), T0);
+    hear(&core, &slow, TransportKind::Lan, LIVE, T0);
+    assert_eq!(core.prune_stale_peers(T0 + 105_001).len(), 1);
+}
+
+#[test]
+fn a_rarely_heard_device_on_two_networks_keeps_both_addresses() {
+    let core = core_named("Sender");
+    let peer = identity("Peer");
+    core.note_beacon_interval(&peer.profile.device_id, Some(10), T0);
+    for beat in 0..5 {
+        for (offset, addr) in [(0, LIVE), (900, "192.168.7.3:53319")] {
+            hear(&core, &peer, TransportKind::Lan, addr, T0 + beat * 10_000 + offset);
+            let device = core.discovered_peer(&peer.profile.device_id).unwrap();
+            assert_eq!(device.endpoints[0].address, LIVE);
+        }
+    }
+    assert_eq!(core.discovered_peer(&peer.profile.device_id).unwrap().endpoints.len(), 2);
+}
+
+#[test]
+fn beacons_rest_only_when_nobody_needs_them() {
+    let core = core_named("Phone");
+    let background = |yes| {
+        core.dispatch(CoreCommand::SetAppInBackground { in_background: yes }, T0).unwrap();
+    };
+    assert!(!core.beacons_may_rest(T0), "the app is in front");
+    background(true);
+    assert!(core.beacons_may_rest(T0));
+
+    core.note_scan(T0);
+    assert!(!core.beacons_may_rest(T0 + 59_999), "someone just searched");
+    assert!(core.beacons_may_rest(T0 + 60_000));
+
+    let now = T0 + 100_000;
+    let peer = identity("Peer");
+    core.note_beacon_interval(&peer.profile.device_id, Some(2), now);
+    assert!(core.beacons_may_rest(now));
+    core.note_beacon_interval(&peer.profile.device_id, None, now);
+    assert!(!core.beacons_may_rest(now + 599_999), "an older version may be there, but hidden");
+    let now = now + 600_000;
+    assert!(core.beacons_may_rest(now));
+
+    background(false);
+    assert!(!core.beacons_may_rest(now));
+    let command: CoreCommand =
+        serde_json::from_str(r#"{"command":"set_app_in_background","in_background":true}"#)
+            .expect("the Android app sends this text");
+    assert_eq!(command, CoreCommand::SetAppInBackground { in_background: true });
+}
+
+#[tokio::test]
+async fn beacons_of_old_and_new_versions_understand_each_other() {
+    #[derive(serde::Deserialize)]
+    struct OldBeacon {
+        kind: BeaconKind,
+        profile: crate::identity::DeviceProfile,
+        signature_hex: String,
+    }
+    let sender = identity("New");
+    let node = UdpDiscoveryNode::bind("127.0.0.1:0".parse().unwrap(), sender.clone(), 1)
+        .await
+        .unwrap();
+    node.set_beacon_interval_secs(10);
+    let to = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    node.send_beacon(BeaconKind::Presence, to.local_addr().unwrap()).await.unwrap();
+    let mut buf = [0u8; 8192];
+    let (len, _) = to.recv_from(&mut buf).await.unwrap();
+    let beacon: DiscoveryBeacon = serde_json::from_slice(&buf[..len]).unwrap();
+    assert!(beacon.verify());
+    assert_eq!((beacon.next_beacon_secs, beacon.announcement), (Some(10), Some(false)));
+    let old: OldBeacon = serde_json::from_slice(&buf[..len]).unwrap();
+    assert_eq!(old.kind, BeaconKind::Presence);
+    assert_eq!(old.profile, sender.profile);
+    assert_eq!(old.signature_hex, beacon.signature_hex);
+
+    let from_old = DiscoveryBeacon::new_signed_with_options(
+        BeaconKind::Presence, &sender, 1, now_ms(), None, None, None,
+    );
+    let text = serde_json::to_string(&from_old).unwrap();
+    assert!(!text.contains("next_beacon_secs") && !text.contains("announcement"));
+    let read: DiscoveryBeacon = serde_json::from_str(&text).unwrap();
+    assert!(read.verify() && read.next_beacon_secs.is_none());
+}
+
+/// A round of questions is slow, can be stopped, and never sends an outdated beacon.
+#[tokio::test]
+async fn a_scan_is_paced_and_ends_when_the_device_hides() {
+    let core = core_named("Scanner");
+    let node = UdpDiscoveryNode::bind("127.0.0.1:0".parse().unwrap(), core.local_identity(), 1)
+        .await
+        .unwrap();
+    let scan = || {
+        node.sweep_local_networks(&core, SweepKind::UserScan, 254, None, Some([127, 0, 0]))
+    };
+    let started = std::time::Instant::now();
+    scan().await;
+    let took = started.elapsed();
+    assert!(took >= Duration::from_millis(1_600), "{took:?}");
+
+    let started = std::time::Instant::now();
+    let hide = async {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let mode = VisibilityMode::Hidden;
+        core.dispatch(CoreCommand::SetVisibilityMode { mode }, now_ms()).unwrap();
+    };
+    tokio::join!(scan(), hide);
+    assert!(started.elapsed() < Duration::from_millis(1_000), "{:?}", started.elapsed());
+
+    let started = std::time::Instant::now();
+    let switch_off = async {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        core.dispatch(CoreCommand::SetServerRunning { running: false }, now_ms()).unwrap();
+    };
+    tokio::join!(scan(), switch_off);
+    assert!(started.elapsed() < Duration::from_millis(1_000), "{:?}", started.elapsed());
+}
+
+// --- Honest network check ----------------------------------------------------------------------
+
+fn check(evidence: &NetworkEvidence, now: u64, change: impl Fn(&mut DiagnosticProbeInput)) -> DiagnosticReport {
+    let mut probe = DiagnosticProbeInput {
+        platform: DevicePlatform::Windows,
+        interfaces: vec![interface("Wi-Fi", "192.168.1.7")],
+        tcp_listener_reachable: true,
+        android_multicast_lock_held: true,
+        firewall_rule_installed: true,
+    };
+    change(&mut probe);
+    analyze_diagnostics(&probe, evidence, true, now)
+}
+
+fn finding<'a>(report: &'a DiagnosticReport, id: &str) -> Option<&'a DiagnosticFinding> {
+    report.findings.iter().find(|finding| finding.check_id == id)
+}
+
+#[test]
+fn the_network_check_claims_only_what_was_seen() {
+    let reach = |evidence: &NetworkEvidence, now| {
+        let report = check(evidence, now, |_| {});
+        let finding = finding(&report, "network.other_devices").unwrap();
+        (report.overall_healthy, report.others_heard, finding.severity)
+    };
+    use DiagnosticSeverity::{Healthy, NotConfirmed, Warning};
+
+    let nothing = NetworkEvidence::default();
+    assert_eq!(reach(&nothing, T0), (true, false, NotConfirmed));
+
+    for kind in [Evidence::Announcement, Evidence::Mdns, Evidence::Unclear] {
+        let mut evidence = NetworkEvidence::default();
+        evidence.note(kind, 1, T0);
+        assert_eq!(reach(&evidence, T0 + 1_000), (true, true, Healthy), "{kind:?}");
+        assert_eq!(reach(&evidence, T0 + 600_000), (true, false, NotConfirmed), "too old");
+        assert_eq!(reach(&evidence.on_network(2), T0), (true, false, NotConfirmed), "elsewhere");
+    }
+
+    let mut answers = NetworkEvidence::default();
+    for beat in 0..20 {
+        answers.note(Evidence::DirectOnly, 1, T0 + beat * 2_000);
+    }
+    assert_eq!(reach(&answers, T0 + 30_000), (true, true, Healthy), "too early to tell");
+    assert_eq!(reach(&answers, T0 + 40_000), (false, true, Warning), "broadcasts are dropped");
+    let mut unclear = answers.clone();
+    unclear.note(Evidence::Unclear, 1, T0 + 39_000);
+    assert_eq!(reach(&unclear, T0 + 40_000), (true, true, Healthy), "may have been a broadcast");
+    answers.note(Evidence::Announcement, 1, T0 + 41_000);
+    assert_eq!(reach(&answers, T0 + 42_000), (true, true, Healthy));
+}
+
+#[test]
+fn the_network_check_reports_a_closed_port_and_believes_a_real_connection() {
+    let nothing = NetworkEvidence::default();
+    let closed = check(&nothing, T0, |probe| probe.tcp_listener_reachable = false);
+    assert!(!closed.overall_healthy);
+    assert_eq!(
+        finding(&closed, "app.receiving").unwrap().severity,
+        DiagnosticSeverity::ActionRequired
+    );
+
+    let blocked = |probe: &mut DiagnosticProbeInput| probe.firewall_rule_installed = false;
+    assert!(finding(&check(&nothing, T0, blocked), "desktop.firewall").is_some());
+    let mut connected = NetworkEvidence::default();
+    connected.note(Evidence::IncomingConnection, 1, T0);
+    let report = check(&connected, T0 + 1_000, blocked);
+    assert!(finding(&report, "desktop.firewall").is_none(), "a device got through");
+    assert!(report.overall_healthy && report.others_heard);
+
+    // Networks of virtual machines are not a VPN.
+    let with = |name: &'static str| {
+        let report = check(&nothing, T0, |probe| {
+            probe.interfaces.push(NetworkInterfaceInfo {
+                is_vpn_or_tunnel: true,
+                ..interface(name, "172.20.0.1")
+            });
+        });
+        finding(&report, "network.vpn").is_some()
+    };
+    assert!(!with("vEthernet (WSL)") && !with("docker0"));
+    assert!(with("wg0") && with("Work VPN"));
+}
+
+#[test]
+fn only_other_devices_on_a_real_network_count_as_evidence() {
+    let class_c = Ipv4Addr::new(255, 255, 255, 0);
+    let interfaces = [
+        (interface("Wi-Fi", "192.168.1.7"), class_c),
+        (interface("vEthernet (WSL)", "172.27.224.1"), Ipv4Addr::new(255, 255, 240, 0)),
+    ];
+    let counts = |ip: &str| is_other_device_among(&interfaces, ip.parse().unwrap());
+    assert!(counts("192.168.1.8"));
+    for ip in ["192.168.1.7", "172.27.224.1", "172.27.230.9", "10.0.0.8", "127.0.0.1", "fe80::1"] {
+        assert!(!counts(ip), "{ip}");
+    }
 }
 
 // --- A5: mDNS ------------------------------------------------------------------------------

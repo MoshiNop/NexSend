@@ -95,7 +95,6 @@ fun IncomingTransferConsentDialog(
         overrideTreeUri: Uri?,
         overrideSaveDirLabel: String?,
         acceptedFileIds: List<String>?,
-        acceptedRelPaths: List<String>?,
     ) -> Unit,
 ) {
     val s = soft
@@ -151,12 +150,7 @@ fun IncomingTransferConsentDialog(
     fun submitDecision(decision: String) {
         val isSelective = offerItems.isNotEmpty() && selectedFileIds.size < offerItems.size
         val acceptedIds = if (isSelective) selectedFileIds.toList() else null
-        val acceptedPaths = if (isSelective) {
-            offerItems.filter { it.fileId in selectedFileIds }.map { it.relativePath }
-        } else {
-            null
-        }
-        onDecision(decision, overrideTreeUri, overrideLabel, acceptedIds, acceptedPaths)
+        onDecision(decision, overrideTreeUri, overrideLabel, acceptedIds)
     }
 
     val compact = LocalSoftWindowLayout.current.isCompactHeight

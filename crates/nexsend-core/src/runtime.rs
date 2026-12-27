@@ -2,7 +2,8 @@
 //! heartbeats & rebinds, stale peer eviction, concurrent incoming encrypted LAN transfers,
 //! and the concurrent embedded Browser Sharing HTTP server.
 
-use crate::discovery::VisibilityMode;
+use crate::diagnostics::Evidence;
+use crate::discovery::{VisibilityMode, MAX_BEACON_INTERVAL_SECS, MIN_BEACON_INTERVAL_SECS};
 use crate::engine::NexSendCore;
 use crate::error::{CoreError, CoreResult};
 use crate::net_discovery::{
@@ -13,6 +14,7 @@ use crate::net_discovery::{
 };
 use crate::net_transport::receive_stream_over_lan;
 use crate::discovery::PeerProtocolKind;
+use crate::subnet_sweep::{SweepKind, FULL_SWEEP_HOSTS, REPEATED_SWEEP_HOSTS};
 use crate::transport::TransportKind;
 use crate::net_web_share::{serve_http_stream_with_permit, BrowserShareHttpServer};
 pub use crate::resume_journal::sweep_stale_temp_files;
@@ -75,43 +77,50 @@ const SWEEP_AGAIN_MAX_MS: u64 = 120_000;
 /// It happens once on every new network, then only while nobody is in view, less and less often.
 #[derive(Debug, Default)]
 pub(crate) struct SweepSchedule {
-    network: Option<(Vec<String>, VisibilityMode)>,
+    network: Option<(u64, Vec<String>, VisibilityMode)>,
     again_at_ms: u64,
     wait_ms: u64,
 }
 
 impl SweepSchedule {
-    pub(crate) fn is_due(
+    /// How many addresses to ask now, if any. `network` changes when this device joins another
+    /// network, which may give it the same address as before.
+    pub(crate) fn hosts_due(
         &mut self,
         now_ms: u64,
+        network: u64,
         local_ips: &[String],
         visibility: VisibilityMode,
         someone_in_view: bool,
-    ) -> bool {
+    ) -> Option<usize> {
         let mut ips: Vec<String> =
             local_ips.iter().filter(|ip| !ip.starts_with("127.")).cloned().collect();
         ips.sort();
         if ips.is_empty() || visibility == VisibilityMode::Hidden {
             self.network = None;
-            return false;
+            return None;
         }
-        let network = Some((ips, visibility));
-        if self.network != network {
+        let network = Some((network, ips, visibility));
+        let is_new = self.network != network;
+        if is_new {
             self.network = network;
             self.wait_ms = SWEEP_AGAIN_MIN_MS;
         } else if someone_in_view {
             self.wait_ms = SWEEP_AGAIN_MIN_MS;
             self.again_at_ms = now_ms + self.wait_ms;
-            return false;
+            return None;
         } else if now_ms < self.again_at_ms {
-            return false;
+            return None;
         } else {
             self.wait_ms = (self.wait_ms * 2).min(SWEEP_AGAIN_MAX_MS);
         }
         self.again_at_ms = now_ms + self.wait_ms;
-        true
+        Some(if is_new { FULL_SWEEP_HOSTS } else { REPEATED_SWEEP_HOSTS })
     }
 }
+
+/// Time between two beacons while nobody looks at the app and nobody depends on frequent ones.
+const RESTING_BEACON_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Heartbeats between attempts to get the mDNS port when another program holds it.
 const MDNS_RETRY_TICKS: u64 = 15;
@@ -253,6 +262,16 @@ impl NexSendRuntime {
 
             tasks.push(tokio::spawn(async move {
                 let mut ticker = tokio::time::interval(interval);
+                // After a computer slept there is no point in catching up on missed heartbeats.
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                let full_rate_secs = interval
+                    .as_secs()
+                    .clamp(MIN_BEACON_INTERVAL_SECS, MAX_BEACON_INTERVAL_SECS);
+                let mut attention_rx = core_disc.subscribe_attention();
+                let mut was_in_background = core_disc.is_app_in_background();
+                let mut was_resting = false;
+                let mut beacon_count = 0u64;
+                let mut last_beacon = tokio::time::Instant::now();
                 let mut mdns_buf = [0u8; 2048];
                 let mdns_mcast_addr = SocketAddr::new(IpAddr::V4(MDNS_MULTICAST_IPV4), MDNS_PORT);
                 let mut tick_count = 0u64;
@@ -262,9 +281,12 @@ impl NexSendRuntime {
                     tokio::select! {
                         _ = rx.changed() => {
                             if *rx.borrow() {
+                                active_udp.stop_sweeps();
                                 break;
                             }
                         }
+                        // The next heartbeat follows at once, see `ticker.tick()` below.
+                        _ = attention_rx.changed() => ticker.reset_immediately(),
                         _ = reconfig_rx.changed() => {
                             let s = core_disc.state_snapshot(now_ms());
                             let cur_id = core_disc.local_identity();
@@ -290,6 +312,7 @@ impl NexSendRuntime {
                                 ).await {
                                     Ok(rebound) => {
                                         rebound.join_multicast_on_ips(new_mcast, &s.local_ips);
+                                        active_udp.stop_sweeps();
                                         active_udp = Arc::new(rebound);
                                         if let Ok(mut slot) = udp_slot_disc.write() {
                                             *slot = active_udp.clone();
@@ -339,17 +362,38 @@ impl NexSendRuntime {
                                     d.protocol_kind == PeerProtocolKind::NexSend
                                         && d.endpoints.iter().any(|e| e.kind == TransportKind::Lan)
                                 });
-                                if sweeps.is_due(
+                                let in_background = core_disc.is_app_in_background();
+                                let came_to_front = was_in_background && !in_background;
+                                was_in_background = in_background;
+                                let resting = core_disc.beacons_may_rest(now);
+                                // The beacon that starts a slower rate tells others to expect it.
+                                let beacon_due = resting != was_resting
+                                    || came_to_front
+                                    || !resting
+                                    || last_beacon.elapsed() + interval / 2 >= RESTING_BEACON_INTERVAL;
+                                was_resting = resting;
+                                active_udp.set_beacon_interval_secs(if resting {
+                                    RESTING_BEACON_INTERVAL.as_secs().max(full_rate_secs)
+                                } else {
+                                    full_rate_secs
+                                });
+
+                                if let Some(hosts) = sweeps.hosts_due(
                                     started.elapsed().as_millis() as u64,
+                                    core_disc.network_generation(),
                                     &s.local_ips,
                                     s.effective_visibility,
                                     someone_in_view,
                                 ) {
                                     if s.effective_visibility == VisibilityMode::Everyone {
-                                        active_udp.probe_local_subnets_for_core(&core_disc).await;
-                                    } else {
-                                        active_udp.sweep_contact_rendezvous(&core_disc).await;
+                                        active_udp.broadcast_probe(&core_disc, None).await;
                                     }
+                                    active_udp.spawn_sweep(&core_disc, SweepKind::Automatic, hosts, None);
+                                } else if came_to_front
+                                    && s.effective_visibility == VisibilityMode::Everyone
+                                {
+                                    // Others may announce themselves rarely, so ask them.
+                                    active_udp.broadcast_probe(&core_disc, None).await;
                                 }
                                 let silent = core_disc.silent_peers(now);
                                 for target in silent_peer_probe_targets(&silent, s.effective_visibility, active_disc_port) {
@@ -364,7 +408,13 @@ impl NexSendRuntime {
                                         )
                                         .await;
                                 }
-                                if s.effective_visibility == VisibilityMode::ContactsOnly {
+                                if beacon_due {
+                                    last_beacon = tokio::time::Instant::now();
+                                    beacon_count = beacon_count.wrapping_add(1);
+                                }
+                                if !beacon_due {
+                                    // Nothing to say yet.
+                                } else if s.effective_visibility == VisibilityMode::ContactsOnly {
                                     // Contacts only: nothing that identifies this device is
                                     // broadcast. Trusted devices already in view get the signed
                                     // presence directly; others are looked for with an anonymous
@@ -391,7 +441,7 @@ impl NexSendRuntime {
                                     let _ = active_udp.send_beacon_with_identity_and_code(BeaconKind::Presence, mcast_target, &cur_id, cur_tx_port, room.clone(), short_code.clone()).await;
                                     let _ = active_udp.send_beacon_with_identity_and_code(BeaconKind::Presence, bcast_target, &cur_id, cur_tx_port, room, short_code).await;
                                     if let Some(ref msock) = mdns_sock {
-                                        if tick_count % 2 == 1 {
+                                        if resting || beacon_count % 2 == 1 {
                                             let host_ip = s.local_ips.iter().find_map(|ip| ip.parse::<Ipv4Addr>().ok());
                                             let ann = build_mdns_announcement(
                                                 &cur_id.profile.device_id,
@@ -428,6 +478,7 @@ impl NexSendRuntime {
                             }
                         } => {
                             if let Some((len, src_addr)) = mdns_res {
+                                core_disc.note_evidence(Evidence::Mdns, src_addr.ip(), now_ms());
                                 let pkt = &mdns_buf[..len];
                                 let cur_id = core_disc.local_identity();
                                 let s = core_disc.state_snapshot(now_ms());
@@ -558,6 +609,11 @@ impl NexSendRuntime {
                                     drop(stream);
                                     continue;
                                 }
+                                core_tx.note_evidence(
+                                    Evidence::IncomingConnection,
+                                    peer_addr.ip(),
+                                    now_ms(),
+                                );
                                 let ip_limit = if peer_addr.ip().is_loopback() {
                                     MAX_CONCURRENT_LAN_CONNECTIONS
                                 } else {
@@ -914,6 +970,7 @@ impl NexSendRuntime {
                                         target_device_id,
                                         target_addr,
                                         paths,
+                                        interruptions,
                                     } => {
                                         let path_bufs: Vec<PathBuf> =
                                             paths.iter().map(PathBuf::from).collect();
@@ -951,6 +1008,7 @@ impl NexSendRuntime {
                                                                 target_device_id,
                                                                 paths,
                                                                 created_unix_ms: now_ms(),
+                                                                interruptions,
                                                             },
                                                         );
                                                     } else {
@@ -1104,6 +1162,8 @@ impl NexSendRuntime {
 
     /// Broadcasts `Goodbye` on LAN discovery channels and stops all background tasks.
     pub async fn shutdown(self) {
+        // A question sent after the goodbye would bring this device back into other lists.
+        self.udp_node().stop_sweeps();
         if !self.discovery_addr.ip().is_loopback() {
             let s = self.core.state_snapshot(now_ms());
             let identity = self.core.local_identity();

@@ -1901,6 +1901,25 @@ async fn test_localsend_decline_403_and_midtransfer_cancel_cleanup() {
         .collect();
     assert!(leftover_parts.is_empty(), "No dangling .part files allowed after cancel");
 
+    // Ended on this side, the transfer must not keep the next sender out.
+    for _ in 0..2 {
+        let (code, body, _) = send_localsend_request_once(
+            addr,
+            "POST",
+            "/api/localsend/v2/prepare-upload",
+            "application/json",
+            &serde_json::to_vec(&multi_payload).unwrap(),
+            true,
+            Some(server.fingerprint().unwrap().to_string()),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        assert_eq!(code, 200);
+        let answer: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        receiver.fail_transfer(answer["sessionId"].as_str().unwrap(), "Disk full");
+    }
+
     srv_task.abort();
     let _ = tokio::fs::remove_dir_all(&rx_dir).await;
 }

@@ -180,20 +180,19 @@ pub async fn finalize_incoming_part_file_with_mtime(
 
     if policy == ConflictResolutionPolicy::Overwrite {
         ensure_no_symlink_within_root(&staged.effective_base, &candidate).await?;
-        if fs::rename(&staged.part_path, &candidate).await.is_err() {
-            // On Windows, `rename` may fail when replacing an existing file; remove only if symlink check passed.
-            if fs::symlink_metadata(&candidate)
-                .await
-                .is_ok_and(|m| !m.file_type().is_symlink())
-            {
-                let _ = fs::remove_file(&candidate).await;
-            }
-            if let Err(e) = fs::rename(&staged.part_path, &candidate).await {
+        // `rename` replaces the old file in one step. On Windows it fails while another program,
+        // such as a virus scanner, has one of the two files open. The old file must stay until the
+        // new one is in its place.
+        let mut attempts_left = 10;
+        while let Err(e) = fs::rename(&staged.part_path, &candidate).await {
+            attempts_left -= 1;
+            if attempts_left == 0 {
                 let _ = fs::remove_file(&staged.part_path).await;
                 return Err(CoreError::IoError {
                     message: e.to_string(),
                 });
             }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
         return Ok(candidate);
     }

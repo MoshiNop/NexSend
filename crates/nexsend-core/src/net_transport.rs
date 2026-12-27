@@ -422,11 +422,9 @@ impl EncryptedPeerChannel {
             stream.flush().await
         })
         .await
-        .map_err(|_| CoreError::IoError {
-            message: "Timed out writing encrypted transport packet".to_string(),
-        })?
-        .map_err(|e| CoreError::IoError {
-            message: e.to_string(),
+        .map_err(|_| CoreError::ConnectionTimedOut)?
+        .map_err(|e| CoreError::ConnectionFailed {
+            detail: format!("The connection broke while sending: {e}"),
         })
     }
 
@@ -2295,6 +2293,11 @@ async fn receive_stream_with_transport_inner(
         (save_dir.to_path_buf(), false)
     };
     let save_dir: &Path = &effective_save_dir_buf;
+    if has_override_save_dir {
+        // The plan compared the files with those in the usual folder. Files of the same name in
+        // the folder chosen now are other files.
+        delta_sync_planned_paths = None;
+    }
 
     // Load & validate ResumeJournal parameters against this offer before trusting prior chunks.
     // Supports explicit transfer_id lookup as well as deterministic content-addressed lookup across retries.
@@ -2909,6 +2912,12 @@ async fn receive_stream_with_transport_inner(
                     .map_err(|e| CoreError::IoError {
                         message: e.to_string(),
                     })?;
+                if journal.verified_chunks.get(&file_id).is_none_or(BTreeSet::is_empty) {
+                    // Nothing in a file left from an earlier attempt can be used.
+                    opened.set_len(0).await.map_err(|e| CoreError::IoError {
+                        message: e.to_string(),
+                    })?;
+                }
                 open_part_files.insert(file_id.clone(), opened);
             }
             let file = open_part_files.get_mut(&file_id).expect("opened part file");
@@ -3041,7 +3050,24 @@ async fn receive_stream_with_transport_inner(
             }
         };
 
+        if receiver_core.is_transfer_stopped(&transfer_id) {
+            let _ = channel
+                .send_frame(&ProtocolFrame::TransferControl {
+                    transfer_id: transfer_id.clone(),
+                    action: TransferControlAction::Cancel {
+                        reason: "Cancelled by receiver".to_string(),
+                    },
+                })
+                .await;
+            cleanup_part_files(save_dir, &items, &resume_storage_id).await;
+            return Ok(None);
+        }
+
         if !actual_hash.eq_ignore_ascii_case(&manifest.full_file_blake3_hex) {
+            // Kept, the damaged file would fail every later attempt as well.
+            let _ = fs::remove_file(&part_path).await;
+            journal.verified_chunks.remove(&manifest.file_id);
+            let _ = journal.save_to_dir(save_dir).await;
             let err = CoreError::ChunkIntegrityMismatch {
                 file_id: manifest.file_id.clone(),
                 chunk_index: 0,

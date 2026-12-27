@@ -214,7 +214,7 @@ export interface SaveLocationRules {
   create_per_sender_subfolder: boolean;
 }
 
-export type DiagnosticSeverity = "Healthy" | "Warning" | "ActionRequired";
+export type DiagnosticSeverity = "Healthy" | "NotConfirmed" | "Warning" | "ActionRequired";
 
 export interface DiagnosticFinding {
   check_id: string;
@@ -226,6 +226,8 @@ export interface DiagnosticFinding {
 
 export interface DiagnosticReport {
   overall_healthy: boolean;
+  /** Another device was heard on this network a short time ago. */
+  others_heard: boolean;
   findings: DiagnosticFinding[];
   privacy_scrubbed_log: string;
 }

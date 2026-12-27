@@ -24,6 +24,8 @@ pub mod localsend_compat;
 pub mod net_discovery;
 pub mod net_transport;
 pub mod net_web_share;
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+pub mod network_watch;
 pub mod pairdrop_compat;
 pub mod persistence;
 pub mod protocol;
@@ -37,6 +39,7 @@ pub mod resume_journal;
 pub mod rooms_and_relay;
 pub mod runtime;
 pub mod settings;
+mod subnet_sweep;
 pub mod transfer;
 pub mod transport;
 pub mod vault;
@@ -47,6 +50,8 @@ pub mod zip_stream;
 mod compat_tests;
 #[cfg(test)]
 mod network_reliability_tests;
+#[cfg(test)]
+mod transfer_reliability_tests;
 
 pub use boundary::{
     CoreCommand, CoreEvent, CoreStateSnapshot, HotspotCredentials, NoopHardwareAdapter,
@@ -530,8 +535,6 @@ mod tests {
                             is_up: true,
                             is_vpn_or_tunnel: false,
                         }],
-                        multicast_receiving: false,
-                        udp_broadcast_receiving: false,
                         tcp_listener_reachable: false,
                         android_multicast_lock_held: false,
                         firewall_rule_installed: true,
@@ -546,8 +549,15 @@ mod tests {
             assert!(report
                 .findings
                 .iter()
-                .any(|f| f.check_id == "router.ap_isolation"
+                .any(|f| f.check_id == "app.receiving"
                     && f.severity == DiagnosticSeverity::ActionRequired));
+            // Silence alone proves nothing about the router.
+            assert!(report
+                .findings
+                .iter()
+                .any(|f| f.check_id == "network.other_devices"
+                    && f.severity == DiagnosticSeverity::NotConfirmed));
+            assert!(!report.others_heard);
         } else {
             panic!("Expected DiagnosticReportReady event");
         }

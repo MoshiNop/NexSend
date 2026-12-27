@@ -2,10 +2,10 @@
 //! with interactive pre-transfer SAS verification, file/folder & text send with progress,
 //! persistent cryptographic identity, Browser Share hosting, and diagnostics.
 
-use nexsend_core::diagnostics::{analyze_diagnostics, DiagnosticProbeInput};
+use nexsend_core::diagnostics::DiagnosticProbeInput;
 use nexsend_core::discovery::{
     is_safe_local_interface, DiscoveredDevice, DiscoveryRegistry, NetworkInterfaceInfo,
-    DEFAULT_TRANSFER_PORT,
+    VisibilityMode, DEFAULT_TRANSFER_PORT,
 };
 use nexsend_core::folder_scanner::{guess_mime_type, scan_paths_for_transfer};
 use nexsend_core::identity::{DeviceFormFactor, DevicePlatform};
@@ -17,6 +17,7 @@ use nexsend_core::net_transport::{
     send_text_over_lan,
 };
 use nexsend_core::net_web_share::BrowserShareHttpServer;
+use nexsend_core::network_watch::watch_local_networks;
 use nexsend_core::protocol::ReceiverDecisionChoice;
 use nexsend_core::qr::QrMatrix;
 use nexsend_core::settings::{supported_locales, AppSettings, QuickSaveMode};
@@ -26,7 +27,7 @@ use nexsend_core::web_share::{BrowserShareStatus, BrowserSharedItem};
 use nexsend_core::{CoreCommand, CoreEvent, NexSendCore};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, BufRead, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener as StdTcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener as StdTcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -252,8 +253,13 @@ fn check_os_firewall_rule_installed(platform: DevicePlatform) -> (bool, &'static
     }
 }
 
-fn probe_local_diagnostics(lan_ip: &str, platform: DevicePlatform) -> (DiagnosticProbeInput, Vec<String>) {
+fn probe_local_diagnostics(
+    lan_ip: &str,
+    platform: DevicePlatform,
+    transfer_port: u16,
+) -> (DiagnosticProbeInput, Vec<String>) {
     let mut notes = Vec::new();
+    let transfer_addr = SocketAddr::from(([127, 0, 0, 1], transfer_port));
     let mut ifaces: Vec<NetworkInterfaceInfo> = enumerate_os_network_interfaces()
         .into_iter()
         .filter(|i| !i.is_loopback)
@@ -268,88 +274,64 @@ fn probe_local_diagnostics(lan_ip: &str, platform: DevicePlatform) -> (Diagnosti
         });
     }
 
-    // Real TCP listener + loopback roundtrip probe
-    let tcp_listener_reachable = match StdTcpListener::bind("127.0.0.1:0") {
-        Ok(listener) => match listener.local_addr() {
-            Ok(addr) => {
-                let conn = TcpStream::connect_timeout(&addr, Duration::from_millis(400)).is_ok();
-                let acc = conn && listener.accept().is_ok();
-                if acc {
-                    notes.push(format!("TCP socket bind & accept verified on {addr} (local loopback)"));
-                } else {
-                    notes.push(format!("TCP socket bound on {addr} but loopback connect/accept failed"));
-                }
-                acc
-            }
-            Err(_) => {
-                notes.push("TCP listener bound but local address inspection failed".to_string());
-                false
-            }
-        },
-        Err(e) => {
-            notes.push(format!("TCP listener bind failed: {e}"));
-            false
-        }
-    };
-
-    // Real UDP multicast join probe
-    let multicast_receiving = match UdpSocket::bind("0.0.0.0:0") {
-        Ok(sock) => {
-            let group = Ipv4Addr::new(224, 0, 0, 167);
-            match sock.join_multicast_v4(&group, &Ipv4Addr::UNSPECIFIED) {
-                Ok(()) => {
-                    let _ = sock.leave_multicast_v4(&group, &Ipv4Addr::UNSPECIFIED);
-                    notes.push("UDP multicast group 224.0.0.167 join/leave supported by OS stack".to_string());
-                    true
-                }
-                Err(e) => {
-                    notes.push(format!("UDP multicast join failed: {e}"));
-                    false
-                }
-            }
-        }
-        Err(e) => {
-            notes.push(format!("UDP multicast socket bind failed: {e}"));
-            false
-        }
-    };
-
-    // Real UDP broadcast permission + loopback datagram probe
-    let udp_broadcast_receiving = match UdpSocket::bind("127.0.0.1:0") {
-        Ok(sock) => {
-            let ok = sock.set_broadcast(true).is_ok()
-                && sock
-                    .local_addr()
-                    .ok()
-                    .and_then(|addr| sock.send_to(b"nx-probe", addr).ok())
-                    .is_some();
-            if ok {
-                notes.push("UDP broadcast flag & loopback datagram send verified".to_string());
-            } else {
-                notes.push("UDP broadcast setup or loopback send failed".to_string());
-            }
-            ok
-        }
-        Err(e) => {
-            notes.push(format!("UDP broadcast socket bind failed: {e}"));
-            false
-        }
-    };
+    // The port on which files arrive, or whether it could be opened when NexSend is not running.
+    let is_running =
+        TcpStream::connect_timeout(&transfer_addr, Duration::from_millis(400)).is_ok();
+    let tcp_listener_reachable = is_running || StdTcpListener::bind(transfer_addr).is_ok();
+    notes.push(if is_running {
+        format!("NexSend answers on port {transfer_port}")
+    } else if tcp_listener_reachable {
+        format!("NexSend is not running; port {transfer_port} is free for it")
+    } else {
+        format!("Port {transfer_port} neither answers nor can be opened")
+    });
 
     let (firewall_rule_installed, fw_note) = check_os_firewall_rule_installed(platform);
     notes.push(fw_note.to_string());
-    notes.push("Note: Cross-device LAN reachability & router AP-isolation require testing against another device on the same Wi-Fi.".to_string());
 
     let input = DiagnosticProbeInput {
         platform,
         interfaces: ifaces,
-        multicast_receiving,
-        udp_broadcast_receiving,
         tcp_listener_reachable,
         android_multicast_lock_held: true,
         firewall_rule_installed,
     };
     (input, notes)
+}
+
+/// Listens for other devices for a few seconds, so the report can say whether any are heard.
+async fn listen_for_other_devices(core: &NexSendCore) {
+    let snap = core.state_snapshot(now_ms());
+    let port = snap.settings.discovery_port;
+    // A running NexSend keeps the port to itself: a second socket there would take its packets.
+    let transfer_addr = SocketAddr::from(([127, 0, 0, 1], snap.settings.transfer_port));
+    let is_running = TcpStream::connect_timeout(&transfer_addr, Duration::from_millis(400)).is_ok();
+    let bind_port = if is_running { 0 } else { port };
+    let bound = UdpDiscoveryNode::bind(
+        SocketAddr::from(([0, 0, 0, 0], bind_port)),
+        core.local_identity(),
+        snap.settings.transfer_port,
+    )
+    .await;
+    let Ok(udp) = bound.map(Arc::new) else {
+        return;
+    };
+    // Asking names this device, so only one that everyone may see asks.
+    if snap.effective_visibility == VisibilityMode::Everyone {
+        udp.scan_in_background(core, None).await;
+    }
+    let _ = tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            let _ = udp.recv_and_process_once(core).await;
+        }
+    })
+    .await;
+    udp.stop_sweeps();
+    if !is_running {
+        // Nothing receives files here once this command ends.
+        let everyone = SocketAddr::from(([255, 255, 255, 255], port));
+        let _ = udp.send_beacon(BeaconKind::Goodbye, everyone).await;
+    }
 }
 
 fn resolve_port_and_save_dir(
@@ -1178,13 +1160,15 @@ async fn resolve_cli_target_endpoint(
 
     let snap = core.state_snapshot(now_ms());
     let disc_port = discovery_port_override.unwrap_or(snap.settings.discovery_port);
-    let udp = UdpDiscoveryNode::bind(
-        SocketAddr::from(([0, 0, 0, 0], 0)),
-        core.local_identity(),
-        snap.settings.transfer_port,
-    )
-    .await
-    .map_err(|e| e.user_message())?;
+    let udp = Arc::new(
+        UdpDiscoveryNode::bind(
+            SocketAddr::from(([0, 0, 0, 0], 0)),
+            core.local_identity(),
+            snap.settings.transfer_port,
+        )
+        .await
+        .map_err(|e| e.user_message())?,
+    );
 
     let _ = udp
         .send_beacon(
@@ -1192,8 +1176,18 @@ async fn resolve_cli_target_endpoint(
             SocketAddr::from(([127, 0, 0, 1], disc_port)),
         )
         .await;
-    udp.probe_local_subnets_for_core(core).await;
+    udp.scan_in_background(core, None).await;
+    let found = wait_for_peer(core, &udp, trimmed, timeout_secs).await;
+    udp.stop_sweeps();
+    found
+}
 
+async fn wait_for_peer(
+    core: &NexSendCore,
+    udp: &UdpDiscoveryNode,
+    trimmed: &str,
+    timeout_secs: u64,
+) -> Result<SocketAddr, String> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs.max(1));
     while tokio::time::Instant::now() < deadline {
         let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -1515,9 +1509,22 @@ async fn main() {
 
     match parsed.command.as_str() {
         "diagnostics" => {
-            let (probe_input, probe_details) =
-                probe_local_diagnostics(&lan_ip, detect_host_platform());
-            let report = analyze_diagnostics(&probe_input);
+            let transfer_port = core.state_snapshot(now_ms()).settings.transfer_port;
+            let (probe, probe_details) =
+                probe_local_diagnostics(&lan_ip, detect_host_platform(), transfer_port);
+            listen_for_other_devices(&core).await;
+            let report = core
+                .dispatch(CoreCommand::RunDiagnostics { probe }, now_ms())
+                .unwrap_or_default()
+                .into_iter()
+                .find_map(|ev| match ev {
+                    CoreEvent::DiagnosticReportReady { report } => Some(report),
+                    _ => None,
+                });
+            let Some(report) = report else {
+                eprintln!("The network check gave no result.");
+                std::process::exit(1);
+            };
             if parsed.json_output {
                 let out = serde_json::json!({
                     "report": report,
@@ -1727,7 +1734,14 @@ async fn main() {
             println!("  Web Share PIN : {pin_label}");
             println!("  Download Dir  : {}", save_dir.display());
             println!("  Quick Save    : {quick_save_label}");
+            let net_core = core.clone();
+            let watching = tokio::spawn(watch_local_networks(move |interfaces| {
+                let _ = net_core
+                    .dispatch(CoreCommand::NotifyNetworkChanged { interfaces }, now_ms());
+                true
+            }));
             let _ = tokio::signal::ctrl_c().await;
+            watching.abort();
             assistant.abort();
             persist_cli_state(&core, &data_dir, quick_save_mode_to_persist);
             rt.shutdown().await;
@@ -2368,10 +2382,16 @@ mod tests {
         let qr = render_terminal_qr("http://192.168.1.25:53320/?code=123456").unwrap();
         assert!(qr.contains('█'));
 
-        let (probe, details) = probe_local_diagnostics("127.0.0.1", detect_host_platform());
+        let listener = StdTcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let check = || probe_local_diagnostics("127.0.0.1", detect_host_platform(), port);
+        let (probe, details) = check();
         assert!(probe.tcp_listener_reachable);
-        assert!(probe.udp_broadcast_receiving);
-        assert!(!details.is_empty());
+        assert!(details[0].contains("answers"), "{details:?}");
+        drop(listener);
+        let (probe, details) = check();
+        assert!(probe.tcp_listener_reachable, "the port is free");
+        assert!(details[0].contains("not running"), "{details:?}");
     }
 
     async fn send_raw_http_request(addr: SocketAddr, raw_req: &[u8]) -> (u16, String, Vec<u8>) {

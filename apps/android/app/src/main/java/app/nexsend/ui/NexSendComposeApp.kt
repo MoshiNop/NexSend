@@ -919,7 +919,7 @@ fun NexSendComposeRoot(
                             defaultDownloadDir = state.downloadDir,
                             storageFreeGb = state.storageFreeGb,
                             inlineSasPrompt = inlineSas,
-                            onDecision = { decision, overrideTreeUri, overrideLabel, acceptedIds, acceptedPaths ->
+                            onDecision = { decision, overrideTreeUri, overrideLabel, acceptedIds ->
                                 bridge.respondToIncomingTransferWithOptions(
                                     transferId = incomingPrompt.transferId,
                                     decision = decision,
@@ -927,7 +927,6 @@ fun NexSendComposeRoot(
                                     overrideTreeUri = overrideTreeUri,
                                     overrideSaveDirLabel = overrideLabel,
                                     acceptedFileIds = acceptedIds,
-                                    acceptedRelativePaths = acceptedPaths,
                                 )
                             },
                         )

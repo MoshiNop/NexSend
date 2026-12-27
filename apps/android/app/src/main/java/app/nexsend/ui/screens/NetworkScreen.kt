@@ -148,10 +148,13 @@ fun NetworkScreen(
                                 color = s.ink2,
                             )
                         }
-                        SoftPill(
-                            text = if (state.diagnosticOverallHealthy == false) "Problem" else "Working",
-                            tone = if (state.diagnosticOverallHealthy == false) SoftPillTone.Bad else SoftPillTone.Ok,
-                        )
+                        // Nothing is claimed before the network was checked.
+                        state.diagnosticOverallHealthy?.let { healthy ->
+                            SoftPill(
+                                text = if (healthy) "Working" else "Problem",
+                                tone = if (healthy) SoftPillTone.Ok else SoftPillTone.Bad,
+                            )
+                        }
                     }
 
                     Spacer(Modifier.height(14.dp))
@@ -564,18 +567,34 @@ fun NetworkScreen(
                 }
 
                 state.diagnosticOverallHealthy?.let { healthy ->
+                    val confirmed = healthy && state.diagnosticOthersHeard
                     Spacer(Modifier.height(12.dp))
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
-                            .background(if (healthy) s.okSoft else s.badSoft, RoundedCornerShape(16.dp))
+                            .background(
+                                when {
+                                    confirmed -> s.okSoft
+                                    healthy -> s.canvas
+                                    else -> s.badSoft
+                                },
+                                RoundedCornerShape(16.dp),
+                            )
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                     ) {
                         Text(
-                            text = if (healthy) "Everything works" else "Something needs your attention",
+                            text = when {
+                                confirmed -> "Everything works"
+                                healthy -> "No problem found, but no other device was heard yet"
+                                else -> "Something needs your attention"
+                            },
                             style = SoftType.meta.copy(fontWeight = FontWeight.Medium),
-                            color = if (healthy) s.ok else s.bad,
+                            color = when {
+                                confirmed -> s.ok
+                                healthy -> s.ink
+                                else -> s.bad
+                            },
                         )
                     }
                 }
@@ -584,7 +603,6 @@ fun NetworkScreen(
                     Spacer(Modifier.height(10.dp))
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         state.diagnosticFindings.forEach { finding ->
-                            val isHealthy = finding.severity.equals("Healthy", ignoreCase = true)
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -605,8 +623,16 @@ fun NetworkScreen(
                                         modifier = Modifier.weight(1f),
                                     )
                                     SoftPill(
-                                        text = finding.severity,
-                                        tone = if (isHealthy) SoftPillTone.Ok else SoftPillTone.Bad,
+                                        text = when (finding.severity) {
+                                            "NotConfirmed" -> "Not confirmed"
+                                            "ActionRequired" -> "Action required"
+                                            else -> finding.severity
+                                        },
+                                        tone = when (finding.severity) {
+                                            "Healthy" -> SoftPillTone.Ok
+                                            "NotConfirmed" -> SoftPillTone.Ghost
+                                            else -> SoftPillTone.Bad
+                                        },
                                     )
                                 }
                                 Text(finding.plainExplanation, style = SoftType.meta, color = s.ink2)
