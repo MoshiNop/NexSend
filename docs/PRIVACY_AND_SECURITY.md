@@ -184,7 +184,8 @@ Anyone who can read `nexsend-state.json` can impersonate the device to those who
 | Nearby Wi-Fi devices; Location on Android 12 and earlier | Hotspot and Wi-Fi Direct. Declared as never used to derive location |
 | Bluetooth advertise, scan, connect | The optional proximity beacon |
 | Camera | Scanning QR codes |
-| Photos, videos, audio | The optional recent-media feed and Phone Clone |
+| All files access; storage on Android 10 and earlier | The optional list of recent files on the Files page. The list is read on the phone and sent nowhere |
+| Photos, videos, audio | Phone Clone |
 | Contacts | Phone Clone, only if you include contacts |
 | Query all packages | Listing your installed apps so you can send them |
 | Install packages | Installing a received APK, after you confirm |

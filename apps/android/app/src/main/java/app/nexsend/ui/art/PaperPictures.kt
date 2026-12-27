@@ -23,6 +23,8 @@ import androidx.compose.ui.unit.dp
 import app.nexsend.ui.soft.softSeedTone
 import app.nexsend.ui.theme.SoftSkin
 import app.nexsend.ui.theme.soft
+import app.nexsend.bridge.FileTypes
+import app.nexsend.bridge.fileExtension
 import java.util.Locale
 import kotlin.math.min
 
@@ -170,34 +172,17 @@ internal object Hues {
 
 enum class FileKind { Photo, Video, Audio, Page, App, Program, Archive, Folder }
 
-private val PhotoTypes = setOf(
-    "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "svg", "tif", "tiff", "avif",
-    "nef", "cr2", "cr3", "arw", "dng", "raw", "psd",
-)
-private val VideoTypes = setOf("mp4", "mkv", "mov", "webm", "avi", "m4v", "3gp", "wmv", "flv", "mpg", "mpeg", "ts")
-private val AudioTypes = setOf("mp3", "wav", "flac", "aac", "m4a", "ogg", "opus", "wma", "amr", "mid")
-private val ArchiveTypes = setOf("zip", "rar", "7z", "tar", "gz", "tgz", "xz", "bz2", "zst", "iso")
-private val AppTypes = setOf("apk", "apks", "xapk", "apkm", "aab")
-private val ProgramTypes = setOf("exe", "msi", "bat", "cmd", "dmg", "pkg", "deb", "rpm", "appimage")
-
-/** The extension of a name, or nothing when what follows the last dot is not one. */
-internal fun fileExtension(name: String): String {
-    val last = name.trim().trimEnd('/').substringAfterLast('/')
-    val ext = last.substringAfterLast('.', "").lowercase(Locale.US)
-    return if (ext.length in 1..8 && ext.all { it.isLetterOrDigit() } && last.length > ext.length + 1) ext else ""
-}
-
 /** The kind of a file from its name, or from its category when the name does not tell. */
 fun fileKindOf(name: String, category: String? = null): FileKind {
     val c = category.orEmpty().lowercase(Locale.US)
     if (c == "directory" || c == "folder" || name.endsWith("/")) return FileKind.Folder
     when (fileExtension(name)) {
-        in PhotoTypes -> return FileKind.Photo
-        in VideoTypes -> return FileKind.Video
-        in AudioTypes -> return FileKind.Audio
-        in ArchiveTypes -> return FileKind.Archive
-        in AppTypes -> return FileKind.App
-        in ProgramTypes -> return FileKind.Program
+        in FileTypes.photo -> return FileKind.Photo
+        in FileTypes.video -> return FileKind.Video
+        in FileTypes.audio -> return FileKind.Audio
+        in FileTypes.archive -> return FileKind.Archive
+        in FileTypes.app -> return FileKind.App
+        in FileTypes.program -> return FileKind.Program
     }
     val n = name.lowercase(Locale.US)
     return when {

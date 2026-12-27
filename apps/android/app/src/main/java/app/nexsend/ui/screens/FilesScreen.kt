@@ -11,9 +11,10 @@ import app.nexsend.ui.soft.SoftScreenTitle
 import app.nexsend.ui.soft.SoftAnimatedItem
 import androidx.compose.foundation.layout.heightIn
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.IntentSender
-import android.content.pm.PackageManager
-import android.graphics.Canvas
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -64,14 +65,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
+import androidx.core.app.ActivityCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import app.nexsend.bridge.AndroidUiState
+import app.nexsend.bridge.FileCategory
 import app.nexsend.bridge.FileMultiSelectState
 import app.nexsend.bridge.FileSortOption
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.ReceivedIndex
 import app.nexsend.bridge.RecentFileUiModel
+import app.nexsend.bridge.RecentFiles
 import app.nexsend.service.ApkBundleInstaller
+import app.nexsend.service.StorageAccess
 import app.nexsend.ui.components.LucideIcons
 import app.nexsend.ui.soft.SoftButton
 import app.nexsend.ui.soft.SoftButtonRow
@@ -93,7 +98,12 @@ import app.nexsend.ui.theme.soft
 import java.io.File
 import java.util.Locale
 
-private val FILE_FILTER_CATEGORIES = listOf("All", "Photos", "Videos", "Documents", "Audio", "Apps", "Archives")
+private val FILE_FILTER_CATEGORIES = listOf(FileCategory.ALL) + FileCategory.entries.map { it.label }
+
+/** How many received files are listed before "Show all". */
+private const val RECEIVED_PREVIEW = 5
+
+private val SYSTEM_TRASH_ITEM = Regex("^content://media/[^/]+/(images|video|audio)/")
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -118,7 +128,7 @@ fun FilesScreen(
     val s = soft
     val haptic = LocalHapticFeedback.current
 
-    var selectedCategoryFilter by rememberSaveable { mutableStateOf("All") }
+    var selectedCategoryFilter by rememberSaveable { mutableStateOf(FileCategory.ALL) }
     var selectedSortName by rememberSaveable { mutableStateOf(FileSortOption.DATE_DESC.name) }
     val selectedSort = remember(selectedSortName) {
         FileSortOption.entries.firstOrNull { it.name == selectedSortName } ?: FileSortOption.DATE_DESC
@@ -136,39 +146,55 @@ fun FilesScreen(
         multiSelect = multiSelect.clear()
     }
 
-    var hasMediaReadPerm by remember {
-        mutableStateOf(checkHasMediaReadPermission(context))
-    }
-    val mediaPermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions(),
-    ) { _ ->
-        hasMediaReadPerm = checkHasMediaReadPermission(context)
-        if (hasMediaReadPerm) {
-            bridge.refreshAllMediaAndStorage()
+    val activity = remember(context) { context.findActivity() }
+    var hasFileAccess by remember { mutableStateOf(StorageAccess.isGranted(context)) }
+    val openAccessSettings = {
+        if (!StorageAccess.openSettings(context)) {
+            bridge.showToast("Open the phone's settings and allow NexSend to use files")
         }
+    }
+    // Before Android 11 the system still has a dialog for this. Once it no longer appears, only
+    // the settings can change the answer.
+    val storagePermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        hasFileAccess = granted
+        if (granted) {
+            bridge.refreshFiles()
+        } else if (activity == null || !ActivityCompat.shouldShowRequestPermissionRationale(
+                activity,
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+            )
+        ) {
+            openAccessSettings()
+        }
+    }
+    // On opening the page and on coming back to it, from the settings or from another app.
+    LifecycleResumeEffect(bridge) {
+        hasFileAccess = StorageAccess.isGranted(context)
+        bridge.refreshFiles()
+        onPauseOrDispose { }
     }
 
     val filteredReceived = remember(state.receivedFiles, searchQuery, selectedCategoryFilter, selectedSort) {
-        val base = state.receivedFiles.filter { entry ->
-            val matchesQuery = searchQuery.isBlank() || entry.name.contains(searchQuery, ignoreCase = true)
-            val matchesCat = selectedCategoryFilter == "All" || classifyFileCategory(entry) == selectedCategoryFilter
-            matchesQuery && matchesCat
-        }
-        NexSendAndroidBridge.sortFileEntries(base, selectedSort)
+        NexSendAndroidBridge.sortFileEntries(
+            RecentFiles.matching(state.receivedFiles, selectedCategoryFilter, searchQuery),
+            selectedSort,
+        )
+    }
+    // A long received list would push the files of the phone far down, so it opens on request.
+    var showAllReceived by rememberSaveable { mutableStateOf(false) }
+    val shownReceived = remember(filteredReceived, showAllReceived) {
+        if (showAllReceived) filteredReceived else filteredReceived.take(RECEIVED_PREVIEW)
     }
 
     val filteredRecent = remember(state.recentFiles, searchQuery, selectedCategoryFilter, selectedSort) {
-        val base = state.recentFiles.filter { entry ->
-            val matchesQuery = searchQuery.isBlank() || entry.name.contains(searchQuery, ignoreCase = true)
-            val matchesCat = selectedCategoryFilter == "All" || classifyFileCategory(entry) == selectedCategoryFilter
-            matchesQuery && matchesCat
-        }
-        NexSendAndroidBridge.sortFileEntries(base, selectedSort).take(40)
+        RecentFiles.toShow(state.recentFiles, selectedCategoryFilter, searchQuery, selectedSort)
     }
 
-    val allVisibleById = remember(filteredReceived, filteredRecent) {
+    val allVisibleById = remember(shownReceived, filteredRecent) {
         buildMap {
-            filteredReceived.forEach { put(it.id, it) }
+            shownReceived.forEach { put(it.id, it) }
             filteredRecent.forEach { putIfAbsent(it.id, it) }
         }
     }
@@ -184,7 +210,7 @@ fun FilesScreen(
         var docBytes = 0L
         var otherBytes = 0L
         allEntries.forEach { entry ->
-            when (classifyFileCategory(entry)) {
+            when (FileCategory.of(entry).label) {
                 "Photos" -> photoBytes += entry.sizeBytes.coerceAtLeast(0L)
                 "Videos" -> videoBytes += entry.sizeBytes.coerceAtLeast(0L)
                 "Documents" -> docBytes += entry.sizeBytes.coerceAtLeast(0L)
@@ -221,8 +247,8 @@ fun FilesScreen(
     fun triggerDeleteEntries(entries: List<RecentFileUiModel>) {
         if (entries.isEmpty()) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val mediaEntries = entries.filter { it.contentUriString.startsWith("content://media/") }
-            val localEntries = entries.filterNot { it.contentUriString.startsWith("content://media/") }
+            // The system's trash takes photos, videos and music only, and refuses a mixed batch.
+            val (mediaEntries, localEntries) = entries.partition { SYSTEM_TRASH_ITEM.containsMatchIn(it.contentUriString) }
             if (localEntries.isNotEmpty()) {
                 bridge.moveReceivedFilesToTrashBatch(localEntries)
             }
@@ -277,9 +303,77 @@ fun FilesScreen(
             )
         }
 
-        // Vault, trash and storage: one line each, so the files start on the first screen.
+        // Storage, vault and trash: one line each, so the files start on the first screen.
         item(key = "places") {
             SoftSettingGroup {
+                SoftSettingRow(
+                    icon = LucideIcons.Smartphone,
+                    iconBg = soft.sky,
+                    iconTint = soft.skyInk,
+                    title = "Storage",
+                    subtitle = "${state.storageFreeGb} GB free of ${state.storageTotalGb} GB",
+                    onClick = { showStorage = !showStorage },
+                    trailing = {
+                        Icon(
+                            imageVector = if (showStorage) LucideIcons.ChevronUp else LucideIcons.ChevronDown,
+                            contentDescription = if (showStorage) "Hide storage details" else "Show storage details",
+                            tint = s.ink3,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    },
+                )
+                if (showStorage) {
+                    Column(modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 18.dp)) {
+                        SoftTextWithPill(
+                            label = "Used on device",
+                            pill = "${state.storageFreeGb} GB free",
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 10.dp, bottom = 12.dp),
+                            verticalAlignment = Alignment.Bottom,
+                        ) {
+                            Text(
+                                text = state.storageUsedGb.toString(),
+                                style = SoftType.heroNumber,
+                                color = s.ink,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.alignByBaseline(),
+                            )
+                            Text(
+                                text = "GB",
+                                style = SoftType.heroNumberUnit,
+                                color = s.ink3,
+                                modifier = Modifier
+                                    .alignByBaseline()
+                                    .padding(start = 6.dp),
+                            )
+                            Text(
+                                text = "of ${state.storageTotalGb} GB",
+                                style = SoftType.meta.copy(fontSize = 13.5.sp),
+                                color = s.ink2,
+                                maxLines = 2,
+                                modifier = Modifier
+                                    .alignByBaseline()
+                                    .padding(start = 12.dp),
+                            )
+                        }
+                        SoftStorageBars(
+                            items = storageBars,
+                            onBarClick = { barLabel ->
+                                selectedCategoryFilter = when (barLabel) {
+                                    "Photos" -> "Photos"
+                                    "Videos" -> "Videos"
+                                    "Docs" -> "Documents"
+                                    else -> "All"
+                                }
+                            },
+                        )
+                    }
+                }
+                SoftSettingDivider()
                 SoftSettingRow(
                     icon = LucideIcons.Lock,
                     iconBg = soft.lavender,
@@ -299,77 +393,6 @@ fun FilesScreen(
                     onClick = onOpenTrash,
                     modifier = Modifier.testTag("files_trash_tile"),
                 )
-                SoftSettingDivider()
-                SoftSettingRow(
-                    icon = LucideIcons.Smartphone,
-                    iconBg = soft.sky,
-                    iconTint = soft.skyInk,
-                    title = "Storage",
-                    subtitle = "${state.storageFreeGb} GB free of ${state.storageTotalGb} GB",
-                    onClick = { showStorage = !showStorage },
-                    trailing = {
-                        Icon(
-                            imageVector = if (showStorage) LucideIcons.ChevronUp else LucideIcons.ChevronDown,
-                            contentDescription = if (showStorage) "Hide storage details" else "Show storage details",
-                            tint = s.ink3,
-                            modifier = Modifier.size(17.dp),
-                        )
-                    },
-                )
-            }
-        }
-
-        if (showStorage) {
-            item(key = "storageCard") {
-                SoftCard(contentPadding = PaddingValues(18.dp)) {
-                    SoftTextWithPill(
-                        label = "Used on device",
-                        pill = "${state.storageFreeGb} GB free",
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 10.dp, bottom = 12.dp),
-                        verticalAlignment = Alignment.Bottom,
-                    ) {
-                        Text(
-                            text = state.storageUsedGb.toString(),
-                            style = SoftType.heroNumber,
-                            color = s.ink,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.alignByBaseline(),
-                        )
-                        Text(
-                            text = "GB",
-                            style = SoftType.heroNumberUnit,
-                            color = s.ink3,
-                            modifier = Modifier
-                                .alignByBaseline()
-                                .padding(start = 6.dp),
-                        )
-                        Text(
-                            text = "of ${state.storageTotalGb} GB",
-                            style = SoftType.meta.copy(fontSize = 13.5.sp),
-                            color = s.ink2,
-                            maxLines = 2,
-                            modifier = Modifier
-                                .alignByBaseline()
-                                .padding(start = 12.dp),
-                        )
-                    }
-                    SoftStorageBars(
-                        items = storageBars,
-                        onBarClick = { barLabel ->
-                            selectedCategoryFilter = when (barLabel) {
-                                "Photos" -> "Photos"
-                                "Videos" -> "Videos"
-                                "Docs" -> "Documents"
-                                else -> "All"
-                            }
-                        },
-                    )
-                }
             }
         }
 
@@ -552,14 +575,19 @@ fun FilesScreen(
             }
         }
 
-        // 9. Optional MediaStore Gallery Permission Banner
-        if (state.recentFiles.isEmpty() && !hasMediaReadPerm && searchQuery.isBlank()) {
-            item(key = "recentMediaPermPrompt") {
+        // 9. Without access to files the system shows the app next to nothing.
+        if (!hasFileAccess && searchQuery.isBlank()) {
+            item(key = "fileAccessPrompt") {
                 SoftCard(contentPadding = PaddingValues(16.dp)) {
-                    Text("Show your photos and videos here", style = SoftType.itemTitle, color = s.ink)
+                    Text("Show the recent files on this phone", style = SoftType.itemTitle, color = s.ink)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Optional. Without it you can still send any photo with the + button.",
+                        text = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            "Turn on file access for NexSend in the phone's settings. " +
+                                "Without it you can still send files with the + button."
+                        } else {
+                            "Allow NexSend to read them. Without it you can still send files with the + button."
+                        },
                         style = SoftType.meta.copy(fontSize = 13.sp),
                         color = s.ink2,
                     )
@@ -568,16 +596,13 @@ fun FilesScreen(
                         label = "Allow",
                         variant = SoftButtonVariant.Ink,
                         onClick = {
-                            val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                arrayOf(
-                                    Manifest.permission.READ_MEDIA_IMAGES,
-                                    Manifest.permission.READ_MEDIA_VIDEO,
-                                )
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                openAccessSettings()
                             } else {
-                                arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+                                storagePermLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
                             }
-                            mediaPermLauncher.launch(perms)
                         },
+                        modifier = Modifier.testTag("files_allow_access"),
                     )
                 }
             }
@@ -604,7 +629,7 @@ fun FilesScreen(
                     },
                 )
             }
-            itemsIndexed(filteredReceived, key = { _, r -> "recv-${r.id}" }) { _, rec ->
+            itemsIndexed(shownReceived, key = { _, r -> "recv-${r.id}" }) { _, rec ->
                 SoftAnimatedItem {
                     val isAppPkg = ApkBundleInstaller.isApkOrBundleName(rec.name)
                     val isSelected = rec.id in multiSelect.selectedIds
@@ -645,7 +670,18 @@ fun FilesScreen(
             }
         }
 
-        // 11. Recent Media List
+        if (filteredReceived.size > RECEIVED_PREVIEW) {
+            item(key = "receivedMore") {
+                SoftPill(
+                    text = if (showAllReceived) "Show fewer" else "Show all ${filteredReceived.size} received",
+                    tone = SoftPillTone.Ghost,
+                    onClick = { showAllReceived = !showAllReceived },
+                    modifier = Modifier.testTag("files_received_more"),
+                )
+            }
+        }
+
+        // 11. Recent files of the phone
         if (filteredRecent.isNotEmpty()) {
             item(key = "recentHeader") {
                 SoftSectionHeader(
@@ -660,7 +696,7 @@ fun FilesScreen(
                         entry = rec,
                         isSelectionMode = isSelectionMode,
                         isSelected = isSelected,
-                        openLabel = "Open",
+                        openLabel = if (ApkBundleInstaller.isApkOrBundleName(rec.name)) "Install" else "Open",
                         onTapRow = {
                             if (isSelectionMode) {
                                 multiSelect = multiSelect.toggle(rec.id)
@@ -704,14 +740,11 @@ fun FilesScreen(
             }
         }
 
-        if (filteredReceived.isEmpty() && filteredRecent.isEmpty()) {
+        val narrowed = searchQuery.isNotBlank() || selectedCategoryFilter != FileCategory.ALL
+        if (filteredReceived.isEmpty() && filteredRecent.isEmpty() && (hasFileAccess || narrowed)) {
             item(key = "emptyFiles") {
                 SoftEmptyState(
-                    title = if (searchQuery.isBlank() && selectedCategoryFilter == "All") {
-                        "No files yet"
-                    } else {
-                        "Nothing matches"
-                    },
+                    title = if (narrowed) "Nothing matches" else "No files yet",
                     subtitle = "Files you receive show up here. To send something, tap the + button.",
                 )
             }
@@ -791,7 +824,7 @@ private fun SoftFileEntryRow(
         FilePicture(
             name = entry.name,
             saved = entry.contentUriString.ifBlank { entry.localPath },
-            category = classifyFileCategory(entry),
+            category = FileCategory.of(entry).label,
         )
         Column(
             modifier = Modifier.weight(1f),
@@ -805,7 +838,7 @@ private fun SoftFileEntryRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = "${classifyFileCategory(entry)} · ${NexSendAndroidBridge.formatShortSize(entry.sizeBytes)}",
+                text = "${FileCategory.of(entry).label} · ${NexSendAndroidBridge.formatShortSize(entry.sizeBytes)}",
                 style = SoftType.meta,
                 color = s.ink2,
                 maxLines = 3,
@@ -884,34 +917,8 @@ private fun SoftFileEntryRow(
     }
 }
 
-private fun checkHasMediaReadPermission(context: android.content.Context): Boolean =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        val imgOk = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) ==
-            PackageManager.PERMISSION_GRANTED
-        val vidOk = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) ==
-            PackageManager.PERMISSION_GRANTED
-        val partialOk = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ==
-            PackageManager.PERMISSION_GRANTED
-        imgOk || vidOk || partialOk
-    } else {
-        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
-            PackageManager.PERMISSION_GRANTED
-    }
-
-private fun classifyFileCategory(entry: RecentFileUiModel): String {
-    if (entry.category in setOf("Photos", "Videos", "Audio", "Documents", "Archives", "Apps")) {
-        return entry.category
-    }
-    val lower = entry.name.lowercase(Locale.US)
-    val ext = lower.substringAfterLast('.', "")
-    return when (ext) {
-        "jpg", "jpeg", "png", "gif", "webp", "heic", "bmp", "svg" -> "Photos"
-        "mp4", "mkv", "mov", "webm", "avi", "m4v", "3gp" -> "Videos"
-        "mp3", "wav", "flac", "aac", "m4a", "ogg", "opus" -> "Audio"
-        "zip", "rar", "7z", "tar", "gz", "xz", "bz2", "zst" -> "Archives"
-        "apk", "apks", "xapk" -> "Apps"
-        else -> "Documents"
-    }
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
-

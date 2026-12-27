@@ -259,7 +259,11 @@ Three pages. The screen opens on the one that matters: a transfer that starts, o
 
 ### Files
 
-Search, then **Safe Vault**, **Trash** and **Storage**, then your received files and recent media. Filter by kind, sort, or tap **Select** to act on several files.
+Search, then **Storage**, **Safe Vault** and **Trash**, then your received files and the recent files on this phone. Filter by kind, sort, or tap **Select** to act on several files.
+
+**On this phone** lists the newest 100 files, or the newest 100 of the kind you filter by. Tap **Allow** on the page to give access; Android opens the settings page for it. On Android 10 only photos, videos and audio can be listed.
+
+A new Safe Vault PIN has 6 to 12 digits.
 
 The received list keeps the last 200 files. **Clear received** empties it; the files themselves stay where they were saved.
 
@@ -316,7 +320,8 @@ NexSend asks for a permission only when you use the feature that needs it.
 | Nearby Wi-Fi devices (or Location on older Android) | You start a hotspot or Wi-Fi Direct |
 | Bluetooth | You turn on finding devices over Bluetooth |
 | Contacts | You include contacts when moving to a new phone |
-| Photos, videos, audio | You ask for the recent-media feed or a media library scan. The system pickers need no permission |
+| All files (storage on Android 10 and earlier) | You tap **Allow** on the Files page to list the recent files on this phone |
+| Photos, videos, audio | You ask for a media library scan when moving to a new phone. The system pickers need no permission |
 
 ---
 

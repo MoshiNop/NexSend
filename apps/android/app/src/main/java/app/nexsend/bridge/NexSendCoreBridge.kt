@@ -791,6 +791,7 @@ class NexSendAndroidBridge(
     private val stagedPathsMapFile = File(context.filesDir, "staged_paths.json")
     private val receivedIndex = ReceivedIndex(File(context.filesDir, "exported_received_index.json"))
     private val exportMutex = Mutex()
+    private val collectionsLock = Any()
 
     private val vaultPrefs by lazy {
         context.getSharedPreferences("nexsend_vault_prefs", Context.MODE_PRIVATE)
@@ -3187,9 +3188,9 @@ class NexSendAndroidBridge(
         }
         val trimmed = pin.trim()
         val isExistingVault = SafeVaultKeying.readStored(vaultStore) != StoredSafeVault.None
-        val minRequiredLen = if (isExistingVault) 4 else 6
+        val minRequiredLen = vaultPinMinLength(isExistingVault)
         if (trimmed.length < minRequiredLen) {
-            showToast("Passcode must be at least $minRequiredLen characters")
+            showToast("PIN must be at least $minRequiredLen digits")
             return false
         }
         if (!NexSendNative.isLoaded) {
@@ -5268,94 +5269,17 @@ class NexSendAndroidBridge(
         return extras
     }
 
-    private fun queryMediaStoreRecents(): List<RecentFileUiModel> {
-        val list = mutableListOf<RecentFileUiModel>()
-        var idx = 0
-
-        safeCatching("CoreBridge", "queryMediaStoreRecents(images)") {
-            val proj = arrayOf(
-                MediaStore.Images.Media._ID,
-                MediaStore.Images.Media.DISPLAY_NAME,
-                MediaStore.Images.Media.SIZE,
-                MediaStore.Images.Media.DATE_MODIFIED
-            )
-            context.contentResolver.query(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                proj,
-                null,
-                null,
-                "${MediaStore.Images.Media.DATE_MODIFIED} DESC"
-            )?.use { cursor ->
-                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
-                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
-                val modCol = cursor.getColumnIndex(MediaStore.Images.Media.DATE_MODIFIED)
-                var count = 0
-                while (cursor.moveToNext() && count < 20) {
-                    val id = cursor.getLong(idCol)
-                    val name = cursor.getString(nameCol) ?: "Photo_$id.jpg"
-                    val size = cursor.getLong(sizeCol)
-                    val modMs = if (modCol >= 0) cursor.getLong(modCol) * 1000L else 0L
-                    val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
-                    list.add(RecentFileUiModel("img-$id", name, "Photos", size, "", uri.toString(), idx++, modMs))
-                    count++
-                }
-            }
-        }
-
-        safeCatching("CoreBridge", "queryMediaStoreRecents(video)") {
-            val proj = arrayOf(
-                MediaStore.Video.Media._ID,
-                MediaStore.Video.Media.DISPLAY_NAME,
-                MediaStore.Video.Media.SIZE,
-                MediaStore.Video.Media.DATE_MODIFIED
-            )
-            context.contentResolver.query(
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                proj,
-                null,
-                null,
-                "${MediaStore.Video.Media.DATE_MODIFIED} DESC"
-            )?.use { cursor ->
-                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
-                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
-                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
-                val modCol = cursor.getColumnIndex(MediaStore.Video.Media.DATE_MODIFIED)
-                var count = 0
-                while (cursor.moveToNext() && count < 15) {
-                    val id = cursor.getLong(idCol)
-                    val name = cursor.getString(nameCol) ?: "Video_$id.mp4"
-                    val size = cursor.getLong(sizeCol)
-                    val modMs = if (modCol >= 0) cursor.getLong(modCol) * 1000L else 0L
-                    val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
-                    list.add(RecentFileUiModel("vid-$id", name, "Videos", size, "", uri.toString(), idx++, modMs))
-                    count++
-                }
-            }
-        }
-
-        val incoming = mutableListOf<Pair<String, File>>()
-        collectIncomingFilesRecursive(rustIncomingDir, "", incoming)
-        for ((rel, f) in incoming.take(10)) {
-            val exportedUri = syncPrefs.getString("$EXPORTED_URI_PREFIX$rel", null).orEmpty()
-            list.add(
-                RecentFileUiModel(
-                    id = "dl-$rel",
-                    name = f.name,
-                    category = "Downloads",
-                    sizeBytes = f.length(),
-                    localPath = f.absolutePath,
-                    contentUriString = if (exportedUri.startsWith("content://")) exportedUri else "",
-                    accentIndex = idx++,
-                    modifiedMs = f.lastModified()
-                )
-            )
-        }
-
-        return list
+    /** Looks again at what is on the phone, such as after access was allowed in the settings. */
+    fun refreshFiles() {
+        scope.launch { refreshStorageAndLocalCollections() }
     }
 
-    private fun refreshStorageAndLocalCollections() {
+    // One at a time, so a slow look that began before a change cannot be published after it.
+    private fun refreshStorageAndLocalCollections() = synchronized(collectionsLock) {
+        readStorageAndLocalCollections()
+    }
+
+    private fun readStorageAndLocalCollections() {
         safeCatching("CoreBridge", "refreshStorageAndLocalCollections") {
             val stat = StatFs(Environment.getDataDirectory().path)
             val totalBytes = stat.totalBytes
@@ -5437,7 +5361,7 @@ class NexSendAndroidBridge(
                 }
             }
 
-            val recents = queryMediaStoreRecents()
+            val recents = RecentFiles.read(context.contentResolver, receivedList)
 
             _uiState.update {
                 it.copy(
@@ -6840,6 +6764,11 @@ class NexSendAndroidBridge(
         private const val KEY_VAULT_LOCKED_UNTIL_MS = "vault_locked_until_ms"
 
         /** How long the Safe Vault stays idle-unlocked in the background before it locks itself. */
+        const val VAULT_PIN_MAX_LENGTH = 12
+
+        /** A new PIN needs 6 digits. Vaults from before that rule may still have one of 4 or 5. */
+        fun vaultPinMinLength(vaultExists: Boolean): Int = if (vaultExists) 4 else 6
+
         const val VAULT_BACKGROUND_AUTO_LOCK_MS = 5 * 60 * 1000L
 
         /**

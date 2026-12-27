@@ -74,6 +74,7 @@ import androidx.core.content.ContextCompat
 import app.nexsend.bridge.AndroidUiState
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.VaultFileUiModel
+import app.nexsend.service.StorageAccess
 import app.nexsend.ui.components.LucideIcons
 import app.nexsend.ui.components.RealQrCodeView
 import app.nexsend.ui.soft.SoftButton
@@ -652,6 +653,8 @@ fun SafeVaultSheet(
     var pinError by remember { mutableStateOf<String?>(null) }
     var unlocking by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<VaultFileUiModel?>(null) }
+    val pinMin = NexSendAndroidBridge.vaultPinMinLength(state.vaultPinInitialized)
+    val pinMax = NexSendAndroidBridge.VAULT_PIN_MAX_LENGTH
 
     SoftSheetContainer(
         onDismiss = onDismiss,
@@ -661,7 +664,7 @@ fun SafeVaultSheet(
         } else if (state.vaultPinInitialized) {
             "Enter your PIN to decrypt and manage vault files."
         } else {
-            "Create a 4–12 digit PIN to protect sensitive files."
+            "Create a PIN of $pinMin to $pinMax digits to protect your files."
         },
     ) {
         if (!state.vaultUnlocked) {
@@ -679,10 +682,10 @@ fun SafeVaultSheet(
                     SoftTextField(
                         value = pinInput,
                         onValueChange = {
-                            pinInput = it.filter(Char::isDigit).take(12)
+                            pinInput = it.filter(Char::isDigit).take(pinMax)
                             pinError = null
                         },
-                        placeholder = "4–12 digit PIN",
+                        placeholder = if (state.vaultPinInitialized) "Your PIN" else "$pinMin–$pinMax digit PIN",
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         backgroundColor = Color.White,
@@ -698,22 +701,23 @@ fun SafeVaultSheet(
                             else -> "Create PIN & Unlock"
                         },
                         onClick = {
-                            if (pinInput.length < 4) {
-                                pinError = "PIN must be at least 4 digits"
-                                return@SoftButton
-                            }
                             unlocking = true
+                            val vaultExisted = state.vaultPinInitialized
                             bridge.setupOrUnlockSafeVaultAsync(pinInput) { ok ->
                                 unlocking = false
                                 if (ok) {
                                     pinInput = ""
                                     pinError = null
                                 } else {
-                                    pinError = "Incorrect PIN. Try again."
+                                    pinError = if (vaultExisted) {
+                                        "Incorrect PIN. Try again."
+                                    } else {
+                                        "The PIN could not be set. Try again."
+                                    }
                                 }
                             }
                         },
-                        enabled = !unlocking && pinInput.length >= 4,
+                        enabled = !unlocking && pinInput.length >= pinMin,
                         variant = SoftButtonVariant.OnPastelInk,
                         leadingIcon = LucideIcons.Lock,
                         modifier = Modifier
@@ -1068,7 +1072,9 @@ fun PhoneCloneSheet(
     var hasContactsPerm by remember { mutableStateOf(bridge.hasContactsPermission()) }
     var hasMediaPerm by remember {
         mutableStateOf(
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (StorageAccess.isGranted(context)) {
+                true
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
                     ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
             } else {
