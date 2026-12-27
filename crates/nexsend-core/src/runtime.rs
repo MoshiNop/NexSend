@@ -7,10 +7,13 @@ use crate::engine::NexSendCore;
 use crate::error::{CoreError, CoreResult};
 use crate::net_discovery::{
     bind_mdns_socket, build_mdns_announcement, build_mdns_ptr_query, is_mdns_nexsend_ptr_query,
-    parse_mdns_nexsend_hints, BeaconKind, UdpDiscoveryNode, MDNS_MULTICAST_IPV4, MDNS_PORT,
+    mdns_socket_hears_announcements, parse_mdns_nexsend_hints, refresh_mdns_socket,
+    silent_peer_probe_targets, BeaconKind, UdpDiscoveryNode, MDNS_MULTICAST_IPV4, MDNS_PORT,
     NEXSEND_MULTICAST_IPV4,
 };
 use crate::net_transport::receive_stream_over_lan;
+use crate::discovery::PeerProtocolKind;
+use crate::transport::TransportKind;
 use crate::net_web_share::{serve_http_stream_with_permit, BrowserShareHttpServer};
 pub use crate::resume_journal::sweep_stale_temp_files;
 use std::collections::{BTreeMap, HashMap};
@@ -61,6 +64,57 @@ impl Drop for IpSlotGuard {
         }
     }
 }
+
+/// Shortest and longest time between two sweeps while no device is in view.
+const SWEEP_AGAIN_MIN_MS: u64 = 15_000;
+const SWEEP_AGAIN_MAX_MS: u64 = 120_000;
+
+/// Decides when to ask every address of the local subnets, because some networks drop the
+/// broadcasts that normally find devices.
+///
+/// It happens once on every new network, then only while nobody is in view, less and less often.
+#[derive(Debug, Default)]
+pub(crate) struct SweepSchedule {
+    network: Option<(Vec<String>, VisibilityMode)>,
+    again_at_ms: u64,
+    wait_ms: u64,
+}
+
+impl SweepSchedule {
+    pub(crate) fn is_due(
+        &mut self,
+        now_ms: u64,
+        local_ips: &[String],
+        visibility: VisibilityMode,
+        someone_in_view: bool,
+    ) -> bool {
+        let mut ips: Vec<String> =
+            local_ips.iter().filter(|ip| !ip.starts_with("127.")).cloned().collect();
+        ips.sort();
+        if ips.is_empty() || visibility == VisibilityMode::Hidden {
+            self.network = None;
+            return false;
+        }
+        let network = Some((ips, visibility));
+        if self.network != network {
+            self.network = network;
+            self.wait_ms = SWEEP_AGAIN_MIN_MS;
+        } else if someone_in_view {
+            self.wait_ms = SWEEP_AGAIN_MIN_MS;
+            self.again_at_ms = now_ms + self.wait_ms;
+            return false;
+        } else if now_ms < self.again_at_ms {
+            return false;
+        } else {
+            self.wait_ms = (self.wait_ms * 2).min(SWEEP_AGAIN_MAX_MS);
+        }
+        self.again_at_ms = now_ms + self.wait_ms;
+        true
+    }
+}
+
+/// Heartbeats between attempts to get the mDNS port when another program holds it.
+const MDNS_RETRY_TICKS: u64 = 15;
 
 /// Configuration for launching a live `NexSendRuntime`.
 #[derive(Debug, Clone)]
@@ -177,7 +231,7 @@ impl NexSendRuntime {
         let mut tasks = Vec::with_capacity(4);
 
         udp_node.join_multicast_on_ips(multicast_ip, &snap.local_ips);
-        let mdns_sock = if config.discovery_bind_addr.ip().is_loopback() {
+        let mut mdns_sock = if config.discovery_bind_addr.ip().is_loopback() {
             None
         } else {
             bind_mdns_socket(&snap.local_ips).await
@@ -202,6 +256,8 @@ impl NexSendRuntime {
                 let mut mdns_buf = [0u8; 2048];
                 let mdns_mcast_addr = SocketAddr::new(IpAddr::V4(MDNS_MULTICAST_IPV4), MDNS_PORT);
                 let mut tick_count = 0u64;
+                let mut sweeps = SweepSchedule::default();
+                let started = tokio::time::Instant::now();
                 loop {
                     tokio::select! {
                         _ = rx.changed() => {
@@ -260,6 +316,9 @@ impl NexSendRuntime {
                             } else {
                                 active_udp.join_multicast_on_ips(active_mcast, &s.local_ips);
                             }
+                            if !base_bind_ip.is_loopback() {
+                                mdns_sock = refresh_mdns_socket(mdns_sock.take(), &s.local_ips).await;
+                            }
                         }
                         _ = ticker.tick() => {
                             tick_count = tick_count.wrapping_add(1);
@@ -270,6 +329,41 @@ impl NexSendRuntime {
                                 && !base_bind_ip.is_loopback()
                             {
                                 let s = core_disc.state_snapshot(now);
+                                // Another program may have held the mDNS port until now.
+                                if tick_count.is_multiple_of(MDNS_RETRY_TICKS)
+                                    && !mdns_socket_hears_announcements(mdns_sock.as_ref())
+                                {
+                                    mdns_sock = refresh_mdns_socket(mdns_sock.take(), &s.local_ips).await;
+                                }
+                                let someone_in_view = s.nearby_devices.iter().any(|d| {
+                                    d.protocol_kind == PeerProtocolKind::NexSend
+                                        && d.endpoints.iter().any(|e| e.kind == TransportKind::Lan)
+                                });
+                                if sweeps.is_due(
+                                    started.elapsed().as_millis() as u64,
+                                    &s.local_ips,
+                                    s.effective_visibility,
+                                    someone_in_view,
+                                ) {
+                                    if s.effective_visibility == VisibilityMode::Everyone {
+                                        active_udp.probe_local_subnets_for_core(&core_disc).await;
+                                    } else {
+                                        active_udp.sweep_contact_rendezvous(&core_disc).await;
+                                    }
+                                }
+                                let silent = core_disc.silent_peers(now);
+                                for target in silent_peer_probe_targets(&silent, s.effective_visibility, active_disc_port) {
+                                    let _ = active_udp
+                                        .send_beacon_with_identity_and_code(
+                                            BeaconKind::Probe,
+                                            target,
+                                            &core_disc.local_identity(),
+                                            tx_port_ref.load(Ordering::Relaxed),
+                                            core_disc.active_room_code(),
+                                            Some(core_disc.local_short_access_code()),
+                                        )
+                                        .await;
+                                }
                                 if s.effective_visibility == VisibilityMode::ContactsOnly {
                                     // Contacts only: nothing that identifies this device is
                                     // broadcast. Trusted devices already in view get the signed
@@ -315,7 +409,7 @@ impl NexSendRuntime {
                                             }
                                             if !mcast_targets.is_empty() {
                                                 let _ = socket2::SockRef::from(msock).set_multicast_if_v4(&Ipv4Addr::UNSPECIFIED);
-                                            } else {
+                                            } else if crate::net_discovery::default_route_is_local_only() {
                                                 let _ = msock.send_to(&ann, mdns_mcast_addr).await;
                                                 let _ = msock.send_to(&q, mdns_mcast_addr).await;
                                             }
@@ -367,6 +461,13 @@ impl NexSendRuntime {
                                         {
                                             let probe_addr =
                                                 SocketAddr::new(src_addr.ip(), hint.discovery_port);
+                                            // Anyone can announce a service, so contacts-only
+                                            // mode must not answer one with this device's name.
+                                            if s.effective_visibility != VisibilityMode::Everyone {
+                                                let trusted_ids = crate::net_discovery::trusted_contact_device_ids(&s.trusted_devices);
+                                                let _ = active_udp.send_contact_rendezvous(probe_addr, &cur_id.profile.device_id, &trusted_ids).await;
+                                                continue;
+                                            }
                                             let cur_tx_port = tx_port_ref.load(Ordering::Relaxed);
                                             let room = core_disc.active_room_code();
                                             let short_code =

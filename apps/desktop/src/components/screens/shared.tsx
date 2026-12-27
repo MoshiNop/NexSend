@@ -71,6 +71,9 @@ export interface ScreenSharedProps {
   onUpdateBandwidthLimits: (maxUploadBytesPerSec: number, maxDownloadBytesPerSec: number) => Promise<void>;
   onCleanTempFiles: () => Promise<void>;
   onRunDiagnostics: () => void;
+  /** The system firewall keeps other devices from reaching this computer. */
+  firewallBlocked?: boolean;
+  onAllowInFirewall?: () => Promise<void>;
   onVaultLockPath: (path: string) => Promise<void>;
   onTrashMovePath: (path: string) => Promise<void>;
   onQueueForOfflinePeer?: (deviceId: string) => Promise<void>;

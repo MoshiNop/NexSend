@@ -505,10 +505,23 @@ fun NetworkScreen(
                 ) {
                     SoftTextField(
                         value = relayUrlDraft,
-                        onValueChange = { relayUrlDraft = it.take(128) },
-                        placeholder = "relay.nexsend.app:53321",
+                        onValueChange = { relayUrlDraft = it.take(300) },
+                        placeholder = "relay.example.com:53325",
                         backgroundColor = s.canvas,
                     )
+                    val relayNote = relayStatusNote(state)
+                    if (relayNote != null) {
+                        Text(
+                            text = relayNote,
+                            style = SoftType.meta,
+                            color = when {
+                                state.relaySaveError != null || state.relayPhase == "failed" -> s.bad
+                                state.relayPhase == "connected" -> s.ok
+                                else -> s.ink2
+                            },
+                            modifier = Modifier.testTag("relay_status"),
+                        )
+                    }
                     if (relayUrlDraft.trim() != state.relayServerUrl) {
                         SoftButton(
                             label = "Save server",
@@ -617,6 +630,18 @@ fun NetworkScreen(
                 }
             }
         }
+    }
+}
+
+/** One line under the relay address: what went wrong, or how far the connection got. */
+internal fun relayStatusNote(state: AndroidUiState): String? {
+    state.relaySaveError?.let { return it }
+    if (!state.enableInternetRelayOptIn) return null
+    return when (state.relayPhase) {
+        "connecting" -> "Connecting to the relay…"
+        "connected" -> "Connected to the relay"
+        "failed" -> state.relayFailureReason ?: "The relay server could not be reached."
+        else -> null
     }
 }
 

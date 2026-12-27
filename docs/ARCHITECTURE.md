@@ -140,11 +140,21 @@ NexSend asks the operating system for its network interfaces directly (`GetAdapt
 
 On Windows the adapter's description and type are checked as well, which catches WireGuard, OpenVPN and similar tunnels whatever they are named. Beacons, multicast and mDNS always apply this filter. The setting `ignore_virtual_vpn_interfaces` decides only whether an active scan also probes those adapters.
 
+Mobile data interfaces (`rmnet*`, `ccmni*`, `pdp*`, `wwan*` and mobile broadband adapters on Windows) are never used, whatever that setting says. While one is up, NexSend also stops sending multicast and broadcast packets for which the operating system would choose the interface.
+
 ### Beacons
 
 Every 2 seconds a visible device sends a signed beacon on UDP `53318`, to the multicast group `224.0.0.167` and to each subnet's broadcast address, on every eligible interface. It also announces `_nexsend._tcp.local` over mDNS on port `5353`, sharing that port with any other mDNS software on the machine.
 
-A beacon carries the device profile, the transfer port, the device's current pairing code, an optional room code and a timestamp, and is signed with the device's Ed25519 key under the label `NEXSEND-BEACON-V2`. A receiver drops beacons whose device ID does not match the key, whose timestamp is more than 120 seconds off, or whose timestamp is older than the last one from that device. A device is forgotten after 6 seconds without a beacon, or immediately when it says goodbye.
+A beacon carries the device profile, the transfer port, the device's current pairing code, an optional room code and a timestamp, and is signed with the device's Ed25519 key under the label `NEXSEND-BEACON-V2`. A receiver drops beacons whose device ID does not match the key, whose timestamp is more than 120 seconds off, or whose timestamp is older than the last one from that device. A correctly signed beacon with a wrong time still adds nothing, but the user is told, at most once in ten minutes, to check the clocks.
+
+A device that is silent for 6 seconds is asked directly whether it is still there, and forgotten after 18 seconds without an answer, or immediately when it says goodbye. While contacts-only visibility is on, only paired devices are asked, and a hidden device asks nobody.
+
+Some networks drop broadcasts. So every address of the local /24 subnets is asked once on each new network, and again while nobody is in view: after 15 seconds, then at growing intervals up to 2 minutes. With contacts-only visibility this uses the anonymous datagram, and a hidden device does not do it.
+
+Android sends an app's traffic over its default network, which is mobile data when the Wi-Fi has no internet. The Android app therefore reports its Wi-Fi and Ethernet networks to the engine (`local_routes.rs`), which ties its sockets to the network the other device is on.
+
+A device can be heard on several addresses. They are listed by transport, then by how recently they were heard, and an address that has been silent for 10 seconds is dropped while another one is alive. A connection tries them in that order, 4 seconds each; once one of them answers, the transfer stays on it.
 
 ### Visibility modes
 

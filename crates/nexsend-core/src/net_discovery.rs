@@ -4,9 +4,11 @@
 //! and its `device_id` is verified against the public key's SHA-256 fingerprint,
 //! preventing LAN spoofing.
 
+use crate::local_routes;
 use crate::boundary::{CoreCommand, CoreEvent};
 use crate::discovery::{
-    is_safe_local_interface, normalize_pairing_code, DiscoveryMethod, DiscoveryRegistry,
+    is_cellular_interface_name, is_hotspot_interface_name, is_safe_local_interface, is_usable_local_interface,
+    normalize_pairing_code, DiscoveryMethod, DiscoveryRegistry,
     NetworkInterfaceInfo, VisibilityMode,
 };
 use crate::engine::NexSendCore;
@@ -41,7 +43,7 @@ pub struct MdnsPeerHint {
     pub display_name: Option<String>,
 }
 
-const MAX_BEACON_SKEW_MS: u64 = 120_000;
+pub(crate) const MAX_BEACON_SKEW_MS: u64 = 120_000;
 
 /// Type of UDP discovery datagram.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -388,9 +390,27 @@ pub struct UdpDiscoveryNode {
     identity: LocalDeviceIdentity,
     transfer_port: AtomicU16,
     last_beacon_ts: AtomicU64,
+    /// Network the socket is tied to right now, see `local_routes`.
+    tied_network: tokio::sync::Mutex<u64>,
 }
 
 impl UdpDiscoveryNode {
+    /// Sends one datagram over the local network `target` is on.
+    async fn send_datagram(&self, payload: &[u8], target: SocketAddr) -> std::io::Result<usize> {
+        let mut tied = self.tied_network.lock().await;
+        let wanted = local_routes::network_for(target.ip());
+        if *tied != wanted {
+            *tied = match local_routes::tie_to_network(&self.socket, wanted) {
+                Ok(()) => wanted,
+                Err(_) => {
+                    let _ = local_routes::tie_to_network(&self.socket, local_routes::SYSTEM_CHOICE);
+                    local_routes::SYSTEM_CHOICE
+                }
+            };
+        }
+        self.socket.send_to(payload, target).await
+    }
+
     fn next_beacon_timestamp_ms(&self) -> u64 {
         let now = now_unix_ms();
         let mut prev = self.last_beacon_ts.load(Ordering::Relaxed);
@@ -463,7 +483,10 @@ impl UdpDiscoveryNode {
         })?;
         if let SocketAddr::V4(v4) = bind_addr {
             if !v4.ip().is_loopback() && multicast_addr.is_multicast() {
-                let _ = socket.join_multicast_v4(multicast_addr, *v4.ip());
+                // Joining on `0.0.0.0` lets the OS pick the interface, which may be mobile data.
+                if !v4.ip().is_unspecified() || default_route_is_local_only() {
+                    let _ = socket.join_multicast_v4(multicast_addr, *v4.ip());
+                }
                 if v4.ip().is_unspecified() {
                     for (iface_ip, _) in enumerate_os_ipv4_broadcast_targets(true) {
                         let _ = socket.join_multicast_v4(multicast_addr, iface_ip);
@@ -476,6 +499,7 @@ impl UdpDiscoveryNode {
             identity,
             transfer_port: AtomicU16::new(transfer_port),
             last_beacon_ts: AtomicU64::new(0),
+            tied_network: tokio::sync::Mutex::new(local_routes::SYSTEM_CHOICE),
         })
     }
 
@@ -600,6 +624,9 @@ impl UdpDiscoveryNode {
 
     /// Sends one datagram to `target`. When bound on `0.0.0.0` and targeting IPv4 multicast or
     /// `255.255.255.255`, it also goes out of every eligible non-loopback OS IPv4 interface.
+    ///
+    /// The OS picks the interface for the plain send at the end, so that one is left out while
+    /// mobile data is up: it would carry the signed device name onto the mobile network.
     async fn send_datagram_on_all_interfaces(
         &self,
         payload: &[u8],
@@ -612,13 +639,15 @@ impl UdpDiscoveryNode {
             .is_some_and(|a| a.ip() == IpAddr::V4(Ipv4Addr::UNSPECIFIED));
 
         let mut sent_any = false;
+        let mut os_picks_interface = false;
         if is_unspecified_v4_bind {
             if let IpAddr::V4(dst_v4) = target.ip() {
+                os_picks_interface = dst_v4.is_multicast() || dst_v4 == Ipv4Addr::BROADCAST;
                 if dst_v4.is_multicast() {
                     let targets = enumerate_os_ipv4_broadcast_targets(true);
                     for (iface_ip, _) in &targets {
                         let _ = socket2::SockRef::from(&self.socket).set_multicast_if_v4(iface_ip);
-                        if self.socket.send_to(payload, target).await.is_ok() {
+                        if self.send_datagram(payload, target).await.is_ok() {
                             sent_any = true;
                         }
                     }
@@ -630,7 +659,7 @@ impl UdpDiscoveryNode {
                     for (_, directed_bcast) in enumerate_os_ipv4_broadcast_targets(true) {
                         let bcast_sock =
                             SocketAddr::V4(SocketAddrV4::new(directed_bcast, target.port()));
-                        if self.socket.send_to(payload, bcast_sock).await.is_ok() {
+                        if self.send_datagram(payload, bcast_sock).await.is_ok() {
                             sent_any = true;
                         }
                     }
@@ -638,7 +667,10 @@ impl UdpDiscoveryNode {
             }
         }
 
-        match self.socket.send_to(payload, target).await {
+        if os_picks_interface && !default_route_is_local_only() {
+            return Ok(());
+        }
+        match self.send_datagram(payload, target).await {
             Ok(_) => Ok(()),
             Err(_) if sent_any => Ok(()),
             Err(e) => Err(CoreError::IoError {
@@ -742,9 +774,40 @@ impl UdpDiscoveryNode {
             short_access_code,
             target_code_hash_hex,
         );
+        if let Ok(payload) = serde_json::to_vec(&beacon) {
+            self.sweep_subnet(&payload, base_subnet, discovery_port).await;
+        }
+    }
+
+    /// Looks for paired devices at every address of the local subnets, for a network that drops
+    /// broadcasts. Like the broadcast it replaces, this does not say who is asking.
+    pub(crate) async fn sweep_contact_rendezvous(&self, core: &NexSendCore) {
+        let snap = core.state_snapshot(now_unix_ms());
+        let trusted_ids = trusted_contact_device_ids(&snap.trusted_devices);
+        let local_id = core.local_identity().profile.device_id;
+        let Some(beacon) = ContactRendezvousBeacon::new(&local_id, &trusted_ids, now_unix_ms())
+        else {
+            return;
+        };
         let Ok(payload) = serde_json::to_vec(&beacon) else {
             return;
         };
+        let mut swept = BTreeSet::new();
+        for (ip, _) in
+            enumerate_os_ipv4_broadcast_targets(snap.settings.ignore_virtual_vpn_interfaces)
+        {
+            let [a, b, c, _] = ip.octets();
+            if swept.insert([a, b, c]) {
+                self.sweep_subnet(&payload, [a, b, c], snap.settings.discovery_port).await;
+            }
+        }
+    }
+
+    /// Sends `payload` to `base_subnet.1..=254`.
+    async fn sweep_subnet(&self, payload: &[u8], base_subnet: [u8; 3], discovery_port: u16) {
+        if is_mobile_data_only_subnet(&enumerate_os_network_interfaces(), base_subnet) {
+            return;
+        }
         let hosts: Vec<u8> = (1..=254u8).collect();
         for batch in hosts.chunks(32) {
             let mut futs: Vec<_> = batch
@@ -754,7 +817,7 @@ impl UdpDiscoveryNode {
                         Ipv4Addr::new(base_subnet[0], base_subnet[1], base_subnet[2], host),
                         discovery_port,
                     ));
-                    Box::pin(self.socket.send_to(&payload, target))
+                    Box::pin(self.send_datagram(payload, target))
                 })
                 .collect();
             std::future::poll_fn(|cx| {
@@ -881,7 +944,7 @@ impl UdpDiscoveryNode {
                         is_up: true,
                         is_vpn_or_tunnel: false,
                     };
-                    if !snap.settings.ignore_virtual_vpn_interfaces || is_safe_local_interface(&info)
+                    if is_usable_local_interface(&info, snap.settings.ignore_virtual_vpn_interfaces)
                     {
                         let o = ip.octets();
                         let pfx = [o[0], o[1], o[2]];
@@ -997,7 +1060,8 @@ impl UdpDiscoveryNode {
             &local_id.profile.device_id,
             &trusted_ids,
             now,
-        ) {
+        ) || arrived_over_mobile_data(&enumerate_os_ipv4_interfaces_with_mask(), peer_addr.ip())
+        {
             return;
         }
         let _ = self
@@ -1047,6 +1111,10 @@ impl UdpDiscoveryNode {
         let now = now_unix_ms();
         // Verify cryptographic signature, fingerprint match, replay window, and monotonic per-peer timestamp
         if !beacon.verify_fresh(now, MAX_BEACON_SKEW_MS) {
+            core.note_rejected_beacon(&beacon, now);
+            return Ok(None);
+        }
+        if arrived_over_mobile_data(&enumerate_os_ipv4_interfaces_with_mask(), peer_addr.ip()) {
             return Ok(None);
         }
         if !core.accept_monotonic_beacon_timestamp(
@@ -1145,6 +1213,40 @@ impl UdpDiscoveryNode {
 
         Ok(Some(beacon))
     }
+}
+
+/// Where to ask silent devices directly whether they are still there.
+///
+/// A probe names this device, so it only goes to devices that may see it: nobody while hidden, and
+/// only paired devices while visible to contacts only.
+pub(crate) fn silent_peer_probe_targets(
+    silent_peers: &[crate::discovery::DiscoveredDevice],
+    visibility: VisibilityMode,
+    discovery_port: u16,
+) -> Vec<SocketAddr> {
+    let mut targets = BTreeSet::new();
+    for device in silent_peers {
+        let may_see_us = match visibility {
+            VisibilityMode::Everyone => true,
+            VisibilityMode::ContactsOnly => matches!(
+                device.trust_level,
+                crate::crypto::TrustLevel::Trusted | crate::crypto::TrustLevel::MyDevice
+            ),
+            VisibilityMode::Hidden => false,
+        };
+        if !may_see_us {
+            continue;
+        }
+        targets.extend(
+            device
+                .endpoints
+                .iter()
+                .filter(|endpoint| endpoint.kind == TransportKind::Lan)
+                .filter_map(|endpoint| endpoint.address.parse::<SocketAddr>().ok())
+                .map(|addr| SocketAddr::new(addr.ip(), discovery_port)),
+        );
+    }
+    targets.into_iter().collect()
 }
 
 /// Sends a unicast `Probe` (carrying our identity, and our pairing code when not `Hidden`) to any LAN endpoints in `events`.
@@ -1264,12 +1366,75 @@ pub fn enumerate_os_ipv4_broadcast_targets(
     enumerate_os_ipv4_broadcast_targets_preferred(ignore_vpn_and_virtual, None)
 }
 
+/// Whether traffic for which the OS picks the interface stays on local networks. While a mobile
+/// data interface is up the OS may pick that one, even next to a Wi-Fi without internet.
+pub(crate) fn default_route_is_local_only() -> bool {
+    !has_mobile_data_interface(&enumerate_os_network_interfaces())
+}
+
+fn has_mobile_data_interface(interfaces: &[NetworkInterfaceInfo]) -> bool {
+    interfaces
+        .iter()
+        .any(|iface| iface.is_up && is_cellular_interface_name(&iface.name))
+}
+
+/// Whether the `/24` around `subnet` is only reachable through mobile data.
+/// Whether a packet from `source` can only have come over mobile data: that is on, and `source` is
+/// on none of the local networks. Strangers on the same carrier must not learn who this device is.
+pub(crate) fn arrived_over_mobile_data(
+    interfaces: &[(NetworkInterfaceInfo, Ipv4Addr)],
+    source: IpAddr,
+) -> bool {
+    let IpAddr::V4(source) = source else {
+        return false;
+    };
+    let on_local_network = interfaces.iter().any(|(iface, mask)| {
+        iface.is_up
+            && !is_cellular_interface_name(&iface.name)
+            && iface.ip_address.parse::<Ipv4Addr>().is_ok_and(|ip| {
+                u32::from(ip) & u32::from(*mask) == u32::from(source) & u32::from(*mask)
+            })
+    });
+    !on_local_network
+        && interfaces
+            .iter()
+            .any(|(iface, _)| iface.is_up && is_cellular_interface_name(&iface.name))
+}
+
+fn is_mobile_data_only_subnet(interfaces: &[NetworkInterfaceInfo], subnet: [u8; 3]) -> bool {
+    let mut mobile = false;
+    for iface in interfaces.iter().filter(|iface| iface.is_up) {
+        let Ok(ip) = iface.ip_address.parse::<Ipv4Addr>() else {
+            continue;
+        };
+        if ip.octets()[..3] != subnet {
+            continue;
+        }
+        if !is_cellular_interface_name(&iface.name) {
+            return false;
+        }
+        mobile = true;
+    }
+    mobile
+}
+
 /// Same as `enumerate_os_ipv4_broadcast_targets`, promoting any interface matching `preferred` first.
 pub fn enumerate_os_ipv4_broadcast_targets_preferred(
     ignore_vpn_and_virtual: bool,
     preferred: Option<&str>,
 ) -> Vec<(Ipv4Addr, Ipv4Addr)> {
-    let mut list = enumerate_os_ipv4_interfaces_with_mask();
+    broadcast_targets_from(
+        enumerate_os_ipv4_interfaces_with_mask(),
+        ignore_vpn_and_virtual,
+        preferred,
+    )
+}
+
+pub(crate) fn broadcast_targets_from(
+    mut list: Vec<(NetworkInterfaceInfo, Ipv4Addr)>,
+    ignore_vpn_and_virtual: bool,
+    preferred: Option<&str>,
+) -> Vec<(Ipv4Addr, Ipv4Addr)> {
     if let Some(pref) = preferred.map(str::trim).filter(|s| !s.is_empty()) {
         let needle = pref.to_ascii_lowercase();
         list.sort_by_key(|(iface, _)| {
@@ -1286,10 +1451,7 @@ pub fn enumerate_os_ipv4_broadcast_targets_preferred(
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for (info, mask) in list {
-        if !info.is_up || info.is_loopback {
-            continue;
-        }
-        if ignore_vpn_and_virtual && !is_safe_local_interface(&info) {
+        if !is_usable_local_interface(&info, ignore_vpn_and_virtual) {
             continue;
         }
         let Ok(ip) = info.ip_address.parse::<Ipv4Addr>() else {
@@ -1305,7 +1467,7 @@ pub fn enumerate_os_ipv4_broadcast_targets_preferred(
     out
 }
 
-fn looks_like_vpn_or_virtual_adapter(name: &str, description: &str) -> bool {
+pub(crate) fn looks_like_vpn_or_virtual_adapter(name: &str, description: &str) -> bool {
     let n = name.to_ascii_lowercase();
     let d = description.to_ascii_lowercase();
     let name_tokens = [
@@ -1326,7 +1488,9 @@ fn looks_like_vpn_or_virtual_adapter(name: &str, description: &str) -> bool {
         "vbox",
         "ppp",
     ];
-    if name_tokens.iter().any(|t| n.starts_with(t) || n.contains(t)) {
+    if !is_hotspot_interface_name(&n)
+        && name_tokens.iter().any(|t| n.starts_with(t) || n.contains(t))
+    {
         return true;
     }
     let desc_tokens = [
@@ -1409,12 +1573,21 @@ unsafe fn pstr_to_string(ptr: *const u8) -> String {
         .into_owned()
 }
 
+/// Name under which a mobile broadband adapter is recognised by `is_cellular_interface_name`.
+pub fn mobile_adapter_name(name: &str) -> String {
+    if is_cellular_interface_name(name) {
+        name.to_string()
+    } else {
+        format!("Cellular ({name})")
+    }
+}
+
 #[cfg(windows)]
 fn enumerate_os_ipv4_with_mask_impl() -> Vec<(NetworkInterfaceInfo, Ipv4Addr)> {
     use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GAA_FLAG_INCLUDE_PREFIX, IF_TYPE_PPP, IF_TYPE_SOFTWARE_LOOPBACK, IF_TYPE_TUNNEL,
-        IP_ADAPTER_UNICAST_ADDRESS_LH,
+        IF_TYPE_WWANPP, IF_TYPE_WWANPP2, IP_ADAPTER_UNICAST_ADDRESS_LH,
     };
     use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
 
@@ -1485,6 +1658,12 @@ fn enumerate_os_ipv4_with_mask_impl() -> Vec<(NetworkInterfaceInfo, Ipv4Addr)> {
                             raw_name
                         } else {
                             friendly
+                        };
+                        // The adapter type holds in every language, unlike the name.
+                        let name = if matches!(adapter.if_type, IF_TYPE_WWANPP | IF_TYPE_WWANPP2) {
+                            mobile_adapter_name(&name)
+                        } else {
+                            name
                         };
                         let is_loopback_type = adapter.if_type == IF_TYPE_SOFTWARE_LOOPBACK;
                         let is_tunnel_type =
@@ -1647,7 +1826,14 @@ pub async fn bind_mdns_socket(local_ips: &[String]) -> Option<UdpSocket> {
             .ok()?,
     };
     let _ = sock.set_multicast_loop_v4(false);
-    let _ = sock.join_multicast_v4(MDNS_MULTICAST_IPV4, Ipv4Addr::UNSPECIFIED);
+    join_mdns_groups(&sock, local_ips);
+    Some(sock)
+}
+
+fn join_mdns_groups(sock: &UdpSocket, local_ips: &[String]) {
+    if default_route_is_local_only() {
+        let _ = sock.join_multicast_v4(MDNS_MULTICAST_IPV4, Ipv4Addr::UNSPECIFIED);
+    }
     for raw in local_ips {
         if let Ok(ip) = raw.parse::<Ipv4Addr>() {
             if !ip.is_loopback() && !ip.is_multicast() && !ip.is_unspecified() {
@@ -1658,7 +1844,33 @@ pub async fn bind_mdns_socket(local_ips: &[String]) -> Option<UdpSocket> {
     for (iface_ip, _) in enumerate_os_ipv4_broadcast_targets(true) {
         let _ = sock.join_multicast_v4(MDNS_MULTICAST_IPV4, iface_ip);
     }
-    Some(sock)
+}
+
+/// Whether `sock` can hear normal mDNS traffic, which is only ever sent to port 5353.
+pub(crate) fn mdns_socket_hears_announcements(sock: Option<&UdpSocket>) -> bool {
+    sock.and_then(|s| s.local_addr().ok())
+        .is_some_and(|addr| addr.port() == MDNS_PORT)
+}
+
+/// Returns an mDNS socket that has joined the group on the networks this device is on now.
+///
+/// Group membership belongs to an interface and is lost when that interface goes away, so a
+/// network change needs a new socket. This also replaces a socket that could not be bound, or
+/// that had to settle for another port, when the runtime started.
+pub(crate) async fn refresh_mdns_socket(
+    current: Option<UdpSocket>,
+    local_ips: &[String],
+) -> Option<UdpSocket> {
+    let fresh = bind_mdns_socket(local_ips).await;
+    if mdns_socket_hears_announcements(current.as_ref())
+        && !mdns_socket_hears_announcements(fresh.as_ref())
+    {
+        if let Some(sock) = current.as_ref() {
+            join_mdns_groups(sock, local_ips);
+        }
+        return current;
+    }
+    fresh.or(current)
 }
 
 fn push_dns_name(buf: &mut Vec<u8>, name: &str) {

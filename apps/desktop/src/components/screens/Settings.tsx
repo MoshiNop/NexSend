@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { AutostartStatus, ThemePreference, desktopApi, isTauriRuntime } from "../../bridge";
+import { AutostartStatus, RelayConnectionStatus, ThemePreference, desktopApi, isTauriRuntime } from "../../bridge";
 import {
   UI,
   UI_ACCENTS,
@@ -97,6 +97,31 @@ const SIZE_LIMITS: readonly ChoiceOption<string>[] = [
   { value: "10240", label: "10 GB" },
   { value: "102400", label: "100 GB" },
 ];
+
+/** How far the connection to the relay server got, next to the address it belongs to. */
+function RelayStatusLine({
+  theme,
+  status,
+}: {
+  theme: ScreenSharedProps["theme"];
+  status: RelayConnectionStatus | null | undefined;
+}) {
+  const phase = status?.phase ?? "off";
+  const text = {
+    off: "",
+    connecting: "Connecting to the relay\u2026",
+    connected: "Connected to the relay",
+    failed: status?.reason || "The relay server could not be reached.",
+  }[phase];
+  return (
+    <span
+      role="status"
+      style={{ fontSize: 12.5, lineHeight: 1.4, color: phase === "failed" ? theme.dangerText : theme.textMuted }}
+    >
+      {text}
+    </span>
+  );
+}
 
 export function UtilitiesScreen(p: ScreenSharedProps) {
   const { theme, snapshot } = p;
@@ -844,13 +869,14 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                     <input
                       className="ns-input"
                       aria-label="Relay server URL"
-                      placeholder="127.0.0.1:53325"
+                      placeholder="relay.example.com:53325"
                       value={relayUrlInput}
                       onChange={(e) => setRelayUrlInput(e.target.value)}
                       style={{ ...fieldStyle, borderColor: relayDirty ? theme.accentSolid : theme.outline }}
                     />
                   </label>
-                  <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+                    <RelayStatusLine theme={theme} status={snapshot.relay_status} />
                     <button
                       type="submit"
                       className="ns-pressable"

@@ -929,14 +929,7 @@ class RealAndroidHardwareAdapter(private val context: Context) : AndroidPlatform
         }
 
         private fun isVpnOrCellularInterfaceName(rawName: String): Boolean {
-            val n = rawName.lowercase(Locale.US)
-            return n.startsWith("tun") ||
-                n.startsWith("tap") ||
-                n.startsWith("wg") ||
-                n.startsWith("rmnet") ||
-                n.startsWith("ccmni") ||
-                n.startsWith("ppp") ||
-                n.startsWith("dummy")
+            return LocalNetworks.isMobileData(rawName) || LocalNetworks.isVpnOrVirtual(rawName)
         }
 
         /**

@@ -31,7 +31,9 @@ Change the discovery, transfer and Web Share ports in **Settings → Advanced �
 
 Discovery needs UDP `53318`; receiving needs TCP `53319`. Open `53320` if you use Web Share and `53317` for LocalSend.
 
-**Windows** (PowerShell as administrator; limits the rules to networks marked *Private*)
+**Windows**: when the firewall keeps other devices out, the app says so on its Home screen. **Allow in firewall** adds the rule after Windows asks for your permission. On networks marked *Public*, which is how Windows marks a phone hotspot, only devices on the same subnet are let in.
+
+To do it by hand (PowerShell as administrator; limits the rules to networks marked *Private*):
 
 ```powershell
 New-NetFirewallRule -DisplayName "NexSend (TCP)" -Direction Inbound -Protocol TCP `
@@ -40,7 +42,7 @@ New-NetFirewallRule -DisplayName "NexSend (UDP)" -Direction Inbound -Protocol UD
   -LocalPort 53317,53318,5353 -Action Allow -Profile Private
 ```
 
-The desktop app can produce the command for your current ports: **Settings → Advanced → LAN Share & Ports → Copy Firewall Cmd**. The context-menu installer also accepts `-ConfigureFirewall`.
+The desktop app can also show its own command: **Settings → Advanced → LAN Share & Ports → Copy Firewall Cmd**. The context-menu installer also accepts `-ConfigureFirewall`.
 
 **Linux** (ufw)
 
@@ -112,7 +114,7 @@ Settings live in the engine and are the same on every platform, although each ap
 | `enable_pairdrop_compat` | `false` | Talk to PairDrop. **Connects to the signalling server below** |
 | `pairdrop_server_url` | `https://pairdrop.net` | PairDrop server to use |
 | `enable_internet_relay_opt_in` | `false` | Use a relay for paired devices on other networks |
-| `relay_server_url` | empty | Relay address: an IP address with an optional port (`53325` if omitted), or `localhost`. Other host names are not accepted |
+| `relay_server_url` | empty | Relay address: a host name or IP address with an optional port (`53325` if omitted), such as `relay.example.com:53325` |
 | `enable_clipboard_sync` | `false` | Share copied text with your own devices. Both sides must turn it on and mark each other as My Device |
 
 ### Privacy, appearance and desktop behaviour

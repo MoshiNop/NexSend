@@ -413,6 +413,9 @@ pub enum CoreEvent {
     #[serde(rename = "pairdrop_status_updated", alias = "pair_drop_status_updated")]
     PairDropStatusUpdated { status: PairDropStatusSnapshot },
 
+    /// The connection to the relay server came up, went down or failed.
+    RelayStatusChanged { status: RelayConnectionStatus },
+
     /// A remote LocalSend receiver returned HTTP 401 and requires a PIN for this transfer.
     #[serde(rename = "localsend_pin_required", alias = "local_send_pin_required")]
     LocalSendPinRequired {
@@ -454,6 +457,28 @@ pub struct PairDropStatusSnapshot {
     pub last_error: Option<String>,
 }
 
+/// How far this device got with the relay server the user configured.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelayConnectionPhase {
+    /// The relay is switched off.
+    #[default]
+    Off,
+    Connecting,
+    Connected,
+    /// Not connected. Attempts go on in the background unless the address itself is unusable.
+    Failed,
+}
+
+/// Live state of the relay connection, for the relay settings screens.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayConnectionStatus {
+    pub phase: RelayConnectionPhase,
+    /// Why the connection failed, in plain language.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// Full atomic state snapshot so any UI screen can render immediately on mount or resume.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CoreStateSnapshot {
@@ -481,6 +506,8 @@ pub struct CoreStateSnapshot {
     pub localized_bundle: LocalizedBundle,
     #[serde(default)]
     pub pairdrop_status: PairDropStatusSnapshot,
+    #[serde(default)]
+    pub relay_status: RelayConnectionStatus,
     #[serde(default)]
     pub pending_localsend_pin_prompts: Vec<PendingLocalSendPinPrompt>,
 }

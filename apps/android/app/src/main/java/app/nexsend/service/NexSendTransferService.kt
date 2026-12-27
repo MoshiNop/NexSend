@@ -14,8 +14,10 @@ import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
@@ -112,6 +114,8 @@ class NexSendTransferService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var lanCallback: ConnectivityManager.NetworkCallback? = null
+    private val networkChanges = NetworkChangeTracker()
     private val postedRequestNotifIds = HashMap<String, Int>()
 
     @Volatile
@@ -660,23 +664,33 @@ class NexSendTransferService : Service() {
     private fun registerNetworkMonitor() {
         if (networkCallback != null) return
         val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                updateNetworkFromCapabilities(cm.getNetworkCapabilities(network))
+        // Both callbacks get the kind of a new network and its addresses right after each other, and
+        // from then on every change, including many that do not matter here.
+        open class ChangeCallback : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                if (networkChanges.transportSeen(network.networkHandle, describeTransport(caps))) {
+                    announceNetworkChange()
+                }
             }
 
-            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                updateNetworkFromCapabilities(caps)
+            override fun onLinkPropertiesChanged(network: Network, link: LinkProperties) {
+                val addresses = link.linkAddresses.mapNotNullTo(HashSet()) { it.address.hostAddress }
+                if (networkChanges.addressesSeen(network.networkHandle, addresses)) {
+                    announceNetworkChange()
+                }
             }
 
             override fun onLost(network: Network) {
-                val activeCaps = cm.getNetworkCapabilities(cm.activeNetwork)
-                if (activeCaps == null) {
-                    currentNetworkSummary = "Offline / No active route"
-                    NexSendAppHolder.getIfAlive()?.notifyOsNetworkChanged(currentNetworkSummary)
-                } else {
-                    updateNetworkFromCapabilities(activeCaps)
+                if (networkChanges.lost(network.networkHandle)) {
+                    updateNetworkSummary(cm.getNetworkCapabilities(cm.activeNetwork))
+                    announceNetworkChange()
                 }
+            }
+        }
+        val callback = object : ChangeCallback() {
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                updateNetworkSummary(caps)
+                super.onCapabilitiesChanged(network, caps)
             }
         }
         safeCatching("TransferService", "registerDefaultNetworkCallback") {
@@ -690,26 +704,44 @@ class NexSendTransferService : Service() {
                 )
             }
         }
+        // A Wi-Fi without internet never becomes the default network, but devices are found on it.
+        safeCatching("TransferService", "registerLanCallback") {
+            val lanCb = ChangeCallback()
+            cm.registerNetworkCallback(
+                NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+                    .build(),
+                lanCb
+            )
+            lanCallback = lanCb
+        }
     }
 
     @Synchronized
     private fun unregisterNetworkMonitor() {
-        val cb = networkCallback ?: return
+        val callbacks = listOfNotNull(networkCallback, lanCallback)
         val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        safeCatching("TransferService", "unregisterNetworkCallback") {
-            cm?.unregisterNetworkCallback(cb)
+        for (cb in callbacks) {
+            safeCatching("TransferService", "unregisterNetworkCallback") {
+                cm?.unregisterNetworkCallback(cb)
+            }
         }
         networkCallback = null
+        lanCallback = null
+        networkChanges.clear()
+    }
+
+    private fun describeTransport(caps: NetworkCapabilities): String = when {
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Cellular"
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
+        else -> "Network"
     }
 
     private fun describeCapabilities(caps: NetworkCapabilities): String {
-        val transport = when {
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Cellular"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
-            else -> "Network"
-        }
+        val transport = describeTransport(caps)
         val metered = if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) {
             "Unmetered"
         } else {
@@ -718,10 +750,20 @@ class NexSendTransferService : Service() {
         return "$transport • $metered"
     }
 
-    private fun updateNetworkFromCapabilities(caps: NetworkCapabilities?) {
-        val summary = if (caps == null) "Offline" else describeCapabilities(caps)
+    /** Keeps the connection label current. Costs nothing, so it may run for every update. */
+    private fun updateNetworkSummary(caps: NetworkCapabilities?) {
+        val summary = if (caps == null) "Offline / No active route" else describeCapabilities(caps)
+        if (summary == currentNetworkSummary) return
         currentNetworkSummary = summary
-        NexSendAppHolder.getIfAlive()?.notifyOsNetworkChanged(summary)
+        NexSendAppHolder.getIfAlive()?.updatePowerLockStatus(
+            (wakeLock?.isHeld == true) || (wifiLock?.isHeld == true),
+            summary
+        )
+    }
+
+    /** Makes the engine look at the interfaces again and scan for devices. */
+    private fun announceNetworkChange() {
+        NexSendAppHolder.getIfAlive()?.notifyOsNetworkChanged(currentNetworkSummary)
     }
 
     internal fun buildNotification(

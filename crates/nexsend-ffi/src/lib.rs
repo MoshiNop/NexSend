@@ -15,7 +15,7 @@ use nexsend_core::discovery::VisibilityMode;
 use nexsend_core::error::{CoreError, CoreResult};
 use nexsend_core::folder_scanner::scan_paths_for_transfer_cancellable;
 use nexsend_core::identity::{DeviceFormFactor, DevicePlatform};
-use nexsend_core::net_discovery::{BeaconKind, UdpDiscoveryNode};
+use nexsend_core::net_discovery::UdpDiscoveryNode;
 use nexsend_core::net_transport::OutgoingFileSpec;
 use nexsend_core::protocol_adapter::ProtocolRegistry;
 use nexsend_core::radio_coordinator::BleFastBeacon;
@@ -1103,15 +1103,12 @@ impl NexSendFfiHandle {
 
     /// Broadcasts UDP discovery `Probe` beacons across multicast, broadcast, and local subnet (`/24`).
     pub fn trigger_network_scan(&self, subnet_prefix: &str) -> bool {
-        let snap = self.core.state_snapshot(current_unix_ms());
-        let disc_port = snap.settings.discovery_port;
-        let mcast_ip: [u8; 4] = snap
-            .settings
-            .multicast_address
-            .parse::<std::net::Ipv4Addr>()
-            .map(|ip| ip.octets())
-            .unwrap_or([224, 0, 0, 167]);
-        let prefix = subnet_prefix.trim().trim_end_matches('.').to_string();
+        let prefix: Vec<u8> = subnet_prefix
+            .trim()
+            .trim_end_matches('.')
+            .split('.')
+            .filter_map(|p| p.parse::<u8>().ok())
+            .collect();
 
         // Clone Arc<UdpDiscoveryNode> and release net_runtime lock immediately so shutdown_runtime never deadlocks.
         let scanner_parts = {
@@ -1124,57 +1121,25 @@ impl NexSendFfiHandle {
             return false;
         };
 
-        let identity = self.core.local_identity();
-        let room = self.core.active_room_code();
-        let short_code = Some(self.core.local_short_access_code());
         self.tokio_rt.block_on(async move {
-            let bcast = SocketAddr::from(([255, 255, 255, 255], disc_port));
-            let _ = udp_node
-                .send_beacon_with_identity_and_code(
-                    BeaconKind::Probe,
-                    bcast,
-                    &identity,
-                    tx_port,
-                    room.clone(),
-                    short_code.clone(),
-                )
-                .await;
-            let mcast = SocketAddr::from((mcast_ip, disc_port));
-            let _ = udp_node
-                .send_beacon_with_identity_and_code(
-                    BeaconKind::Probe,
-                    mcast,
-                    &identity,
-                    tx_port,
-                    room.clone(),
-                    short_code.clone(),
-                )
-                .await;
+            // Every local network, not only the first: a phone can be on Wi-Fi and share a hotspot.
+            udp_node.probe_local_subnets_for_core(&self.core).await;
 
-            let parts: Vec<u8> = prefix
-                .split('.')
-                .filter_map(|p| p.parse::<u8>().ok())
-                .collect();
-            if parts.len() == 3 {
-                let subnet_bcast = SocketAddr::from(([parts[0], parts[1], parts[2], 255], disc_port));
-                let _ = udp_node
-                    .send_beacon_with_identity_and_code(
-                        BeaconKind::Probe,
-                        subnet_bcast,
-                        &identity,
-                        tx_port,
-                        room.clone(),
-                        short_code.clone(),
-                    )
-                    .await;
+            let snap = self.core.state_snapshot(current_unix_ms());
+            let covered = snap.local_ips.iter().any(|ip| {
+                ip.parse::<std::net::Ipv4Addr>()
+                    .is_ok_and(|ip| !ip.is_loopback() && ip.octets()[..3] == prefix[..])
+            });
+            if let (&[a, b, c], false) = (prefix.as_slice(), covered) {
+                let hidden = snap.effective_visibility == VisibilityMode::Hidden;
                 udp_node
                     .scan_subnet_with_identity_and_code(
-                        &identity,
+                        &self.core.local_identity(),
                         tx_port,
-                        [parts[0], parts[1], parts[2]],
-                        disc_port,
-                        room,
-                        short_code,
+                        [a, b, c],
+                        snap.settings.discovery_port,
+                        self.core.active_room_code(),
+                        (!hidden).then(|| self.core.local_short_access_code()),
                     )
                     .await;
             }
@@ -1927,6 +1892,29 @@ pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeCopyFd
         }
     }))
     .unwrap_or(-1)
+}
+
+/// Tells the engine which networks the phone's local addresses are on.
+///
+/// # Safety
+/// Caller must pass a valid JNI environment and a valid JNI string argument.
+#[no_mangle]
+pub unsafe extern "system" fn Java_app_nexsend_bridge_NexSendNative_nativeSetLocalRoutes(
+    mut env: JNIEnv,
+    _class: JClass,
+    routes_json: JString,
+) -> jboolean {
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let json = extract_jstring_strict(&mut env, &routes_json).unwrap_or_default();
+        match serde_json::from_str(&json) {
+            Ok(routes) => {
+                nexsend_core::local_routes::set_local_routes(routes);
+                JNI_TRUE
+            }
+            Err(_) => JNI_FALSE,
+        }
+    }))
+    .unwrap_or(JNI_FALSE)
 }
 
 /// # Safety

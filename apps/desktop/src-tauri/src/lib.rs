@@ -5,6 +5,7 @@
 //! encrypted Safe Vault (Argon2id key file), OS Recycle Bin / FreeDesktop Trash, Storage Summary,
 //! native clipboard paste, polite OS notifications, autostart, system tray, and single-instance handoff.
 
+pub mod firewall;
 pub mod tools;
 
 use nexsend_core::boundary::{CoreEvent, HotspotCredentials, PlatformHardwareAdapter};
@@ -48,7 +49,7 @@ use tools::{
 
 const PROGRESS_IPC_THROTTLE: Duration = Duration::from_millis(65); // ~15 Hz max per transfer_id
 const STATE_SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
-const NETWORK_REFRESH_INTERVAL: Duration = Duration::from_secs(15);
+const NETWORK_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const CLIPBOARD_SYNC_POLL_INTERVAL: Duration = Duration::from_millis(1500);
 const NOTIFICATION_COOLDOWN: Duration = Duration::from_secs(2);
 const AUTO_RECONNECT_RETRY_DELAY: Duration = Duration::from_millis(1500);
@@ -1528,9 +1529,7 @@ impl DesktopShellState {
 
     pub fn firewall_remediation_command(executable_path: &str) -> String {
         if cfg!(target_os = "windows") {
-            format!(
-                "netsh advfirewall firewall add rule name=\"NexSend Local Sharing\" dir=in action=allow program=\"{executable_path}\" enable=yes profile=private"
-            )
+            firewall::allow_commands("netsh", executable_path, false)
         } else if cfg!(target_os = "macos") {
             format!(
                 "sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add \"{executable_path}\" && sudo /usr/libexec/ApplicationFirewall/socketfilterfw --unblockapp \"{executable_path}\""
@@ -1607,7 +1606,8 @@ pub fn detect_network_interfaces() -> Vec<NetworkInterfaceInfo> {
         use windows_sys::Win32::Foundation::ERROR_BUFFER_OVERFLOW;
         use windows_sys::Win32::NetworkManagement::IpHelper::{
             GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IF_TYPE_PPP,
-            IF_TYPE_SOFTWARE_LOOPBACK, IF_TYPE_TUNNEL, IP_ADAPTER_UNICAST_ADDRESS_LH,
+            IF_TYPE_SOFTWARE_LOOPBACK, IF_TYPE_TUNNEL, IF_TYPE_WWANPP, IF_TYPE_WWANPP2,
+            IP_ADAPTER_UNICAST_ADDRESS_LH,
         };
         use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
 
@@ -1694,10 +1694,13 @@ pub fn detect_network_interfaces() -> Vec<NetworkInterfaceInfo> {
                         if !ip.is_link_local() && seen_ips.insert(ip_str.clone()) {
                             let is_loopback = if_loopback || ip.is_loopback();
                             let base_info = NetworkInterfaceInfo {
-                                name: if friendly.is_empty() {
-                                    description.clone()
-                                } else {
-                                    friendly.clone()
+                                name: {
+                                    let name = if friendly.is_empty() { &description } else { &friendly };
+                                    if matches!(adapter.if_type, IF_TYPE_WWANPP | IF_TYPE_WWANPP2) {
+                                        nexsend_core::net_discovery::mobile_adapter_name(name)
+                                    } else {
+                                        name.clone()
+                                    }
                                 },
                                 ip_address: ip_str,
                                 is_loopback,
@@ -2730,6 +2733,32 @@ async fn cmd_trash_empty(
         .map_err(|e| e.to_string())?
 }
 
+/// Whether the system firewall keeps other devices from reaching this computer right now.
+#[tauri::command]
+async fn cmd_firewall_blocked(
+    state: tauri::State<'_, Arc<DesktopShellState>>,
+) -> Result<bool, String> {
+    let settings = state.core.state_snapshot(now_ms()).settings;
+    tokio::task::spawn_blocking(move || {
+        firewall::blocks_other_devices(settings.discovery_port, settings.transfer_port)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Opens the Windows permission window and, if the user agrees, adds the firewall rule.
+#[tauri::command]
+async fn cmd_firewall_allow(
+    state: tauri::State<'_, Arc<DesktopShellState>>,
+) -> Result<(), String> {
+    let settings = state.core.state_snapshot(now_ms()).settings;
+    tokio::task::spawn_blocking(move || {
+        firewall::allow_other_devices(settings.discovery_port, settings.transfer_port)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn cmd_firewall_command() -> String {
     let exe = std::env::current_exe()
@@ -3032,25 +3061,7 @@ async fn cmd_run_diagnostics(
 fn check_os_firewall_rule_installed(discovery_port: u16, transfer_port: u16) -> bool {
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = (discovery_port, transfer_port);
-        if let Ok(out) = std::process::Command::new("netsh")
-            .args([
-                "advfirewall",
-                "firewall",
-                "show",
-                "rule",
-                "name=NexSend Local Sharing",
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-        {
-            if out.status.success() {
-                return true;
-            }
-        }
-        false
+        !firewall::blocks_other_devices(discovery_port, transfer_port)
     }
     #[cfg(target_os = "macos")]
     {
@@ -3578,7 +3589,7 @@ pub fn run() {
 
             update_tray_tooltip(&handle, &shell_bg);
 
-            // Periodic 15-second background LAN interface refresh
+            // Periodic background LAN interface refresh
             {
                 let net_handle = handle.clone();
                 let net_shell = shell_bg.clone();
@@ -3595,7 +3606,8 @@ pub fn run() {
                         else {
                             continue;
                         };
-                        if !detected.is_empty() && detected != last_ifaces {
+                        // An empty list counts too: the old address must not stay in the web link.
+                        if detected != last_ifaces {
                             last_ifaces = detected.clone();
                             if let Ok(evs) = net_shell.core.dispatch(
                                 CoreCommand::NotifyNetworkChanged {
@@ -3878,6 +3890,8 @@ pub fn run() {
             cmd_trash_restore,
             cmd_trash_empty,
             cmd_firewall_command,
+            cmd_firewall_blocked,
+            cmd_firewall_allow,
             cmd_open_downloads,
             cmd_open_external_url,
             cmd_open_file,

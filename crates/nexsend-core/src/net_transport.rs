@@ -52,6 +52,8 @@ use zeroize::Zeroize;
 const MAX_PRE_AUTH_FRAME_BYTES: usize = 64 * 1024;
 const MAX_AUTH_FRAME_BYTES: usize = 32 * 1024 * 1024;
 const SOCKET_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Time given to each address when the device has more than one, so a dead one costs little.
+const SOCKET_CONNECT_TIMEOUT_WITH_ALTERNATIVES: Duration = Duration::from_secs(4);
 const HANDSHAKE_IO_TIMEOUT: Duration = Duration::from_secs(15);
 const SOCKET_IO_TIMEOUT: Duration = Duration::from_secs(120);
 const PAUSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(25);
@@ -628,7 +630,7 @@ pub async fn probe_peer_profile_over_lan(
     const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
     let local_id = core.local_identity();
     let channel = tokio::time::timeout(PROBE_TIMEOUT, async {
-        let stream = TcpStream::connect(target_addr).await.map_err(|e| {
+        let stream = crate::local_routes::connect_tcp(target_addr).await.map_err(|e| {
             CoreError::ConnectionFailed {
                 detail: format!("Failed to connect to peer {target_addr}: {e}"),
             }
@@ -1020,6 +1022,10 @@ pub(crate) async fn send_files_over_native_lan(
     let mut decision_rx = sender_core.subscribe_decisions();
     let stream =
         connect_tcp_cancellable(sender_core, &tid, target_addr, &mut decision_rx).await?;
+    // The connection may have come up on another address of the same device.
+    let transport_kind = stream
+        .peer_addr()
+        .map_or(transport_kind, |addr| sender_core.transport_kind_for_addr(addr));
 
     send_files_over_stream_prepared(
         sender_core,
@@ -1751,12 +1757,8 @@ pub async fn send_clipboard_push_over_lan(
     text_content: &str,
     timestamp_unix_ms: u64,
 ) -> CoreResult<()> {
-    let stream = tokio::time::timeout(SOCKET_CONNECT_TIMEOUT, TcpStream::connect(target_addr))
-        .await
-        .map_err(|_| CoreError::ConnectionTimedOut)?
-        .map_err(|e| CoreError::ConnectionFailed {
-            detail: format!("Failed to connect to peer {target_addr}: {e}"),
-        })?;
+    let stream =
+        connect_tcp_first_reachable(sender_core.connect_candidates(None, target_addr)).await?;
     send_clipboard_push_over_stream(sender_core, stream, text_content, timestamp_unix_ms).await
 }
 
@@ -1798,12 +1800,8 @@ pub async fn send_room_manifest_sync_over_lan(
     room_code: &str,
     dropped_items: Vec<crate::rooms_and_relay::RoomDroppedItem>,
 ) -> CoreResult<()> {
-    let stream = tokio::time::timeout(SOCKET_CONNECT_TIMEOUT, TcpStream::connect(target_addr))
-        .await
-        .map_err(|_| CoreError::ConnectionTimedOut)?
-        .map_err(|e| CoreError::ConnectionFailed {
-            detail: format!("Failed to connect to peer {target_addr}: {e}"),
-        })?;
+    let stream =
+        connect_tcp_first_reachable(sender_core.connect_candidates(None, target_addr)).await?;
     let local_id = sender_core.local_identity();
     let mut channel = EncryptedPeerChannel::handshake(stream, &local_id, true).await?;
     let _agreed_caps = initiator_hello_and_sas(sender_core, &mut channel, &local_id).await?;
@@ -3843,6 +3841,30 @@ async fn wait_sender_active_and_handle_remote(
     }
 }
 
+/// Opens a connection to the first address that answers.
+///
+/// Only the TCP connection is tried on several addresses. Nothing has been sent at that point, so
+/// moving on can never repeat or mix file data; the handshake that follows still proves which
+/// device answered.
+async fn connect_tcp_first_reachable(candidates: Vec<SocketAddr>) -> CoreResult<TcpStream> {
+    let timeout = if candidates.len() > 1 {
+        SOCKET_CONNECT_TIMEOUT_WITH_ALTERNATIVES
+    } else {
+        SOCKET_CONNECT_TIMEOUT
+    };
+    let mut last_error = CoreError::ConnectionTimedOut;
+    for addr in candidates {
+        last_error = match tokio::time::timeout(timeout, crate::local_routes::connect_tcp(addr)).await {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(e)) => CoreError::ConnectionFailed {
+                detail: format!("Failed to connect to peer {addr}: {e}"),
+            },
+            Err(_) => CoreError::ConnectionTimedOut,
+        };
+    }
+    Err(last_error)
+}
+
 pub(crate) async fn connect_tcp_cancellable(
     sender_core: &NexSendCore,
     tid: &str,
@@ -3854,14 +3876,12 @@ pub(crate) async fn connect_tcp_cancellable(
             message: "Cancelled by sender".to_string(),
         });
     }
-    let deadline = tokio::time::Instant::now() + SOCKET_CONNECT_TIMEOUT;
-    let connect_fut = TcpStream::connect(target_addr);
+    let connect_fut = connect_tcp_first_reachable(
+        sender_core.connect_candidates(Some(tid), target_addr),
+    );
     tokio::pin!(connect_fut);
     loop {
         tokio::select! {
-            _ = tokio::time::sleep_until(deadline) => {
-                return Err(CoreError::ConnectionTimedOut);
-            }
             _ = decision_rx.changed() => {
                 if sender_core.is_transfer_stopped(tid) {
                     return Err(CoreError::IoError {
@@ -3869,11 +3889,7 @@ pub(crate) async fn connect_tcp_cancellable(
                     });
                 }
             }
-            res = &mut connect_fut => {
-                return res.map_err(|e| CoreError::ConnectionFailed {
-                    detail: format!("Failed to connect to peer {target_addr}: {e}"),
-                });
-            }
+            res = &mut connect_fut => return res,
         }
     }
 }

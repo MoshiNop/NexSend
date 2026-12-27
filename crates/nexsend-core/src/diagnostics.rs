@@ -42,6 +42,24 @@ pub struct DiagnosticReport {
     pub privacy_scrubbed_log: String,
 }
 
+/// Shown when a nearby device is refused only because its clock and ours disagree.
+pub const CLOCK_SKEW_MESSAGE: &str =
+    "A nearby device's clock is different. Check date and time on both devices.";
+
+pub(crate) fn clock_skew_finding() -> DiagnosticFinding {
+    DiagnosticFinding {
+        check_id: "network.clock".to_string(),
+        title: "A nearby device's clock is different".to_string(),
+        severity: DiagnosticSeverity::ActionRequired,
+        plain_explanation:
+            "A device was heard whose time is more than two minutes off. It stays hidden, because a wrong time can also mean an old recording."
+                .to_string(),
+        suggested_fix: Some(
+            "Check date and time on both devices, and turn on automatic time.".to_string(),
+        ),
+    }
+}
+
 /// Evaluates network and platform conditions to detect common discovery and transfer blockers.
 pub fn analyze_diagnostics(probe: &DiagnosticProbeInput) -> DiagnosticReport {
     let mut findings = Vec::new();
@@ -124,11 +142,11 @@ pub fn analyze_diagnostics(probe: &DiagnosticProbeInput) -> DiagnosticReport {
             title: "System firewall may block incoming connections".to_string(),
             severity: DiagnosticSeverity::ActionRequired,
             plain_explanation: format!(
-                "{} Firewall does not yet have an allow rule for NexSend on private networks.",
+                "{} Firewall does not let other devices reach NexSend on this network, so they cannot send files to it.",
                 platform_label(probe.platform)
             ),
             suggested_fix: Some(
-                "Open LAN Network Settings and click 'Copy Firewall Cmd' to allow NexSend on Private/Home networks."
+                "In the NexSend app, press 'Allow in firewall' on the Home screen, or run the command shown under Ports and firewall."
                     .to_string(),
             ),
         });

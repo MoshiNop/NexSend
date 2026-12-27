@@ -178,7 +178,7 @@ Hosts the Web Share page with the given files and folders available for download
 nexsend-cli serve-relay [--port 53325] [--json]
 ```
 
-Hosts a relay that lets paired devices reach each other from different networks. On each device, turn the relay on in settings and enter this machine's IP address, with the port if it is not `53325` (host names other than `localhost` are not accepted). See [what a relay can and cannot see](PRIVACY_AND_SECURITY.md#relay).
+Hosts a relay that lets paired devices reach each other from different networks. On each device, turn the relay on in settings and enter this machine's host name or IP address, with the port if it is not `53325`. See [what a relay can and cannot see](PRIVACY_AND_SECURITY.md#relay).
 
 ### `diagnostics`
 

@@ -528,7 +528,7 @@ async fn test_localsend_text_204_prepare_download_and_client_sender() {
         )
         .is_none());
 
-    // Genuine LocalSend peer persists past NexSend's 6s timeout up to 120s
+    // Genuine LocalSend peer persists past NexSend's native timeout up to 120s
     let real_ls = DeviceProfile {
         device_id: "LS-REAL1".to_string(),
         display_name: "Official LocalSend App".to_string(),
@@ -3153,7 +3153,18 @@ fn nearby_ids(core: &NexSendCore) -> Vec<String> {
 }
 
 fn see_peer(core: &NexSendCore, id: &str, address: SocketAddr, protocol: PeerProtocolKind) {
-    let now = SystemTime::now()
+    see_peer_since(core, id, address, protocol, Duration::ZERO);
+}
+
+/// Records a device that was last heard from `silent_for` ago.
+fn see_peer_since(
+    core: &NexSendCore,
+    id: &str,
+    address: SocketAddr,
+    protocol: PeerProtocolKind,
+    silent_for: Duration,
+) {
+    let now = (SystemTime::now() - silent_for)
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64;
@@ -3198,11 +3209,12 @@ async fn test_switched_off_device_leaves_the_nearby_list_by_itself() {
     .await
     .unwrap();
     let mut events = core.subscribe_events();
-    see_peer(
+    see_peer_since(
         &core,
         "SWITCHED-OFF",
         SocketAddr::from(([127, 0, 0, 1], 9)),
         PeerProtocolKind::NexSend,
+        Duration::from_millis(STALE_DEVICE_TIMEOUT_MS - 5_000),
     );
     assert_eq!(nearby_ids(&core), ["SWITCHED-OFF"]);
 

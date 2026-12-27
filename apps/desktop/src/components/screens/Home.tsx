@@ -306,9 +306,48 @@ export function StartScreen(p: ScreenSharedProps) {
       </aside>
       <section className="ns-pane ns-pane-view" aria-label={selected ? selected.name : "Overview"}>
         <div key={selected?.id ?? ""} className="ns-view-body ns-reveal">
+          {p.firewallBlocked && <FirewallNotice {...p} />}
           {selected ? <DeviceView {...p} entry={selected} /> : <Overview {...p} here={here} />}
         </div>
       </section>
+    </div>
+  );
+}
+
+/** Without this, a blocked computer only looks as if nobody could send to it. */
+function FirewallNotice({ theme, onAllowInFirewall }: ScreenSharedProps) {
+  const [asking, setAsking] = useState(false);
+  return (
+    <div
+      role="alert"
+      style={{
+        ...cardStyle(theme),
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        flexWrap: "wrap",
+        gap: 12,
+      }}
+    >
+      <div style={{ flex: "1 1 260px", minWidth: 0 }}>
+        <div style={{ fontSize: 14, fontWeight: 500 }}>Your firewall blocks other devices</div>
+        <div style={{ fontSize: 13, lineHeight: 1.5, color: theme.textMuted }}>
+          They may not find this computer, and cannot send files to it. Windows asks for your permission to change this.
+        </div>
+      </div>
+      <button
+        type="button"
+        className="ns-pressable"
+        style={btnStyle(theme, "primary")}
+        disabled={asking}
+        onClick={async () => {
+          setAsking(true);
+          await onAllowInFirewall?.();
+          setAsking(false);
+        }}
+      >
+        {asking ? "Waiting for Windows…" : "Allow in firewall"}
+      </button>
     </div>
   );
 }

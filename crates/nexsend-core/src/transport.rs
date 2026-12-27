@@ -104,6 +104,8 @@ impl Default for TransportManager {
 
 impl TransportManager {
     /// Picks the fastest mutually enabled transport endpoint from a peer's advertised candidates.
+    /// Among endpoints of the same transport the first one wins: `DiscoveryRegistry` lists the
+    /// most recently heard address first.
     pub fn select_best_endpoint<'a>(
         &self,
         candidates: &'a [TransportEndpoint],
@@ -111,13 +113,7 @@ impl TransportManager {
         candidates
             .iter()
             .filter(|ep| self.enabled_transports.contains(&ep.kind))
-            .max_by(|a, b| {
-                a.kind.speed_rank().cmp(&b.kind.speed_rank()).then_with(|| {
-                    let rtt_a = a.rtt_ms.unwrap_or(u32::MAX);
-                    let rtt_b = b.rtt_ms.unwrap_or(u32::MAX);
-                    rtt_b.cmp(&rtt_a) // lower RTT wins ties
-                })
-            })
+            .min_by_key(|ep| std::cmp::Reverse(ep.kind.speed_rank()))
             .ok_or(CoreError::NoTransportAvailable)
     }
 

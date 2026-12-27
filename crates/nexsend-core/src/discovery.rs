@@ -19,8 +19,19 @@ pub const DEFAULT_TRANSFER_PORT: u16 = 53319;
 /// Duration of the "Visible to everyone for 10 minutes" mode in milliseconds.
 pub const TEN_MINUTES_MS: u64 = 10 * 60 * 1_000;
 
-/// Stale device timeout in milliseconds (native NexSend devices silent longer than 6s are pruned).
-pub const STALE_DEVICE_TIMEOUT_MS: u64 = 6_000;
+/// Stale device timeout in milliseconds (native NexSend devices silent longer than 18s are pruned).
+/// Beacons go out every 2s, and phones on power-saving Wi-Fi miss several in a row.
+pub const STALE_DEVICE_TIMEOUT_MS: u64 = 18_000;
+
+/// Silence after which a native device is asked directly whether it is still there.
+pub const SILENT_DEVICE_PROBE_AFTER_MS: u64 = 6_000;
+
+/// How long an address of a visible device is kept once only its other addresses are heard from.
+pub const STALE_ENDPOINT_TIMEOUT_MS: u64 = 10_000;
+
+/// Addresses heard within this time of the newest one count as equally recent, so a device that
+/// is really reachable on two networks does not switch between them with every beacon.
+const ENDPOINT_RECENCY_TOLERANCE_MS: u64 = 3_000;
 
 /// Longer refresh window for LocalSend peers (which announce in bursts rather than 2s heartbeats).
 pub const LOCALSEND_STALE_TIMEOUT_MS: u64 = 120_000;
@@ -66,10 +77,54 @@ pub struct NetworkInterfaceInfo {
     pub is_vpn_or_tunnel: bool,
 }
 
-/// Filters out loopback, down, VPN, and virtual tunnel interfaces so discovery never leaks
-/// onto a public VPN or container bridge.
+/// Whether `name` belongs to a mobile data interface. Matched as a prefix, because these names are
+/// assigned by the modem driver (`rmnet_data0`, `ccmni1`, `pdp_ip0`, `wwan0`, `wwp0s20f0u6`).
+pub fn is_cellular_interface_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    // `v4-` is the IPv4 side Android adds on top of an IPv6-only mobile network.
+    let base = lower.strip_prefix("v4-").unwrap_or(&lower);
+    [
+        "rmnet",
+        "r_rmnet",
+        "rev_rmnet",
+        "ccmni",
+        "pdp",
+        "wwan",
+        "wwp",
+        "cellular",
+        "mobile broadband",
+    ]
+    .iter()
+    .any(|prefix| base.starts_with(prefix))
+}
+
+/// Whether `name` is a phone's own hotspot. `softap0` would otherwise match the VPN pattern `tap`.
+pub(crate) fn is_hotspot_interface_name(name: &str) -> bool {
+    name.trim().to_ascii_lowercase().starts_with("softap")
+}
+
+/// Whether discovery may use `iface`. Mobile data is refused even when the user chose to use VPN
+/// and virtual interfaces too.
+pub fn is_usable_local_interface(
+    iface: &NetworkInterfaceInfo,
+    ignore_vpn_and_virtual: bool,
+) -> bool {
+    if ignore_vpn_and_virtual {
+        return is_safe_local_interface(iface);
+    }
+    iface.is_up
+        && !iface.is_loopback
+        && !iface.ip_address.is_empty()
+        && !is_cellular_interface_name(&iface.name)
+}
+
+/// Filters out loopback, down, mobile data, VPN, and virtual tunnel interfaces so discovery never
+/// leaks onto a mobile network, a public VPN or a container bridge.
 pub fn is_safe_local_interface(iface: &NetworkInterfaceInfo) -> bool {
     if !iface.is_up || iface.is_loopback || iface.is_vpn_or_tunnel {
+        return false;
+    }
+    if is_cellular_interface_name(&iface.name) {
         return false;
     }
 
@@ -93,7 +148,9 @@ pub fn is_safe_local_interface(iface: &NetworkInterfaceInfo) -> bool {
         "vmnet",
         "vboxnet",
     ];
-    if blocked_prefixes.iter().any(|p| lower.starts_with(p) || lower.contains(p)) {
+    if !is_hotspot_interface_name(&lower)
+        && blocked_prefixes.iter().any(|p| lower.starts_with(p) || lower.contains(p))
+    {
         return false;
     }
 
@@ -145,6 +202,63 @@ pub struct DiscoveryRegistry {
     short_code_tickets: HashMap<String, ManualConnectTicket>,
     #[serde(skip)]
     last_beacon_ts_by_peer: HashMap<DeviceId, u64>,
+    /// When each address of each peer was last heard from.
+    #[serde(skip)]
+    endpoint_seen_ms: HashMap<DeviceId, HashMap<EndpointKey, u64>>,
+}
+
+type EndpointKey = (TransportKind, String);
+
+fn endpoint_key(endpoint: &TransportEndpoint) -> EndpointKey {
+    (endpoint.kind, endpoint.address.clone())
+}
+
+/// Merges newly heard `heard` addresses into `known`, drops addresses that went silent, and orders
+/// the rest best first: fastest transport, then most recently heard, then lowest latency.
+///
+/// `keep_silent_ms` is `None` for protocols that manage the lifetime of their addresses themselves.
+fn merge_endpoints(
+    known: &mut Vec<TransportEndpoint>,
+    seen_ms: &mut HashMap<EndpointKey, u64>,
+    heard: Vec<TransportEndpoint>,
+    keep_silent_ms: Option<u64>,
+    now_unix_ms: u64,
+) {
+    let heard_something = !heard.is_empty();
+    for endpoint in heard {
+        seen_ms.insert(endpoint_key(&endpoint), now_unix_ms);
+        match known
+            .iter_mut()
+            .find(|k| k.kind == endpoint.kind && k.address == endpoint.address)
+        {
+            Some(existing) => existing.rtt_ms = endpoint.rtt_ms.or(existing.rtt_ms),
+            None => known.push(endpoint),
+        }
+    }
+    let last_seen = |seen_ms: &HashMap<EndpointKey, u64>, endpoint: &TransportEndpoint| {
+        seen_ms.get(&endpoint_key(endpoint)).copied().unwrap_or(0)
+    };
+    if let Some(keep_ms) = keep_silent_ms.filter(|_| heard_something) {
+        let cutoff = now_unix_ms.saturating_sub(keep_ms);
+        known.retain(|endpoint| last_seen(seen_ms, endpoint) >= cutoff);
+    }
+    let newest = known
+        .iter()
+        .map(|endpoint| last_seen(seen_ms, endpoint))
+        .max()
+        .unwrap_or(0);
+    // Stable, so equally good addresses keep the order they had.
+    known.sort_by_key(|endpoint| {
+        let silent_ms = newest.saturating_sub(last_seen(seen_ms, endpoint));
+        (
+            std::cmp::Reverse(endpoint.kind.speed_rank()),
+            if silent_ms <= ENDPOINT_RECENCY_TOLERANCE_MS { 0 } else { silent_ms },
+            endpoint.rtt_ms.unwrap_or(u32::MAX),
+        )
+    });
+    seen_ms.retain(|(kind, address), _| {
+        known.iter().any(|k| k.kind == *kind && k.address == *address)
+    });
 }
 
 impl Default for DiscoveryRegistry {
@@ -155,6 +269,7 @@ impl Default for DiscoveryRegistry {
             peers: HashMap::new(),
             short_code_tickets: HashMap::new(),
             last_beacon_ts_by_peer: HashMap::new(),
+            endpoint_seen_ms: HashMap::new(),
         }
     }
 }
@@ -285,6 +400,7 @@ impl DiscoveryRegistry {
                 .collect();
             for dup_id in dup_ids {
                 self.peers.remove(&dup_id);
+                self.endpoint_seen_ms.remove(&dup_id);
             }
         }
         Some(dev)
@@ -362,12 +478,19 @@ impl DiscoveryRegistry {
             entry.protocol_label = protocol_label;
         }
         entry.discovery_methods.insert(method);
-        for ep in endpoints {
-            if !entry.endpoints.contains(&ep) {
-                entry.endpoints.push(ep);
-            }
-        }
-        entry.endpoints.sort_by_key(|b| std::cmp::Reverse(b.kind.speed_rank()));
+        merge_endpoints(
+            &mut entry.endpoints,
+            self.endpoint_seen_ms
+                .entry(entry.profile.device_id.clone())
+                .or_default(),
+            endpoints,
+            match protocol_kind {
+                PeerProtocolKind::NexSend => Some(STALE_ENDPOINT_TIMEOUT_MS),
+                PeerProtocolKind::LocalSend => Some(LOCALSEND_STALE_TIMEOUT_MS),
+                PeerProtocolKind::PairDrop => None,
+            },
+            now_unix_ms,
+        );
         entry.best_transport = entry.endpoints.first().map(|ep| ep.kind);
         entry.connection_quality_label = match entry.protocol_kind {
             PeerProtocolKind::LocalSend => entry
@@ -401,6 +524,10 @@ impl DiscoveryRegistry {
         let upgraded = previous_best
             .and_then(|prev| transport_manager.should_upgrade(prev, &entry.endpoints))
             .cloned();
+        // The first address is the one every app connects to, so it must be one that may be used.
+        entry.endpoints.sort_by_key(|ep| {
+            !transport_manager.enabled_transports.contains(&ep.kind)
+        });
         entry.best_transport = transport_manager
             .select_best_endpoint(&entry.endpoints)
             .ok()
@@ -430,7 +557,21 @@ impl DiscoveryRegistry {
     pub fn remove_peer(&mut self, device_id: &str) -> Option<DiscoveredDevice> {
         self.short_code_tickets
             .retain(|_, ticket| ticket.profile.device_id != device_id);
+        self.endpoint_seen_ms.remove(device_id);
         self.peers.remove(device_id)
+    }
+
+    /// Native devices that have been silent for a while but are not pruned yet.
+    pub fn silent_peers(&self, now_unix_ms: u64) -> Vec<DiscoveredDevice> {
+        let quiet_since = now_unix_ms.saturating_sub(SILENT_DEVICE_PROBE_AFTER_MS);
+        self.peers
+            .values()
+            .filter(|dev| {
+                dev.protocol_kind == PeerProtocolKind::NexSend
+                    && dev.last_seen_unix_ms <= quiet_since
+            })
+            .cloned()
+            .collect()
     }
 
     /// Shows a device that is nearby right now as one nothing is remembered about.
@@ -469,7 +610,7 @@ impl DiscoveryRegistry {
     }
 
     /// Evicts stale peers based on their protocol's heartbeat semantics:
-    /// - Native `NexSend` peers prune after `STALE_DEVICE_TIMEOUT_MS` (6s).
+    /// - Native `NexSend` peers prune after `STALE_DEVICE_TIMEOUT_MS` (18s).
     /// - `LocalSend` peers prune after `LOCALSEND_STALE_TIMEOUT_MS` (120s without refresh).
     /// - `PairDrop` peers are lifecycle-managed by WebSocket presence and never UDP-timeout pruned.
     pub fn prune_stale_peers(&mut self, now_unix_ms: u64) -> Vec<DeviceId> {
@@ -494,6 +635,7 @@ impl DiscoveryRegistry {
 
         for id in &stale_ids {
             self.peers.remove(id);
+            self.endpoint_seen_ms.remove(id);
         }
         if !stale_ids.is_empty() {
             // A code must stop resolving once the device that announced it is gone.

@@ -2721,7 +2721,7 @@ pub(crate) fn spawn_runtime_localsend_loop(
                             }
                         }
                         // Lightweight HTTP/HTTPS /info keepalive probe on discovered LocalSend peers so
-                        // quiet peers stay visible beyond NexSend's 6s native UDP timer.
+                        // quiet peers stay visible beyond NexSend's 18s native UDP timer.
                         let metas = localsend_endpoints_found_by(core.instance_token());
                         for meta in metas {
                             let core_p = core.clone();
@@ -2894,7 +2894,8 @@ async fn bind_localsend_multicast_sockets(local_ips: &[String]) -> Vec<(Ipv4Addr
             }
         }
     }
-    if candidate_ips.is_empty() {
+    // Binding on `0.0.0.0` lets the OS pick the interface, which must not be mobile data.
+    if candidate_ips.is_empty() && crate::net_discovery::default_route_is_local_only() {
         candidate_ips.push(Ipv4Addr::UNSPECIFIED);
     }
 
@@ -3486,7 +3487,7 @@ pub(crate) async fn connect_localsend_client_stream(
     expected_fp: Option<String>,
     timeout: Duration,
 ) -> CoreResult<(BoxedStream, Option<String>)> {
-    let tcp = tokio::time::timeout(timeout, TcpStream::connect(addr))
+    let tcp = tokio::time::timeout(timeout, crate::local_routes::connect_tcp(addr))
         .await
         .map_err(|_| CoreError::ConnectionTimedOut)?
         .map_err(|e| CoreError::ConnectionFailed {

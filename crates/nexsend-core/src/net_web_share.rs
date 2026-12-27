@@ -989,13 +989,13 @@ async fn handle_http_connection(
                     item.display_name
                 ));
                 let disposition = build_content_disposition_attachment(&safe_zip_name);
-                let upload_limiter = metered_download_limiter(
-                    core,
+                let progress = browser_download(
                     peer_addr,
                     &item.display_name,
-                    0,
                     zip_sources_len(&sources).await,
                 );
+                let upload_limiter =
+                    metered_download_limiter(core, BrowserTransferMeter::start(core, progress));
                 if let Err(e) = stop_when_share_closes(
                     core,
                     stream_zip64_chunked_response(
@@ -1022,18 +1022,18 @@ async fn handle_http_connection(
             let safe_disp_name = sanitize_content_disposition_filename(&item.display_name);
             let disposition = build_content_disposition_attachment(&safe_disp_name);
             let file_len = fs::metadata(&item.local_path).await.map_or(0, |m| m.len());
-            // A resumed or partial download starts and ends inside the file.
-            let (first_byte, end_byte) = match parse_http_range_header(range_hdr, file_len) {
-                Ok(Some((start, end))) => (start, end + 1),
-                _ => (0, file_len),
+            // A resumed or partial download starts inside the file.
+            let first_byte = match parse_http_range_header(range_hdr, file_len) {
+                Ok(Some((start, _))) => start,
+                _ => 0,
             };
-            let upload_limiter = metered_download_limiter(
+            let meter = BrowserTransferMeter::start_part(
                 core,
-                peer_addr,
-                &item.display_name,
+                format!("{}/{item_id}/{file_len}", peer_addr.ip()),
+                browser_download(peer_addr, &item.display_name, file_len),
                 first_byte,
-                end_byte,
             );
+            let upload_limiter = metered_download_limiter(core, meter);
             if let Err(e) = stop_when_share_closes(
                 core,
                 stream_disk_file_range_response(
@@ -1119,13 +1119,13 @@ async fn handle_http_connection(
                 collect_zip_sources(Path::new(&item.local_path), &item.display_name, &mut sources)
                     .await;
             }
-            let upload_limiter = metered_download_limiter(
-                core,
+            let progress = browser_download(
                 peer_addr,
                 "NexSend_Shared_Items.zip",
-                0,
                 zip_sources_len(&sources).await,
             );
+            let upload_limiter =
+                metered_download_limiter(core, BrowserTransferMeter::start(core, progress));
             if let Err(e) = stop_when_share_closes(
                 core,
                 stream_zip64_chunked_response(
@@ -1865,30 +1865,32 @@ async fn read_http_headers(stream: &mut TcpStream) -> CoreResult<ParsedHttpHeade
     })
 }
 
-/// Upload-capped limiter for one browser download that also reports its progress to the host.
-/// The download counts as finished when the limiter is dropped.
-fn metered_download_limiter(
-    core: &NexSendCore,
+/// Progress of a browser download of `total_bytes` that has not started yet.
+fn browser_download(
     peer_addr: SocketAddr,
     file_name: &str,
-    first_byte: u64,
-    end_byte: u64,
+    total_bytes: u64,
+) -> BrowserTransferProgress {
+    BrowserTransferProgress {
+        transfer_id: format!("web-down-{}-{}", now_unix_ms(), rand::random::<u32>()),
+        visitor_label: format!("Browser ({})", peer_addr.ip()),
+        direction: TransferDirection::Sending,
+        file_name: file_name.to_string(),
+        file_index: 1,
+        file_count: 1,
+        bytes_transferred: 0,
+        total_bytes,
+        bytes_per_sec: 0,
+        finished: false,
+    }
+}
+
+/// Upload-capped limiter for one browser download that also reports its progress to the host.
+/// The stream counts as ended when the limiter is dropped.
+fn metered_download_limiter(
+    core: &NexSendCore,
+    meter: std::sync::Arc<BrowserTransferMeter>,
 ) -> AsyncBandwidthLimiter {
-    let meter = BrowserTransferMeter::start(
-        core,
-        BrowserTransferProgress {
-            transfer_id: format!("web-down-{}-{}", now_unix_ms(), rand::random::<u32>()),
-            visitor_label: format!("Browser ({})", peer_addr.ip()),
-            direction: TransferDirection::Sending,
-            file_name: file_name.to_string(),
-            file_index: 1,
-            file_count: 1,
-            bytes_transferred: first_byte,
-            total_bytes: end_byte,
-            bytes_per_sec: 0,
-            finished: false,
-        },
-    );
     let core_lim = core.clone();
     AsyncBandwidthLimiter::new(move || core_lim.max_upload_bytes_per_sec())
         .with_observer(move |bytes| meter.add(bytes))

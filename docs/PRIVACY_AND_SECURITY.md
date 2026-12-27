@@ -117,7 +117,7 @@ Other points:
 
 - Devices use a relay only for peers they hold as Trusted or My Device.
 - The server does not authenticate its users; anyone who can reach it can use it as a rendezvous point. It enforces connection and rate limits.
-- Run your own (`nexsend-cli serve-relay`) on a machine you control. The address is an IP address, with an optional port (`53325` if omitted), or `localhost`. Other host names are not accepted.
+- Run your own (`nexsend-cli serve-relay`) on a machine you control. The address is a host name or an IP address, with an optional port (`53325` if omitted). A host name is looked up with the DNS server of the network the device is on.
 
 ## LocalSend and PairDrop
 

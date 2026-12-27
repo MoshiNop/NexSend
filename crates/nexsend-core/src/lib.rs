@@ -19,6 +19,7 @@ pub mod folder_sync;
 pub mod history;
 pub mod i18n;
 pub mod identity;
+pub mod local_routes;
 pub mod localsend_compat;
 pub mod net_discovery;
 pub mod net_transport;
@@ -44,6 +45,8 @@ pub mod zip_stream;
 
 #[cfg(test)]
 mod compat_tests;
+#[cfg(test)]
+mod network_reliability_tests;
 
 pub use boundary::{
     CoreCommand, CoreEvent, CoreStateSnapshot, HotspotCredentials, NoopHardwareAdapter,

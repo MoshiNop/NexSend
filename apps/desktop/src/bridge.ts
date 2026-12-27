@@ -281,6 +281,12 @@ export interface LocalizedBundle {
   strings: Record<string, string>;
 }
 
+/** How far this device got with the relay server set in the settings. */
+export interface RelayConnectionStatus {
+  phase: "off" | "connecting" | "connected" | "failed";
+  reason?: string | null;
+}
+
 export interface CoreStateSnapshot {
   revision?: number;
   local_profile: DeviceProfile;
@@ -299,6 +305,7 @@ export interface CoreStateSnapshot {
   local_pairing_uri?: string;
   staged_send_items: TransferItemManifest[];
   pairdrop_status?: PairDropStatusSnapshot | null;
+  relay_status?: RelayConnectionStatus | null;
   pending_localsend_pin_prompts?: LocalSendPinPrompt[];
   localized_bundle?: LocalizedBundle;
 }
@@ -425,6 +432,7 @@ export type CoreEvent =
   | { event: "error_banner"; user_message: string }
   | { event: "visibility_timer_tick"; remaining_seconds: number | null }
   | { event: "pairdrop_status_updated"; status: PairDropStatusSnapshot }
+  | { event: "relay_status_changed"; status: RelayConnectionStatus }
   | {
       event: "localsend_pin_required";
       transfer_id: string;
@@ -595,6 +603,8 @@ export const desktopApi = {
   trashRestoreItem: (id: string) => tauriInvoke<TrashItem[]>("cmd_trash_restore", { id }),
   trashEmpty: () => tauriInvoke<TrashItem[]>("cmd_trash_empty"),
   getFirewallCommand: () => tauriInvoke<string>("cmd_firewall_command"),
+  isFirewallBlocking: () => tauriInvoke<boolean>("cmd_firewall_blocked"),
+  allowInFirewall: () => tauriInvoke<void>("cmd_firewall_allow"),
   openDownloadsFolder: () => tauriInvoke<void>("cmd_open_downloads"),
   openExternalUrl: (url: string) => tauriInvoke<void>("cmd_open_external_url", { url }),
   openFile: (path: string) => tauriInvoke<void>("cmd_open_file", { path }),

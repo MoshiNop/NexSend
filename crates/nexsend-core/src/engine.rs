@@ -4,11 +4,13 @@
 use crate::boundary::{
     CoreCommand, CoreEvent, CoreStateSnapshot, HotspotCredentials, NoopHardwareAdapter,
     PairDropStatusSnapshot, PendingLocalSendPinPrompt, PlatformHardwareAdapter,
+    RelayConnectionPhase, RelayConnectionStatus,
 };
+use crate::browser_progress::BrowserDownloads;
 use crate::crypto::{compute_blake3_hex, PeerRateLimiter, TrustLevel, TrustStore};
 use crate::diagnostics::analyze_diagnostics;
 use crate::discovery::{
-    is_safe_local_interface, is_self_endpoint, self_pairing_error, DiscoveredDevice,
+    is_self_endpoint, is_usable_local_interface, self_pairing_error, DiscoveredDevice,
     DiscoveryMethod, DiscoveryRegistry, PeerProtocolKind,
 };
 use crate::error::{CoreError, CoreResult};
@@ -76,6 +78,31 @@ struct CoreInner {
     sse_active_by_ip: HashMap<std::net::IpAddr, usize>,
     state_revision: u64,
     pairdrop_status: PairDropStatusSnapshot,
+    relay_status: RelayConnectionStatus,
+    clock_skew: ClockSkewWatch,
+}
+
+/// Limits what beacons with a wrong time may cost and how often the user hears about them.
+#[derive(Debug, Default)]
+struct ClockSkewWatch {
+    last_checked_ms: Option<u64>,
+    last_seen_ms: Option<u64>,
+    last_notice_ms: Option<u64>,
+}
+
+/// Shortest time between two signature checks of beacons whose time is off.
+const CLOCK_SKEW_CHECK_INTERVAL_MS: u64 = 1_000;
+/// Shortest time between two notices about a wrong clock.
+const CLOCK_SKEW_NOTICE_INTERVAL_MS: u64 = 10 * 60 * 1_000;
+
+impl ClockSkewWatch {
+    fn elapsed(since: Option<u64>, now_unix_ms: u64) -> u64 {
+        since.map_or(u64::MAX, |then| now_unix_ms.saturating_sub(then))
+    }
+
+    fn seen_recently(&self, now_unix_ms: u64) -> bool {
+        Self::elapsed(self.last_seen_ms, now_unix_ms) < CLOCK_SKEW_NOTICE_INTERVAL_MS
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -158,6 +185,7 @@ pub struct NexSendCore {
     outbound_tx: mpsc::UnboundedSender<RuntimeOutboundTask>,
     outbound_rx: Arc<Mutex<Option<mpsc::UnboundedReceiver<RuntimeOutboundTask>>>>,
     pairdrop_hub_tx: Arc<Mutex<Option<mpsc::UnboundedSender<crate::pairdrop_compat::PairDropHubCommand>>>>,
+    browser_downloads: Arc<Mutex<BrowserDownloads>>,
 }
 
 impl NexSendCore {
@@ -263,6 +291,8 @@ impl NexSendCore {
             sse_active_by_ip: HashMap::new(),
             state_revision: 1,
             pairdrop_status: initial_pd_status,
+            relay_status: RelayConnectionStatus::default(),
+            clock_skew: ClockSkewWatch::default(),
         };
         let created_ms = inner.browser_share.created_unix_ms;
         sync_local_pairing_ticket(&mut inner, created_ms);
@@ -278,7 +308,14 @@ impl NexSendCore {
             outbound_tx,
             outbound_rx: Arc::new(Mutex::new(Some(outbound_rx))),
             pairdrop_hub_tx: Arc::new(Mutex::new(None)),
+            browser_downloads: Arc::default(),
         }
+    }
+
+    pub(crate) fn browser_downloads(&self) -> std::sync::MutexGuard<'_, BrowserDownloads> {
+        self.browser_downloads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     pub(crate) fn set_pairdrop_hub_tx(
@@ -517,6 +554,7 @@ impl NexSendCore {
         let localized_bundle = crate::i18n::get_localized_bundle(&guard.settings.locale_code);
         let local_pairing_uri = format_pairing_uri(&guard);
         let pairdrop_status = guard.pairdrop_status.clone();
+        let relay_status = guard.relay_status.clone();
         let mut pending_localsend_pin_prompts: Vec<PendingLocalSendPinPrompt> = guard
             .pending_localsend_pins
             .values()
@@ -548,6 +586,7 @@ impl NexSendCore {
             offline_deliveries: guard.queue_scheduler.pending_offline_deliveries(),
             localized_bundle,
             pairdrop_status,
+            relay_status,
             pending_localsend_pin_prompts,
         }
     }
@@ -618,11 +657,7 @@ impl NexSendCore {
                         restored = os_interfaces
                             .iter()
                             .filter(|iface| {
-                                if ignore_vpn {
-                                    is_safe_local_interface(iface)
-                                } else {
-                                    iface.is_up && !iface.is_loopback && !iface.ip_address.is_empty()
-                                }
+                                is_usable_local_interface(iface, ignore_vpn)
                             })
                             .map(|iface| iface.ip_address.clone())
                             .collect();
@@ -1115,6 +1150,13 @@ impl NexSendCore {
             }
 
             CoreCommand::UpdateSettings { mut settings } => {
+                settings.relay_server_url = settings.relay_server_url.trim().to_string();
+                // An address that was stored earlier must not block saving other settings.
+                if settings.relay_server_url != guard.settings.relay_server_url
+                    && !settings.relay_server_url.is_empty()
+                {
+                    crate::relay_net::RelayServerAddress::parse(&settings.relay_server_url)?;
+                }
                 let prev_localsend = guard.settings.enable_localsend_compat;
                 let prev_pairdrop = guard.settings.enable_pairdrop_compat;
                 let reconfig_needed = guard.settings.discovery_port != settings.discovery_port
@@ -1281,7 +1323,11 @@ impl NexSendCore {
             }
 
             CoreCommand::RunDiagnostics { probe } => {
-                let report = analyze_diagnostics(&probe);
+                let mut report = analyze_diagnostics(&probe);
+                if guard.clock_skew.seen_recently(now_unix_ms) {
+                    report.overall_healthy = false;
+                    report.findings.push(crate::diagnostics::clock_skew_finding());
+                }
                 events.push(CoreEvent::DiagnosticReportReady { report });
             }
 
@@ -1293,11 +1339,10 @@ impl NexSendCore {
                 let mut valid_ips: Vec<String> = interfaces
                     .iter()
                     .filter(|iface| {
-                        if guard.settings.ignore_virtual_vpn_interfaces {
-                            is_safe_local_interface(iface)
-                        } else {
-                            iface.is_up && !iface.is_loopback && !iface.ip_address.is_empty()
-                        }
+                        is_usable_local_interface(
+                            iface,
+                            guard.settings.ignore_virtual_vpn_interfaces,
+                        )
                     })
                     .map(|iface| iface.ip_address.clone())
                     .collect();
@@ -1313,6 +1358,11 @@ impl NexSendCore {
                         valid_ips.retain(|ip| ip != &gw);
                         valid_ips.insert(0, gw);
                     }
+                }
+                // Without a local network the old address must go: a web link or QR code made from
+                // it would point at a device that is not there.
+                if valid_ips.is_empty() {
+                    valid_ips.push("127.0.0.1".to_string());
                 }
                 if let Some(best_ip) = valid_ips.first().cloned() {
                     guard.local_ips = valid_ips;
@@ -2217,6 +2267,108 @@ impl NexSendCore {
         for ev in events {
             let _ = self.event_tx.send(ev);
         }
+    }
+
+    /// Native devices that went quiet and should be asked whether they are still there.
+    pub(crate) fn silent_peers(&self, now_unix_ms: u64) -> Vec<DiscoveredDevice> {
+        self.inner
+            .lock()
+            .expect("core mutex poisoned")
+            .discovery
+            .silent_peers(now_unix_ms)
+    }
+
+    /// Records how the relay connection is doing and tells the apps when that changed.
+    pub(crate) fn update_relay_status(&self, phase: RelayConnectionPhase, reason: Option<String>) {
+        let status = RelayConnectionStatus { phase, reason };
+        {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            if guard.relay_status == status {
+                return;
+            }
+            guard.relay_status = status.clone();
+        }
+        let _ = self.event_tx.send(CoreEvent::RelayStatusChanged { status });
+    }
+
+    /// Tells the user when a beacon was refused only because of its time.
+    ///
+    /// The beacon may be an old recording, so it never adds a device or touches a trust record.
+    pub(crate) fn note_rejected_beacon(
+        &self,
+        beacon: &crate::net_discovery::DiscoveryBeacon,
+        now_unix_ms: u64,
+    ) {
+        let skew_ms = now_unix_ms.abs_diff(beacon.timestamp_unix_ms);
+        if skew_ms <= crate::net_discovery::MAX_BEACON_SKEW_MS {
+            return;
+        }
+        {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            let since_check =
+                ClockSkewWatch::elapsed(guard.clock_skew.last_checked_ms, now_unix_ms);
+            if since_check < CLOCK_SKEW_CHECK_INTERVAL_MS
+                || guard.trust_store.is_blocked(&beacon.profile.device_id)
+            {
+                return;
+            }
+            guard.clock_skew.last_checked_ms = Some(now_unix_ms);
+        }
+        if !beacon.verify() {
+            return;
+        }
+        let notify = {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            guard.clock_skew.last_seen_ms = Some(now_unix_ms);
+            let since_notice =
+                ClockSkewWatch::elapsed(guard.clock_skew.last_notice_ms, now_unix_ms);
+            let due = since_notice >= CLOCK_SKEW_NOTICE_INTERVAL_MS;
+            if due {
+                guard.clock_skew.last_notice_ms = Some(now_unix_ms);
+            }
+            due
+        };
+        if notify {
+            tracing::warn!(skew_ms, "Refused a correctly signed beacon with a wrong time");
+            let _ = self.event_tx.send(CoreEvent::ErrorBanner {
+                user_message: crate::diagnostics::CLOCK_SKEW_MESSAGE.to_string(),
+            });
+        }
+    }
+
+    /// Addresses to try for a connection to `first`: that one, then the other addresses of the
+    /// same device, best first.
+    pub(crate) fn connect_candidates(
+        &self,
+        transfer_id: Option<&str>,
+        first: SocketAddr,
+    ) -> Vec<SocketAddr> {
+        const MAX_CANDIDATES: usize = 4;
+        let guard = self.inner.lock().expect("core mutex poisoned");
+        let first_str = first.to_string();
+        let peer = transfer_id
+            .and_then(|tid| guard.transfers.get(tid))
+            .and_then(|session| guard.discovery.get_peer(&session.peer_device_id))
+            .cloned()
+            .or_else(|| {
+                guard.discovery.sorted_peers().into_iter().find(|peer| {
+                    peer.endpoints.iter().any(|ep| ep.address == first_str)
+                })
+            })
+            .filter(|peer| peer.protocol_kind == PeerProtocolKind::NexSend);
+        let mut candidates = vec![first];
+        for endpoint in peer.iter().flat_map(|peer| &peer.endpoints) {
+            if !guard.transport_manager.enabled_transports.contains(&endpoint.kind) {
+                continue;
+            }
+            if let Ok(addr) = endpoint.address.parse::<SocketAddr>() {
+                if !candidates.contains(&addr) {
+                    candidates.push(addr);
+                }
+            }
+        }
+        candidates.truncate(MAX_CANDIDATES);
+        candidates
     }
 
     /// Updates live PairDrop adapter status and emits `PairDropStatusUpdated`.
