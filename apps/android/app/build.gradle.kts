@@ -44,8 +44,8 @@ android {
         applicationId = "app.nexsend"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
 
         // Package only the ABIs the Rust engine is built for. Without a filter, libraries that
         // ship an x86 build would put a lib/x86 folder in the APK with no engine in it, and the

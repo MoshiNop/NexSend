@@ -856,7 +856,7 @@ fun AppInfoDialog(
     SoftSheetContainer(
         onDismiss = onDismiss,
         title = "About NexSend",
-        subtitle = "Version 0.1.0",
+        subtitle = "Version 0.1.1",
     ) {
         SoftCard(
             backgroundColor = soft.lavender,

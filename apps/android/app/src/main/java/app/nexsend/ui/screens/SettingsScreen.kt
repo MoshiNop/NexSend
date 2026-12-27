@@ -589,7 +589,7 @@ fun SettingsScreen(
                     title = "About NexSend",
                     subtitle = "Version, encryption, this device's fingerprint",
                     onClick = onOpenInfo,
-                    trailing = { SoftSettingValueChevron("v0.1.0") },
+                    trailing = { SoftSettingValueChevron("v0.1.1") },
                 )
             }
         }

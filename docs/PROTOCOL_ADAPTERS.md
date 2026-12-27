@@ -20,7 +20,7 @@ Devices found through any enabled protocol appear in the same nearby list. Sendi
 
 | | **LocalSend** | **PairDrop** | **Quick Share** |
 | :-- | :-- | :-- | :-- |
-| Default | **On** | **Off** | **Off** |
+| Default | **On** | **Off** | **On** |
 | Setting | `enable_localsend_compat` | `enable_pairdrop_compat` | `enable_quickshare_compat` |
 | Version | Advertises protocol `2.2`; accepts v1 and v2 routes | PairDrop 1.11.2 and later | Written from public descriptions of the protocol; Google does not publish a specification |
 | Network | Local network only. Port `53317`, UDP multicast `224.0.0.167` and TCP | Signalling server on the internet (`https://pairdrop.net` by default, `pairdrop_server_url`) | Local network only. mDNS on UDP `5353` and TCP `53321`, or a free port if that one is taken |

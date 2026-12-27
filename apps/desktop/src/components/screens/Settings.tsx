@@ -987,7 +987,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
             <NexSendLogoMark size={56} />
             <div>
               <div style={{ fontSize: 20, fontWeight: 500, letterSpacing: "-0.03em" }}>NexSend</div>
-              <div style={rowHint}>Version 0.1.0</div>
+              <div style={rowHint}>Version 0.1.1</div>
             </div>
           </div>
           <div className="ns-list">

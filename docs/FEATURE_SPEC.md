@@ -1,6 +1,6 @@
 # Feature reference
 
-What NexSend does and where. Everything listed here is implemented in version `0.1.0`; a short list of what is not is at the end.
+What NexSend does and where. Everything listed here is implemented in version `0.1.1`; a short list of what is not is at the end.
 
 **Legend:** ● available · ◐ available with advanced options on, or in part · — not available
 

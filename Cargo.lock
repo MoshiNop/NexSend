@@ -2819,7 +2819,7 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "nexsend-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "nexsend-core",
  "rand 0.8.8",
@@ -2829,7 +2829,7 @@ dependencies = [
 
 [[package]]
 name = "nexsend-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -2873,7 +2873,7 @@ dependencies = [
 
 [[package]]
 name = "nexsend-desktop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argon2",
  "blake3",
@@ -2899,7 +2899,7 @@ dependencies = [
 
 [[package]]
 name = "nexsend-ffi"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hex",
  "jni 0.21.1",
