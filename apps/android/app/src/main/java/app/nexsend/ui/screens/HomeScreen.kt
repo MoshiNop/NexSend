@@ -317,6 +317,7 @@ fun HomeScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SoftSectionHeader(title = "Other ways to connect")
                     SoftQuickTileRow(
+                        centered = true,
                         actions = listOf(
                             SoftQuickAction("Scan QR", LucideIcons.QrCode, soft.mint, soft.mintInk, "quick_scan_qr", onScanQr) { WayPicture(ConnectWay.ScanQr, Modifier.landing(0)) },
                             SoftQuickAction("Web link", LucideIcons.Globe, soft.lavender, soft.lavenderInk, "quick_web_share", onWebLink) { WayPicture(ConnectWay.WebLink, Modifier.landing(1)) },

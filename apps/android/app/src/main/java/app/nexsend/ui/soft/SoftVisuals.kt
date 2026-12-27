@@ -756,6 +756,8 @@ fun SoftQuickTile(
     iconTint: Color = soft.ink,
     labelScale: Float? = null,
     labelLines: Int = 1,
+    /** Puts the picture and the label in the middle of the tile instead of at its start. */
+    centered: Boolean = false,
     picture: (@Composable () -> Unit)? = null,
 ) {
     val s = soft
@@ -764,6 +766,7 @@ fun SoftQuickTile(
             .softSurface(s.card, RoundedCornerShape(18.dp), s.line)
             .softPressable(pressedScale = 0.95f, onClick = onClick)
             .padding(horizontal = QuickTilePadding, vertical = 12.dp),
+        horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (picture != null) picture() else SoftIconBox(icon = icon, background = iconBg, tint = iconTint, size = 36.dp)
@@ -773,7 +776,7 @@ fun SoftQuickTile(
                 style = SoftType.chip,
                 color = s.ink,
                 minScale = 0.86f,
-                textAlign = TextAlign.Start,
+                textAlign = if (centered) TextAlign.Center else TextAlign.Start,
                 fallbackLines = 2,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -785,6 +788,7 @@ fun SoftQuickTile(
                 color = s.ink,
                 maxLines = labelLines,
                 softWrap = labelLines > 1,
+                textAlign = if (centered) TextAlign.Center else TextAlign.Start,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -843,6 +847,7 @@ fun SoftQuickTileRow(
     actions: List<SoftQuickAction>,
     modifier: Modifier = Modifier,
     spacing: Dp = 8.dp,
+    centered: Boolean = false,
 ) {
     if (actions.isEmpty()) return
     val measurer = rememberTextMeasurer()
@@ -875,6 +880,7 @@ fun SoftQuickTileRow(
                     onClick = action.onClick,
                     labelScale = fit.scale,
                     labelLines = fit.lines,
+                    centered = centered,
                     picture = action.picture,
                     modifier = Modifier
                         .weight(1f)
