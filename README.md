@@ -9,7 +9,7 @@ No account, no cloud upload, no telemetry. One Rust engine behind every app.<br>
 Compatible with Quick Share, LocalSend and PairDrop.
 
 ![Rust](https://img.shields.io/badge/engine-Rust-A3423F?logo=rust&logoColor=white)
-[![Version](https://img.shields.io/github/v/release/MoshiNop/NexSend?label=version&color=A3423F)](https://github.com/MoshiNop/NexSend/releases/latest)
+[![Version](assets/brand/badge-version.svg)](https://github.com/MoshiNop/NexSend/releases/latest)
 ![Platforms](https://img.shields.io/badge/platforms-Android%20%C2%B7%20Windows%20%C2%B7%20Linux%20%C2%B7%20CLI-A3423F)
 [![License](https://img.shields.io/badge/license-MIT-A3423F)](LICENSE)
 
