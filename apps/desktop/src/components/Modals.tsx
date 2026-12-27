@@ -1800,6 +1800,10 @@ export function UtilityModals(props: UtilityModalsProps) {
           <div style={{ fontSize: 13, fontWeight: 500, color: theme.accentText }}>
             Pair new device (6-digit key)
           </div>
+          <div style={{ fontSize: 12.5, color: theme.textMuted }}>
+            PairDrop only finds devices that share your internet address. If one is missing, pair it
+            once: press the link icon on its PairDrop page and enter this key there.
+          </div>
           <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
             {pdStatus?.active_pair_key ? (
               <>

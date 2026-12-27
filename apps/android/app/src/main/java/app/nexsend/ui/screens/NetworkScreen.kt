@@ -479,6 +479,14 @@ fun NetworkScreen(
                                 color = s.ok,
                             )
                         }
+                        if (state.pairDropConnected && state.nearbyPeers.none { it.protocolKind == "PairDrop" }) {
+                            Text(
+                                text = "No PairDrop device found yet. Open the page on the other device. " +
+                                    "If it still does not appear, pair it once with a 6-digit key in PairDrop settings.",
+                                style = SoftType.meta,
+                                color = s.ink2,
+                            )
+                        }
                         SoftButton(
                             label = "PairDrop settings",
                             variant = SoftButtonVariant.Soft,

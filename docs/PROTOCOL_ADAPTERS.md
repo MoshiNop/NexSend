@@ -33,6 +33,12 @@ Devices found through any enabled protocol appear in the same nearby list. Sendi
 > [!IMPORTANT]
 > Turning PairDrop on makes NexSend keep a connection to the signalling server and send STUN requests to the servers it lists. With the WebSocket fallback, file data passes through that server. Leave PairDrop off unless you need it, or point it at a server you run.
 
+### How PairDrop finds devices
+
+- The server puts devices in one room when they connect from the same public address. A network can give IPv4 and IPv6 connections different public addresses, and mobile data often does. NexSend therefore joins the room of each address family. If both turn out to be the same room, it leaves the second one.
+- Devices behind different public addresses need a pairing key or a public room.
+- A PairDrop page forgets a device when the connection breaks, and takes a new call only after the server has announced the device again. NexSend joins the room again for that, but never during a transfer, because the other devices in the room are cut off for a moment.
+
 ### Limits of Quick Share
 
 - NexSend announces itself, and accepts connections, only while its visibility is *Everyone*.

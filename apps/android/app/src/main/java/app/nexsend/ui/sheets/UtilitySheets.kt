@@ -1129,6 +1129,12 @@ fun PairDropSettingsDialog(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SoftLabel("6-Digit Pair Key")
+                Text(
+                    text = "PairDrop only finds devices that share your internet address. If one is missing, " +
+                        "pair it once: press the link icon on its PairDrop page and enter this key there.",
+                    style = SoftType.meta,
+                    color = s.ink2,
+                )
                 val activePairKey = state.pairDropActivePairKey
                 if (!activePairKey.isNullOrBlank()) {
                     // The code keeps its full width; its actions drop to the next line when the

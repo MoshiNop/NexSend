@@ -828,6 +828,13 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                 />
                 {snapshot.settings.enable_pairdrop_compat && (
                   <div className="ns-row" style={{ justifyContent: "flex-end", minHeight: 48 }}>
+                    {snapshot.pairdrop_status?.connected &&
+                      !snapshot.nearby_devices.some((d) => d.protocol_kind === "PairDrop") && (
+                        <div style={{ ...rowHint, flex: 1 }}>
+                          No PairDrop device found yet. Open the page on the other device. If it still
+                          does not appear, pair it once with a 6-digit key in PairDrop settings.
+                        </div>
+                      )}
                     <button
                       type="button"
                       className="ns-pressable"

@@ -52,6 +52,8 @@ mod compat_tests;
 #[cfg(test)]
 mod network_reliability_tests;
 #[cfg(test)]
+mod pairdrop_tests;
+#[cfg(test)]
 mod transfer_reliability_tests;
 
 pub use boundary::{

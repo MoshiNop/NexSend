@@ -131,7 +131,7 @@ These adapters speak other projects' protocols, with those protocols' security p
 
 **PairDrop** (off by default)
 
-- Contacts the signalling server to find peers, and its STUN servers to establish a connection.
+- Contacts the signalling server to find peers, and its STUN servers to establish a connection. When the server can be reached over both IPv4 and IPv6, NexSend connects over both, so the server sees both addresses.
 - Files normally go device to device over an encrypted WebRTC data channel.
 - If the other side has no WebRTC and the server allows the WebSocket fallback, **file data passes through the server**.
 

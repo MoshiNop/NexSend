@@ -35,9 +35,10 @@ use futures_util::{SinkExt, StreamExt};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use str0m::change::SdpOffer;
@@ -52,7 +53,7 @@ use tokio::task::JoinHandle;
 use tokio_rustls::TlsConnector;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
-use tokio_tungstenite::Connector;
+use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 
 pub const PAIRDROP_ENDPOINT_PREFIX: &str = "pairdrop://";
 pub const PAIRDROP_CHUNK_SIZE: usize = 64_000;
@@ -61,6 +62,24 @@ const PAIRDROP_PROGRESS_MIN_DELTA: f64 = 0.005;
 const PAIRDROP_HTTP_TIMEOUT: Duration = Duration::from_secs(8);
 const PAIRDROP_CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 const PAIRDROP_CONTROL_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long an offer may stay without a working data channel before it is made again.
+const RTC_OPEN_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long the side that is called waits for the first offer. Usually it comes within a second.
+const RTC_FIRST_OFFER_TIMEOUT: Duration = Duration::from_secs(15);
+/// The same while the user is waiting to send.
+const RTC_FIRST_OFFER_TIMEOUT_SENDING: Duration = Duration::from_secs(5);
+/// How long a connection may stay interrupted before it is given up and built again.
+const RTC_LOST_AFTER: Duration = Duration::from_secs(4);
+const RTC_RETRY_MAX: Duration = Duration::from_secs(60);
+/// How long a send waits for the data channel, a lost connection being built again included.
+const RTC_SEND_PATIENCE: Duration = Duration::from_secs(20);
+/// How long to wait for the server to announce this device again before calling regardless.
+const REJOIN_PATIENCE: Duration = Duration::from_secs(12);
+/// Checks for lost connections before the rooms are joined again, so that connections which broke
+/// together are repaired together.
+const REJOIN_AFTER_CHECKS: u8 = 3;
+/// Pause before the second signalling connection is tried again.
+const SECOND_DOOR_RETRY: Duration = Duration::from_secs(60);
 const PAIRDROP_TRANSFER_RESPONSE_TIMEOUT: Duration = Duration::from_secs(95);
 
 /// Extracts raw PairDrop `peer_id` from a `"pairdrop://<uuid>"` endpoint address.
@@ -714,6 +733,8 @@ fn parse_stun_binding_response(buf: &[u8], expected_tx: &[u8; 12]) -> Option<Soc
 
 enum PeerTaskMsg {
     ServerSignal(serde_json::Value),
+    /// The rooms were joined again: the device expects a new call.
+    CallAgain,
     WsRelayedMessage(serde_json::Value, Option<Vec<u8>>),
     StartSendFiles {
         transfer_id: String,
@@ -733,9 +754,30 @@ enum PeerTaskMsg {
     Shutdown,
 }
 
+const CALL_FINE: u8 = 0;
+/// The device has not been reachable for a while. Worth a new call if that disturbs nobody.
+const CALL_RETRY: u8 = 1;
+/// A working connection broke.
+const CALL_LOST: u8 = 2;
+/// As [`CALL_LOST`], and the user is waiting to send.
+const CALL_URGENT: u8 = 3;
+
+/// What the connection to a device is doing, shared between its task and the signalling loop.
+#[derive(Default)]
+struct PeerLink {
+    connected: AtomicBool,
+    /// A transfer is under way or waits for an answer.
+    busy: AtomicBool,
+    /// The task has no session and waits for the rooms to be joined again.
+    waiting_for_call: AtomicBool,
+    /// How much a new call is wanted, one of the `CALL_` values.
+    wants_call: AtomicU8,
+}
+
 #[allow(dead_code)]
 #[derive(Clone)]
 struct PeerRoomTracker {
+    link: Arc<PeerLink>,
     handle_tx: mpsc::UnboundedSender<PeerTaskMsg>,
     room_ids: BTreeMap<String, String>,
     shared_room: Arc<Mutex<(String, String)>>,
@@ -850,6 +892,7 @@ fn spawn_peer_actor(
     local_ips: Vec<String>,
     default_save_dir: PathBuf,
     loopback_mode: bool,
+    link: Arc<PeerLink>,
 ) -> (mpsc::UnboundedSender<PeerTaskMsg>, JoinHandle<()>) {
     let (msg_tx, mut msg_rx) = mpsc::unbounded_channel::<PeerTaskMsg>();
     let self_tx = msg_tx.clone();
@@ -870,6 +913,7 @@ fn spawn_peer_actor(
                 relay,
                 local_display_name,
                 default_save_dir,
+                link,
                 self_tx,
                 &mut msg_rx,
             )
@@ -886,6 +930,7 @@ fn spawn_peer_actor(
                 local_display_name,
                 default_save_dir,
                 loopback_mode,
+                link,
                 self_tx,
                 &mut msg_rx,
             )
@@ -904,9 +949,11 @@ async fn run_ws_peer_actor(
     relay: WsRelaySender,
     local_display_name: String,
     default_save_dir: PathBuf,
+    link: Arc<PeerLink>,
     self_tx: mpsc::UnboundedSender<PeerTaskMsg>,
     msg_rx: &mut mpsc::UnboundedReceiver<PeerTaskMsg>,
 ) {
+    link.connected.store(true, Ordering::Relaxed);
     let mut connected = false;
     if is_caller {
         relay.send_json(serde_json::json!({
@@ -950,6 +997,13 @@ async fn run_ws_peer_actor(
                         "connected": true,
                     }));
                 }
+            }
+            PeerTaskMsg::CallAgain => {
+                connected = false;
+                relay.send_json(serde_json::json!({
+                    "type": "signal",
+                    "connected": false,
+                }));
             }
             PeerTaskMsg::WsRelayedMessage(val, bin_chunk) => {
                 handle_pairdrop_app_message(
@@ -1059,9 +1113,86 @@ async fn run_ws_peer_actor(
         .await
         .0
         {}
+        let busy = outgoing_file.is_some() || outgoing_text.is_some() || incoming.is_some();
+        link.busy.store(busy, Ordering::Relaxed);
     }
 }
 
+/// Sends that wait for a data channel. They outlive a single WebRTC session.
+#[derive(Default)]
+struct WaitingSends {
+    queue: VecDeque<PeerTaskMsg>,
+    since: Option<Instant>,
+}
+
+impl WaitingSends {
+    fn push(&mut self, msg: PeerTaskMsg) {
+        self.since.get_or_insert_with(Instant::now);
+        self.queue.push_back(msg);
+    }
+
+    /// Reports the waiting sends as failed once the device has not answered in time.
+    fn fail_overdue(&mut self, core: &NexSendCore) {
+        if self.since.is_some_and(|since| since.elapsed() >= RTC_SEND_PATIENCE) {
+            self.fail_all(
+                core,
+                "The PairDrop device does not answer. Keep its page open, or reload it.",
+            );
+        }
+    }
+
+    fn fail_all(&mut self, core: &NexSendCore, reason: &str) {
+        self.since = None;
+        for waiting in self.queue.drain(..) {
+            match waiting {
+                PeerTaskMsg::StartSendFiles { transfer_id, reply_tx, .. } => {
+                    core.fail_transfer(&transfer_id, reason);
+                    let _ = reply_tx.send(Err(CoreError::ConnectionTimedOut));
+                }
+                PeerTaskMsg::StartSendText { transfer_id, reply_tx, .. } => {
+                    core.fail_transfer(&transfer_id, reason);
+                    let _ = reply_tx.send(Err(CoreError::ConnectionTimedOut));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Why a WebRTC session ended.
+enum RtcSessionEnd {
+    /// The device left the room, or PairDrop was turned off.
+    Left,
+    /// The connection broke or never came up. The device is still in the room.
+    Lost { was_open: bool },
+    /// The device started over and sent this offer.
+    NewOffer(serde_json::Value),
+    /// The rooms were joined again, so the device expects a new call.
+    CallAgain,
+}
+
+/// The part of a session description that changes when the other side makes a new peer
+/// connection: the session number and the certificate. An ICE restart keeps both.
+fn sdp_connection_identity(sdp: &str) -> (Option<&str>, Option<String>) {
+    let session = sdp
+        .lines()
+        .find_map(|line| line.strip_prefix("o="))
+        .and_then(|origin| origin.split_whitespace().nth(1));
+    (session, extract_sdp_fingerprint(sdp))
+}
+
+fn offer_text(signal: &serde_json::Value) -> Option<&str> {
+    if signal.pointer("/sdp/type").and_then(|v| v.as_str()) != Some("offer") {
+        return None;
+    }
+    signal.pointer("/sdp/sdp").and_then(|v| v.as_str())
+}
+
+/// Keeps a WebRTC connection to one device for as long as the device is in the room.
+///
+/// A page that loses the connection (its device slept, the network changed) stays in the room but
+/// forgets this device, and then ignores its calls. Only when the server announces this device
+/// again does the page take a call, so a lost connection asks for the rooms to be joined again.
 #[allow(clippy::too_many_arguments)]
 async fn run_rtc_peer_actor(
     core: NexSendCore,
@@ -1074,19 +1205,135 @@ async fn run_rtc_peer_actor(
     local_display_name: String,
     default_save_dir: PathBuf,
     loopback_mode: bool,
+    link: Arc<PeerLink>,
     self_tx: mpsc::UnboundedSender<PeerTaskMsg>,
     msg_rx: &mut mpsc::UnboundedReceiver<PeerTaskMsg>,
 ) {
+    let mut waiting = WaitingSends::default();
+    let mut call = is_caller;
+    let mut first_offer = None;
+    let mut retry_after = Duration::from_secs(1);
+    loop {
+        let end = run_rtc_session(
+            &core,
+            &peer_id,
+            &mut peer_profile,
+            call,
+            first_offer.take(),
+            &relay,
+            &ice_servers,
+            &local_ips,
+            &local_display_name,
+            &default_save_dir,
+            loopback_mode,
+            &link,
+            &self_tx,
+            msg_rx,
+            &mut waiting,
+        )
+        .await;
+        link.connected.store(false, Ordering::Relaxed);
+        link.busy.store(false, Ordering::Relaxed);
+        let was_open = match end {
+            RtcSessionEnd::Left => break,
+            RtcSessionEnd::NewOffer(offer) => {
+                call = false;
+                first_offer = Some(offer);
+                continue;
+            }
+            RtcSessionEnd::CallAgain => {
+                call = true;
+                continue;
+            }
+            RtcSessionEnd::Lost { was_open } => was_open,
+        };
+        let pause = if was_open {
+            retry_after = Duration::from_secs(1);
+            Duration::ZERO
+        } else {
+            retry_after
+        };
+        retry_after = (retry_after * 2).min(RTC_RETRY_MAX);
+        call = true;
+        link.waiting_for_call.store(true, Ordering::Relaxed);
+        let ask_at = tokio::time::Instant::now() + pause;
+        let mut call_at = ask_at + REJOIN_PATIENCE;
+        let mut asked = CALL_FINE;
+        loop {
+            let now = tokio::time::Instant::now();
+            let wish = if !waiting.queue.is_empty() {
+                CALL_URGENT
+            } else if now < ask_at {
+                CALL_FINE
+            } else if was_open {
+                CALL_LOST
+            } else {
+                CALL_RETRY
+            };
+            // Each wish is made once: the signalling loop takes it back when it acts on it.
+            if wish > asked {
+                asked = wish;
+                call_at = now + REJOIN_PATIENCE;
+                link.wants_call.store(wish, Ordering::Relaxed);
+            }
+            if now >= call_at {
+                break;
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(500)) => waiting.fail_overdue(&core),
+                msg = msg_rx.recv() => match msg {
+                    None | Some(PeerTaskMsg::Shutdown) => {
+                        waiting.fail_all(&core, "The PairDrop device left.");
+                        return;
+                    }
+                    Some(PeerTaskMsg::CallAgain) => break,
+                    Some(PeerTaskMsg::ServerSignal(signal)) if offer_text(&signal).is_some() => {
+                        call = false;
+                        first_offer = Some(signal);
+                        break;
+                    }
+                    Some(send @ (PeerTaskMsg::StartSendFiles { .. } | PeerTaskMsg::StartSendText { .. })) => {
+                        waiting.push(send);
+                    }
+                    Some(_) => {}
+                },
+            }
+        }
+        link.waiting_for_call.store(false, Ordering::Relaxed);
+        link.wants_call.store(CALL_FINE, Ordering::Relaxed);
+    }
+    waiting.fail_all(&core, "The PairDrop device left.");
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_rtc_session(
+    core: &NexSendCore,
+    peer_id: &str,
+    peer_profile: &mut DeviceProfile,
+    is_caller: bool,
+    first_offer: Option<serde_json::Value>,
+    relay: &WsRelaySender,
+    ice_servers: &[PairDropRtcIceServer],
+    local_ips: &[String],
+    local_display_name: &str,
+    default_save_dir: &Path,
+    loopback_mode: bool,
+    link: &PeerLink,
+    self_tx: &mpsc::UnboundedSender<PeerTaskMsg>,
+    msg_rx: &mut mpsc::UnboundedReceiver<PeerTaskMsg>,
+    waiting: &mut WaitingSends,
+) -> RtcSessionEnd {
     let bind_ip: IpAddr = if loopback_mode {
         IpAddr::V4(Ipv4Addr::LOCALHOST)
     } else {
         IpAddr::V4(Ipv4Addr::UNSPECIFIED)
     };
+    let not_started = RtcSessionEnd::Lost { was_open: false };
     let Ok(udp_sock) = UdpSocket::bind(SocketAddr::new(bind_ip, 0)).await else {
-        return;
+        return not_started;
     };
     let Ok(local_udp_addr) = udp_sock.local_addr() else {
-        return;
+        return not_started;
     };
     let udp_port = local_udp_addr.port();
 
@@ -1096,7 +1343,7 @@ async fn run_rtc_peer_actor(
     if loopback_mode {
         candidate_addrs.push(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), udp_port));
     } else {
-        for ip_s in &local_ips {
+        for ip_s in local_ips {
             if let Ok(ip) = ip_s.parse::<IpAddr>() {
                 if ip.is_ipv4() && !ip.is_loopback() && !ip.is_unspecified() {
                     candidate_addrs.push(SocketAddr::new(ip, udp_port));
@@ -1124,7 +1371,7 @@ async fn run_rtc_peer_actor(
 
     let mut stun_tx_ids: Vec<[u8; 12]> = Vec::new();
     if !loopback_mode {
-        let stun_hosts = parse_stun_server_urls(&ice_servers);
+        let stun_hosts = parse_stun_server_urls(ice_servers);
         for host_port in stun_hosts.into_iter().take(2) {
             if let Ok(addrs) = tokio::net::lookup_host(&host_port).await {
                 if let Some(target) = addrs.into_iter().find(|a| a.is_ipv4()) {
@@ -1177,12 +1424,17 @@ async fn run_rtc_peer_actor(
     let mut outgoing_file: Option<OutgoingTransferJob> = None;
     let mut outgoing_text: Option<OutgoingTextJob> = None;
     let mut incoming: Option<IncomingBatchPending> = None;
-    let mut queued_sends: VecDeque<PeerTaskMsg> = VecDeque::new();
-    let mut queued_since: Option<Instant> = None;
     let mut sctp_backpressure = false;
     let mut closed = false;
+    let mut end = None;
+    let mut first_signal = first_offer.map(PeerTaskMsg::ServerSignal);
+    let started = Instant::now();
+    let mut was_open = false;
+    let mut interrupted_since: Option<Instant> = None;
 
-    while !closed && rtc.is_alive() {
+    while !closed && end.is_none() && rtc.is_alive() {
+        let busy = outgoing_file.is_some() || outgoing_text.is_some() || incoming.is_some();
+        link.busy.store(busy, Ordering::Relaxed);
         let next_timeout = loop {
             match rtc.poll_output() {
                 Ok(Output::Timeout(t)) => break t,
@@ -1192,6 +1444,8 @@ async fn run_rtc_peer_actor(
                 Ok(Output::Event(ev)) => match ev {
                     RtcEvent::ChannelOpen(cid, _label) => {
                         open_channel_id = Some(cid);
+                        was_open = true;
+                        link.connected.store(true, Ordering::Relaxed);
                         if let Some(mut ch) = rtc.channel(cid) {
                             ch.set_buffered_amount_low_threshold(65_536);
                             let dn = serde_json::json!({
@@ -1224,8 +1478,8 @@ async fn run_rtc_peer_actor(
                                 now_unix_ms(),
                             );
                         }
-                        queued_since = None;
-                        while let Some(queued) = queued_sends.pop_front() {
+                        waiting.since = None;
+                        while let Some(queued) = waiting.queue.pop_front() {
                             let _ = self_tx.send(queued);
                         }
                     }
@@ -1234,17 +1488,25 @@ async fn run_rtc_peer_actor(
                     }
                     RtcEvent::ChannelClose(_) => {
                         open_channel_id = None;
+                        end = Some(RtcSessionEnd::Lost { was_open });
+                    }
+                    RtcEvent::IceConnectionStateChange(state) => {
+                        if state.is_disconnected() {
+                            interrupted_since.get_or_insert_with(Instant::now);
+                        } else {
+                            interrupted_since = None;
+                        }
                     }
                     RtcEvent::ChannelData(cdata) => {
                         if !cdata.binary {
                             if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&cdata.data)
                             {
                                 handle_pairdrop_app_message(
-                                    &core,
-                                    &peer_id,
-                                    &mut peer_profile,
-                                    &default_save_dir,
-                                    &self_tx,
+                                    core,
+                                    peer_id,
+                                    peer_profile,
+                                    default_save_dir,
+                                    self_tx,
                                     &mut outgoing_file,
                                     &mut outgoing_text,
                                     &mut incoming,
@@ -1256,11 +1518,11 @@ async fn run_rtc_peer_actor(
                             }
                         } else {
                             handle_pairdrop_app_message(
-                                &core,
-                                &peer_id,
-                                &mut peer_profile,
-                                &default_save_dir,
-                                &self_tx,
+                                core,
+                                peer_id,
+                                peer_profile,
+                                default_save_dir,
+                                self_tx,
                                 &mut outgoing_file,
                                 &mut outgoing_text,
                                 &mut incoming,
@@ -1274,39 +1536,27 @@ async fn run_rtc_peer_actor(
                     _ => {}
                 },
                 Err(_) => {
-                    closed = true;
+                    end = Some(RtcSessionEnd::Lost { was_open });
                     break Instant::now() + Duration::from_secs(1);
                 }
             }
         };
 
-        if open_channel_id.is_none()
-            && queued_since.is_some_and(|started| started.elapsed() >= PAIRDROP_CONNECT_TIMEOUT)
-        {
-            queued_since = None;
-            while let Some(q) = queued_sends.pop_front() {
-                match q {
-                    PeerTaskMsg::StartSendFiles {
-                        transfer_id,
-                        reply_tx,
-                        ..
-                    } => {
-                        let msg = "PairDrop WebRTC data channel connection timed out".to_string();
-                        core.fail_transfer(&transfer_id, &msg);
-                        let _ = reply_tx.send(Err(CoreError::ConnectionTimedOut));
-                    }
-                    PeerTaskMsg::StartSendText {
-                        transfer_id,
-                        reply_tx,
-                        ..
-                    } => {
-                        let msg = "PairDrop WebRTC data channel connection timed out".to_string();
-                        core.fail_transfer(&transfer_id, &msg);
-                        let _ = reply_tx.send(Err(CoreError::ConnectionTimedOut));
-                    }
-                    _ => {}
-                }
+        if open_channel_id.is_none() {
+            waiting.fail_overdue(core);
+            let patience = if is_caller || !remote_sdp_str.is_empty() {
+                RTC_OPEN_TIMEOUT
+            } else if waiting.since.is_some() {
+                RTC_FIRST_OFFER_TIMEOUT_SENDING
+            } else {
+                RTC_FIRST_OFFER_TIMEOUT
+            };
+            if started.elapsed() >= patience {
+                end = Some(RtcSessionEnd::Lost { was_open });
             }
+        }
+        if interrupted_since.is_some_and(|since| since.elapsed() >= RTC_LOST_AFTER) {
+            end = Some(RtcSessionEnd::Lost { was_open });
         }
         if let Some(ref job) = outgoing_file {
             if core.is_transfer_stopped(&job.transfer_id) {
@@ -1319,8 +1569,8 @@ async fn run_rtc_peer_actor(
         }
         if !sctp_backpressure && open_channel_id.is_some() {
             let (wrote_any, bp) = pump_outgoing_file(
-                &core,
-                &peer_profile,
+                core,
+                peer_profile,
                 &mut outgoing_file,
                 &mut |frame| write_rtc_frame(&mut rtc, open_channel_id, frame),
             )
@@ -1334,7 +1584,7 @@ async fn run_rtc_peer_actor(
             }
         }
 
-        if closed {
+        if closed || end.is_some() {
             break;
         }
         let now = Instant::now();
@@ -1393,7 +1643,12 @@ async fn run_rtc_peer_actor(
                     }
                 }
             }
-            maybe_msg = msg_rx.recv() => {
+            maybe_msg = async {
+                match first_signal.take() {
+                    Some(first) => Some(first),
+                    None => msg_rx.recv().await,
+                }
+            } => {
                 let Some(msg) = maybe_msg else {
                     closed = true;
                     continue;
@@ -1403,6 +1658,17 @@ async fn run_rtc_peer_actor(
                         closed = true;
                         rtc.disconnect();
                     }
+                    PeerTaskMsg::ServerSignal(sig)
+                        if offer_text(&sig).is_some_and(|offer| {
+                            pending_offer.is_some()
+                                || (!remote_sdp_str.is_empty()
+                                    && sdp_connection_identity(offer)
+                                        != sdp_connection_identity(&remote_sdp_str))
+                        }) =>
+                    {
+                        end = Some(RtcSessionEnd::NewOffer(sig));
+                    }
+                    PeerTaskMsg::CallAgain => end = Some(RtcSessionEnd::CallAgain),
                     PeerTaskMsg::ServerSignal(sig) => {
                         if let Some(sdp_obj) = sig.get("sdp").and_then(|v| v.as_object()) {
                             let stype = sdp_obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
@@ -1455,11 +1721,11 @@ async fn run_rtc_peer_actor(
                     }
                     PeerTaskMsg::WsRelayedMessage(val, bin) => {
                         handle_pairdrop_app_message(
-                            &core,
-                            &peer_id,
-                            &mut peer_profile,
-                            &default_save_dir,
-                            &self_tx,
+                            core,
+                            peer_id,
+                            peer_profile,
+                            default_save_dir,
+                            self_tx,
                             &mut outgoing_file,
                             &mut outgoing_text,
                             &mut incoming,
@@ -1472,15 +1738,12 @@ async fn run_rtc_peer_actor(
                     PeerTaskMsg::StartSendFiles { .. } | PeerTaskMsg::StartSendText { .. }
                         if open_channel_id.is_none() =>
                     {
-                        if queued_since.is_none() {
-                            queued_since = Some(Instant::now());
-                        }
-                        queued_sends.push_back(msg);
+                        waiting.push(msg);
                     }
                     PeerTaskMsg::StartSendFiles { transfer_id, files, reply_tx } => {
                         start_outgoing_files(
-                            &core,
-                            &peer_profile,
+                            core,
+                            peer_profile,
                             transfer_id,
                             files,
                             reply_tx,
@@ -1491,8 +1754,8 @@ async fn run_rtc_peer_actor(
                     }
                     PeerTaskMsg::StartSendText { transfer_id, text_content, reply_tx } => {
                         start_outgoing_text(
-                            &core,
-                            &peer_profile,
+                            core,
+                            peer_profile,
                             transfer_id,
                             text_content,
                             reply_tx,
@@ -1502,7 +1765,7 @@ async fn run_rtc_peer_actor(
                     }
                     PeerTaskMsg::ConsentResolved { session_id, accepted, save_dir } => {
                         handle_consent_resolved(
-                            &core,
+                            core,
                             &session_id,
                             accepted,
                             save_dir,
@@ -1516,13 +1779,18 @@ async fn run_rtc_peer_actor(
     }
 
     abort_peer_jobs(
-        &core,
+        core,
         &mut outgoing_file,
         &mut outgoing_text,
         &mut incoming,
-        "PairDrop WebRTC peer disconnected",
+        "The connection to the PairDrop device was lost.",
     )
     .await;
+    if closed {
+        RtcSessionEnd::Left
+    } else {
+        end.unwrap_or(RtcSessionEnd::Lost { was_open })
+    }
 }
 
 enum OutboundTransportFrame {
@@ -2659,7 +2927,20 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
                 cached_peer_hash.as_deref(),
             );
 
-            let Ok(mut req) = ws_url.clone().into_client_request() else {
+            let origin = if (parsed.scheme == "https" && parsed.port == 443)
+                || (parsed.scheme == "http" && parsed.port == 80)
+            {
+                format!("{}://{}", parsed.scheme, parsed.host)
+            } else {
+                format!("{}://{}:{}", parsed.scheme, parsed.host, parsed.port)
+            };
+            let address = SignallingAddress {
+                url: ws_url,
+                user_agent: ua,
+                origin,
+                tls: tls_cfg.clone(),
+            };
+            let Some(req) = address.request() else {
                 tokio::select! {
                     _ = shutdown_rx.changed() => break,
                     _ = reconfig_rx.changed() => {
@@ -2669,21 +2950,6 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
                     _ = tokio::time::sleep(Duration::from_secs(3)) => continue,
                 }
             };
-            if let Ok(ua_hv) = ua.parse() {
-                req.headers_mut()
-                    .insert(tokio_tungstenite::tungstenite::http::header::USER_AGENT, ua_hv);
-            }
-            let origin_str = if (parsed.scheme == "https" && parsed.port == 443)
-                || (parsed.scheme == "http" && parsed.port == 80)
-            {
-                format!("{}://{}", parsed.scheme, parsed.host)
-            } else {
-                format!("{}://{}:{}", parsed.scheme, parsed.host, parsed.port)
-            };
-            if let Ok(origin_hv) = origin_str.parse() {
-                req.headers_mut()
-                    .insert(tokio_tungstenite::tungstenite::http::header::ORIGIN, origin_hv);
-            }
 
             let ws_res = tokio::select! {
                 _ = shutdown_rx.changed() => {
@@ -2783,11 +3049,25 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
                 }
             };
 
+            let server_address = remote_address(&ws_stream);
             let (mut ws_sink, mut ws_read) = ws_stream.split();
             let (ws_out_tx, mut ws_out_rx) = mpsc::unbounded_channel::<String>();
-            let mut ws_config = PairDropWsConfig::default();
-            let mut peers: HashMap<String, PeerRoomTracker> = HashMap::new();
+            let mut door = RoomDoor::new(ws_out_tx.clone());
             let bound_local_ips = snap.local_ips.clone();
+            let place = DevicePlace {
+                local_ips: &snap.local_ips,
+                default_save_dir: &default_save_dir,
+                loopback_mode,
+            };
+            // Opened once the first connection is in its room, see `RoomDoor`.
+            let (second_tx, second_rx) = mpsc::unbounded_channel::<String>();
+            let mut second_rx = Some(second_rx);
+            let mut second_door = Some(RoomDoor::new(second_tx));
+            // Stays known after that door is given up: the server may still be announcing it.
+            let mut second_id: Option<String> = None;
+            let (event_tx, mut second_events) = mpsc::unbounded_channel();
+            let mut link_check = tokio::time::interval(Duration::from_secs(1));
+            link_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
             core.patch_pairdrop_status(|st| {
                 st.enabled = true;
@@ -2818,6 +3098,47 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
                     Some(out_txt) = ws_out_rx.recv() => {
                         if ws_sink.send(WsMessage::Text(out_txt.into())).await.is_err() {
                             break;
+                        }
+                    }
+                    _ = link_check.tick() => {
+                        door.repair_lost_connections();
+                        if let Some(second) = second_door.as_mut() {
+                            second.repair_lost_connections();
+                        }
+                    }
+                    Some(event) = second_events.recv() => {
+                        let Some(second) = second_door.as_mut() else { continue };
+                        let gone = match event {
+                            SecondDoorEvent::Closed => second.close(),
+                            SecondDoorEvent::Message(message) => {
+                                let kind = message.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                                if kind == "display-name" {
+                                    second_id = message
+                                        .get("peerId")
+                                        .and_then(|v| v.as_str())
+                                        .map(ToString::to_string);
+                                    second.own_id = second_id.clone();
+                                    let _ = second.out_tx.send(r#"{"type":"join-ip-room"}"#.to_string());
+                                    continue;
+                                }
+                                let same_room = kind == "peers"
+                                    && message["peers"].as_array().is_some_and(|peers| {
+                                        peers.iter().any(|peer| peer["id"].as_str() == door.own_id.as_deref())
+                                    });
+                                if same_room {
+                                    // Both connections come from the same address. Through the
+                                    // second one others would only see this device twice.
+                                    second_door = None;
+                                    continue;
+                                }
+                                second
+                                    .handle(&core, message, door.own_id.as_deref(), &place)
+                                    .into_iter()
+                                    .collect()
+                            }
+                        };
+                        for id in gone.iter().filter(|id| !door.peers.contains_key(*id)) {
+                            core.notify_peer_lost(&pairdrop_device_id(id));
                         }
                     }
                     Some(cmd) = hub_rx.recv() => {
@@ -2863,6 +3184,14 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
                                     let _ = ws_out_tx.send(msg);
                                 }
                                 PairDropControlAction::RefreshRooms => {
+                                    if let Some(second) = second_door.as_ref() {
+                                        if second.own_id.is_some() && second.can_refresh() {
+                                            let _ = second.out_tx.send(r#"{"type":"join-ip-room"}"#.to_string());
+                                        }
+                                    }
+                                    if !door.can_refresh() {
+                                        continue;
+                                    }
                                     let cur = core.state_snapshot(now_unix_ms());
                                     let _ = ws_out_tx.send(r#"{"type":"join-ip-room"}"#.to_string());
                                     if !cur.settings.pairdrop_room_secrets.is_empty() {
@@ -2875,7 +3204,7 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
                                 }
                             },
                             PairDropHubCommand::SendFiles { transfer_id, peer_id, files, reply_tx } => {
-                                if let Some(tracker) = peers.get(&peer_id) {
+                                if let Some(tracker) = tracker_of(&peer_id, &door, second_door.as_ref()) {
                                     let _ = tracker.handle_tx.send(PeerTaskMsg::StartSendFiles {
                                         transfer_id,
                                         files,
@@ -2888,7 +3217,7 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
                                 }
                             }
                             PairDropHubCommand::SendText { transfer_id, peer_id, text_content, reply_tx } => {
-                                if let Some(tracker) = peers.get(&peer_id) {
+                                if let Some(tracker) = tracker_of(&peer_id, &door, second_door.as_ref()) {
                                     let _ = tracker.handle_tx.send(PeerTaskMsg::StartSendText {
                                         transfer_id,
                                         text_content,
@@ -2926,8 +3255,8 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
                             }
                             "ws-config" => {
                                 if let Ok(cfg) = serde_json::from_value::<PairDropWsConfig>(val["wsConfig"].clone()) {
-                                    ws_config = cfg;
-                                    let fallback = ws_config.ws_fallback;
+                                    let fallback = cfg.ws_fallback;
+                                    door.config = cfg;
                                     core.patch_pairdrop_status(|st| st.ws_fallback = fallback);
                                 }
                             }
@@ -2942,6 +3271,7 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
                                 let dname = val.get("displayName").and_then(|v| v.as_str()).map(ToString::to_string);
                                 let devname = val.get("deviceName").and_then(|v| v.as_str()).map(ToString::to_string);
                                 cached_peer_id = pid.clone();
+                                door.own_id = pid.clone();
                                 cached_peer_hash = phash;
                                 core.patch_pairdrop_status(|st| {
                                     st.connected = true;
@@ -2960,59 +3290,14 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
                                 }
                             }
                             "peers" => {
-                                let rtype = val.get("roomType").and_then(|v| v.as_str()).unwrap_or("ip").to_string();
-                                let rid = val.get("roomId").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                                if let Ok(arr) = serde_json::from_value::<Vec<PairDropWirePeer>>(val["peers"].clone()) {
-                                    for peer in arr {
-                                        register_or_update_pairdrop_peer(
-                                            &core,
-                                            &mut peers,
-                                            peer,
-                                            true,
-                                            &rtype,
-                                            &rid,
-                                            &ws_config,
-                                            &ws_out_tx,
-                                            &snap.local_ips,
-                                            &default_save_dir,
-                                            loopback_mode,
-                                        );
-                                    }
-                                }
-                            }
-                            "peer-joined" => {
-                                let rtype = val.get("roomType").and_then(|v| v.as_str()).unwrap_or("ip").to_string();
-                                let rid = val.get("roomId").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                                if let Ok(peer) = serde_json::from_value::<PairDropWirePeer>(val["peer"].clone()) {
-                                    register_or_update_pairdrop_peer(
-                                        &core,
-                                        &mut peers,
-                                        peer,
-                                        false,
-                                        &rtype,
-                                        &rid,
-                                        &ws_config,
-                                        &ws_out_tx,
-                                        &snap.local_ips,
-                                        &default_save_dir,
-                                        loopback_mode,
-                                    );
-                                }
-                            }
-                            "peer-left" => {
-                                let pid = val.get("peerId").and_then(|v| v.as_str()).unwrap_or("");
-                                let rtype = val.get("roomType").and_then(|v| v.as_str()).unwrap_or("");
-                                if let Some(tracker) = peers.get_mut(pid) {
-                                    tracker.room_ids.remove(rtype);
-                                    if let Some(next_primary) = tracker.primary_room() {
-                                        if let Ok(mut g) = tracker.shared_room.lock() {
-                                            *g = next_primary;
-                                        }
-                                    } else {
-                                        let removed = peers.remove(pid).unwrap();
-                                        let _ = removed.handle_tx.send(PeerTaskMsg::Shutdown);
-                                        core.notify_peer_lost(&pairdrop_device_id(pid));
-                                    }
+                                door.handle(&core, val, second_id.as_deref(), &place);
+                                if let (Some(first), Some(out_rx)) = (server_address, second_rx.take()) {
+                                    tokio::spawn(run_second_door(
+                                        address.clone(),
+                                        first,
+                                        out_rx,
+                                        event_tx.clone(),
+                                    ));
                                 }
                             }
                             "pair-device-initiated" => {
@@ -3083,52 +3368,26 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
                             "public-room-left" => {
                                 core.patch_pairdrop_status(|st| st.public_room_id = None);
                             }
-                            "signal" => {
-                                if let Some(sender_id) = val.pointer("/sender/id").and_then(|v| v.as_str()) {
-                                    if let Some(tracker) = peers.get(sender_id) {
-                                        let _ = tracker.handle_tx.send(PeerTaskMsg::ServerSignal(val));
-                                    }
+                            _ => {
+                                let gone = door.handle(&core, val, second_id.as_deref(), &place);
+                                let elsewhere = |id: &String| {
+                                    second_door.as_ref().is_some_and(|second| second.peers.contains_key(id))
+                                };
+                                if let Some(id) = gone.filter(|id| !elsewhere(id)) {
+                                    core.notify_peer_lost(&pairdrop_device_id(&id));
                                 }
                             }
-                            "request"
-                            | "header"
-                            | "partition"
-                            | "partition-received"
-                            | "progress"
-                            | "files-transfer-response"
-                            | "file-transfer-complete"
-                            | "message-transfer-complete"
-                            | "text"
-                            | "display-name-changed"
-                            | "ws-chunk"
-                                if ws_config.ws_fallback =>
-                            {
-                                if let Some(sender_id) = val.pointer("/sender/id").and_then(|v| v.as_str()) {
-                                    if let Some(tracker) = peers.get(sender_id) {
-                                        if mtype == "ws-chunk" {
-                                            if let Some(b64) = val.get("chunk").and_then(|v| v.as_str()) {
-                                                if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(b64) {
-                                                    let _ = tracker.handle_tx.send(PeerTaskMsg::WsRelayedMessage(
-                                                        serde_json::Value::Null,
-                                                        Some(raw),
-                                                    ));
-                                                }
-                                            }
-                                        } else {
-                                            let _ = tracker.handle_tx.send(PeerTaskMsg::WsRelayedMessage(val, None));
-                                        }
-                                    }
-                                }
-                            }
-                            _ => {}
                         }
                     }
                 }
             }
 
-            for (pid, tracker) in peers.drain() {
-                let _ = tracker.handle_tx.send(PeerTaskMsg::Shutdown);
-                core.notify_peer_lost(&pairdrop_device_id(&pid));
+            let mut gone = door.close();
+            if let Some(mut second) = second_door.take() {
+                gone.extend(second.close());
+            }
+            for id in gone {
+                core.notify_peer_lost(&pairdrop_device_id(&id));
             }
             core.patch_pairdrop_status(|st| {
                 st.connected = false;
@@ -3150,6 +3409,327 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
     })
 }
 
+fn tracker_of<'a>(
+    peer_id: &str,
+    door: &'a RoomDoor,
+    second_door: Option<&'a RoomDoor>,
+) -> Option<&'a PeerRoomTracker> {
+    let through = |door: &'a RoomDoor| door.peers.get(peer_id);
+    let (first, second) = (through(door), second_door.and_then(through));
+    let connected = |peer: &&PeerRoomTracker| peer.link.connected.load(Ordering::Relaxed);
+    first.filter(connected).or(second.filter(connected)).or(first).or(second)
+}
+
+/// Where this device is and where it keeps what it receives.
+struct DevicePlace<'a> {
+    local_ips: &'a [String],
+    default_save_dir: &'a Path,
+    loopback_mode: bool,
+}
+
+/// One connection to the signalling server, with the devices the server shows through it.
+///
+/// PairDrop puts devices together that reach its server from the same public address. A network
+/// can give IPv4 and IPv6 connections different ones, mobile data often does, and then a browser
+/// that took the other kind is never shown. So there is a second door over the other address
+/// family, which only joins the room of the address.
+struct RoomDoor {
+    out_tx: mpsc::UnboundedSender<String>,
+    config: PairDropWsConfig,
+    peers: HashMap<String, PeerRoomTracker>,
+    /// The id the server gave this connection.
+    own_id: Option<String>,
+    checks_with_loss: u8,
+}
+
+impl RoomDoor {
+    fn new(out_tx: mpsc::UnboundedSender<String>) -> Self {
+        Self {
+            out_tx,
+            config: PairDropWsConfig::default(),
+            peers: HashMap::new(),
+            own_id: None,
+            checks_with_loss: 0,
+        }
+    }
+
+    /// Handles what the server says about devices, and what they say through it. `our_other_id`
+    /// is this device's id at the other door. Returns a device that is no longer here.
+    fn handle(
+        &mut self,
+        core: &NexSendCore,
+        message: serde_json::Value,
+        our_other_id: Option<&str>,
+        place: &DevicePlace<'_>,
+    ) -> Option<String> {
+        let kind = message.get("type").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let room_type = message.get("roomType").and_then(|v| v.as_str());
+        let room_id = message.get("roomId").and_then(|v| v.as_str()).unwrap_or("");
+        match kind.as_str() {
+            "ws-config" => {
+                if let Ok(config) = serde_json::from_value(message["wsConfig"].clone()) {
+                    self.config = config;
+                }
+            }
+            "peers" | "peer-joined" => {
+                let found: Vec<PairDropWirePeer> = if kind == "peers" {
+                    serde_json::from_value(message["peers"].clone()).unwrap_or_default()
+                } else {
+                    serde_json::from_value(message["peer"].clone()).into_iter().collect()
+                };
+                for peer in found.into_iter().filter(|peer| Some(peer.id.as_str()) != our_other_id) {
+                    register_or_update_pairdrop_peer(
+                        core,
+                        &mut self.peers,
+                        peer,
+                        kind == "peers",
+                        room_type.unwrap_or("ip"),
+                        room_id,
+                        &self.config,
+                        &self.out_tx,
+                        place,
+                    );
+                }
+            }
+            "peer-left" => {
+                let id = message.get("peerId").and_then(|v| v.as_str()).unwrap_or("");
+                let tracker = self.peers.get_mut(id)?;
+                tracker.room_ids.remove(room_type.unwrap_or(""));
+                if let Some(next_primary) = tracker.primary_room() {
+                    if let Ok(mut room) = tracker.shared_room.lock() {
+                        *room = next_primary;
+                    }
+                } else {
+                    let removed = self.peers.remove(id)?;
+                    let _ = removed.handle_tx.send(PeerTaskMsg::Shutdown);
+                    return Some(id.to_string());
+                }
+            }
+            "signal" => {
+                if let Some(tracker) = self.sender_of(&message) {
+                    let _ = tracker.handle_tx.send(PeerTaskMsg::ServerSignal(message));
+                }
+            }
+            "request"
+            | "header"
+            | "partition"
+            | "partition-received"
+            | "progress"
+            | "files-transfer-response"
+            | "file-transfer-complete"
+            | "message-transfer-complete"
+            | "text"
+            | "display-name-changed"
+            | "ws-chunk"
+                if self.config.ws_fallback =>
+            {
+                let tracker = self.sender_of(&message)?;
+                if kind == "ws-chunk" {
+                    let chunk = message.get("chunk").and_then(|v| v.as_str())?;
+                    let raw = base64::engine::general_purpose::STANDARD.decode(chunk).ok()?;
+                    let _ = tracker
+                        .handle_tx
+                        .send(PeerTaskMsg::WsRelayedMessage(serde_json::Value::Null, Some(raw)));
+                } else {
+                    let _ = tracker.handle_tx.send(PeerTaskMsg::WsRelayedMessage(message, None));
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn sender_of(&self, message: &serde_json::Value) -> Option<&PeerRoomTracker> {
+        self.peers.get(message.pointer("/sender/id").and_then(|v| v.as_str())?)
+    }
+
+    fn is_busy(&self) -> bool {
+        self.peers.values().any(|peer| peer.link.busy.load(Ordering::Relaxed))
+    }
+
+    /// Joins rooms again once a second-by-second check has found lost connections. The others in
+    /// the room lose their connection for a moment by that, so never during a transfer, and only
+    /// for a connection that worked, or when nobody else is connected.
+    fn repair_lost_connections(&mut self) {
+        let wish = |peer: &PeerRoomTracker| peer.link.wants_call.load(Ordering::Relaxed);
+        let mut most_wanted = self.peers.values().map(wish).max().unwrap_or(CALL_FINE);
+        if most_wanted == CALL_RETRY
+            && self.peers.values().any(|peer| peer.link.connected.load(Ordering::Relaxed))
+        {
+            most_wanted = CALL_FINE;
+        }
+        if most_wanted == CALL_FINE {
+            self.checks_with_loss = 0;
+            return;
+        }
+        self.checks_with_loss = self.checks_with_loss.saturating_add(1);
+        if self.is_busy()
+            || (most_wanted < CALL_URGENT && self.checks_with_loss < REJOIN_AFTER_CHECKS)
+        {
+            return;
+        }
+        self.checks_with_loss = 0;
+        let lost: Vec<&PeerRoomTracker> =
+            self.peers.values().filter(|peer| wish(peer) != CALL_FINE).collect();
+        let rooms: BTreeSet<(String, String)> = lost
+            .iter()
+            .flat_map(|peer| peer.room_ids.iter().map(|(kind, id)| (kind.clone(), id.clone())))
+            .collect();
+        for peer in lost {
+            peer.link.wants_call.store(CALL_FINE, Ordering::Relaxed);
+        }
+        for (kind, id) in rooms {
+            let join = match kind.as_str() {
+                "ip" => serde_json::json!({ "type": "join-ip-room" }),
+                "secret" => serde_json::json!({ "type": "room-secrets", "roomSecrets": [id] }),
+                "public-id" => serde_json::json!({
+                    "type": "join-public-room",
+                    "publicRoomId": id,
+                    "createIfInvalid": false,
+                }),
+                _ => continue,
+            };
+            let _ = self.out_tx.send(join.to_string());
+        }
+    }
+
+    /// Whether joining the rooms again, as the user can ask for, would cut off a device.
+    fn can_refresh(&self) -> bool {
+        !self.is_busy()
+            && (self.peers.is_empty()
+                || self.peers.values().any(|peer| !peer.link.connected.load(Ordering::Relaxed)))
+    }
+
+    /// Ends the connections to all devices and returns their ids.
+    fn close(&mut self) -> Vec<String> {
+        self.own_id = None;
+        self.peers
+            .drain()
+            .map(|(id, tracker)| {
+                let _ = tracker.handle_tx.send(PeerTaskMsg::Shutdown);
+                id
+            })
+            .collect()
+    }
+}
+
+type SignallingStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// How to open a signalling connection.
+#[derive(Clone)]
+struct SignallingAddress {
+    url: String,
+    user_agent: &'static str,
+    origin: String,
+    tls: Arc<rustls::ClientConfig>,
+}
+
+impl SignallingAddress {
+    fn request(&self) -> Option<tokio_tungstenite::tungstenite::handshake::client::Request> {
+        use tokio_tungstenite::tungstenite::http::header::{ORIGIN, USER_AGENT};
+        let mut request = self.url.as_str().into_client_request().ok()?;
+        if let Ok(value) = self.user_agent.parse() {
+            request.headers_mut().insert(USER_AGENT, value);
+        }
+        if let Ok(value) = self.origin.parse() {
+            request.headers_mut().insert(ORIGIN, value);
+        }
+        Some(request)
+    }
+
+    /// Connects to an address of the server that is of the other family than `first`. `None`
+    /// when the server has no such address.
+    async fn connect_other_family(&self, first: SocketAddr) -> Option<Option<SignallingStream>> {
+        let request = self.request()?;
+        let host = request.uri().host()?.trim_matches(['[', ']']).to_string();
+        let port = request
+            .uri()
+            .port_u16()
+            .unwrap_or(if request.uri().scheme_str() == Some("wss") { 443 } else { 80 });
+        let other = tokio::net::lookup_host((host.as_str(), port))
+            .await
+            .ok()?
+            .find(|address| address.is_ipv4() != first.is_ipv4())?;
+        let connect = async {
+            let tcp = TcpStream::connect(other).await.ok()?;
+            let connector = Some(Connector::Rustls(self.tls.clone()));
+            tokio_tungstenite::client_async_tls_with_config(request, tcp, None, connector)
+                .await
+                .ok()
+                .map(|(stream, _)| stream)
+        };
+        Some(tokio::time::timeout(PAIRDROP_CONNECT_TIMEOUT, connect).await.ok().flatten())
+    }
+}
+
+fn remote_address(stream: &SignallingStream) -> Option<SocketAddr> {
+    match stream.get_ref() {
+        MaybeTlsStream::Plain(tcp) => tcp.peer_addr().ok(),
+        MaybeTlsStream::Rustls(tls) => tls.get_ref().0.peer_addr().ok(),
+        _ => None,
+    }
+}
+
+enum SecondDoorEvent {
+    Message(serde_json::Value),
+    Closed,
+}
+
+/// Keeps the second signalling connection open and passes on what it says. Ends by itself when
+/// the server cannot be reached over the other address family.
+async fn run_second_door(
+    address: SignallingAddress,
+    first: SocketAddr,
+    mut out_rx: mpsc::UnboundedReceiver<String>,
+    events: mpsc::UnboundedSender<SecondDoorEvent>,
+) {
+    while let Some(connected) = address.connect_other_family(first).await {
+        if let Some(stream) = connected {
+            let (mut sink, mut read) = stream.split();
+            // Whatever was meant for an earlier connection.
+            while out_rx.try_recv().is_ok() {}
+            loop {
+                tokio::select! {
+                    out = out_rx.recv() => {
+                        let Some(out) = out else {
+                            let _ = sink.send(WsMessage::Text(r#"{"type":"disconnect"}"#.into())).await;
+                            return;
+                        };
+                        if sink.send(WsMessage::Text(out.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    message = read.next() => {
+                        let text = match message {
+                            Some(Ok(WsMessage::Text(text))) => text,
+                            None | Some(Err(_)) | Some(Ok(WsMessage::Close(_))) => break,
+                            Some(Ok(_)) => continue,
+                        };
+                        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+                            continue;
+                        };
+                        if value["type"] == "ping" {
+                            let pong = WsMessage::Text(r#"{"type":"pong"}"#.into());
+                            if sink.send(pong).await.is_err() {
+                                break;
+                            }
+                        } else if events.send(SecondDoorEvent::Message(value)).is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+            if events.send(SecondDoorEvent::Closed).is_err() {
+                return;
+            }
+        }
+        tokio::time::sleep(SECOND_DOOR_RETRY).await;
+        if events.is_closed() {
+            return;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn register_or_update_pairdrop_peer(
     core: &NexSendCore,
@@ -3160,9 +3740,7 @@ fn register_or_update_pairdrop_peer(
     room_id: &str,
     ws_config: &PairDropWsConfig,
     ws_out_tx: &mpsc::UnboundedSender<String>,
-    local_ips: &[String],
-    default_save_dir: &Path,
-    loopback_mode: bool,
+    place: &DevicePlace<'_>,
 ) {
     let profile = peer.to_device_profile();
     let use_ws = !peer.rtc_supported && ws_config.ws_fallback;
@@ -3171,9 +3749,18 @@ fn register_or_update_pairdrop_peer(
     }
 
     if let Some(existing) = peers.get_mut(&peer.id) {
-        existing
+        let had_room = existing
             .room_ids
-            .insert(room_type.to_string(), room_id.to_string());
+            .insert(room_type.to_string(), room_id.to_string())
+            .is_some();
+        // Joining a room again makes the server take this device out and announce it anew. A page
+        // that shares only this room has dropped the connection and waits for a new call.
+        if is_caller
+            && (existing.link.waiting_for_call.load(Ordering::Relaxed)
+                || (had_room && existing.room_ids.len() == 1))
+        {
+            let _ = existing.handle_tx.send(PeerTaskMsg::CallAgain);
+        }
         if let Some(primary) = existing.primary_room() {
             if let Ok(mut g) = existing.shared_room.lock() {
                 *g = primary;
@@ -3186,6 +3773,7 @@ fn register_or_update_pairdrop_peer(
     room_ids.insert(room_type.to_string(), room_id.to_string());
     let shared_room = Arc::new(Mutex::new((room_type.to_string(), room_id.to_string())));
 
+    let link = Arc::new(PeerLink::default());
     let (handle_tx, _jh) = spawn_peer_actor(
         core.clone(),
         peer.id.clone(),
@@ -3195,9 +3783,10 @@ fn register_or_update_pairdrop_peer(
         shared_room.clone(),
         ws_out_tx.clone(),
         ws_config.rtc_config.ice_servers.clone(),
-        local_ips.to_vec(),
-        default_save_dir.to_path_buf(),
-        loopback_mode,
+        place.local_ips.to_vec(),
+        place.default_save_dir.to_path_buf(),
+        place.loopback_mode,
+        link.clone(),
     );
 
     let label = if use_ws {
@@ -3221,6 +3810,7 @@ fn register_or_update_pairdrop_peer(
     peers.insert(
         peer.id,
         PeerRoomTracker {
+            link,
             handle_tx,
             room_ids,
             shared_room,
@@ -3281,7 +3871,8 @@ mod ws_peer_tests {
             let id = "peer".to_string();
             let name = "Desk".to_string();
             run_ws_peer_actor(
-                actor_core, id, profile, false, relay, name, save_dir, self_tx, &mut task_rx,
+                actor_core, id, profile, false, relay, name, save_dir, Arc::default(), self_tx,
+                &mut task_rx,
             )
             .await;
         });

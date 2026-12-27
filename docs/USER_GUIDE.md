@@ -348,6 +348,8 @@ Visitors can download single files, download a folder or everything as a ZIP, up
 
 - **LocalSend** devices on the same network appear among your nearby devices automatically. Send to them as you would to any other device. If the LocalSend device requires a PIN you are asked for it. You can require a PIN for LocalSend devices sending to you (desktop: *Settings → Other apps*, an advanced page; Android: *Network and other apps*).
 - **PairDrop** is off by default because it needs a signalling server on the internet. Turn it on in the same place to exchange files with PairDrop in a browser.
+  - PairDrop shows devices to each other when they reach its server from the same public internet address. On one Wi-Fi network that is normally the case. On a phone's hotspot, with a VPN, or with mobile data on, it may not be.
+  - *If a device does not appear*, pair it once. Open **PairDrop settings** and press **Generate 6-Digit Key**. On the other device's PairDrop page press the link icon and enter the key. From then on they find each other on any network.
 - **Quick Share** is on by default, and can be turned off in the same place. It exchanges files with Android phones, and Windows PCs with Quick Share, that do not have NexSend. Both devices must be on the same network.
   - *To send to a phone*, press **Quick Share code** and scan the code with the phone's camera. The phone opens Quick Share and appears among your devices. A phone whose Quick Share is already open for receiving appears without the code.
   - *To receive from a phone*, set your visibility to *Everyone*, then share the file on the phone and choose Quick Share.

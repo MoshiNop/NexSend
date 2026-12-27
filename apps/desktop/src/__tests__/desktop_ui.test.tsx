@@ -1139,6 +1139,10 @@ test("UtilitiesScreen hides LocalSend PIN by default, moves PairDrop settings to
   assert.match(cleanHtml, /Connected to http:\/\/127\.0\.0\.1:3000 as Azure Fox/);
   assert.match(cleanHtml, />PairDrop settings</);
   assert.doesNotMatch(cleanHtml, /aria-label="PairDrop Server URL"/);
+  // Connected, but nobody there: say what to do. With a device in the list the advice goes away.
+  assert.match(cleanHtml, /No PairDrop device found yet/);
+  const found = makeScreenProps({ ...cleanProps.snapshot, nearby_devices: [pdPeer] });
+  assert.doesNotMatch(settingsPage("apps", found), /No PairDrop device found yet/);
 
   // Quick Share sits beside the other apps, off at first; its code is offered once it is on.
   assert.match(cleanHtml, />Quick Share</);
