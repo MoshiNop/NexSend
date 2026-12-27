@@ -69,10 +69,12 @@ import app.nexsend.bridge.AndroidUiState
 import app.nexsend.bridge.FileMultiSelectState
 import app.nexsend.bridge.FileSortOption
 import app.nexsend.bridge.NexSendAndroidBridge
+import app.nexsend.bridge.ReceivedIndex
 import app.nexsend.bridge.RecentFileUiModel
 import app.nexsend.service.ApkBundleInstaller
 import app.nexsend.ui.components.LucideIcons
 import app.nexsend.ui.soft.SoftButton
+import app.nexsend.ui.soft.SoftButtonRow
 import app.nexsend.ui.soft.SoftButtonVariant
 import app.nexsend.ui.soft.SoftCard
 import app.nexsend.ui.soft.SoftChip
@@ -82,6 +84,7 @@ import app.nexsend.ui.soft.SoftPill
 import app.nexsend.ui.soft.SoftPillTone
 import app.nexsend.ui.soft.SoftRiseIn
 import app.nexsend.ui.soft.SoftSectionHeader
+import app.nexsend.ui.soft.SoftSheetContainer
 import app.nexsend.ui.soft.SoftStorageBarItem
 import app.nexsend.ui.soft.SoftStorageBars
 import app.nexsend.ui.soft.SoftTextField
@@ -122,6 +125,7 @@ fun FilesScreen(
     }
 
     var showStorage by rememberSaveable { mutableStateOf(false) }
+    var confirmClearReceived by remember { mutableStateOf(false) }
     var sortMenuOpen by remember { mutableStateOf(false) }
     var selectionModeExplicit by rememberSaveable { mutableStateOf(false) }
     var multiSelect by remember { mutableStateOf(FileMultiSelectState()) }
@@ -584,7 +588,20 @@ fun FilesScreen(
             item(key = "receivedHeader") {
                 SoftSectionHeader(
                     title = "Received",
-                    trailing = { SoftPill("${filteredReceived.size}", tone = SoftPillTone.Ghost) },
+                    trailing = {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SoftPill("${filteredReceived.size}", tone = SoftPillTone.Ghost)
+                            SoftPill(
+                                text = "Clear received",
+                                tone = SoftPillTone.Bad,
+                                onClick = { confirmClearReceived = true },
+                                modifier = Modifier.testTag("files_clear_received"),
+                            )
+                        }
+                    },
                 )
             }
             itemsIndexed(filteredReceived, key = { _, r -> "recv-${r.id}" }) { _, rec ->
@@ -696,6 +713,41 @@ fun FilesScreen(
                         "Nothing matches"
                     },
                     subtitle = "Files you receive show up here. To send something, tap the + button.",
+                )
+            }
+        }
+    }
+
+    if (confirmClearReceived) {
+        SoftSheetContainer(
+            onDismiss = { confirmClearReceived = false },
+            title = "Clear received files?",
+            subtitle = "Your files stay where they are.",
+        ) {
+            Text(
+                text = "Only the list is emptied: ${countOf(state.receivedFiles.size, "file")}. " +
+                    "It keeps the last ${ReceivedIndex.MAX_ENTRIES} files you received.",
+                style = SoftType.body,
+                color = s.ink2,
+            )
+            SoftButtonRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp),
+                spacing = 10.dp,
+            ) {
+                SoftButton(
+                    label = "Cancel",
+                    variant = SoftButtonVariant.Soft,
+                    onClick = { confirmClearReceived = false },
+                )
+                SoftButton(
+                    label = "Clear received",
+                    variant = SoftButtonVariant.Danger,
+                    onClick = {
+                        confirmClearReceived = false
+                        bridge.clearReceivedList()
+                    },
                 )
             }
         }

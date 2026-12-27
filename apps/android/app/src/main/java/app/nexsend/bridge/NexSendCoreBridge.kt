@@ -789,7 +789,7 @@ class NexSendAndroidBridge(
     private val stageDir = File(context.cacheDir, "staged_send")
     private val rustIncomingDir = File(context.filesDir, "Downloads")
     private val stagedPathsMapFile = File(context.filesDir, "staged_paths.json")
-    private val exportedIndexFile = File(context.filesDir, "exported_received_index.json")
+    private val receivedIndex = ReceivedIndex(File(context.filesDir, "exported_received_index.json"))
     private val exportMutex = Mutex()
 
     private val vaultPrefs by lazy {
@@ -1823,35 +1823,15 @@ class NexSendAndroidBridge(
         exportedUriOrPath: String
     ) {
         safeCatching("CoreBridge", "recordExportedReceivedEntry") {
-            val arr = if (exportedIndexFile.exists()) {
-                safeCatching("CoreBridge", "read exportedIndexFile") {
-                    JSONArray(exportedIndexFile.readText())
-                } ?: JSONArray()
-            } else {
-                JSONArray()
-            }
-            val next = JSONArray()
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                if (obj.optString("exportedUriOrPath") != exportedUriOrPath) {
-                    next.put(obj)
-                }
-            }
-            next.put(
-                JSONObject().apply {
-                    put("relPath", relPath)
-                    put("name", name)
-                    put("sizeBytes", sizeBytes.coerceAtLeast(0L))
-                    put("exportedUriOrPath", exportedUriOrPath)
-                    put("timestampMs", System.currentTimeMillis())
-                }
+            receivedIndex.record(
+                ReceivedIndex.Entry(
+                    relPath = relPath,
+                    name = name,
+                    sizeBytes = sizeBytes,
+                    target = exportedUriOrPath,
+                    timestampMs = System.currentTimeMillis()
+                )
             )
-            val tmp = File(exportedIndexFile.parentFile, "exported_received_index.json.tmp")
-            tmp.writeText(next.toString())
-            if (!tmp.renameTo(exportedIndexFile)) {
-                exportedIndexFile.writeText(next.toString())
-                tmp.delete()
-            }
         }
     }
 
@@ -3334,22 +3314,9 @@ class NexSendAndroidBridge(
             if (!deletedUri) allCleared = false
         }
         safeCatching("CoreBridge", "prune received index") {
-            if (exportedIndexFile.exists()) {
-                val arr = safeCatching("CoreBridge", "parse exportedIndexFile") {
-                    JSONArray(exportedIndexFile.readText())
-                }
-                if (arr != null) {
-                    val kept = JSONArray()
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        val target = obj.optString("exportedUriOrPath")
-                        val matches = (entry.contentUriString.isNotBlank() && target == entry.contentUriString) ||
-                            (entry.localPath.isNotBlank() && target == entry.localPath)
-                        if (!matches) kept.put(obj)
-                    }
-                    exportedIndexFile.writeText(kept.toString())
-                }
-            }
+            receivedIndex.removeTargets(
+                setOf(entry.contentUriString, entry.localPath).filterTo(HashSet()) { it.isNotBlank() }
+            )
             val edit = syncPrefs.edit()
             for ((k, v) in syncPrefs.all) {
                 if ((k.startsWith(EXPORTED_URI_PREFIX) || k.startsWith(EXPORTED_ABS_PREFIX) ||
@@ -5136,6 +5103,28 @@ class NexSendAndroidBridge(
         }
     }
 
+    /**
+     * Empties the list of received files. The files stay where they were saved. A file that could
+     * not be saved outside the app yet stays listed, because nothing else can reach it.
+     */
+    fun clearReceivedList() {
+        scope.launch {
+            val cleared = safeCatching("CoreBridge", "clearReceivedList") {
+                exportMutex.withLock { receivedIndex.clear() }
+            } != null
+            refreshStorageAndLocalCollections()
+            val left = _uiState.value.receivedFiles.size
+            showToast(
+                when {
+                    !cleared -> "Could not clear the received list"
+                    left == 0 -> "Cleared the received list"
+                    left == 1 -> "Cleared. 1 file not saved to your folders yet stays listed"
+                    else -> "Cleared. $left files not saved to your folders yet stay listed"
+                }
+            )
+        }
+    }
+
     fun onMediaStoreTrashConfirmed(trashedEntries: List<RecentFileUiModel>) {
         if (trashedEntries.isEmpty()) return
         scope.launch {
@@ -5404,45 +5393,26 @@ class NexSendAndroidBridge(
             val receivedList = mutableListOf<RecentFileUiModel>()
             val seenTargets = HashSet<String>()
 
-            if (exportedIndexFile.exists()) {
-                val arr = safeCatching("CoreBridge", "parse exportedIndexFile") {
-                    JSONArray(exportedIndexFile.readText())
-                }
-                if (arr != null) {
-                    val kept = JSONArray()
-                    var pruned = false
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        val target = obj.optString("exportedUriOrPath")
-                        val rel = obj.optString("relPath")
-                        val name = obj.optString("name").ifBlank { "File" }
-                        val sizeBytes = obj.optLong("sizeBytes", 0L)
-                        val tsMs = obj.optLong("timestampMs", 0L)
-                        if (isExportedTargetAccessible(target)) {
-                            kept.put(obj)
-                            if (seenTargets.add(target)) {
-                                receivedList.add(
-                                    RecentFileUiModel(
-                                        id = "rx-$rel-${receivedList.size}",
-                                        name = name,
-                                        category = "Received",
-                                        sizeBytes = sizeBytes,
-                                        localPath = if (target.startsWith("content://")) "" else target,
-                                        contentUriString = if (target.startsWith("content://")) target else "",
-                                        accentIndex = receivedList.size,
-                                        modifiedMs = tsMs
-                                    )
-                                )
-                            }
-                        } else {
-                            pruned = true
-                        }
-                    }
-                    if (pruned) {
-                        safeCatching("CoreBridge", "write pruned exportedIndexFile") {
-                            exportedIndexFile.writeText(kept.toString())
-                        }
-                    }
+            val (present, gone) = receivedIndex.entries().partition { isExportedTargetAccessible(it.target) }
+            for (entry in present) {
+                if (!seenTargets.add(entry.target)) continue
+                val isUri = entry.target.startsWith("content://")
+                receivedList.add(
+                    RecentFileUiModel(
+                        id = "rx-${entry.relPath}-${receivedList.size}",
+                        name = entry.name,
+                        category = "Received",
+                        sizeBytes = entry.sizeBytes,
+                        localPath = if (isUri) "" else entry.target,
+                        contentUriString = if (isUri) entry.target else "",
+                        accentIndex = receivedList.size,
+                        modifiedMs = entry.timestampMs
+                    )
+                )
+            }
+            if (gone.isNotEmpty()) {
+                safeCatching("CoreBridge", "prune received index") {
+                    receivedIndex.removeTargets(gone.mapTo(HashSet()) { it.target })
                 }
             }
 

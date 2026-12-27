@@ -261,6 +261,8 @@ Three pages. The screen opens on the one that matters: a transfer that starts, o
 
 Search, then **Safe Vault**, **Trash** and **Storage**, then your received files and recent media. Filter by kind, sort, or tap **Select** to act on several files.
 
+The received list keeps the last 200 files. **Clear received** empties it; the files themselves stay where they were saved.
+
 ### Connect
 
 Two pages:
