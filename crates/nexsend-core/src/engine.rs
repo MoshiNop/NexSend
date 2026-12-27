@@ -260,6 +260,7 @@ impl NexSendCore {
             }
         }
         settings.normalize_consistency();
+        history.drop_oldest_beyond_limit();
         if let Some(days) = settings.auto_clear_history_days.filter(|d| *d > 0) {
             let wall_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

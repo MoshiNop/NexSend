@@ -76,7 +76,7 @@ What NexSend does and where. Everything listed here is implemented in version `0
 | Live speed and time left | ● | ● | ● | |
 | Per-chunk compression | ● | ● | ● | Applied where it helps |
 | Speed limits | ● | ◐ | — | |
-| Transfer history | ● | ● | — | Desktop adds filters and search |
+| Transfer history | ● | ● | — | The newest 200 transfers. Desktop adds filters and search |
 | Private mode: keep no history | ● | — | — | |
 | Notifications | ● | ● | — | |
 
