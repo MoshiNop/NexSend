@@ -44,7 +44,7 @@ flowchart TB
         Disc["Discovery"]
         Xfer["Encrypted transport and transfer"]
         Web["Web Share server"]
-        Adapt["Protocol adapters<br/>LocalSend, PairDrop"]
+        Adapt["Protocol adapters<br/>LocalSend, PairDrop, Quick Share"]
         Store["Persistence, trust store, history"]
     end
 
@@ -121,7 +121,7 @@ All under `crates/nexsend-core/src/`.
 | **Reach** | `relay_net.rs` | Relay server and client |
 | | `rooms_and_relay.rs` | Group rooms, clipboard sync, relay envelopes |
 | **Interoperability** | `protocol_adapter.rs` | The adapter trait and registry |
-| | `localsend_compat.rs`, `pairdrop_compat.rs` | The two adapters |
+| | `localsend_compat.rs`, `pairdrop_compat.rs`, `quickshare_compat.rs` | The code of the three protocols |
 | | `compat_io.rs` | Safe file staging shared by the adapters |
 | **State** | `settings.rs` | `AppSettings` and its rules |
 | | `persistence.rs` | Reading and atomically writing `nexsend-state.json` |

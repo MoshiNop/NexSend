@@ -302,7 +302,9 @@ data class ActiveTransferUiModel(
     val itemCount: Int,
     val items: List<TransferItemProgressUiModel> = emptyList(),
     val speedBytesPerSec: Long = 0L,
-    val peerDeviceId: String = ""
+    val peerDeviceId: String = "",
+    /** A code that the other device shows too. Set until the first bytes are sent. */
+    val codeToCompare: String? = null
 )
 
 /** Whether every running transfer is paused, or the queue while none is running. */
@@ -622,6 +624,9 @@ data class AndroidUiState(
     val pairDropPublicRoomId: String? = null,
     val pairDropPairedRoomCount: Int = 0,
     val pairDropLastError: String? = null,
+    val enableQuickShareCompat: Boolean = true,
+    /** Content of the Quick Share QR code while one is valid. */
+    val quickShareQrUrl: String? = null,
     val enableBluetoothDiscovery: Boolean = true,
     val bleDiscoveryActive: Boolean = false,
     val wifiDirectActive: Boolean = false,
@@ -1093,7 +1098,9 @@ class NexSendAndroidBridge(
                         val emojis = mutableListOf<String>()
                         val emoArr = sasObj?.optJSONArray("emojis")
                         if (emoArr != null) {
-                            for (i in 0 until emoArr.length()) emojis.add(emoArr.getString(i))
+                            for (i in 0 until emoArr.length()) {
+                                emoArr.getString(i).takeIf { it.isNotBlank() }?.let { emojis.add(it) }
+                            }
                         } else if (matchingSas != null) {
                             emojis.addAll(matchingSas.sasEmojis)
                         }
@@ -5995,6 +6002,9 @@ class NexSendAndroidBridge(
                         localSendPin = localSendPinVal,
                         enablePairDropCompat = pairDropCompat,
                         pairDropServerUrl = pairDropUrl,
+                        enableQuickShareCompat = settings?.optBoolean("enable_quickshare_compat", true)
+                            ?: prev.enableQuickShareCompat,
+                        quickShareQrUrl = root.optCleanString("quickshare_qr_url"),
                         pairDropConnected = pdConnected,
                         pairDropDisplayName = if (pdConnected) pdStatusObj?.optCleanString("display_name") else null,
                         pairDropActivePairKey = if (pairDropCompat) pdStatusObj?.optCleanString("active_pair_key") else null,
@@ -6172,7 +6182,9 @@ class NexSendAndroidBridge(
             itemCount = totalFiles,
             items = parsedItems,
             speedBytesPerSec = speedBps.coerceAtLeast(0L),
-            peerDeviceId = tObj.optString("peer_device_id")
+            peerDeviceId = tObj.optString("peer_device_id"),
+            codeToCompare = tObj.optCleanString("verification_code")
+                ?.takeIf { doneBytes == 0L && !isTerminal }
         )
     }
 
@@ -6460,6 +6472,24 @@ class NexSendAndroidBridge(
             if (enabled) "PairDrop compatibility connecting ($cleanUrl)"
             else "PairDrop compatibility disabled"
         )
+    }
+
+    fun setQuickShareCompatEnabled(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                enableQuickShareCompat = enabled,
+                quickShareQrUrl = if (enabled) it.quickShareQrUrl else null
+            )
+        }
+        dispatchCommand(
+            """{"command":"set_quickshare_compat","enabled":$enabled}""",
+            if (enabled) "Quick Share is on" else "Quick Share is off"
+        )
+    }
+
+    /** Makes a new QR code that lets a phone show itself to this device through Quick Share. */
+    fun showQuickShareQr() {
+        dispatchCommand("""{"command":"quickshare_show_qr"}""")
     }
 
     fun pairDropInitiatePair() {

@@ -156,7 +156,7 @@ The headless equivalent of leaving the app open. It starts:
 - discovery on UDP `53318`
 - the transfer listener (TCP `53319` unless changed)
 - Web Share on `53320`, or a free port if that one is taken
-- LocalSend compatibility (on by default) and PairDrop compatibility if it is enabled in the saved settings
+- LocalSend and Quick Share compatibility (on by default), and PairDrop compatibility if it is enabled in the saved settings
 
 It prints its addresses, the Web Share link and access code, the save folder and the auto-accept state, then runs until <kbd>Ctrl</kbd>+<kbd>C</kbd>.
 

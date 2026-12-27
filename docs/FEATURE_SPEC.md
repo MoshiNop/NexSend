@@ -110,6 +110,7 @@ What NexSend does and where. Everything listed here is implemented in version `0
 | :-- | :-: | :-: | :-: | :-- |
 | LocalSend v2 | ● | ● | ◐ | On by default. CLI: in `daemon` |
 | PairDrop | ● | ◐ | — | Off by default; uses a server on the internet |
+| Quick Share | ● | ● | ◐ | On by default; same network only. CLI: in `daemon`, when on in the saved settings |
 | Clipboard sync between your own devices | ● | ◐ | — | Off by default; text only |
 
 ## Privacy and safety

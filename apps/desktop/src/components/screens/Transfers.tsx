@@ -49,7 +49,9 @@ import {
   countOf,
   iconBtnStyle,
   isTransferTerminalStatus,
+  codeToCompare,
   platformLabel,
+  protocolName,
   trustLabel,
 } from "./shared";
 
@@ -203,6 +205,7 @@ export const SecondaryTransferCard = React.memo(function SecondaryTransferCard({
             {t.direction === "Sending" ? "To" : "From"} {t.peer_display_name} · {t.files_completed} of {t.total_files} · {speedText}
           </div>
           <div style={{ fontSize: 12.5, fontWeight: 400, color: theme.textMuted }}>
+            {codeToCompare(t) ? `Code ${codeToCompare(t)} · ` : ""}
             {statusLabel} · {Math.round(pct)}% · {formatBytes(t.bytes_transferred)} / {formatBytes(t.total_bytes)}
           </div>
           {!terminal && (
@@ -450,6 +453,11 @@ export function TransferScreen(p: ScreenSharedProps) {
                 <StatusChip theme={theme} tone="accent">
                   {primaryTransfer.transport_status_text}
                 </StatusChip>
+                {codeToCompare(primaryTransfer) && (
+                  <StatusChip theme={theme} tone="accent">
+                    Both devices show code {codeToCompare(primaryTransfer)}
+                  </StatusChip>
+                )}
               </div>
               <div
                 style={{
@@ -1094,7 +1102,7 @@ function SendQueue(p: ScreenSharedProps) {
                     <span style={{ fontSize: 13.5, fontWeight: 500, ...clampLines(2) }}>{peer.profile.display_name}</span>
                     <span style={{ display: "block", fontSize: 12.5, color: theme.textMuted }}>
                       {peer.protocol_kind && peer.protocol_kind !== "NexSend"
-                        ? peer.protocol_kind
+                        ? protocolName(peer.protocol_kind)
                         : platformLabel(peer.profile.platform)}{" "}
                       · {trustLabel(peer.trust_level)}
                     </span>

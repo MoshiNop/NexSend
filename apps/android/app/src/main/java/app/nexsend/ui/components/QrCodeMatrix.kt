@@ -402,12 +402,13 @@ object QrEncoderIso18004 {
 @Composable
 fun RealQrCodeView(
     payload: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    description: String = "QR code for pairing or web access"
 ) {
     val matrix = remember(payload) { QrEncoderIso18004.encodeQrMatrix(payload) }
     Surface(
         modifier = modifier.semantics {
-            contentDescription = "QR code for pairing or web access"
+            contentDescription = description
         },
         shape = RoundedCornerShape(14.dp),
         color = Color.White

@@ -547,7 +547,7 @@ class NexSendTransferService : Service() {
         val detailText = buildString {
             append("${prompt.itemCount} item(s) • ${NexSendAndroidBridge.formatShortSize(prompt.totalBytes)}")
             if (!prompt.sasDigits.isNullOrBlank()) {
-                append(" • SAS: ${prompt.sasDigits}")
+                append(" • Code: ${prompt.sasDigits}")
             }
         }
         return Notification.Builder(this, REQUESTS_CHANNEL_ID)

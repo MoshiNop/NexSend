@@ -126,6 +126,7 @@ export function NexSendDesktopApp({
   const quietSnapshot = useProgressQuietSnapshot(snapshot);
   const [qrSvg, setQrSvg] = useState<string>("");
   const [pairingQrSvg, setPairingQrSvg] = useState<string>("");
+  const [quickShareQrSvg, setQuickShareQrSvg] = useState<string>("");
   const [pairingUri, setPairingUri] = useState<string>("");
   const [retryableTransferIds, setRetryableTransferIds] = useState<string[]>([]);
   const [tab, setTab] = useState<TabId>("start");
@@ -286,6 +287,7 @@ export function NexSendDesktopApp({
     setSnapshot(res.snapshot);
     setQrSvg(res.qr_svg);
     setPairingQrSvg(res.pairing_qr_svg ?? "");
+    setQuickShareQrSvg(res.quickshare_qr_svg ?? "");
     setPairingUri(res.pairing_uri);
     setRetryableTransferIds(res.retryable_transfer_ids ?? []);
 
@@ -1912,6 +1914,7 @@ export function NexSendDesktopApp({
           snapshot={snapshot}
           qrSvg={qrSvg}
           pairingQrSvg={pairingQrSvg}
+          quickShareQrSvg={quickShareQrSvg}
           pairingUri={pairingUri}
           downloads={downloads}
           storageReport={storageReport}

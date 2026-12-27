@@ -2013,7 +2013,7 @@ pub(crate) async fn refresh_mdns_socket(
     fresh.or(current)
 }
 
-fn push_dns_name(buf: &mut Vec<u8>, name: &str) {
+pub(crate) fn push_dns_name(buf: &mut Vec<u8>, name: &str) {
     for label in name.trim_end_matches('.').split('.').filter(|l| !l.is_empty()) {
         let bytes = label.as_bytes();
         let len = bytes.len().min(63);
@@ -2023,10 +2023,11 @@ fn push_dns_name(buf: &mut Vec<u8>, name: &str) {
     buf.push(0);
 }
 
-fn decode_dns_name(packet: &[u8], mut pos: usize) -> Option<(String, usize)> {
+pub(crate) fn decode_dns_name(packet: &[u8], mut pos: usize) -> Option<(String, usize)> {
     let mut labels = Vec::new();
     let mut end_pos = None;
     let mut jumps = 0u8;
+    let mut total = 0usize;
     loop {
         let len = *packet.get(pos)?;
         if (len & 0xC0) == 0xC0 {
@@ -2051,13 +2052,18 @@ fn decode_dns_name(packet: &[u8], mut pos: usize) -> Option<(String, usize)> {
         let start = pos + 1;
         let stop = start.checked_add(len as usize)?;
         let slice = packet.get(start..stop)?;
+        // The longest name DNS allows.
+        total += slice.len() + 1;
+        if total > 255 {
+            return None;
+        }
         labels.push(String::from_utf8_lossy(slice).to_string());
         pos = stop;
     }
     Some((labels.join("."), end_pos.unwrap_or(pos)))
 }
 
-fn push_dns_rr_header(buf: &mut Vec<u8>, name: &str, rtype: u16, class: u16, ttl: u32, rdata: &[u8]) {
+pub(crate) fn push_dns_rr_header(buf: &mut Vec<u8>, name: &str, rtype: u16, class: u16, ttl: u32, rdata: &[u8]) {
     push_dns_name(buf, name);
     buf.extend_from_slice(&rtype.to_be_bytes());
     buf.extend_from_slice(&class.to_be_bytes());

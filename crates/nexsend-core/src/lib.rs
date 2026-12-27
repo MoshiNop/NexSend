@@ -32,6 +32,7 @@ pub mod protocol;
 pub mod protocol_adapter;
 pub mod qr;
 pub mod queue;
+pub mod quickshare_compat;
 pub mod radio_coordinator;
 pub mod rate_limit;
 pub mod relay_net;

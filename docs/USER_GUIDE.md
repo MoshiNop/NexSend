@@ -9,7 +9,7 @@ How to use NexSend on Android and on the desktop (Windows and Linux). For the co
 - [Desktop app](#desktop-app)
 - [Android app](#android-app)
 - [Web Share: sharing with a browser](#web-share-sharing-with-a-browser)
-- [Sending to LocalSend and PairDrop](#sending-to-localsend-and-pairdrop)
+- [Sending to LocalSend, PairDrop and Quick Share](#sending-to-localsend-pairdrop-and-quick-share)
 - [Troubleshooting](#troubleshooting)
 
 ---
@@ -181,7 +181,7 @@ The search box at the top also finds settings.
 | :-- | :-- |
 | **Speed** | Speed Boost and upload and download limits in MB/s |
 | **Clipboard sync** | Share the clipboard between your own devices |
-| **Other apps** | LocalSend and its PIN, PairDrop |
+| **Other apps** | LocalSend and its PIN, PairDrop, Quick Share |
 | **Internet relay** | The relay server that connects your paired devices across networks |
 | **Network** | **Check my network**, ports, multicast address, VPN adapters, a ready-made firewall command, pause listeners |
 | **Security identity** | Create a new identity. Other devices will see you as a new device |
@@ -253,7 +253,7 @@ Turn **Show photos in the gallery** off to put everything in `Download/NexSend`,
 
 Three pages. The screen opens on the one that matters: a transfer that starts, or files you just chose.
 
-- **In progress**: a progress dial with speed and time left; **Pause** / **Resume**, **Cancel**, **Retry**; progress per file; **Pause all**, **Cancel all**, **Clear finished** when several run at once.
+- **In progress**: a progress dial with speed and time left; **Pause** / **Resume**, **Cancel**, **Retry**; progress per file. Further transfers are listed below it, each with a cross that cancels it or takes a finished one off the list. **Clear finished** is at the top; **Pause all** and **Cancel all** appear when several run at once.
 - **To send**: the devices you can send to, then the files. They leave the list, and the web link, when they are sent, and come back if the transfer fails. Untick a file to leave it out, or use **Clear all**. For a folder, **Sync folder, changes only** sends what is new.
 - **History**: tap an entry to open it, or use its three-dot menu; **Clear history**.
 
@@ -289,7 +289,7 @@ Two pages:
 | **Appearance** | **Mode**, **Theme**, **Accent** (with **System colors** on Android 12 and later), **Reduce motion**, **Notifications**, **Sound & haptics** |
 | **More** | **Network and other apps**, **Move to a new phone**, **About NexSend** |
 
-**Network and other apps** holds the ports, speed limits, **Speed boost**, **Ignore VPN adapters**, **Background reliability**, the **LocalSend**, **PairDrop** and relay server switches, and **Check my network**.
+**Network and other apps** holds the ports, speed limits, **Speed boost**, **Ignore VPN adapters**, **Background reliability**, the **LocalSend**, **PairDrop**, **Quick Share** and relay server switches, and **Check my network**.
 
 **Stop NexSend and close** at the bottom shuts NexSend down completely.
 
@@ -342,10 +342,14 @@ Visitors can download single files, download a folder or everything as a ZIP, up
 
 ---
 
-## Sending to LocalSend and PairDrop
+## Sending to LocalSend, PairDrop and Quick Share
 
 - **LocalSend** devices on the same network appear among your nearby devices automatically. Send to them as you would to any other device. If the LocalSend device requires a PIN you are asked for it. You can require a PIN for LocalSend devices sending to you (desktop: *Settings → Other apps*, an advanced page; Android: *Network and other apps*).
 - **PairDrop** is off by default because it needs a signalling server on the internet. Turn it on in the same place to exchange files with PairDrop in a browser.
+- **Quick Share** is on by default, and can be turned off in the same place. It exchanges files with Android phones, and Windows PCs with Quick Share, that do not have NexSend. Both devices must be on the same network.
+  - *To send to a phone*, press **Quick Share code** and scan the code with the phone's camera. The phone opens Quick Share and appears among your devices. A phone whose Quick Share is already open for receiving appears without the code.
+  - *To receive from a phone*, set your visibility to *Everyone*, then share the file on the phone and choose Quick Share.
+  - Both devices show the same four-digit code. Compare it before you accept.
 
 Transfers to and from these apps use their protocols, not NexSend's own encryption or verification code. See [Protocol adapters](PROTOCOL_ADAPTERS.md).
 

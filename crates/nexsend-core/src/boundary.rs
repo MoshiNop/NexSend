@@ -293,6 +293,14 @@ pub enum CoreCommand {
         server_url: Option<String>,
     },
 
+    /// Turns Quick Share compatibility on or off.
+    #[serde(rename = "set_quickshare_compat", alias = "set_quick_share_compat")]
+    SetQuickShareCompat { enabled: bool },
+
+    /// Makes a QR code that lets an Android phone show itself to this device.
+    #[serde(rename = "quickshare_show_qr", alias = "quick_share_show_qr")]
+    QuickShareShowQr,
+
     /// Generates a 6-digit PairDrop pairing key to trust a PairDrop browser or peer.
     #[serde(rename = "pairdrop_initiate_pair", alias = "pair_drop_initiate_pair")]
     PairDropInitiatePair,
@@ -513,6 +521,9 @@ pub struct CoreStateSnapshot {
     pub relay_status: RelayConnectionStatus,
     #[serde(default)]
     pub pending_localsend_pin_prompts: Vec<PendingLocalSendPinPrompt>,
+    /// Content of the Quick Share QR code while one is valid.
+    #[serde(default)]
+    pub quickshare_qr_url: Option<String>,
 }
 
 /// Hotspot credentials created by the OS hardware adapter when entering Guided Hotspot Mode.

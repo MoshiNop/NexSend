@@ -89,6 +89,7 @@ struct CoreInner {
     /// Last address of each paired device on a local network, asked first when it is searched.
     paired_addresses: HashMap<DeviceId, std::net::Ipv4Addr>,
     app_in_background: bool,
+    quickshare_qr: Option<Arc<crate::quickshare_compat::QrSession>>,
     last_scan_ms: Option<u64>,
     /// When a beacon last came from a version that forgets this device within seconds if beacons
     /// come less often.
@@ -214,6 +215,7 @@ pub struct NexSendCore {
     reconfig_tx: watch::Sender<u64>,
     /// Signals that the app came to the front or left it.
     attention_tx: watch::Sender<u64>,
+    mdns_answer_tx: broadcast::Sender<(Vec<u8>, SocketAddr)>,
     outbound_tx: mpsc::UnboundedSender<RuntimeOutboundTask>,
     outbound_rx: Arc<Mutex<Option<mpsc::UnboundedReceiver<RuntimeOutboundTask>>>>,
     pairdrop_hub_tx: Arc<Mutex<Option<mpsc::UnboundedSender<crate::pairdrop_compat::PairDropHubCommand>>>>,
@@ -330,6 +332,7 @@ impl NexSendCore {
             address_changes: 0,
             paired_addresses: HashMap::new(),
             app_in_background: false,
+            quickshare_qr: None,
             last_scan_ms: None,
             older_version_seen_ms: None,
         };
@@ -345,6 +348,7 @@ impl NexSendCore {
             decision_tx,
             reconfig_tx,
             attention_tx: watch::channel(0).0,
+            mdns_answer_tx: broadcast::channel(32).0,
             outbound_tx,
             outbound_rx: Arc::new(Mutex::new(Some(outbound_rx))),
             pairdrop_hub_tx: Arc::new(Mutex::new(None)),
@@ -603,6 +607,9 @@ impl NexSendCore {
             .collect();
         pending_localsend_pin_prompts.sort_by(|a, b| a.transfer_id.cmp(&b.transfer_id));
 
+        let quickshare_qr_url =
+            guard.quickshare_qr.as_ref().filter(|qr| qr.is_valid(now_unix_ms)).map(|qr| qr.url());
+
         guard.state_revision = guard.state_revision.wrapping_add(1);
         let revision = guard.state_revision;
 
@@ -628,6 +635,7 @@ impl NexSendCore {
             pairdrop_status,
             relay_status,
             pending_localsend_pin_prompts,
+            quickshare_qr_url,
         }
     }
 
@@ -1200,6 +1208,7 @@ impl NexSendCore {
                 }
                 let prev_localsend = guard.settings.enable_localsend_compat;
                 let prev_pairdrop = guard.settings.enable_pairdrop_compat;
+                let prev_quickshare = guard.settings.enable_quickshare_compat;
                 let reconfig_needed = guard.settings.discovery_port != settings.discovery_port
                     || guard.settings.transfer_port != settings.transfer_port
                     || guard.settings.browser_share_port != settings.browser_share_port
@@ -1218,6 +1227,7 @@ impl NexSendCore {
                     || guard.settings.localsend_pin != settings.localsend_pin
                     || prev_pairdrop != settings.enable_pairdrop_compat
                     || guard.settings.pairdrop_server_url != settings.pairdrop_server_url
+                    || prev_quickshare != settings.enable_quickshare_compat
                     || guard.settings.preferred_network_interface
                         != settings.preferred_network_interface;
 
@@ -1235,6 +1245,14 @@ impl NexSendCore {
                     remove_peers_by_protocol_locked(
                         &mut guard.discovery,
                         PeerProtocolKind::LocalSend,
+                        &mut events,
+                    );
+                }
+                if prev_quickshare && !settings.enable_quickshare_compat {
+                    guard.quickshare_qr = None;
+                    remove_peers_by_protocol_locked(
+                        &mut guard.discovery,
+                        PeerProtocolKind::QuickShare,
                         &mut events,
                     );
                 }
@@ -2005,6 +2023,34 @@ impl NexSendCore {
                 notify_reconfig = true;
             }
 
+            CoreCommand::SetQuickShareCompat { enabled } => {
+                guard.settings.enable_quickshare_compat = enabled;
+                if !enabled {
+                    guard.quickshare_qr = None;
+                    remove_peers_by_protocol_locked(
+                        &mut guard.discovery,
+                        PeerProtocolKind::QuickShare,
+                        &mut events,
+                    );
+                }
+                events.push(CoreEvent::SettingsUpdated {
+                    settings: guard.settings.clone(),
+                });
+                notify_reconfig = true;
+            }
+
+            CoreCommand::QuickShareShowQr => {
+                if !guard.settings.enable_quickshare_compat {
+                    return Err(CoreError::ActionUnavailable {
+                        message: "Turn on Quick Share first.".to_string(),
+                    });
+                }
+                // A new code each time: an old one could still be in a photo of the screen.
+                guard.quickshare_qr =
+                    Some(Arc::new(crate::quickshare_compat::QrSession::new(now_unix_ms)));
+                notify_reconfig = true;
+            }
+
             CoreCommand::PairDropInitiatePair => {
                 if !guard.settings.enable_pairdrop_compat {
                     return Err(CoreError::ActionUnavailable {
@@ -2350,6 +2396,15 @@ impl NexSendCore {
     }
 
     /// Subscribes to the app coming to the front or leaving it.
+    /// Hands an answer about a NexSend device, received by another part of the app, to discovery.
+    pub(crate) fn pass_on_mdns_answer(&self, packet: &[u8], source: SocketAddr) {
+        let _ = self.mdns_answer_tx.send((packet.to_vec(), source));
+    }
+
+    pub(crate) fn subscribe_mdns_answers(&self) -> broadcast::Receiver<(Vec<u8>, SocketAddr)> {
+        self.mdns_answer_tx.subscribe()
+    }
+
     pub(crate) fn subscribe_attention(&self) -> watch::Receiver<u64> {
         self.attention_tx.subscribe()
     }
@@ -2357,6 +2412,38 @@ impl NexSendCore {
     /// Notes that someone searches for devices.
     pub(crate) fn note_scan(&self, now_unix_ms: u64) {
         self.inner.lock().expect("core mutex poisoned").last_scan_ms = Some(now_unix_ms);
+    }
+
+    pub(crate) fn current_settings(&self) -> AppSettings {
+        self.inner.lock().expect("core mutex poisoned").settings.clone()
+    }
+
+    pub(crate) fn local_ips(&self) -> Vec<String> {
+        self.inner.lock().expect("core mutex poisoned").local_ips.clone()
+    }
+
+    /// The Quick Share QR code that is valid now.
+    pub(crate) fn quickshare_qr(&self) -> Option<Arc<crate::quickshare_compat::QrSession>> {
+        let guard = self.inner.lock().expect("core mutex poisoned");
+        guard.quickshare_qr.clone().filter(|qr| qr.is_valid(wall_clock_ms()))
+    }
+
+    /// Sets the code both devices show for an outgoing transfer.
+    pub(crate) fn set_transfer_verification_code(
+        &self,
+        transfer_id: &str,
+        code: Option<String>,
+        now_unix_ms: u64,
+    ) {
+        let progress = {
+            let mut guard = self.inner.lock().expect("core mutex poisoned");
+            let Some(session) = guard.transfers.get_mut(transfer_id) else {
+                return;
+            };
+            session.verification_code = code;
+            session.snapshot(now_unix_ms)
+        };
+        let _ = self.event_tx.send(CoreEvent::TransferProgressUpdated { progress });
     }
 
     pub(crate) fn effective_visibility(&self, now_unix_ms: u64) -> VisibilityMode {
@@ -3085,6 +3172,69 @@ impl NexSendCore {
         override_save_dir: Option<&Path>,
         now_unix_ms: u64,
     ) -> CoreResult<Vec<CoreEvent>> {
+        self.register_incoming_offer(
+            transfer_id.into(),
+            sender,
+            sender_proof,
+            items,
+            text_preview,
+            transport,
+            chunk_size_bytes,
+            session_nonce,
+            None,
+            verify_storage,
+            override_save_dir,
+            now_unix_ms,
+        )
+    }
+
+    /// Registers an incoming offer of a protocol that has its own code for the user to compare.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn handle_incoming_transfer_offer_with_code(
+        &self,
+        transfer_id: &str,
+        sender: DeviceProfile,
+        sender_proof: SenderIdentityProof,
+        items: Vec<TransferItemManifest>,
+        text_preview: Option<String>,
+        transport: TransportKind,
+        chunk_size_bytes: u32,
+        code: Option<SasVerification>,
+        override_save_dir: Option<&Path>,
+        now_unix_ms: u64,
+    ) -> CoreResult<Vec<CoreEvent>> {
+        self.register_incoming_offer(
+            transfer_id.to_string(),
+            sender,
+            sender_proof,
+            items,
+            text_preview,
+            transport,
+            chunk_size_bytes,
+            b"",
+            code,
+            false,
+            override_save_dir,
+            now_unix_ms,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn register_incoming_offer(
+        &self,
+        transfer_id: String,
+        sender: DeviceProfile,
+        sender_proof: SenderIdentityProof,
+        items: Vec<TransferItemManifest>,
+        text_preview: Option<String>,
+        transport: TransportKind,
+        chunk_size_bytes: u32,
+        session_nonce: &[u8],
+        code: Option<SasVerification>,
+        verify_storage: bool,
+        override_save_dir: Option<&Path>,
+        now_unix_ms: u64,
+    ) -> CoreResult<Vec<CoreEvent>> {
         let sender_is_verified = sender_proof == SenderIdentityProof::Verified;
         let mut total_bytes = 0u64;
         let mut sanitized_items = Vec::with_capacity(items.len());
@@ -3173,7 +3323,7 @@ impl NexSendCore {
             QuickSaveMode::On => total_bytes <= max_auto_bytes,
         };
 
-        let tid = transfer_id.into();
+        let tid = transfer_id;
         // The transfer id is chosen by the sender. Replacing a live session under the same id
         // would let a second offer ride on the consent given to the first, or overwrite one of
         // our own outgoing transfers.
@@ -3208,7 +3358,9 @@ impl NexSendCore {
             guard.transfers.insert(tid, session);
             events.push(CoreEvent::TransferProgressUpdated { progress: snap });
         } else {
-            let sas = if !session_nonce.is_empty()
+            let sas = if code.is_some() {
+                code
+            } else if !session_nonce.is_empty()
                 && guard.settings.require_sas_verification_on_first_connect
                 && trust_level == TrustLevel::Unknown
             {

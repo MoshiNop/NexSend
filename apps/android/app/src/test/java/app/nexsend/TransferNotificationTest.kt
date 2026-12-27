@@ -71,6 +71,11 @@ class TransferNotificationTest {
             AndroidUiState(activeTransfers = listOf(device(direction = "Receiving")))
         )!!
         assertEquals("Receiving from Pixel 9 (45%)", receiving.title)
+
+        val comparing = summarizeTransferProgress(
+            AndroidUiState(activeTransfers = listOf(device(done = 0).copy(codeToCompare = "0482")))
+        )!!
+        assertEquals("Code 0482. Waiting for the other device to accept", comparing.text)
     }
 
     @Test

@@ -52,6 +52,7 @@ import app.nexsend.bridge.AndroidUiState
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.PeerUiModel
 import app.nexsend.ui.components.LucideIcons
+import app.nexsend.ui.components.RealQrCodeView
 import app.nexsend.ui.soft.SoftButton
 import app.nexsend.ui.soft.SoftButtonVariant
 import app.nexsend.ui.soft.SoftCard
@@ -927,6 +928,65 @@ fun AppInfoDialog(
                 label = "Close",
                 onClick = onDismiss,
                 variant = SoftButtonVariant.Primary,
+            )
+        }
+    }
+}
+
+/** Shows the QR code that lets an Android phone appear here through Quick Share. */
+@Composable
+fun QuickShareCodeDialog(
+    qrUrl: String?,
+    onNewCode: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val s = soft
+    SoftFloatingDialog(
+        title = "Quick Share",
+        subtitle = "Scan this code with the phone you want to send to",
+        icon = LucideIcons.Smartphone,
+        iconTint = soft.mintInk,
+        iconBackground = soft.mint,
+        dismissible = true,
+        onDismiss = onDismiss,
+        maxWidth = 420.dp,
+        footer = {
+            SoftButtonRow(
+                modifier = Modifier.fillMaxWidth(),
+                spacing = 8.dp,
+            ) {
+                SoftButton(
+                    label = "New code",
+                    onClick = onNewCode,
+                    variant = SoftButtonVariant.Soft,
+                )
+                SoftButton(
+                    label = "Done",
+                    onClick = onDismiss,
+                    variant = SoftButtonVariant.Primary,
+                )
+            }
+        },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            if (qrUrl != null) {
+                RealQrCodeView(
+                    payload = qrUrl,
+                    modifier = Modifier.size(220.dp),
+                    description = "Quick Share QR code",
+                )
+            } else {
+                Text("The code has expired.", style = SoftType.itemTitle, color = s.ink)
+            }
+            Text(
+                text = "The phone then appears among your devices. The code works for 10 minutes. " +
+                    "To receive from a phone, set your visibility to Everyone.",
+                style = SoftType.meta,
+                color = s.ink2,
             )
         }
     }

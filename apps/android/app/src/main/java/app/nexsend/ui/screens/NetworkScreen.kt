@@ -85,6 +85,7 @@ fun NetworkScreen(
     onBack: () -> Unit,
     onOpenLanConfig: () -> Unit,
     onOpenPairDropSettings: () -> Unit,
+    onOpenQuickShareCode: () -> Unit,
 ) {
     val s = soft
     val context = LocalContext.current
@@ -485,6 +486,35 @@ fun NetworkScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
+                }
+
+                SoftSettingDivider()
+                SoftSettingRow(
+                    icon = LucideIcons.Smartphone,
+                    iconBg = soft.mint,
+                    iconTint = soft.mintInk,
+                    title = "Quick Share",
+                    subtitle = "Send to and receive from Android phones with Quick Share",
+                    trailing = {
+                        SoftSwitch(
+                            checked = state.enableQuickShareCompat,
+                            contentDesc = "Quick Share compatibility",
+                            onCheckedChange = { bridge.setQuickShareCompatEnabled(it) },
+                        )
+                    },
+                )
+                if (state.enableQuickShareCompat) {
+                    SoftButton(
+                        label = "Quick Share code",
+                        variant = SoftButtonVariant.Soft,
+                        onClick = {
+                            bridge.showQuickShareQr()
+                            onOpenQuickShareCode()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                    )
                 }
 
                 SoftSettingDivider()

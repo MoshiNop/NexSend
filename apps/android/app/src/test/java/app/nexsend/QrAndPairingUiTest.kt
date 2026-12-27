@@ -221,6 +221,7 @@ class QrAndPairingUiTest {
         val defaultState = AndroidUiState()
         assertTrue("LocalSend compat should be enabled by default", defaultState.enableLocalSendCompat)
         assertTrue("PairDrop compat should be enabled by default", defaultState.enablePairDropCompat)
+        assertTrue("Quick Share compat should be enabled by default", defaultState.enableQuickShareCompat)
         assertTrue("LocalSend PIN should default to empty/hidden", defaultState.localSendPin.isEmpty())
     }
 }

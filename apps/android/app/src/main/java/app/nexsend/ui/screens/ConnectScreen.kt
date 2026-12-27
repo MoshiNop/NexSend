@@ -747,7 +747,11 @@ fun ConnectScreen(
                                     Text(
                                         text = listOfNotNull(
                                             peer.platform,
-                                            peer.protocolKind.takeIf { it != "NexSend" },
+                                            when (peer.protocolKind) {
+                                                "NexSend" -> null
+                                                "QuickShare" -> "Quick Share"
+                                                else -> peer.protocolKind
+                                            },
                                             peer.transportLabel.takeIf { it.isNotBlank() },
                                         ).joinToString(" · "),
                                         style = SoftType.meta.copy(fontSize = 12.5.sp, lineHeight = 17.sp),

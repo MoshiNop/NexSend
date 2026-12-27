@@ -47,6 +47,14 @@ unicode-normalization = "0.1"
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
 futures-util = { version = "0.3", features = ["sink"] }
 str0m = { version = "0.25", default-features = false, features = ["rust-crypto"] }
+# Quick Share compatibility: P-256, AES-CBC and HMAC, in the versions str0m already brings in.
+p256 = { version = "0.14", default-features = false, features = ["std", "arithmetic", "ecdh", "ecdsa"] }
+aes = "0.9"
+cbc = { version = "0.2", features = ["alloc"] }
+aes-gcm = "0.11"
+hmac = "0.13"
+hkdf = "0.13"
+sha2-current = { package = "sha2", version = "0.11" }
 
 # Argon2id (the Safe Vault passcode KDF) is roughly fifteen times slower without optimisation:
 # about 3.8 s per vault unlock in a debug build against about 0.2 s. Optimising only this crate

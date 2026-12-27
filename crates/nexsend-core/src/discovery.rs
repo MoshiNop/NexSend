@@ -5,6 +5,7 @@ use crate::error::{CoreError, CoreResult};
 use crate::identity::{
     derive_device_id, DeviceFormFactor, DeviceId, DevicePlatform, DeviceProfile,
 };
+use crate::quickshare_compat::QUICKSHARE_STALE_TIMEOUT_MS;
 use crate::transport::{TransportEndpoint, TransportKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -47,6 +48,12 @@ pub enum PeerProtocolKind {
     NexSend,
     LocalSend,
     PairDrop,
+    QuickShare,
+}
+
+/// The address of a Quick Share device among `endpoints`.
+fn quick_share_ip(endpoints: &[TransportEndpoint]) -> Option<IpAddr> {
+    endpoints.iter().find_map(|ep| crate::quickshare_compat::parse_endpoint(&ep.address)).map(|a| a.ip())
 }
 
 /// User-controlled discovery visibility modes.
@@ -437,6 +444,11 @@ impl DiscoveryRegistry {
                 .peers
                 .iter()
                 .filter_map(|(id, d)| {
+                    if d.protocol_kind == PeerProtocolKind::QuickShare {
+                        return (quick_share_ip(&d.endpoints).is_some_and(|ip| ips.contains(&ip))
+                            && !d.discovery_methods.contains(&DiscoveryMethod::ManualCodeOrQr))
+                        .then(|| id.clone());
+                    }
                     if d.protocol_kind == PeerProtocolKind::LocalSend
                         && d.protocol_label
                             .as_deref()
@@ -462,7 +474,7 @@ impl DiscoveryRegistry {
         Some(dev)
     }
 
-    /// Records or updates a discovered peer for a specific protocol (`NexSend`, `LocalSend`, or `PairDrop`).
+    /// Records or updates a discovered peer for a specific protocol.
     #[allow(clippy::too_many_arguments)]
     pub fn record_compat_peer_observation(
         &mut self,
@@ -497,6 +509,22 @@ impl DiscoveryRegistry {
                     })
             });
             if already_native {
+                return None;
+            }
+        }
+
+        // A device that runs NexSend is listed once, as the better of the two. Only a phone that
+        // was asked for by showing it a QR code is listed in any case.
+        if protocol_kind == PeerProtocolKind::QuickShare && method != DiscoveryMethod::ManualCodeOrQr {
+            let is_native = quick_share_ip(&endpoints).is_some_and(|ip| {
+                self.peers.values().any(|d| {
+                    d.protocol_kind == PeerProtocolKind::NexSend
+                        && d.endpoints
+                            .iter()
+                            .any(|ep| ep.address.parse::<SocketAddr>().is_ok_and(|a| a.ip() == ip))
+                })
+            });
+            if is_native {
                 return None;
             }
         }
@@ -551,6 +579,7 @@ impl DiscoveryRegistry {
                 }
                 PeerProtocolKind::LocalSend => Some(LOCALSEND_STALE_TIMEOUT_MS),
                 PeerProtocolKind::PairDrop => None,
+                PeerProtocolKind::QuickShare => Some(QUICKSHARE_STALE_TIMEOUT_MS),
             },
             ENDPOINT_RECENCY_TOLERANCE_MS.max(interval_ms + 1_000),
             now_unix_ms,
@@ -565,6 +594,10 @@ impl DiscoveryRegistry {
                 .protocol_label
                 .clone()
                 .unwrap_or_else(|| "PairDrop".to_string()),
+            PeerProtocolKind::QuickShare => entry
+                .protocol_label
+                .clone()
+                .unwrap_or_else(|| "Quick Share".to_string()),
             PeerProtocolKind::NexSend => match entry.best_transport {
                 Some(kind) => kind.plain_status_description(false),
                 None => "Nearby — negotiating connection".to_string(),
@@ -608,6 +641,10 @@ impl DiscoveryRegistry {
                 .protocol_label
                 .clone()
                 .unwrap_or_else(|| "PairDrop".to_string()),
+            PeerProtocolKind::QuickShare => entry
+                .protocol_label
+                .clone()
+                .unwrap_or_else(|| "Quick Share".to_string()),
             PeerProtocolKind::NexSend => match entry.best_transport {
                 Some(kind) => kind.plain_status_description(is_upgrading_from_slow),
                 None => "No enabled transport available".to_string(),
@@ -700,6 +737,7 @@ impl DiscoveryRegistry {
     /// Evicts stale peers based on their protocol's heartbeat semantics:
     /// - Native `NexSend` peers prune after `STALE_DEVICE_TIMEOUT_MS` (18s).
     /// - `LocalSend` peers prune after `LOCALSEND_STALE_TIMEOUT_MS` (120s without refresh).
+    /// - `QuickShare` peers prune after `QUICKSHARE_STALE_TIMEOUT_MS`.
     /// - `PairDrop` peers are lifecycle-managed by WebSocket presence and never UDP-timeout pruned.
     pub fn prune_stale_peers(&mut self, now_unix_ms: u64) -> Vec<DeviceId> {
         let localsend_cutoff = now_unix_ms.saturating_sub(LOCALSEND_STALE_TIMEOUT_MS);
@@ -715,6 +753,10 @@ impl DiscoveryRegistry {
                     }
                     PeerProtocolKind::LocalSend => dev.last_seen_unix_ms < localsend_cutoff,
                     PeerProtocolKind::PairDrop => false,
+                    PeerProtocolKind::QuickShare => {
+                        dev.last_seen_unix_ms
+                            < now_unix_ms.saturating_sub(QUICKSHARE_STALE_TIMEOUT_MS)
+                    }
                 };
                 if expired {
                     Some(id.clone())

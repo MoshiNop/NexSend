@@ -521,6 +521,7 @@ object ScreenGalleryFixtures {
         enableClipboardSync = true,
         localSendPin = "482913",
         pairDropConnected = true,
+        enableQuickShareCompat = true,
         pairDropDisplayName = "Purple Otter",
         pairDropActivePairKey = "731 209",
         pairDropPublicRoomId = "office-third-floor",

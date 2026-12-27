@@ -242,6 +242,10 @@ pub struct AppSettings {
     pub pairdrop_server_url: String,
     #[serde(default)]
     pub pairdrop_room_secrets: Vec<String>,
+    /// Quick Share compatibility announces the name of this device to every phone and computer
+    /// on the network, like LocalSend compatibility, and only while it is visible to everyone.
+    #[serde(default = "default_true")]
+    pub enable_quickshare_compat: bool,
 }
 
 impl AppSettings {
@@ -394,6 +398,7 @@ impl Default for AppSettings {
             enable_pairdrop_compat: false,
             pairdrop_server_url: default_pairdrop_server_url(),
             pairdrop_room_secrets: Vec::new(),
+            enable_quickshare_compat: true,
         }
     }
 }

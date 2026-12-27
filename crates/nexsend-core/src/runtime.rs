@@ -268,6 +268,7 @@ impl NexSendRuntime {
                     .as_secs()
                     .clamp(MIN_BEACON_INTERVAL_SECS, MAX_BEACON_INTERVAL_SECS);
                 let mut attention_rx = core_disc.subscribe_attention();
+                let mut passed_on_rx = core_disc.subscribe_mdns_answers();
                 let mut was_in_background = core_disc.is_app_in_background();
                 let mut was_resting = false;
                 let mut beacon_count = 0u64;
@@ -472,9 +473,20 @@ impl NexSendRuntime {
                             let _ = res;
                         }
                         mdns_res = async {
-                            match mdns_sock.as_ref() {
-                                Some(sock) => sock.recv_from(&mut mdns_buf).await.ok(),
-                                None => std::future::pending().await,
+                            let received = async {
+                                match mdns_sock.as_ref() {
+                                    Some(sock) => sock.recv_from(&mut mdns_buf).await.ok(),
+                                    None => std::future::pending().await,
+                                }
+                            };
+                            tokio::select! {
+                                received = received => received,
+                                // Answers that reached the Quick Share socket on the same port.
+                                Ok((packet, source)) = passed_on_rx.recv() => {
+                                    let len = packet.len().min(mdns_buf.len());
+                                    mdns_buf[..len].copy_from_slice(&packet[..len]);
+                                    Some((len, source))
+                                }
                             }
                         } => {
                             if let Some((len, src_addr)) = mdns_res {

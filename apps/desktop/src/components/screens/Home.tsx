@@ -47,6 +47,7 @@ import {
   historyActions,
   iconBtnStyle,
   platformLabel,
+  protocolName,
   trustLabel,
   visibilityCommand,
   visibilityOptions,
@@ -232,7 +233,7 @@ export function StartScreen(p: ScreenSharedProps) {
             <span style={{ fontSize: 13.5, fontWeight: 500, lineHeight: 1.3, ...clampLines(2) }}>{entry.name}</span>
             <span style={{ display: "block", fontSize: 12, color: theme.textMuted, marginTop: 1 }}>
               {entry.live?.protocol_kind && entry.live.protocol_kind !== "NexSend"
-                ? entry.live.protocol_kind
+                ? protocolName(entry.live.protocol_kind)
                 : platformLabel(entry.platform)}{" "}
               · {trustLabel(entry.trust)}
             </span>
@@ -378,7 +379,7 @@ function DeviceView(p: ScreenSharedProps & { entry: DeviceEntry }) {
               {trustLabel(entry.trust)}
             </StatusChip>
             {entry.live?.protocol_kind && entry.live.protocol_kind !== "NexSend" && (
-              <StatusChip theme={theme}>{entry.live.protocol_kind}</StatusChip>
+              <StatusChip theme={theme}>{protocolName(entry.live.protocol_kind)}</StatusChip>
             )}
           </div>
         </div>

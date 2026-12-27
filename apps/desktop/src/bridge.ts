@@ -10,7 +10,7 @@ export type ConflictResolutionPolicy = "Rename" | "Overwrite" | "SkipIdentical";
 export type SendMode = "SingleRecipient" | "MultipleRecipients" | "ShareViaLink";
 export type TrustLevel = "Unknown" | "Trusted" | "MyDevice" | "Blocked";
 export type TransportKind = "Lan" | "WifiDirect" | "Hotspot" | "Relay" | "Bluetooth";
-export type PeerProtocolKind = "NexSend" | "LocalSend" | "PairDrop";
+export type PeerProtocolKind = "NexSend" | "LocalSend" | "PairDrop" | "QuickShare";
 export type DeviceFormFactor = "Phone" | "Tablet" | "Laptop" | "Desktop" | "Browser" | "Tv";
 export type DevicePlatform = "Android" | "Windows" | "Linux" | "Browser" | "MacOs" | "Ios" | "ChromeOs";
 export type BrowserShareStatus = "Running" | "Paused" | "Stopped";
@@ -122,6 +122,8 @@ export interface TransferProgressSnapshot {
   files_completed: number;
   total_files: number;
   items?: TransferItemProgress[];
+  /** A code that the other device shows too, for the user to compare. */
+  verification_code?: string | null;
 }
 
 export interface BrowserSharedItem {
@@ -269,6 +271,7 @@ export interface AppSettings {
   localsend_pin?: string | null;
   enable_pairdrop_compat?: boolean;
   pairdrop_server_url?: string;
+  enable_quickshare_compat?: boolean;
   locale_code?: string;
   theme: ThemePreference;
   /** Surface palette: "paper", "mist", "sage" or "snow". */
@@ -309,6 +312,7 @@ export interface CoreStateSnapshot {
   pairdrop_status?: PairDropStatusSnapshot | null;
   relay_status?: RelayConnectionStatus | null;
   pending_localsend_pin_prompts?: LocalSendPinPrompt[];
+  quickshare_qr_url?: string | null;
   localized_bundle?: LocalizedBundle;
 }
 
@@ -317,6 +321,7 @@ export interface SnapshotWithQr {
   qr_svg: string;
   pairing_qr_svg: string;
   pairing_uri: string;
+  quickshare_qr_svg?: string | null;
   retryable_transfer_ids?: string[];
 }
 
@@ -503,6 +508,8 @@ export type CoreCommand =
   | { command: "send_text_snippet"; target_device_ids: string[]; text_content: string }
   | { command: "set_localsend_compat"; enabled: boolean; pin: string | null }
   | { command: "set_pairdrop_compat"; enabled: boolean; server_url: string }
+  | { command: "set_quickshare_compat"; enabled: boolean }
+  | { command: "quickshare_show_qr" }
   | { command: "pairdrop_initiate_pair" }
   | { command: "pairdrop_join_pair_key"; pair_key: string }
   | { command: "pairdrop_cancel_pair" }

@@ -21,6 +21,7 @@ use nexsend_core::net_transport::{
     send_files_over_lan, CompletedLanTransfer, OutgoingFileSpec,
 };
 use nexsend_core::net_web_share::generate_qr_svg;
+use nexsend_core::qr::QrMatrix;
 use nexsend_core::network_watch::watch_local_networks;
 use nexsend_core::protocol_adapter::{PeerTransferTarget, ProtocolRegistry};
 use nexsend_core::runtime::{NexSendRuntime, RuntimeConfig};
@@ -82,6 +83,9 @@ pub struct SnapshotWithQr {
     pub qr_svg: String,
     pub pairing_qr_svg: String,
     pub pairing_uri: String,
+    /// The Quick Share code while one is valid.
+    #[serde(default)]
+    pub quickshare_qr_svg: Option<String>,
     #[serde(default)]
     pub retryable_transfer_ids: Vec<String>,
 }
@@ -622,6 +626,11 @@ impl DesktopShellState {
         };
         let pairing_qr_svg =
             generate_qr_svg(&pairing_uri, &snapshot.browser_share.short_access_code);
+        let quickshare_qr_svg = snapshot
+            .quickshare_qr_url
+            .as_deref()
+            .and_then(|url| QrMatrix::encode_text(url).ok())
+            .map(|matrix| matrix.to_svg(None));
         let mut retryable_transfer_ids: Vec<String> = self
             .outgoing_retry_specs
             .lock()
@@ -635,6 +644,7 @@ impl DesktopShellState {
             qr_svg,
             pairing_qr_svg,
             pairing_uri,
+            quickshare_qr_svg,
             retryable_transfer_ids,
         }
     }
@@ -1537,7 +1547,7 @@ impl DesktopShellState {
                 "sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add \"{executable_path}\" && sudo /usr/libexec/ApplicationFirewall/socketfilterfw --unblockapp \"{executable_path}\""
             )
         } else {
-            "sudo ufw allow 53318:53320/tcp && sudo ufw allow 53318:53320/udp".to_string()
+            "sudo ufw allow 53318:53321/tcp && sudo ufw allow 53318:53320/udp".to_string()
         }
     }
 
@@ -4407,7 +4417,26 @@ mod tests {
             }))
             .await
             .unwrap();
+        // The code for a phone needs Quick Share, and is gone when it is turned off.
+        let show_code = serde_json::json!({ "command": "quickshare_show_qr" });
+        assert!(shell.snapshot_with_qr().quickshare_qr_svg.is_none());
+        for enabled in [true, false] {
+            shell
+                .execute_json_command(serde_json::json!({
+                    "command": "set_quickshare_compat",
+                    "enabled": enabled,
+                }))
+                .await
+                .unwrap();
+            if enabled {
+                shell.execute_json_command(show_code.clone()).await.unwrap();
+            }
+            let svg = shell.snapshot_with_qr().quickshare_qr_svg;
+            assert_eq!(svg.is_some_and(|svg| svg.contains("<svg")), enabled);
+        }
+        assert!(shell.execute_json_command(show_code).await.is_err());
         let compat_snap = shell.core.state_snapshot(now_ms());
+        assert!(!compat_snap.settings.enable_quickshare_compat);
         assert!(compat_snap.settings.enable_localsend_compat);
         assert_eq!(compat_snap.settings.localsend_pin.as_deref(), Some("4242"));
         assert!(compat_snap.settings.enable_pairdrop_compat);

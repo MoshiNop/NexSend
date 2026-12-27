@@ -838,6 +838,31 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                     </button>
                   </div>
                 )}
+
+                <SwitchToggle
+                  theme={theme}
+                  label="Quick Share"
+                  hint="Find and exchange files with Android phones that use Quick Share"
+                  checked={Boolean(snapshot.settings.enable_quickshare_compat)}
+                  onChange={(checked) =>
+                    void p.onDispatch({ command: "set_quickshare_compat", enabled: checked })
+                  }
+                />
+                {snapshot.settings.enable_quickshare_compat && (
+                  <div className="ns-row" style={{ justifyContent: "flex-end", minHeight: 48 }}>
+                    <button
+                      type="button"
+                      className="ns-pressable"
+                      style={btnStyle(theme, "text")}
+                      onClick={() => {
+                        void p.onDispatch({ command: "quickshare_show_qr" });
+                        p.onOpenModal({ type: "quickshare_code" });
+                      }}
+                    >
+                      Quick Share code
+                    </button>
+                  </div>
+                )}
         </div>
       ),
     },

@@ -1313,6 +1313,14 @@ fn test_compat_wire_json_serde_contracts_and_legacy_aliases() {
             "set_pair_drop_compat",
         ),
         (
+            r#"{"command":"set_quickshare_compat","enabled":true}"#,
+            "set_quickshare_compat",
+        ),
+        (
+            r#"{"command":"quickshare_show_qr"}"#,
+            "quickshare_show_qr",
+        ),
+        (
             r#"{"command":"pairdrop_initiate_pair"}"#,
             "pairdrop_initiate_pair",
         ),
@@ -2632,6 +2640,7 @@ async fn test_compat_defaults_and_preserves_explicit_false() {
         !defaults.enable_pairdrop_compat,
         "PairDrop compatibility contacts an outside signalling server, so it must be opt-in"
     );
+    assert!(defaults.enable_quickshare_compat, "Quick Share must be enabled by default");
     assert!(defaults.localsend_pin.is_none());
 
     // Legacy JSON without the compat fields: LocalSend (local network only) defaults on,
@@ -2639,6 +2648,10 @@ async fn test_compat_defaults_and_preserves_explicit_false() {
     let legacy_settings: AppSettings = serde_json::from_str("{}").unwrap();
     assert!(legacy_settings.enable_localsend_compat);
     assert!(!legacy_settings.enable_pairdrop_compat);
+    assert!(legacy_settings.enable_quickshare_compat);
+    let opted_out: AppSettings =
+        serde_json::from_str(r#"{"enable_quickshare_compat":false}"#).unwrap();
+    assert!(!opted_out.enable_quickshare_compat);
 
     // An explicit opt-in survives a round trip.
     let opted_in: AppSettings =

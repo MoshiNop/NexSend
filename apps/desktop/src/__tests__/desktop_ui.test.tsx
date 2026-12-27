@@ -1140,6 +1140,14 @@ test("UtilitiesScreen hides LocalSend PIN by default, moves PairDrop settings to
   assert.match(cleanHtml, />PairDrop settings</);
   assert.doesNotMatch(cleanHtml, /aria-label="PairDrop Server URL"/);
 
+  // Quick Share sits beside the other apps, off at first; its code is offered once it is on.
+  assert.match(cleanHtml, />Quick Share</);
+  assert.doesNotMatch(cleanHtml, />Quick Share code</);
+  const quickShareOn = makeScreenProps({
+    settings: { ...base.settings, enable_quickshare_compat: true },
+  });
+  assert.match(settingsPage("apps", quickShareOn), />Quick Share code</);
+
   // When an incoming LocalSend PIN IS configured, the incoming PIN input appears
   const withPinProps = makeScreenProps({
     settings: {

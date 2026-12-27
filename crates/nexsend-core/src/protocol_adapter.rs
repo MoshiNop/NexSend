@@ -78,6 +78,18 @@ impl ProtocolCapabilities {
                 supports_public_rooms: true,
                 supports_resume: false,
             },
+            PeerProtocolKind::QuickShare => Self {
+                send_files: true,
+                receive_files: true,
+                // Folder names travel along, but the other app may put all files in one place.
+                send_folders: false,
+                send_text: true,
+                encrypted_transport: true,
+                supports_pin: false,
+                supports_pairing: false,
+                supports_public_rooms: false,
+                supports_resume: false,
+            },
         }
     }
 }
@@ -449,6 +461,57 @@ impl ProtocolAdapter for PairDropAdapter {
     }
 }
 
+/// Built-in adapter for Quick Share, the sharing function of Android.
+#[derive(Debug, Default)]
+pub struct QuickShareAdapter;
+
+impl ProtocolAdapter for QuickShareAdapter {
+    fn protocol_kind(&self) -> PeerProtocolKind {
+        PeerProtocolKind::QuickShare
+    }
+
+    fn name(&self) -> &'static str {
+        "Quick Share"
+    }
+
+    fn capabilities(&self) -> ProtocolCapabilities {
+        ProtocolCapabilities::for_protocol(PeerProtocolKind::QuickShare)
+    }
+
+    fn is_enabled(&self, settings: &AppSettings) -> bool {
+        settings.enable_quickshare_compat
+    }
+
+    fn matches_endpoint(&self, endpoint: &str) -> bool {
+        crate::quickshare_compat::parse_endpoint(endpoint).is_some()
+    }
+
+    fn spawn_service(&self, ctx: ProtocolAdapterContext) -> Option<JoinHandle<()>> {
+        Some(crate::quickshare_compat::spawn_service(ctx))
+    }
+
+    fn send_files<'a>(
+        &'a self,
+        core: &'a NexSendCore,
+        target: &'a PeerTransferTarget,
+        transfer_id: &'a str,
+        files: &'a [OutgoingFileSpec],
+        _chunk_size_bytes: u32,
+    ) -> AdapterFuture<'a, CoreResult<CompletedLanTransfer>> {
+        Box::pin(crate::quickshare_compat::send_files(core, target, transfer_id, files))
+    }
+
+    fn send_text<'a>(
+        &'a self,
+        core: &'a NexSendCore,
+        target: &'a PeerTransferTarget,
+        transfer_id: &'a str,
+        text_content: &'a str,
+    ) -> AdapterFuture<'a, CoreResult<CompletedLanTransfer>> {
+        Box::pin(crate::quickshare_compat::send_text(core, target, transfer_id, text_content))
+    }
+}
+
 /// Extensible registry coordinating all registered protocol adapters without coupling
 /// platform UI shells or native transfer logic to specific external protocols.
 #[derive(Clone, Default)]
@@ -465,12 +528,13 @@ impl ProtocolRegistry {
     }
 
     /// Creates a registry populated with NexSend's built-in protocol adapters
-    /// (`NexSend Native`, `LocalSend v2.2`, and `PairDrop WebRTC`).
+    /// (`NexSend Native`, `LocalSend v2.2`, `PairDrop WebRTC` and `Quick Share`).
     pub fn with_default_adapters() -> Self {
         let mut reg = Self::new();
         reg.register(Arc::new(NativeNexSendAdapter));
         reg.register(Arc::new(LocalSendAdapter));
         reg.register(Arc::new(PairDropAdapter));
+        reg.register(Arc::new(QuickShareAdapter));
         reg
     }
 

@@ -44,7 +44,7 @@ At its center is a single engine written in Rust. It handles discovery, cryptogr
 | **Folder sync** | One-way and incremental. Only new and changed files are sent, to devices that trust the sender. |
 | **Transfers without a router** | Android can open a local-only hotspot or a Wi-Fi Direct group for nearby devices. |
 | **Self-hosted relay** | Connects paired devices on different networks through a server you run yourself. |
-| **Interoperability** | Exchanges files with LocalSend v2 devices by default, and with PairDrop when enabled. |
+| **Interoperability** | Exchanges files with LocalSend v2 and Quick Share devices by default, and with PairDrop when enabled. |
 | **Safe Vault** | A passcode-protected, encrypted folder in the Android and desktop apps. |
 | **Phone migration** | Copies contacts, media, documents and installed apps to a new Android phone in one step. |
 
@@ -80,7 +80,7 @@ The [User guide](docs/USER_GUIDE.md) covers installation, pairing, Web Share, au
 | Received paths | Path traversal, absolute paths, reserved names and symlinks inside the save folder are rejected. Executable file types raise a warning. |
 
 > [!IMPORTANT]
-> These guarantees cover transfers between NexSend apps. **Web Share uses plain HTTP on the local network**: a PIN and approvals control access, but traffic is not encrypted. LocalSend and PairDrop follow their own protocols, and PairDrop contacts an internet signalling server (`https://pairdrop.net` by default).
+> These guarantees cover transfers between NexSend apps. **Web Share uses plain HTTP on the local network**: a PIN and approvals control access, but traffic is not encrypted. LocalSend, PairDrop and Quick Share follow their own protocols, and PairDrop contacts an internet signalling server (`https://pairdrop.net` by default).
 
 NexSend has not been independently audited. The threat model and known limits are documented in [Privacy and security](docs/PRIVACY_AND_SECURITY.md).
 
@@ -98,7 +98,7 @@ flowchart LR
         E["State, commands, events"]
         N["Discovery"]
         T["Encrypted transfer"]
-        X["LocalSend · PairDrop adapters"]
+        X["LocalSend · PairDrop · Quick Share adapters"]
         S["Web Share server"]
     end
     A -- "JNI, JSON" --> E
@@ -119,6 +119,7 @@ The apps send commands to the core and render the state it reports. Discovery, c
 | `53319` | TCP | Encrypted transfers between NexSend devices | On |
 | `53320` | TCP | Web Share page (HTTP) | Starts with the app |
 | `53317` | TCP + UDP | LocalSend compatibility | On |
+| `53321` | TCP | Quick Share compatibility | On |
 | `53325` | TCP | Relay server, only on the machine that hosts one | Off |
 
 If devices do not discover each other, allow these ports through the firewall, as described in [Configuration](docs/CONFIGURATION.md#firewall).
@@ -166,7 +167,7 @@ Prerequisites, signing and packaging are described in [Building from source](doc
 | [Building from source](docs/BUILDING.md) | Prerequisites, build, test, signing and release for each platform |
 | [Architecture](docs/ARCHITECTURE.md) | Modules, data flows and the wire protocol |
 | [Privacy and security](docs/PRIVACY_AND_SECURITY.md) | Threat model, cryptography and known limits |
-| [Protocol adapters](docs/PROTOCOL_ADAPTERS.md) | LocalSend and PairDrop interoperability, and how to add another protocol |
+| [Protocol adapters](docs/PROTOCOL_ADAPTERS.md) | LocalSend, PairDrop and Quick Share interoperability, and how to add another protocol |
 | [Design system](docs/DESIGN_SYSTEM.md) | Colors, type, shapes and motion shared by the apps |
 | [Feature reference](docs/FEATURE_SPEC.md) | What each platform supports |
 

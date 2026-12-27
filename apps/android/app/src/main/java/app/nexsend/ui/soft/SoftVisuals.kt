@@ -1272,6 +1272,8 @@ fun SoftTransferHeroCard(
     peerPlatform: String? = null,
     /** Set once everything has arrived: the line that says so, shown in the dial. */
     doneText: String? = null,
+    /** The code both devices show while the other one has not accepted yet. */
+    codeToCompare: String? = null,
 ) {
     val s = soft
     val clamped = percent.coerceIn(0, 100)
@@ -1325,7 +1327,17 @@ fun SoftTransferHeroCard(
                 modifier = Modifier.padding(bottom = 46.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Row(verticalAlignment = Alignment.Top) {
+                // Nothing moves before the other device accepts, so the code takes the dial.
+                if (codeToCompare != null) {
+                    SoftFitText(
+                        text = codeToCompare,
+                        style = SoftType.dialNumber,
+                        color = s.ink,
+                        minScale = 0.5f,
+                        modifier = Modifier.fillMaxWidth(0.56f),
+                    )
+                    SoftLabel(text = "Code", color = s.ink, maxLines = 1)
+                } else Row(verticalAlignment = Alignment.Top) {
                     Text(
                         text = clamped.toString(),
                         style = SoftType.dialNumber,
@@ -1344,8 +1356,8 @@ fun SoftTransferHeroCard(
             }
         }
 
-        // Speed and time left mean nothing once everything has arrived.
-        if (doneText == null) Row(
+        // Speed and time left mean nothing once everything has arrived, or before it starts.
+        if (doneText == null && codeToCompare == null) Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(IntrinsicSize.Min)

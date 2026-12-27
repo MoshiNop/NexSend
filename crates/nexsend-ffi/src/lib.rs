@@ -1162,7 +1162,7 @@ impl NexSendFfiHandle {
             .display_name
             .clone()
             .unwrap_or_else(|| target.endpoint.clone());
-        let transport_kind = if is_socket_target {
+        let transport_kind = if is_socket_target || target.protocol == nexsend_core::discovery::PeerProtocolKind::QuickShare {
             TransportKind::Lan
         } else {
             TransportKind::Relay
@@ -1296,7 +1296,7 @@ impl NexSendFfiHandle {
             .display_name
             .clone()
             .unwrap_or_else(|| target.endpoint.clone());
-        let transport_kind = if is_socket_target {
+        let transport_kind = if is_socket_target || target.protocol == nexsend_core::discovery::PeerProtocolKind::QuickShare {
             TransportKind::Lan
         } else {
             TransportKind::Relay

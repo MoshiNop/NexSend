@@ -18,34 +18,43 @@ Devices found through any enabled protocol appear in the same nearby list. Sendi
 
 ## The adapters
 
-| | **LocalSend** | **PairDrop** |
-| :-- | :-- | :-- |
-| Default | **On** | **Off** |
-| Setting | `enable_localsend_compat` | `enable_pairdrop_compat` |
-| Version | Advertises protocol `2.2`; accepts v1 and v2 routes | PairDrop 1.11.2 and later |
-| Network | Local network only. Port `53317`, UDP multicast `224.0.0.167` and TCP | Signalling server on the internet (`https://pairdrop.net` by default, `pairdrop_server_url`) |
-| Transport | HTTPS with a self-signed certificate; plain HTTP is also accepted on the same port | WebRTC data channel; WebSocket fallback through the server when the peer lacks WebRTC |
-| Sender identity | The client certificate's SHA-256 fingerprint. A plain-HTTP sender is unverified and treated as Unknown | The signalling session |
-| PIN | Optional PIN for incoming transfers (`localsend_pin`); three wrong tries from an address are refused | Six-digit pairing key, saved room secrets and 5-character public rooms |
-| Folders | Kept | Files only |
-| Resume | No | No |
+| | **LocalSend** | **PairDrop** | **Quick Share** |
+| :-- | :-- | :-- | :-- |
+| Default | **On** | **Off** | **Off** |
+| Setting | `enable_localsend_compat` | `enable_pairdrop_compat` | `enable_quickshare_compat` |
+| Version | Advertises protocol `2.2`; accepts v1 and v2 routes | PairDrop 1.11.2 and later | Written from public descriptions of the protocol; Google does not publish a specification |
+| Network | Local network only. Port `53317`, UDP multicast `224.0.0.167` and TCP | Signalling server on the internet (`https://pairdrop.net` by default, `pairdrop_server_url`) | Local network only. mDNS on UDP `5353` and TCP `53321`, or a free port if that one is taken |
+| Transport | HTTPS with a self-signed certificate; plain HTTP is also accepted on the same port | WebRTC data channel; WebSocket fallback through the server when the peer lacks WebRTC | TCP, encrypted with keys from a UKEY2 handshake |
+| Sender identity | The client certificate's SHA-256 fingerprint. A plain-HTTP sender is unverified and treated as Unknown | The signalling session | None. The sender is always unverified and treated as Unknown |
+| PIN | Optional PIN for incoming transfers (`localsend_pin`); three wrong tries from an address are refused | Six-digit pairing key, saved room secrets and 5-character public rooms | None. Both devices show the same four-digit code to compare |
+| Folders | Kept | Files only | Folder names are sent along; the other device may put all files in one place |
+| Resume | No | No | No |
 
 > [!IMPORTANT]
 > Turning PairDrop on makes NexSend keep a connection to the signalling server and send STUN requests to the servers it lists. With the WebSocket fallback, file data passes through that server. Leave PairDrop off unless you need it, or point it at a server you run.
 
-Both adapters apply NexSend's rules to what they receive: path checks, the executable-file warning, the free-space check, the receiver's consent, and the rule for existing files.
+### Limits of Quick Share
+
+- NexSend announces itself, and accepts connections, only while its visibility is *Everyone*.
+- An Android phone shows itself only while its Quick Share is open for receiving. NexSend cannot wake it over Bluetooth, as another phone would. The QR code (**Quick Share code**) does the same job: the phone scans it, opens Quick Share and appears in the list. A code is valid for 10 minutes and is replaced each time it is shown.
+- Files travel over the network both devices are on. NexSend does not switch to Wi-Fi Direct for Quick Share.
+- A Wi-Fi password shared through Quick Share is refused.
+- A device that also runs NexSend is listed once, as a NexSend device.
+- Files queued for an offline device are never sent through Quick Share, because its device names are not proof of anything.
+
+All adapters apply NexSend's rules to what they receive: path checks, the executable-file warning, the free-space check, the receiver's consent, and the rule for existing files.
 
 ## Capability matrix
 
-| Capability | NexSend | LocalSend | PairDrop |
-| :-- | :-- | :-- | :-- |
-| Discovery | Signed UDP beacons, mDNS | UDP multicast on `53317`, HTTP register, subnet probe | The server's IP room, paired rooms, public rooms |
-| Security | X25519, Ed25519, ChaCha20-Poly1305, verification code | TLS with certificate fingerprint; optional PIN | TLS to the server; DTLS on the data channel |
-| Files | Yes | Yes | Yes |
-| Folder structure | Yes | Yes | No |
-| Text and links | Yes | Yes | Yes |
-| Resume | Yes | No | No |
-| End-to-end between the two devices | Always | When both sides use HTTPS | On the WebRTC path; not on the WebSocket fallback |
+| Capability | NexSend | LocalSend | PairDrop | Quick Share |
+| :-- | :-- | :-- | :-- | :-- |
+| Discovery | Signed UDP beacons, mDNS | UDP multicast on `53317`, HTTP register, subnet probe | The server's IP room, paired rooms, public rooms | mDNS, QR code |
+| Security | X25519, Ed25519, ChaCha20-Poly1305, verification code | TLS with certificate fingerprint; optional PIN | TLS to the server; DTLS on the data channel | P-256 key agreement, AES-256, HMAC-SHA256, four-digit code |
+| Files | Yes | Yes | Yes | Yes |
+| Folder structure | Yes | Yes | No | Depends on the receiver |
+| Text and links | Yes | Yes | Yes | Yes |
+| Resume | Yes | No | No | No |
+| End-to-end between the two devices | Always | When both sides use HTTPS | On the WebRTC path; not on the WebSocket fallback | Always |
 
 ## How it fits together
 
@@ -59,6 +68,7 @@ Both adapters apply NexSend's rules to what they receive: path checks, the execu
 | `NativeNexSendAdapter` | `protocol_adapter.rs` | NexSend's own protocol behind the same interface |
 | `LocalSendAdapter` | `protocol_adapter.rs` | LocalSend; the protocol code it calls is in `localsend_compat.rs` |
 | `PairDropAdapter` | `protocol_adapter.rs` | PairDrop; the protocol code it calls is in `pairdrop_compat.rs`, with WebRTC provided by `str0m` |
+| `QuickShareAdapter` | `protocol_adapter.rs` | Quick Share; the protocol code it calls is in `quickshare_compat.rs` |
 
 All paths are under `crates/nexsend-core/src/`.
 
@@ -81,6 +91,7 @@ pub enum PeerProtocolKind {
     NexSend,
     LocalSend,
     PairDrop,
+    QuickShare,
     MyNewProto,
 }
 ```
@@ -160,6 +171,7 @@ pub fn with_default_adapters() -> Self {
     reg.register(Arc::new(NativeNexSendAdapter));
     reg.register(Arc::new(LocalSendAdapter));
     reg.register(Arc::new(PairDropAdapter));
+    reg.register(Arc::new(QuickShareAdapter));
     reg.register(Arc::new(MyNewProtoAdapter));
     reg
 }

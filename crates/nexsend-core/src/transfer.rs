@@ -97,6 +97,9 @@ pub struct TransferProgressSnapshot {
     pub total_files: usize,
     #[serde(default)]
     pub items: Vec<TransferItemProgress>,
+    /// A code that the other device shows too, for the user to compare.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_code: Option<String>,
 }
 
 /// Exponentially Weighted Moving Average (EWMA) speed and ETA calculator so UI numbers stay smooth.
@@ -212,6 +215,8 @@ pub struct TransferSession {
     pub override_save_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepted_file_ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_code: Option<String>,
 }
 
 impl TransferSession {
@@ -269,6 +274,7 @@ impl TransferSession {
             live_bytes_by_file: BTreeMap::new(),
             override_save_dir: None,
             accepted_file_ids: None,
+            verification_code: None,
         }
     }
 
@@ -504,6 +510,7 @@ impl TransferSession {
             files_completed: self.files_completed(),
             total_files: self.items.len(),
             items: item_progress,
+            verification_code: self.verification_code.clone(),
         }
     }
 }
