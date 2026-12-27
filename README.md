@@ -5,14 +5,15 @@
 # NexSend
 
 **Encrypted file transfer between your devices, directly over the local network.**<br>
-No account, no cloud upload, no telemetry. One Rust engine behind every app.
+No account, no cloud upload, no telemetry. One Rust engine behind every app.<br>
+Compatible with Quick Share, LocalSend and PairDrop.
 
 ![Rust](https://img.shields.io/badge/engine-Rust-A3423F?logo=rust&logoColor=white)
 [![Version](https://img.shields.io/github/v/release/MoshiNop/NexSend?label=version&color=A3423F)](https://github.com/MoshiNop/NexSend/releases/latest)
 ![Platforms](https://img.shields.io/badge/platforms-Android%20%C2%B7%20Windows%20%C2%B7%20Linux%20%C2%B7%20CLI-A3423F)
 [![License](https://img.shields.io/badge/license-MIT-A3423F)](LICENSE)
 
-<a href="https://github.com/MoshiNop/NexSend/releases/latest/download/NexSend-0.1.0-windows-x64-setup.exe"><img src="assets/brand/download-windows.svg" alt="Download for Windows" height="40"></a>&nbsp;&nbsp;<a href="https://github.com/MoshiNop/NexSend/releases/latest/download/NexSend-0.1.0-android-arm64-v8a.apk"><img src="assets/brand/download-android.svg" alt="Download for Android" height="40"></a>
+<a href="https://github.com/MoshiNop/NexSend/releases/latest/download/NexSend-0.1.1-windows-x64-setup.exe"><img src="assets/brand/download-windows.svg" alt="Download for Windows" height="40"></a>&nbsp;&nbsp;<a href="https://github.com/MoshiNop/NexSend/releases/latest/download/NexSend-0.1.1-android-arm64-v8a.apk"><img src="assets/brand/download-android.svg" alt="Download for Android" height="40"></a>
 
 <sub>Windows 64-bit · Android 8.0 or later, ARM64 · <a href="https://github.com/MoshiNop/NexSend/releases">Other builds</a></sub>
 
@@ -26,9 +27,10 @@ No account, no cloud upload, no telemetry. One Rust engine behind every app.
 
 NexSend sends files, folders and text between phones and computers on the same network. Devices find each other automatically and connect directly, and every transfer between NexSend apps is encrypted end to end.
 
-At its center is a single engine written in Rust. It handles discovery, cryptography, transfer and storage for the Android app, the Windows and Linux desktop app and the command-line tool, so all of them behave the same way and speak the same protocol. Browsers and LocalSend devices can take part without installing NexSend.
+At its center is a single engine written in Rust. It handles discovery, cryptography, transfer and storage for the Android app, the Windows and Linux desktop app and the command-line tool, so all of them behave the same way and speak the same protocol. The other side does not need NexSend: the engine also speaks the protocols of Quick Share, LocalSend and PairDrop, and serves a page to any browser.
 
 [Features](#features) ·
+[Compatibility](#compatibility) ·
 [Getting started](#getting-started) ·
 [Security](#security) ·
 [Architecture](#architecture) ·
@@ -44,7 +46,6 @@ At its center is a single engine written in Rust. It handles discovery, cryptogr
 | **Folder sync** | One-way and incremental. Only new and changed files are sent, to devices that trust the sender. |
 | **Transfers without a router** | Android can open a local-only hotspot or a Wi-Fi Direct group for nearby devices. |
 | **Self-hosted relay** | Connects paired devices on different networks through a server you run yourself. |
-| **Interoperability** | Exchanges files with LocalSend v2 and Quick Share devices by default, and with PairDrop when enabled. |
 | **Safe Vault** | A passcode-protected, encrypted folder in the Android and desktop apps. |
 | **Phone migration** | Copies contacts, media, documents and installed apps to a new Android phone in one step. |
 
@@ -58,6 +59,33 @@ The [feature reference](docs/FEATURE_SPEC.md) lists everything each platform sup
 </div>
 
 <br>
+
+## Compatibility
+
+NexSend exchanges files with devices that run other sharing apps. They appear in the same device list, and sending to them works the same way.
+
+| | Quick Share | LocalSend | PairDrop |
+| :-- | :-- | :-- | :-- |
+| **Works with** | Windows, Android | LocalSend, protocol v1 and v2 | PairDrop 1.11.2 or later |
+| **Default** | On | On | Off |
+| **Files, text and links** | Send and receive | Send and receive | Send and receive |
+| **Discovery** | mDNS, QR code | UDP multicast, HTTP, subnet probe | Signalling server |
+| **Transport** | TCP, UKEY2 handshake, AES-256 | HTTPS; plain HTTP is accepted | WebRTC; WebSocket fallback |
+| **Network** | Local only | Local only | Needs an internet server |
+| **Verification** | 4-digit code on both devices | Certificate fingerprint, optional PIN | Pairing key or room |
+
+Verified resume and BLAKE3 checks need NexSend on both devices. A device without any of these apps can use [Web Share](docs/USER_GUIDE.md) in its browser.
+
+**Notes on Quick Share**
+
+- To receive, set the visibility to *Everyone*. In the other modes NexSend neither announces itself nor accepts connections.
+- To send to an Android phone, open Quick Share on it for receiving, or show it the **Quick Share code** to scan. NexSend cannot wake a phone over Bluetooth.
+- Both devices must be on the same network. Quick Share's switch to Wi-Fi Direct is not supported.
+- Google does not publish a specification, so an update of Quick Share can break compatibility. Sending is tested with Quick Share for Windows and not yet confirmed with Android phones.
+
+Each protocol is a separate adapter in `nexsend-core` that can be turned off. Between NexSend devices the native encrypted protocol is always used. See [Protocol adapters](docs/PROTOCOL_ADAPTERS.md) for the capability matrix, the limits of each protocol and how to add another one.
+
+> Quick Share is a trademark of Google LLC. NexSend is an independent project, not affiliated with or endorsed by Google, LocalSend or PairDrop.
 
 ## Getting started
 
@@ -190,7 +218,7 @@ NexSend/
 
 ## Project status
 
-The current version is `0.1.0`. Android 8.0 and later, 64-bit Windows, Linux and the command-line tool are supported. The interface is available in English. There are no macOS or iOS apps.
+The current version is `0.1.1`. Android 8.0 and later, 64-bit Windows, Linux and the command-line tool are supported. The interface is available in English. There are no macOS or iOS apps.
 
 ## Contributing
 
