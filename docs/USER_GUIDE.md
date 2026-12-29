@@ -83,7 +83,7 @@ The size limit is 2 GB by default; on the desktop you can change it under *Setti
 
 The window has three parts that scroll on their own:
 
-- the **sidebar** with **Send Files**, the five screens (**Home**, **Files**, **Transfers**, **Connect**, **Settings**) and the card of this computer;
+- the **sidebar** with **Send files**, the five screens (**Home**, **Files**, **Transfers**, **Connect**, **Settings**) and the card of this computer;
 - the **menu** of the open screen: devices on Home, categories in Files, lists in Transfers, pages in Connect and Settings;
 - the **view** with whatever you picked in that menu.
 
@@ -105,7 +105,7 @@ The bar at the top holds the search box and **Pair with QR**.
 Start from either end:
 
 - **Device first.** On Home, click a device and drop files on its page, or use **Choose files to send**. They go out at once. You can also drop files straight onto a device in the menu.
-- **Files first.** Use **Send Files**, drop files anywhere in the window, or paste with <kbd>Ctrl</kbd>+<kbd>V</kbd>. They wait on Home and under *Transfers → Ready to send* until you click a device.
+- **Files first.** Use **Send files**, drop files anywhere in the window, or paste with <kbd>Ctrl</kbd>+<kbd>V</kbd>. They wait on Home and under *Transfers → Ready to send* until you click a device.
 
 Files leave **Ready to send** when they are sent. If the transfer fails, is declined or is cancelled, they come back.
 
@@ -173,7 +173,7 @@ The search box at the top also finds settings.
 | **Downloads** | The folder; optional sub-folders by type or sender; what to do when a file already exists; remove unfinished files |
 | **Appearance** | Mode, theme, accent, reduce motion |
 | **Startup and tray** | Start when you sign in, start without a window, keep running when the window is closed |
-| **About** | Version and encryption |
+| **About** | Version, encryption, license and the source code |
 
 **Show advanced options** at the foot of the menu adds:
 
@@ -301,7 +301,7 @@ Two pages:
 
 ### Move to a new phone
 
-**Settings → Move to a new phone** copies a phone's content to another device in one go: pick the target, switch on what to include (**Contacts (.vcf)**, **Photos**, **Videos**, **Audio & Music**, **Documents & Downloads**, **Installed Apps**, and the Safe Vault if you use it), then **Send to *device***. Contacts arrive as a `.vcf` file that you import on the other phone.
+**Settings → Move to a new phone** copies a phone's content to another device in one go: allow access to your photos, videos and music, or go on without them, pick the target, switch on what to include (**Contacts**, **Photos**, **Videos**, **Music and audio**, **Documents and downloads**, **Installed apps**, and the Safe Vault if you use it), then **Send to *device***. Contacts arrive as a `.vcf` file that you import on the other phone.
 
 ### Quick Settings tile and notifications
 
@@ -354,7 +354,7 @@ Visitors can download single files, download a folder or everything as a ZIP, up
 - **LocalSend** devices on the same network appear among your nearby devices automatically. Send to them as you would to any other device. If the LocalSend device requires a PIN you are asked for it. You can require a PIN for LocalSend devices sending to you (desktop: *Settings → Other apps*, an advanced page; Android: *Network and other apps*).
 - **PairDrop** is off by default because it needs a signalling server on the internet. Turn it on in the same place to exchange files with PairDrop in a browser.
   - PairDrop shows devices to each other when they reach its server from the same public internet address. On one Wi-Fi network that is normally the case. On a phone's hotspot, with a VPN, or with mobile data on, it may not be.
-  - *If a device does not appear*, pair it once. Open **PairDrop settings** and press **Generate 6-Digit Key**. On the other device's PairDrop page press the link icon and enter the key. From then on they find each other on any network.
+  - *If a device does not appear*, pair it once. Open **PairDrop settings** and press **Create pairing code**. On the other device's PairDrop page press the link icon and enter the code. From then on they find each other on any network.
 - **Quick Share** is on by default, and can be turned off in the same place. It exchanges files with Android phones, and Windows PCs with Quick Share, that do not have NexSend. Both devices must be on the same network.
   - *To send to a phone*, press **Quick Share code** and scan the code with the phone's camera. The phone opens Quick Share and appears among your devices. A phone whose Quick Share is already open for receiving appears without the code.
   - *To receive from a phone*, set your visibility to *Everyone*, then share the file on the phone and choose Quick Share.

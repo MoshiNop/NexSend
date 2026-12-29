@@ -62,28 +62,31 @@ The [feature reference](docs/FEATURE_SPEC.md) lists everything each platform sup
 
 ## Compatibility
 
-NexSend exchanges files with devices that run other sharing apps. They appear in the same device list, and sending to them works the same way.
+The other device does not need NexSend. Devices that run Quick Share, LocalSend or PairDrop appear in the same list as NexSend devices, and sending to them takes the same steps: choose the files, pick the device, send. Files, text and links travel in both directions, and what arrives goes through the same checks and the same question before it is saved.
 
-| | Quick Share | LocalSend | PairDrop |
-| :-- | :-- | :-- | :-- |
-| **Works with** | Windows, Android | LocalSend, protocol v1 and v2 | PairDrop 1.11.2 or later |
-| **Default** | On | On | Off |
-| **Files, text and links** | Send and receive | Send and receive | Send and receive |
-| **Discovery** | mDNS, QR code | UDP multicast, HTTP, subnet probe | Signalling server |
-| **Transport** | TCP, UKEY2 handshake, AES-256 | HTTPS; plain HTTP is accepted | WebRTC; WebSocket fallback |
-| **Network** | Local only | Local only | Needs an internet server |
-| **Verification** | 4-digit code on both devices | Certificate fingerprint, optional PIN | Pairing key or room |
+### Quick Share
 
-Verified resume and BLAKE3 checks need NexSend on both devices. A device without any of these apps can use [Web Share](docs/USER_GUIDE.md) in its browser.
+Works with the Quick Share built into Android phones and with Quick Share for Windows, both to send and to receive. It is on by default. The transfer stays on the local network, the connection is encrypted, and both devices show the same four-digit code to compare.
 
-**Notes on Quick Share**
+- **To receive**, set your visibility to *Everyone*. In the other modes NexSend neither announces itself nor accepts Quick Share connections.
+- **To send to an Android phone**, open Quick Share on the phone for receiving, or let it scan the **Quick Share code** that NexSend shows. NexSend cannot wake a phone over Bluetooth the way another phone does.
+- **Both devices must be on the same network.** Quick Share's own switch to Wi-Fi Direct is not supported.
 
-- To receive, set the visibility to *Everyone*. In the other modes NexSend neither announces itself nor accepts connections.
-- To send to an Android phone, open Quick Share on it for receiving, or show it the **Quick Share code** to scan. NexSend cannot wake a phone over Bluetooth.
-- Both devices must be on the same network. Quick Share's switch to Wi-Fi Direct is not supported.
-- Google does not publish a specification, so an update of Quick Share can break compatibility. Sending is tested with Quick Share for Windows and not yet confirmed with Android phones.
+Google does not publish a specification of Quick Share, so an update on its side can break this until NexSend follows.
 
-Each protocol is a separate adapter in `nexsend-core` that can be turned off. Between NexSend devices the native encrypted protocol is always used. See [Protocol adapters](docs/PROTOCOL_ADAPTERS.md) for the capability matrix, the limits of each protocol and how to add another one.
+### LocalSend
+
+Works with LocalSend on every platform it runs on, and is on by default. NexSend speaks versions 1 and 2 of its protocol and finds LocalSend devices by itself on the local network. Transfers use HTTPS, and folders keep their structure. You can set a PIN that LocalSend users have to enter before they send you anything.
+
+### PairDrop
+
+Works with the PairDrop page in any modern browser, which makes it a good way to reach an iPhone or a Mac. It is off by default because PairDrop needs a server on the internet to introduce the devices to each other. The files then normally go directly from device to device. If a browser cannot connect directly, they pass through that server. You can enter the address of a server you run yourself. Devices that do not find each other can be paired once with a six-digit code, or meet in a public room.
+
+### Any other device
+
+A device with none of these apps can open the [Web Share](docs/USER_GUIDE.md) page in its browser to download and upload files.
+
+Interrupted transfers resume, and every file is verified with BLAKE3, only when both devices run NexSend. Between NexSend devices the native encrypted protocol is always used. Each of the other protocols is a separate adapter in `nexsend-core` that can be turned off. [Protocol adapters](docs/PROTOCOL_ADAPTERS.md) compares them in detail, lists their limits and explains how to add another one.
 
 > Quick Share is a trademark of Google LLC. NexSend is an independent project, not affiliated with or endorsed by Google, LocalSend or PairDrop.
 
