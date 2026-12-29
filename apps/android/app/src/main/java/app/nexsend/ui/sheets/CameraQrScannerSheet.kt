@@ -8,6 +8,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.util.Size as PixelSize
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -18,6 +19,8 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.core.LinearEasing
@@ -82,6 +85,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.nexsend.ui.components.LucideIcons
+import app.nexsend.ui.components.QrReader
 import app.nexsend.ui.components.RealQrCodeView
 import app.nexsend.ui.soft.SoftButton
 import app.nexsend.ui.soft.SoftButtonVariant
@@ -97,10 +101,6 @@ import app.nexsend.ui.theme.LocalSoftMotion
 import app.nexsend.ui.theme.SoftPalette
 import app.nexsend.ui.theme.SoftType
 import app.nexsend.ui.theme.soft
-import com.google.mlkit.vision.barcode.BarcodeScannerOptions
-import com.google.mlkit.vision.barcode.BarcodeScanning
-import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.mlkit.vision.common.InputImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -400,7 +400,6 @@ fun CameraQrScannerSheet(
 }
 
 @Composable
-@androidx.annotation.OptIn(markerClass = [androidx.camera.core.ExperimentalGetImage::class])
 private fun LiveCameraQrViewfinder(
     torchEnabled: Boolean,
     useFrontCamera: Boolean,
@@ -421,12 +420,7 @@ private fun LiveCameraQrViewfinder(
 
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     val hasEmittedScan = remember { AtomicBoolean(false) }
-    val barcodeScanner = remember {
-        val options = BarcodeScannerOptions.Builder()
-            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-            .build()
-        BarcodeScanning.getClient(options)
-    }
+    val qrReader = remember { QrReader() }
 
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
@@ -435,7 +429,6 @@ private fun LiveCameraQrViewfinder(
     DisposableEffect(Unit) {
         onDispose {
             runCatching { ProcessCameraProvider.getInstance(context).get().unbindAll() }
-            runCatching { barcodeScanner.close() }
             analysisExecutor.shutdown()
         }
     }
@@ -481,30 +474,29 @@ private fun LiveCameraQrViewfinder(
 
                 val analyzer = ImageAnalysis.Builder()
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    // Enough detail for a full code that fills only a part of the picture.
+                    .setResolutionSelector(
+                        ResolutionSelector.Builder()
+                            .setResolutionStrategy(
+                                ResolutionStrategy(
+                                    PixelSize(1280, 960),
+                                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
+                                )
+                            )
+                            .build()
+                    )
                     .build()
 
                 analyzer.setAnalyzer(analysisExecutor) { imageProxy ->
-                    val mediaImage = imageProxy.image
-                    if (mediaImage == null || hasEmittedScan.get()) {
-                        imageProxy.close()
-                        return@setAnalyzer
+                    val raw = imageProxy.use { frame ->
+                        if (hasEmittedScan.get()) return@use null
+                        runCatching { qrReader.readFrame(QrReader.grayOf(frame)) }.getOrNull()
                     }
-                    val inputImage = InputImage.fromMediaImage(
-                        mediaImage,
-                        imageProxy.imageInfo.rotationDegrees
-                    )
-                    barcodeScanner.process(inputImage)
-                        .addOnSuccessListener { barcodes ->
-                            val raw = barcodes.firstNotNullOfOrNull { it.rawValue?.trim()?.takeIf(String::isNotEmpty) }
-                            if (raw != null && hasEmittedScan.compareAndSet(false, true)) {
-                                ContextCompat.getMainExecutor(context).execute {
-                                    latestOnQrDetected(raw)
-                                }
-                            }
+                    if (raw != null && hasEmittedScan.compareAndSet(false, true)) {
+                        ContextCompat.getMainExecutor(context).execute {
+                            latestOnQrDetected(raw)
                         }
-                        .addOnCompleteListener {
-                            imageProxy.close()
-                        }
+                    }
                 }
 
                 cameraProvider.unbindAll()
@@ -808,19 +800,12 @@ private fun CameraPermissionRationaleCard(
 }
 
 private suspend fun decodeQrFromUri(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
-    val options = BarcodeScannerOptions.Builder()
-        .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-        .build()
-    val scanner = BarcodeScanning.getClient(options)
     try {
-        val image = InputImage.fromFilePath(context, uri)
-        val task = scanner.process(image)
-        val result = com.google.android.gms.tasks.Tasks.await(task, 10, TimeUnit.SECONDS)
-        result.firstNotNullOfOrNull { it.rawValue?.trim()?.takeIf(String::isNotEmpty) }
-    } catch (_: Throwable) {
+        QrReader.readPhoto(context, uri)
+    } catch (_: Exception) {
         null
-    } finally {
-        runCatching { scanner.close() }
+    } catch (_: OutOfMemoryError) {
+        null
     }
 }
 

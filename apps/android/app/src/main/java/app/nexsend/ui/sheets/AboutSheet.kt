@@ -192,7 +192,7 @@ fun AppInfoDialog(
                 iconBg = s.accentSoft,
                 iconTint = s.accentText,
                 title = "MIT License",
-                subtitle = "Copyright (c) 2026 NexSend Contributors. Use it, change it and share it, also in your own work.",
+                subtitle = "Copyright (c) 2026 MoshiNop and NexSend Contributors. Use it, change it and share it, also in your own work.",
                 onClick = { showsLicense = !showsLicense },
                 trailing = { Unfolds(showsLicense) },
                 modifier = Modifier.testTag("about_license"),
@@ -324,10 +324,11 @@ private fun Unfolds(open: Boolean) = Icon(
 private const val MADE_WITH = "Geist and Geist Mono, SIL Open Font License 1.1\n" +
     "Lucide icons, ISC License\n" +
     "Jetpack Compose, CameraX and other AndroidX libraries, Apache License 2.0\n" +
+    "ZXing, Apache License 2.0\n" +
     "Rust and the crates listed in Cargo.lock, under their own licenses"
 
 private const val MIT_LICENSE = "MIT License\n\n" +
-    "Copyright (c) 2026 NexSend Contributors\n\n" +
+    "Copyright (c) 2026 MoshiNop and NexSend Contributors\n\n" +
     "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and " +
     "associated documentation files (the \"Software\"), to deal in the Software without restriction, including " +
     "without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell " +
