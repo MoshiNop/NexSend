@@ -1090,6 +1090,8 @@ fun SoftSheetContainer(
     dismissOnScrim: Boolean = true,
     /** A picture across the top of the sheet, behind its handle. */
     banner: (@Composable () -> Unit)? = null,
+    /** What stays in reach under the content, however long that is. */
+    footer: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val s = soft
@@ -1213,6 +1215,9 @@ fun SoftSheetContainer(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 content = content,
             )
+            if (footer != null) {
+                Box(modifier = Modifier.padding(top = 12.dp)) { footer() }
+            }
         }
     }
 }

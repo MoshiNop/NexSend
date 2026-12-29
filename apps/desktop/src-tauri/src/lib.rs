@@ -1478,6 +1478,14 @@ impl DesktopShellState {
         let mut seen_ids = BTreeSet::new();
 
         for raw in inputs {
+            // A path that waits in the queue is already read; reading a large file again for
+            // every device would only delay the start.
+            let queued_id = map
+                .iter()
+                .filter(|(id, path)| path.as_path() == Path::new(raw) && manifests.contains_key(*id))
+                .map(|(id, _)| id)
+                .min_by_key(|id| manifests[*id].relative_path.matches('/').count());
+            let raw = queued_id.unwrap_or(raw);
             if let (Some(disk_path), Some(manifest)) = (map.get(raw), manifests.get(raw)) {
                 if disk_path.exists() && seen_ids.insert(manifest.file_id.clone()) {
                     seen_paths.insert(disk_path.clone());
@@ -4018,6 +4026,14 @@ mod tests {
             .map(|item| item.file_id.clone())
             .collect();
         let (specs, _) = shell.resolve_staged_or_scan_specs(&ids).await.unwrap();
+
+        // Named by its path, it is the same queued file, and it is not read a second time.
+        std::fs::write(&photo, b"changed after it was queued").unwrap();
+        let by_path = [photo.to_string_lossy().to_string()];
+        let (same, bytes) = shell.resolve_staged_or_scan_specs(&by_path).await.unwrap();
+        assert_eq!((same.len(), bytes), (1, 5));
+        assert_eq!(same[0].file_id, specs[0].file_id);
+        std::fs::write(&photo, b"photo").unwrap();
 
         // Out of the queue while it is sent, back after a failure.
         shell.claim_staged_files("tx-1", &specs);

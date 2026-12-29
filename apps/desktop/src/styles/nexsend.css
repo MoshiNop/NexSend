@@ -1003,6 +1003,61 @@ input[type="radio"] {
   border-radius: 999px;
 }
 
+/* It only fades in: the choice of devices is placed by where its button is. */
+.ns-select-bar {
+  gap: 8px;
+  animation: nsAppear 180ms var(--ns-ease) backwards;
+}
+
+@keyframes nsAppear {
+  from { opacity: 0; }
+}
+
+/* Where the bar is narrow, its side actions keep to their icons. */
+@container (max-width: 640px) {
+  .ns-bar-action > span {
+    display: none;
+  }
+}
+
+/* The choice of devices: the list scrolls, the button that sends stays. */
+.ns-popover:has(> .ns-send-to) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ns-send-to {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.ns-send-to > * {
+  flex: none;
+}
+
+.ns-send-to-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 6px 2px 12px;
+}
+
+.ns-send-to > .ns-send-to-list {
+  flex: 0 1 auto;
+  min-height: 0;
+  grid-auto-rows: max-content;
+  max-height: min(340px, 45vh);
+  overflow-y: auto;
+}
+
+.ns-option[aria-checked="true"][role="checkbox"] {
+  background: var(--ns-nav-active);
+}
+
 .ns-row-btn {
   width: 100%;
   border: 0;
@@ -1598,16 +1653,6 @@ a:focus-visible,
   background: var(--ns-text);
   transform-origin: left center;
   transition: transform 500ms linear;
-}
-
-.ns-batch-bar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 8px 8px 8px 20px;
-  border-radius: 999px;
 }
 
 .ns-transfer-item-card {

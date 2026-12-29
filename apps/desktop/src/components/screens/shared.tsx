@@ -9,7 +9,6 @@ import {
   HistoryEntry,
   QuickSaveMode,
   SaveLocationRules,
-  SendMode,
   TransferProgressSnapshot,
   VisibilityMode,
 } from "../../bridge";
@@ -41,9 +40,8 @@ export interface ScreenSharedProps {
   setSearchQuery: (q: string) => void;
   selectedPeerId: string;
   setSelectedPeerId: (id: string) => void;
-  selectedMultiPeerIds: string[];
-  onToggleMultiPeerId: (id: string) => void;
-  onSendStagedToMultiplePeers: (deviceIds: string[]) => Promise<void>;
+  /** Sends the files at `paths` to each device, or without `paths` everything that waits to be sent. */
+  onSendToDevices: (deviceIds: string[], paths?: string[]) => Promise<void>;
   downloads: DesktopFileEntry[];
   selectedCategory: string;
   setSelectedCategory: (cat: string) => void;
@@ -59,7 +57,6 @@ export interface ScreenSharedProps {
   onPickAndStage: (folder: boolean, navigateToTransfer?: boolean, shareToWeb?: boolean) => Promise<boolean>;
   onStagePaths: (paths: string[], shareToWeb?: boolean) => Promise<void>;
   onShareStagedToWeb: () => Promise<void>;
-  onSendStagedToPeer: (deviceId: string) => Promise<void>;
   onRetryTransfer: (transferId: string) => Promise<void>;
   onShareStagedToRoom: () => Promise<void>;
   onScanNetwork: () => Promise<void>;
@@ -459,7 +456,7 @@ export function Popover({
   children: React.ReactNode;
 }) {
   const panelRef = useRef<HTMLDivElement | null>(null);
-  const [place, setPlace] = useState<{ left: number; top: number; maxHeight: number } | null>(null);
+  const [place, setPlace] = useState<{ left: number; top?: number; bottom?: number; maxHeight: number } | null>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
 
@@ -473,12 +470,12 @@ export function Popover({
     const above = a.top - margin - 6;
     const openBelow = height <= below || below >= above;
     const maxHeight = Math.max(160, openBelow ? below : above);
-    const shown = Math.min(height, maxHeight);
     // Lined up with the anchor's nearer edge, and always inside the window.
     const wanted = a.left + a.width / 2 < window.innerWidth / 2 ? a.left : a.right - width;
     setPlace({
       left: Math.max(margin, Math.min(wanted, window.innerWidth - width - margin)),
-      top: openBelow ? a.bottom + 6 : a.top - 6 - shown,
+      // Above, it stands on the anchor, also when its content grows.
+      ...(openBelow ? { top: a.bottom + 6 } : { bottom: window.innerHeight - a.top + 6 }),
       maxHeight,
     });
   }, [anchor, width]);
@@ -531,7 +528,8 @@ export function Popover({
       style={{
         width,
         left: place?.left ?? 0,
-        top: place?.top ?? 0,
+        top: placed ? place.top : 0,
+        bottom: place?.bottom,
         maxHeight: place?.maxHeight,
         visibility: placed ? "visible" : "hidden",
         background: theme.bgCard,
@@ -785,12 +783,6 @@ export const AUTO_ACCEPT_OPTIONS: readonly ChoiceOption<QuickSaveMode>[] = [
   { value: "Off", label: "Ask every time", hint: "You approve each transfer" },
   { value: "Favorites", label: "Paired and favorites", hint: "Saved without asking; every other device still asks" },
   { value: "On", label: "Every device", hint: "Nothing asks. Use it only on a network you trust." },
-];
-
-export const SEND_MODE_OPTIONS: readonly ChoiceOption<SendMode>[] = [
-  { value: "SingleRecipient", label: "One device", hint: "Files go to the device you choose" },
-  { value: "MultipleRecipients", label: "Several devices", hint: "Tick the devices and send to all at once" },
-  { value: "ShareViaLink", label: "Web link", hint: "Publish the files as a link any browser can open" },
 ];
 
 /** Who can find this device and what happens to incoming files, with every option in sight. */

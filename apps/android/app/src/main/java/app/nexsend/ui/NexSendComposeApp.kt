@@ -1,5 +1,8 @@
 package app.nexsend.ui
 
+import app.nexsend.ui.components.PageBarHost
+import app.nexsend.ui.components.LocalPageBarHost
+import app.nexsend.ui.components.DockTop
 import android.content.IntentSender
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -142,9 +145,6 @@ import app.nexsend.ui.theme.soft
 import app.nexsend.ui.viewmodel.FiveScreenTab
 import kotlinx.coroutines.delay
 
-/** How far the top of the dock is above the system's navigation bar. */
-private val DockTop = 76.dp
-
 /** The width of the home page where it has two columns. */
 private val TwoColumnWidth = 1080.dp
 
@@ -270,9 +270,11 @@ fun NexSendComposeRoot(
     ) {
         CompositionLocalProvider(
             // The interface is English only, so it reads left to right whatever the system language.
-            LocalLayoutDirection provides LayoutDirection.Ltr
+            LocalLayoutDirection provides LayoutDirection.Ltr,
+            LocalPageBarHost provides remember { PageBarHost() },
         ) {
             val s = soft
+            val pageBar = LocalPageBarHost.current.current
             val isSubScreen = currentTab == FiveScreenTab.SETTINGS || currentTab == FiveScreenTab.NETWORK
             val transferBadgeCount = state.activeTransfers.size + state.stagedItems.size
 
@@ -514,6 +516,14 @@ fun NexSendComposeRoot(
                                                 },
                                                 onOpenHistoryItem = openHistoryItem,
                                                 onRemoveStaged = bridge::removeOrTrashQueueItem,
+                                                onSendStaged = { devices ->
+                                                    bridge.sendStagedToPeers(devices)
+                                                    onSelectTab(FiveScreenTab.TRANSFER)
+                                                },
+                                                onShareStagedAsLink = {
+                                                    if (!state.browserShareRunning) bridge.setBrowserShareStatus(true)
+                                                    openConnect(CONNECT_WEB_LINK)
+                                                },
                                                 onHistoryAction = onHistoryAction,
                                                 nearbyAsList = SoftNearbyView.asList,
                                                 onSetNearbyAsList = { SoftNearbyView.setAsList(context, it) },
@@ -539,11 +549,12 @@ fun NexSendComposeRoot(
                                                 onSearchChange = onSearchQueryChange,
                                                 onOpenSafeVault = { showVaultSheet = true },
                                                 onOpenTrash = { showTrashSheet = true },
-                                                onStageRecentFile = { item ->
-                                                    bridge.stageRecentItem(item)
-                                                    onSelectTab(FiveScreenTab.TRANSFER)
+                                                onOpenTransfers = { onSelectTab(FiveScreenTab.TRANSFER) },
+                                                onOpenWebShare = { openConnect(CONNECT_WEB_LINK) },
+                                                onOpenQrScanner = {
+                                                    qrSheetInitialTab = 0
+                                                    showQrSheet = true
                                                 },
-                                                onBatchStaged = { onSelectTab(FiveScreenTab.TRANSFER) },
                                                 onOpenReceivedFile = { item ->
                                                     bridge.openFilePath(
                                                         item.contentUriString.ifBlank { item.localPath },
@@ -649,7 +660,23 @@ fun NexSendComposeRoot(
                             }
                         }
 
-                        if (!useNavigationRail && !isSubScreen) {
+                        val stillDock = LocalSoftMotion.current.reduced
+                        // While files are chosen, the bar for them has the place of the dock.
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = !useNavigationRail && !isSubScreen &&
+                                !(currentTab == FiveScreenTab.FILES && pageBar?.replacesDock == true),
+                            enter = when {
+                                stillDock -> fadeIn(tween(1))
+                                else -> slideInVertically(tween(260, easing = SoftEase)) { it } + fadeIn(tween(160))
+                            },
+                            exit = when {
+                                stillDock -> fadeOut(tween(1))
+                                else -> slideOutVertically(tween(220, easing = SoftEase)) { it } + fadeOut(tween(160))
+                            },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth(),
+                        ) {
                             SoftBottomBar(
                                 leftTabs = leftTabs,
                                 rightTabs = rightTabs,
@@ -661,9 +688,7 @@ fun NexSendComposeRoot(
                                     bridge.setPendingTargetPeer(null)
                                     showSendSheet = true
                                 },
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }
@@ -718,7 +743,12 @@ fun NexSendComposeRoot(
                         .align(Alignment.BottomCenter)
                         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                         .padding(
-                            bottom = if (overDock) DockTop + 12.dp else 18.dp,
+                            bottom = when {
+                                imeBottom > navBarBottom -> 18.dp
+                                pageBar != null && !isSubScreen -> pageBar.top + 12.dp
+                                overDock -> DockTop + 12.dp
+                                else -> 18.dp
+                            },
                             start = windowLayout.horizontalMargin,
                             end = windowLayout.horizontalMargin,
                         )

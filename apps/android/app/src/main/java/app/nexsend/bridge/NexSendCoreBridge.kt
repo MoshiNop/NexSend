@@ -2827,7 +2827,8 @@ class NexSendAndroidBridge(
         stageRecentItemsBatch(listOf(recent))
     }
 
-    fun stageRecentItemsBatch(entries: List<RecentFileUiModel>) {
+    /** Adds files to the send queue, and sends them at once when [sendTo] names devices. */
+    fun stageRecentItemsBatch(entries: List<RecentFileUiModel>, sendTo: List<PeerUiModel> = emptyList()) {
         if (entries.isEmpty()) return
         scope.launch {
             awaitNativeReady()
@@ -2891,12 +2892,18 @@ class NexSendAndroidBridge(
                     registerStagedItemsBatch(localBatch)
                     refreshStorageAndLocalCollections()
                     val targetPeer = _uiState.value.pendingTargetPeer
-                    if (targetPeer != null) {
+                    if (sendTo.isNotEmpty()) {
+                        refreshFromRustSuspend()
+                        // Only these: what already waited in the queue was not part of the choice.
+                        sendStagedToPeers(sendTo, onlyFileIds = localBatch.mapTo(HashSet()) { it.fileId })
+                    } else if (targetPeer != null) {
                         refreshFromRustSuspend("Sending ${countOf(localBatch.size, "file")} to ${targetPeer.displayName}...")
                         sendStagedToPeer(targetPeer)
                     } else {
                         refreshFromRustSuspend("Staged ${countOf(localBatch.size, "file")} in transfer queue")
                     }
+                } else {
+                    showToast("These files could not be read")
                 }
             } finally {
                 _uiState.update { it.copy(isStagingFiles = false, stagingFileCount = 0) }
@@ -4120,11 +4127,12 @@ class NexSendAndroidBridge(
         sendStagedToPeers(listOf(peer))
     }
 
-    fun sendStagedToPeers(peers: List<PeerUiModel>) {
+    /** Sends the queue, or only [onlyFileIds] of it, to every one of [peers]. */
+    fun sendStagedToPeers(peers: List<PeerUiModel>, onlyFileIds: Set<String>? = null) {
         if (peers.isEmpty()) return
         scope.launch {
             awaitNativeReady()
-            val currentStaged = _uiState.value.stagedItems
+            val currentStaged = _uiState.value.stagedItems.filter { onlyFileIds == null || it.fileId in onlyFileIds }
             if (currentStaged.isEmpty()) {
                 _uiState.update { it.copy(pendingTargetPeer = peers.first()) }
                 showToast("Pick files to send to ${peers.first().displayName}")
@@ -4214,7 +4222,7 @@ class NexSendAndroidBridge(
             }
 
             if (startedCount > 0) {
-                val targetDesc = if (peers.size == 1) peers.first().displayName else "$startedCount room peers"
+                val targetDesc = if (peers.size == 1) peers.first().displayName else countOf(startedCount, "device")
                 _uiState.update {
                     it.copy(
                         pendingTargetPeer = null,

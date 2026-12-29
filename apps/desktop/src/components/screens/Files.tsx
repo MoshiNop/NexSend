@@ -42,6 +42,7 @@ import {
   countOf,
   iconBtnStyle,
 } from "./shared";
+import { SendToPopover } from "./SendTo";
 
 const CATEGORIES = [
   { name: "Photos", icon: <LucideImage size={17} /> },
@@ -129,7 +130,7 @@ export function FileDetails({
   onClose: () => void;
   onOpen: () => void;
   onReveal: () => void;
-  onSend: () => void;
+  onSend: (button: HTMLElement) => void;
   onShareToWeb: () => void;
   onVault: () => void;
   onTrash: () => void;
@@ -163,7 +164,7 @@ export function FileDetails({
           <LucideArrowUpRight size={16} />
           <span>Open</span>
         </button>
-        <button type="button" className="ns-pressable" style={{ ...btnStyle(theme, "neutral"), minHeight: 44 }} onClick={onSend}>
+        <button type="button" className="ns-pressable" style={{ ...btnStyle(theme, "neutral"), minHeight: 44 }} onClick={(e) => onSend(e.currentTarget)}>
           <LucideSend size={16} />
           <span>Send to a device</span>
         </button>
@@ -249,17 +250,22 @@ export function BrowseScreen(p: ScreenSharedProps) {
     .reduce((acc, f) => acc + f.size_bytes, 0);
   const allVisibleSelected = visibleSlice.length > 0 && visibleSlice.every((f) => selectedSet.has(f.path));
 
-  const sendPaths = async (paths: string[]) => {
-    setSelectedPaths([]);
-    await p.onStagePaths(paths, false);
-    p.onNavigateTab("transfer", "queue");
-  };
+  // The files for which the choice of devices is open, and the button it hangs on.
+  const [sending, setSending] = useState<{ paths: string[]; anchor: HTMLElement } | null>(null);
+  const askWho = (paths: string[], anchor: HTMLElement) => setSending((prev) => (prev?.anchor === anchor ? null : { paths, anchor }));
   const sharePaths = async (paths: string[]) => {
     setSelectedPaths([]);
     await p.onStagePaths(paths, true);
     p.onNavigateTab("connect", "web");
   };
   const askFor = (kind: "vault" | "trash", paths: string[], label: string) => setConfirmFileAction({ kind, paths, label });
+
+  const barAction = (icon: React.ReactNode, label: string, title: string, run: () => void, tone: "neutral" | "danger" = "neutral") => (
+    <button type="button" className="ns-pressable ns-bar-action" style={{ ...btnStyle(theme, tone), minHeight: 44 }} aria-label={title} title={title} onClick={run}>
+      {icon}
+      <span>{label}</span>
+    </button>
+  );
 
   return (
     <div className={openFile ? "ns-panes has-detail" : "ns-panes"}>
@@ -348,43 +354,10 @@ export function BrowseScreen(p: ScreenSharedProps) {
                     onChange={() => setSelectedPaths((prev) => toggleSelectAllBrowsePaths(prev, visibleSlice))}
                     style={{ accentColor: theme.accentSolid, width: 16, height: 16 }}
                   />
-                  <span>{selectedPaths.length > 0 ? `${selectedPaths.length} selected, ${formatBytes(selectedTotalBytes)}` : "Select all"}</span>
+                  <span>Select all</span>
                 </label>
                 <ChoiceMenu theme={theme} label="Sort files" options={SORT_OPTIONS} value={sortMode} onPick={setSortMode} />
               </div>
-
-              {selectedPaths.length > 0 && (
-                <div className="ns-batch-bar ns-reveal" style={{ background: theme.primaryContainer, color: theme.onPrimaryContainer }}>
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                    <button type="button" className="ns-pressable" style={btnStyle(theme, "primary")} onClick={() => void sendPaths([...selectedPaths])}>
-                      <LucideSend size={15} />
-                      <span>Send</span>
-                    </button>
-                    <button type="button" className="ns-pressable" style={btnStyle(theme, "neutral")} onClick={() => void sharePaths([...selectedPaths])}>
-                      Web link
-                    </button>
-                    <button
-                      type="button"
-                      className="ns-pressable"
-                      style={btnStyle(theme, "neutral")}
-                      onClick={() => askFor("vault", [...selectedPaths], countOf(selectedPaths.length, "file"))}
-                    >
-                      Move to Safe Vault
-                    </button>
-                    <button
-                      type="button"
-                      className="ns-pressable"
-                      style={btnStyle(theme, "danger")}
-                      onClick={() => askFor("trash", [...selectedPaths], countOf(selectedPaths.length, "file"))}
-                    >
-                      Move to Trash
-                    </button>
-                  </div>
-                  <button type="button" className="ns-pressable" style={btnStyle(theme, "text")} onClick={() => setSelectedPaths([])}>
-                    Clear
-                  </button>
-                </div>
-              )}
 
               {confirmFileAction && (
                 <div
@@ -467,7 +440,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
                         style={iconBtnStyle(theme)}
                         aria-label={`Send ${file.name}`}
                         title="Send to a device"
-                        onClick={() => void sendPaths([file.path])}
+                        onClick={(e) => askWho([file.path], e.currentTarget)}
                       >
                         <LucideSend size={17} color={theme.accentText} />
                       </button>
@@ -485,6 +458,51 @@ export function BrowseScreen(p: ScreenSharedProps) {
                   </button>
                 </div>
               )}
+
+              {selectedPaths.length > 0 && (
+                <div
+                  role="toolbar"
+                  aria-label="Chosen files"
+                  className="ns-send-bar ns-select-bar"
+                  style={{ background: theme.bgCard, boxShadow: theme.shadowOverlay }}
+                >
+                  <span style={{ flex: 1, minWidth: 0 }}>
+                    <span style={{ display: "block", fontSize: 14, fontWeight: 500 }}>{selectedPaths.length} selected</span>
+                    <span style={{ display: "block", fontSize: 12.5, color: theme.textMuted }}>{formatBytes(selectedTotalBytes)}</span>
+                  </span>
+                  <button
+                    type="button"
+                    className="ns-pressable"
+                    aria-haspopup="dialog"
+                    style={{ ...btnStyle(theme, "primary"), minHeight: 44, padding: "0 20px" }}
+                    onClick={(e) => askWho([...selectedPaths], e.currentTarget)}
+                  >
+                    <LucideSend size={16} />
+                    <span>Send</span>
+                  </button>
+                  {barAction(<LucideGlobe size={16} />, "Web link", "Share as web link", () => void sharePaths([...selectedPaths]))}
+                  {barAction(<LucideLock size={16} />, "To vault", "Move to Safe Vault", () =>
+                    askFor("vault", [...selectedPaths], countOf(selectedPaths.length, "file")),
+                  )}
+                  {barAction(
+                    <LucideTrash2 size={16} />,
+                    "Trash",
+                    "Move to Trash",
+                    () => askFor("trash", [...selectedPaths], countOf(selectedPaths.length, "file")),
+                    "danger",
+                  )}
+                  <button
+                    type="button"
+                    className="ns-pressable ns-icon-btn"
+                    style={iconBtnStyle(theme)}
+                    aria-label="Clear selection"
+                    title="Clear selection"
+                    onClick={() => setSelectedPaths([])}
+                  >
+                    <LucideX size={17} />
+                  </button>
+                </div>
+              )}
             </>
           )}
         </div>
@@ -499,10 +517,24 @@ export function BrowseScreen(p: ScreenSharedProps) {
           onClose={() => setOpenPath(null)}
           onOpen={() => void p.onOpenFile(openFile.path)}
           onReveal={() => void p.onRevealInFolder(openFile.path)}
-          onSend={() => void sendPaths([openFile.path])}
+          onSend={(button) => askWho([openFile.path], button)}
           onShareToWeb={() => void sharePaths([openFile.path])}
           onVault={() => askFor("vault", [openFile.path], `"${openFile.name}"`)}
           onTrash={() => askFor("trash", [openFile.path], `"${openFile.name}"`)}
+        />
+      )}
+
+      {sending && (
+        <SendToPopover
+          key={sending.paths.join("\n")}
+          p={p}
+          anchor={sending.anchor}
+          onSend={(ids) => {
+            setSelectedPaths([]);
+            void p.onSendToDevices(ids, sending.paths);
+          }}
+          onWebLink={() => void sharePaths(sending.paths)}
+          onClose={() => setSending(null)}
         />
       )}
     </div>

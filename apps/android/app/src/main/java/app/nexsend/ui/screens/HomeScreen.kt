@@ -1,5 +1,11 @@
 package app.nexsend.ui.screens
 
+import androidx.compose.ui.zIndex
+import app.nexsend.ui.components.clearOf
+import app.nexsend.ui.components.SendToSheet
+import app.nexsend.ui.components.SendBar
+import app.nexsend.ui.components.PageBar
+import app.nexsend.ui.components.FloatingPageBar
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -106,6 +112,8 @@ fun HomeScreen(
     onQueueForOfflinePeer: (String, String) -> Unit = { _, _ -> },
     onSyncClipboardToMyDevices: () -> Unit = {},
     onRemoveStaged: (StagedFileUiModel) -> Unit = {},
+    onSendStaged: (List<PeerUiModel>) -> Unit = {},
+    onShareStagedAsLink: () -> Unit = {},
 ) {
     val s = soft
 
@@ -335,10 +343,46 @@ fun HomeScreen(
     // As a list: every device. With the radar: the devices it has no room for.
     val listedPeers = if (nearbyAsList) sortedNearbyPeers else sortedNearbyPeers.drop(SoftRadarCapacity)
 
+    // Files that wait can go to one device, several or all from here too.
+    val sendBar = remember { PageBar(replacesDock = false) }
+    var choosingDevices by remember { mutableStateOf(false) }
+    val included = remember(state.stagedItems) { state.stagedItems.filter { !it.isPaused } }
+    val includedBytes = included.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+    Box(Modifier.fillMaxSize().zIndex(1f)) {
+        FloatingPageBar(visible = stagedCount > 0, bar = sendBar) {
+            SendBar(
+                included = included.size,
+                total = stagedCount,
+                totalBytes = includedBytes,
+                onSend = { choosingDevices = true },
+            )
+        }
+    }
+    if (choosingDevices) {
+        SendToSheet(
+            nearby = state.nearbyPeers,
+            fileCount = included.size,
+            totalBytes = includedBytes,
+            onSend = { devices ->
+                choosingDevices = false
+                onSendStaged(devices)
+            },
+            onWebLink = {
+                choosingDevices = false
+                onShareStagedAsLink()
+            },
+            onPairWithQr = {
+                choosingDevices = false
+                onScanQr()
+            },
+            onDismiss = { choosingDevices = false },
+        )
+    }
+
     LazyColumn(
         state = rememberSceneryListState(),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = contentPadding,
+        contentPadding = contentPadding.clearOf(sendBar.takeIf { stagedCount > 0 }),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item(key = "title") {

@@ -35,6 +35,7 @@ import {
   UtilitiesScreen,
 } from "../components/Screens";
 import { FileDetails } from "../components/screens/Files";
+import { devicesToSendTo, sendToLabel } from "../components/screens/SendTo";
 import {
   ReceiveChoices,
   currentVisibilityChoice,
@@ -191,9 +192,7 @@ function makeScreenProps(
     setSearchQuery: () => {},
     selectedPeerId: "",
     setSelectedPeerId: () => {},
-    selectedMultiPeerIds: ["peer-1", "peer-2"],
-    onToggleMultiPeerId: () => {},
-    onSendStagedToMultiplePeers: noopAsync,
+    onSendToDevices: noopAsync,
     downloads: [],
     selectedCategory: "All",
     setSelectedCategory: () => {},
@@ -214,7 +213,6 @@ function makeScreenProps(
     onPickAndStage: async () => false,
     onStagePaths: noopAsync,
     onShareStagedToWeb: noopAsync,
-    onSendStagedToPeer: noopAsync,
     onRetryTransfer: noopAsync,
     onShareStagedToRoom: noopAsync,
     onScanNetwork: noopAsync,
@@ -531,7 +529,7 @@ test("Settings can forget one device and clear the rest", () => {
   assert.doesNotMatch(settingsPage("devices", makeScreenProps({ trusted_devices: [record("mine", "MyDevice")] })), /Clear devices/);
 });
 
-test("Radar positions up to 8 peers without overlapping YOU or each other, and MultipleRecipients mode exposes checkboxes", () => {
+test("Radar positions up to 8 peers without overlapping YOU or each other, and Home sends what waits to one device, several or all", () => {
   const pts = computeRadarPeerPositions(8);
   assert.equal(pts.length, 8);
   for (let i = 0; i < pts.length; i += 1) {
@@ -543,15 +541,40 @@ test("Radar positions up to 8 peers without overlapping YOU or each other, and M
     }
   }
 
-  const base = makeMockSnapshot();
-  const multiProps = makeScreenProps({
-    nearby_devices: Array.from({ length: 8 }, (_, idx) => makeMockPeer(idx + 1)),
-    settings: { ...base.settings, send_mode: "MultipleRecipients" },
-  });
-  const html = renderToStaticMarkup(<StartScreen {...multiProps} />);
-  assert.match(html, /2 devices chosen/);
-  assert.match(html, /to 2 devices/);
-  assert.match(html, /aria-label="Select Device 1 Workstation"/);
+  const nearby_devices = Array.from({ length: 8 }, (_, idx) => makeMockPeer(idx + 1));
+  const waiting = renderToStaticMarkup(<StartScreen {...makeScreenProps({ nearby_devices, staged_send_items: [stagedFile] })} />);
+  assert.match(waiting, /aria-haspopup="dialog"[^>]*>.*?Send to…/);
+  assert.match(renderToStaticMarkup(<StartScreen {...makeScreenProps({ nearby_devices })} />), /Choose files</);
+});
+
+test("The choice of devices names who gets the files, and only a lone device is ticked by itself", () => {
+  const [one, two, three] = [makeMockPeer(1), makeMockPeer(2), makeMockPeer(3)];
+  const all = [one, two, three];
+  const idOf = (d: DiscoveredDevice) => d.profile.device_id;
+  assert.equal(sendToLabel(all, []), "Choose a device");
+  assert.equal(sendToLabel(all, [idOf(two)]), `Send to ${two.profile.display_name}`);
+  assert.equal(sendToLabel(all, [idOf(one), idOf(three)]), "Send to 2 devices");
+  assert.equal(sendToLabel(all, all.map(idOf)), "Send to all 3 devices");
+  // A device that went away is not counted.
+  assert.equal(sendToLabel([one], [idOf(one), idOf(two)]), `Send to ${one.profile.display_name}`);
+
+  const blocked: DiscoveredDevice = { ...three, trust_level: "Blocked" };
+  assert.deepEqual(devicesToSendTo(makeMockSnapshot({ nearby_devices: [one, blocked] })).map(idOf), [idOf(one)]);
+
+  const queue = (nearby_devices: DiscoveredDevice[], selectedPeerId = "") =>
+    renderToStaticMarkup(
+      <TransferScreen
+        {...makeScreenProps({ nearby_devices, staged_send_items: [stagedFile] }, { selectedPeerId, sections: { transfer: "queue" } })}
+      />,
+    );
+  const ticked = (html: string) => [...html.matchAll(/role="checkbox" aria-checked="true"/g)].length;
+  assert.equal(ticked(queue([one])), 1);
+  assert.match(queue([one]), new RegExp(`Send to ${one.profile.display_name}`));
+  assert.doesNotMatch(queue([one]), /All devices/);
+  assert.equal(ticked(queue(all)), 0);
+  assert.match(queue(all), /aria-label="All devices"/);
+  assert.match(queue(all), /Send to…/);
+  assert.equal(ticked(queue(all, idOf(two))), 1);
 });
 
 test("TransferScreen opens on what is moving and keeps history, with Retry, in its menu", () => {
@@ -1335,20 +1358,16 @@ test("Basic view keeps everyday controls and leaves the advanced ones behind the
   assert.deepEqual(menuLabels(found), ["Network"]);
   assert.match(found, /Ports and firewall/);
 
-  // Home: folder sync and the send mode are advanced; visibility and auto-accept are not.
+  // Home: folder sync is advanced; visibility and auto-accept are not.
   const basicHome = renderToStaticMarkup(<StartScreen {...withView(false)} />);
-  assert.doesNotMatch(basicHome, /aria-label="Send to:/);
   assert.match(basicHome, /aria-label="Visibility: /);
   assert.match(basicHome, /aria-label="Auto-accept: Ask every time"/);
-  assert.match(renderToStaticMarkup(<StartScreen {...withView(true)} />), /aria-label="Send to: One device"/);
   assert.doesNotMatch(renderToStaticMarkup(<StartScreen {...withView(false)} selectedPeerId="peer-1" />), /Sync a folder/);
 
   // Transfers: the files, the target and adding a device stay; speed details are advanced.
   const queue = { sections: { transfer: "queue" }, snapshot: makeMockSnapshot({ staged_send_items: [stagedFile] }) };
   const basicQueue = renderToStaticMarkup(<TransferScreen {...withView(false)} {...queue} />);
   assert.match(basicQueue, /Add by code or address/);
-  assert.doesNotMatch(basicQueue, /aria-label="Send to: One device"/);
-  assert.match(renderToStaticMarkup(<TransferScreen {...withView(true)} {...queue} />), /aria-label="Send to: One device"/);
   const activePage = { sections: { transfer: "active" } };
   assert.doesNotMatch(renderToStaticMarkup(<TransferScreen {...withView(false)} {...activePage} />), /Change speed settings/);
   assert.match(renderToStaticMarkup(<TransferScreen {...withView(true)} {...activePage} />), /Change speed settings/);
@@ -1359,16 +1378,6 @@ test("Basic view keeps everyday controls and leaves the advanced ones behind the
     renderToStaticMarkup(<CrossPlatformScreen {...withView(false)} sections={{ connect: "web" }} />),
     /Ask me before a new visitor gets in/,
   );
-});
-
-test("A mode chosen in the advanced view stays reachable after the advanced view is turned off", () => {
-  const base = makeMockSnapshot();
-  const multi = makeScreenProps(
-    { settings: { ...base.settings, send_mode: "MultipleRecipients" }, staged_send_items: [stagedFile] },
-    { showAdvanced: false, sections: { transfer: "queue" } },
-  );
-  assert.match(renderToStaticMarkup(<StartScreen {...multi} />), /aria-label="Send to: Several devices"/);
-  assert.match(renderToStaticMarkup(<TransferScreen {...multi} />), /aria-label="Send to: Several devices"/);
 });
 
 test("Visibility offers every choice, and each one can be picked while the 10-minute timer runs", () => {

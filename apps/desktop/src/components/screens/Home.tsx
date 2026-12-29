@@ -34,7 +34,6 @@ import {
   ChoiceMenu,
   EmptyState,
   HistoryPicture,
-  SEND_MODE_OPTIONS,
   ScreenSharedProps,
   SectionHeader,
   StatusChip,
@@ -53,6 +52,7 @@ import {
   visibilityCommand,
   visibilityOptions,
 } from "./shared";
+import { SendToPopover, shareStagedAsLink } from "./SendTo";
 
 const fileNameOf = (path: string): string => path.split(/[\\/]/).pop() || path;
 
@@ -214,12 +214,10 @@ export function StartScreen(p: ScreenSharedProps) {
   const { theme, snapshot } = p;
   const { here, away } = buildDeviceEntries(snapshot, p.searchQuery);
   const selected = [...here, ...away].find((entry) => entry.id === p.selectedPeerId) ?? null;
-  const isMulti = snapshot.settings.send_mode === "MultipleRecipients";
 
   const deviceRow = (entry: DeviceEntry) => {
     const active = entry.id === selected?.id;
     const isBlocked = entry.trust === "Blocked";
-    const picture = <DeviceAvatar platform={entry.platform} form={entry.form} seed={entry.name} theme={theme} size={40} />;
     return (
       <div
         key={entry.id}
@@ -227,21 +225,8 @@ export function StartScreen(p: ScreenSharedProps) {
         data-peer-drop-id={entry.live && !isBlocked ? entry.id : undefined}
         style={{ opacity: isBlocked ? 0.6 : 1 }}
       >
-        {isMulti && entry.live && (
-          <label className="ns-pick" title={`Select ${entry.name}`}>
-            <input
-              type="checkbox"
-              disabled={isBlocked}
-              checked={p.selectedMultiPeerIds.includes(entry.id)}
-              onChange={() => p.onToggleMultiPeerId(entry.id)}
-              aria-label={`Select ${entry.name}`}
-              style={{ accentColor: theme.accentSolid }}
-            />
-            {picture}
-          </label>
-        )}
         <button type="button" aria-current={active ? "true" : undefined} onClick={() => p.setSelectedPeerId(entry.id)}>
-          {!(isMulti && entry.live) && picture}
+          <DeviceAvatar platform={entry.platform} form={entry.form} seed={entry.name} theme={theme} size={40} />
           <span style={{ minWidth: 0, flex: 1 }}>
             <span style={{ fontSize: 13.5, fontWeight: 500, lineHeight: 1.3, ...clampLines(2) }}>{entry.name}</span>
             <span style={{ display: "block", fontSize: 12, color: theme.textMuted, marginTop: 1 }}>
@@ -461,7 +446,7 @@ function DeviceView(p: ScreenSharedProps & { entry: DeviceEntry }) {
               style={{ ...btnStyle(theme, "primary"), minHeight: 46, padding: "0 22px", fontSize: 14.5 }}
               onClick={() =>
                 void (isHere
-                  ? p.onSendStagedToPeer(entry.id)
+                  ? p.onSendToDevices([entry.id])
                   : p.onQueueForOfflinePeer
                   ? p.onQueueForOfflinePeer(entry.id)
                   : p.onDispatch({ command: "queue_for_offline_peer", target_device_id: entry.id, paths: [] }))
@@ -559,38 +544,13 @@ function useRecentCount(): number {
 function Overview(p: ScreenSharedProps & { here: DeviceEntry[] }) {
   const { theme, snapshot, here } = p;
   const [codeRevealed, setCodeRevealed] = useState(false);
-  const sendMode = snapshot.settings.send_mode;
-  const isMulti = sendMode === "MultipleRecipients";
-  const isWebLink = sendMode === "ShareViaLink";
   const staged = snapshot.staged_send_items;
   const stagedBytes = staged.reduce((sum, item) => sum + item.size_bytes, 0);
-  const chosen = p.selectedMultiPeerIds;
   const asList = p.nearbyView === "list";
   const recentShown = useRecentCount();
 
-  const publishToWeb = async () => {
-    if (staged.length > 0) {
-      await p.onShareStagedToWeb();
-    } else if (!(await p.onPickAndStage(false, false, true))) {
-      // Picker cancelled: do not start the web server or leave the screen with nothing shared.
-      return;
-    }
-    if (snapshot.browser_share.status !== "Running") {
-      await p.onDispatch({ command: "set_browser_share_status", status: "Running" });
-    }
-    p.onNavigateTab("connect", "web");
-  };
-
-  const primary = isWebLink
-    ? { label: staged.length > 0 ? `Publish ${countOf(staged.length, "file")} as a link` : "Choose files for a link", run: publishToWeb }
-    : isMulti && chosen.length > 0
-    ? {
-        label: `${staged.length > 0 ? "Send" : "Choose files and send"} to ${countOf(chosen.length, "device")}`,
-        run: () => p.onSendStagedToMultiplePeers(chosen),
-      }
-    : staged.length > 0
-    ? { label: "Choose a device", run: async () => p.onNavigateTab("transfer", "queue") }
-    : { label: "Choose files", run: async () => void (await p.onPickAndStage(false, false)) };
+  // The button the choice of devices hangs on, while it is open.
+  const [sendAnchor, setSendAnchor] = useState<HTMLElement | null>(null);
 
   return (
     <div className="ns-overview">
@@ -617,9 +577,7 @@ function Overview(p: ScreenSharedProps & { here: DeviceEntry[] }) {
             </div>
             <p style={{ margin: "6px 0 0", fontSize: 13.5, lineHeight: 1.45, color: theme.textMuted }}>
               {staged.length > 0
-                ? `${formatBytes(stagedBytes)}. ${
-                    isWebLink ? "Publish them as a link." : isMulti ? "Tick the devices that should get them." : "Now click the device that should get them."
-                  }`
+                ? `${formatBytes(stagedBytes)}. Send them to one device, several or all.`
                 : "Drop them on a device or anywhere in this window. They travel encrypted, end to end."}
             </p>
           </div>
@@ -630,12 +588,26 @@ function Overview(p: ScreenSharedProps & { here: DeviceEntry[] }) {
             <button
               className="ns-pressable"
               style={{ ...btnStyle(theme, "primary"), minHeight: 46, padding: "0 22px", fontSize: 14.5 }}
-              onClick={() => void primary.run()}
+              aria-haspopup={staged.length > 0 ? "dialog" : undefined}
+              onClick={(e) => {
+                const button = e.currentTarget;
+                if (staged.length > 0) setSendAnchor((prev) => (prev ? null : button));
+                else void p.onPickAndStage(false, false);
+              }}
             >
               <LucideSend size={17} />
-              <span>{primary.label}</span>
+              <span>{staged.length > 0 ? "Send to…" : "Choose files"}</span>
             </button>
-            <button className="ns-pressable" style={{ ...btnStyle(theme, "neutral"), minHeight: 46 }} onClick={() => void p.onPickAndStage(true, false, isWebLink)}>
+            {sendAnchor && staged.length > 0 && (
+              <SendToPopover
+                p={p}
+                anchor={sendAnchor}
+                onSend={(ids) => void p.onSendToDevices(ids)}
+                onWebLink={() => void shareStagedAsLink(p)}
+                onClose={() => setSendAnchor(null)}
+              />
+            )}
+            <button className="ns-pressable" style={{ ...btnStyle(theme, "neutral"), minHeight: 46 }} onClick={() => void p.onPickAndStage(true, false)}>
               <LucideFolderPlus size={16} />
               <span>Folder</span>
             </button>
@@ -660,23 +632,6 @@ function Overview(p: ScreenSharedProps & { here: DeviceEntry[] }) {
             </button>
           </SectionHeader>
           <div className="ns-glass-card ns-card" style={{ ...cardStyle(theme), padding: 12, display: "grid", gap: 12 }}>
-            {isMulti && here.length > 0 && (
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-                <span style={{ fontSize: 13, fontWeight: 500 }}>{countOf(chosen.length, "device")} chosen</span>
-                <button
-                  type="button"
-                  className="ns-pressable"
-                  style={btnStyle(theme, "text")}
-                  onClick={() => {
-                    const ids = here.filter((d) => d.trust !== "Blocked").map((d) => d.id);
-                    const all = ids.length > 0 && ids.every((id) => chosen.includes(id));
-                    for (const id of ids) if (all === chosen.includes(id)) p.onToggleMultiPeerId(id);
-                  }}
-                >
-                  Choose all or none
-                </button>
-              </div>
-            )}
             {here.length === 0 && !p.searchQuery.trim() && (
               <div style={{ display: "grid", gap: 10, padding: "6px 6px 8px" }}>
                 <div style={{ fontSize: 16, fontWeight: 500, letterSpacing: "-0.02em" }}>No devices found yet</div>
@@ -724,18 +679,6 @@ function Overview(p: ScreenSharedProps & { here: DeviceEntry[] }) {
               value={snapshot.settings.quick_save_mode}
               onPick={(mode) => void p.onDispatch({ command: "set_quick_save_mode", mode })}
             />
-            {/* Stays visible while a non-default mode is active, so it can always be switched back. */}
-            {(p.showAdvanced || sendMode !== "SingleRecipient") && (
-              <ChoiceMenu
-                theme={theme}
-                row
-                label="Send to"
-                icon={<LucideSend size={18} />}
-                options={SEND_MODE_OPTIONS}
-                value={sendMode}
-                onPick={(mode) => void p.onDispatch({ command: "set_send_mode", mode })}
-              />
-            )}
             <div>
               <button
                 type="button"
@@ -786,32 +729,29 @@ function Overview(p: ScreenSharedProps & { here: DeviceEntry[] }) {
 
 /** The devices around this one as rows: every one of them, where the radar has room for eight. */
 function NearbyList(p: ScreenSharedProps & { here: DeviceEntry[] }) {
-  const { theme, snapshot, here } = p;
-  const isMulti = snapshot.settings.send_mode === "MultipleRecipients";
+  const { theme, here } = p;
   return (
     <div className="ns-nearby-list">
       {here.map((entry) => {
         const isBlocked = entry.trust === "Blocked";
-        const isTicked = isMulti && p.selectedMultiPeerIds.includes(entry.id);
         return (
           <button
             key={entry.id}
             type="button"
             data-peer-drop-id={!isBlocked ? entry.id : undefined}
             className="ns-option"
-            title={isMulti ? `Choose ${entry.name}` : `Send to ${entry.name}`}
-            aria-pressed={isMulti ? isTicked : undefined}
+            title={`Send to ${entry.name}`}
             style={{ opacity: isBlocked ? 0.6 : 1 }}
-            onClick={() => (isMulti && !isBlocked ? p.onToggleMultiPeerId(entry.id) : p.setSelectedPeerId(entry.id))}
+            onClick={() => p.setSelectedPeerId(entry.id)}
           >
-            <DeviceAvatar platform={entry.platform} form={entry.form} seed={entry.name} theme={theme} size={44} selected={isTicked} />
+            <DeviceAvatar platform={entry.platform} form={entry.form} seed={entry.name} theme={theme} size={44} />
             <span style={{ minWidth: 0, flex: 1 }}>
               <span style={{ fontSize: 13.5, fontWeight: 500, lineHeight: 1.3, ...clampLines(2) }}>{entry.name}</span>
               <span style={{ display: "block", fontSize: 12.5, color: theme.textMuted, marginTop: 1 }}>
                 {platformLabel(entry.platform)} · {trustLabel(entry.trust)}
               </span>
             </span>
-            {!isMulti && !isBlocked && (
+            {!isBlocked && (
               <span aria-hidden="true" style={{ color: theme.textMuted, display: "inline-flex" }}>
                 <LucideSend size={16} />
               </span>
@@ -826,10 +766,9 @@ function NearbyList(p: ScreenSharedProps & { here: DeviceEntry[] }) {
 /** The positions are made for a radar 320 pixels high, and drawn a tenth further out. */
 const RADAR_SHARE = (1.1 / 320) * 100;
 
-/** The devices around this one. Click one to open it; in "several devices" mode, to tick it. */
+/** The devices around this one. Click one to open it. */
 function Radar(p: ScreenSharedProps & { here: DeviceEntry[] }) {
   const { theme, snapshot, here } = p;
-  const isMulti = snapshot.settings.send_mode === "MultipleRecipients";
   const shown = here.slice(0, 8);
   const positions = computeRadarPeerPositions(shown.length);
   return (
@@ -882,17 +821,15 @@ function Radar(p: ScreenSharedProps & { here: DeviceEntry[] }) {
       {shown.map((entry, idx) => {
         const pos = positions[idx];
         const isBlocked = entry.trust === "Blocked";
-        const isTicked = isMulti && p.selectedMultiPeerIds.includes(entry.id);
         return (
           <button
             key={entry.id}
             type="button"
             data-peer-drop-id={!isBlocked ? entry.id : undefined}
             className="ns-radar-node"
-            onClick={() => (isMulti && !isBlocked ? p.onToggleMultiPeerId(entry.id) : p.setSelectedPeerId(entry.id))}
-            title={isMulti ? `Choose ${entry.name}` : `Send to ${entry.name}`}
+            onClick={() => p.setSelectedPeerId(entry.id)}
+            title={`Send to ${entry.name}`}
             aria-label={entry.name}
-            aria-pressed={isMulti ? isTicked : undefined}
             style={{
               position: "absolute",
               // In shares of the radar, so the devices keep their places when it grows.
@@ -902,9 +839,9 @@ function Radar(p: ScreenSharedProps & { here: DeviceEntry[] }) {
             }}
           >
             <span style={{ display: "block" }}>
-              <DeviceAvatar platform={entry.platform} form={entry.form} seed={entry.name} theme={theme} size="clamp(52px, 15cqmin, 80px)" selected={isTicked} />
+              <DeviceAvatar platform={entry.platform} form={entry.form} seed={entry.name} theme={theme} size="clamp(52px, 15cqmin, 80px)" />
             </span>
-            <span className="ns-radar-name" style={{ color: isTicked ? theme.accentText : theme.textPrimary }}>
+            <span className="ns-radar-name" style={{ color: theme.textPrimary }}>
               {entry.name}
             </span>
           </button>

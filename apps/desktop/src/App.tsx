@@ -135,7 +135,6 @@ export function NexSendDesktopApp({
   const [deviceMenuAnchor, setDeviceMenuAnchor] = useState<HTMLElement | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedPeerId, setSelectedPeerId] = useState("");
-  const [selectedMultiPeerIds, setSelectedMultiPeerIds] = useState<string[]>([]);
   const [downloads, setDownloads] = useState<DesktopFileEntry[]>([]);
   const [selectedCategory, setSelectedCategory] = useState("All");
   const [storageReport, setStorageReport] = useState<DesktopStorageReport | null>(null);
@@ -222,14 +221,6 @@ export function NexSendDesktopApp({
     if (shellEl) shellEl.inert = anyModalOpen;
     if (dockEl) dockEl.inert = anyModalOpen;
   }, [anyModalOpen]);
-
-  const nearbyDevices = snapshot?.nearby_devices;
-  useEffect(() => {
-    if (!nearbyDevices) return;
-    const liveIds = new Set(nearbyDevices.map((d) => d.profile.device_id));
-    // Keep the same array when nothing was removed: a new one would render the app again.
-    setSelectedMultiPeerIds((prev) => (prev.every((id) => liveIds.has(id)) ? prev : prev.filter((id) => liveIds.has(id))));
-  }, [nearbyDevices]);
 
   const openScreen = useCallback((next: TabId, section?: string) => {
     setTab(next);
@@ -635,68 +626,40 @@ export function NexSendDesktopApp({
     }
   }, [applySnapshotWithQr, notify]);
 
-  const toggleMultiPeerId = useCallback((deviceId: string) => {
-    setSelectedMultiPeerIds((prev) =>
-      prev.includes(deviceId) ? prev.filter((id) => id !== deviceId) : [...prev, deviceId],
-    );
-  }, []);
-
-  const sendStagedToPeer = useCallback(
-    async (deviceId: string) => {
+  /**
+   * Sends to every one of `deviceIds`: the files at `paths`, or everything that waits in the
+   * queue. With an empty queue it asks for files first.
+   */
+  const sendToDevices = useCallback(
+    async (deviceIds: string[], paths?: string[]) => {
       const snapshot = snapshotRef.current;
-      if (!snapshot) return;
+      if (!snapshot || deviceIds.length === 0) return;
       try {
-        let itemRefs = snapshot.staged_send_items.map((i) => i.file_id);
-        if (itemRefs.length === 0) {
-          const picked = await desktopApi.pickPaths(false);
-          if (picked.length === 0) return;
-          const staged = await desktopApi.stagePaths(picked, false);
-          applySnapshotWithQr(staged);
-          itemRefs = staged.snapshot.staged_send_items.map((i) => i.file_id);
+        let files = paths ?? snapshot.staged_send_items.map((i) => i.file_id);
+        if (files.length === 0) files = await desktopApi.pickPaths(false);
+        if (files.length === 0) return;
+        if (paths || snapshot.staged_send_items.length === 0) {
+          // In the queue first: what cannot be delivered is found there again.
+          applySnapshotWithQr(await desktopApi.stagePaths(files, false));
         }
-        const res = await desktopApi.sendToPeer(deviceId, itemRefs);
-        notify(`Sending ${countOf(itemRefs.length, "file")} to ${res.peer_name}`);
+        const results = await Promise.allSettled(deviceIds.map((id) => desktopApi.sendToPeer(id, files)));
+        const started = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+        const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+        const reason = failed && (failed.reason instanceof Error ? failed.reason.message : String(failed.reason));
+        if (started.length === 0) {
+          notify(reason ?? "Could not send to these devices.");
+          return;
+        }
+        const to =
+          started.length === 1 && !failed ? started[0].peer_name : countOf(started.length, "device");
+        notify(`Sending ${countOf(files.length, "file")} to ${to}${reason ? `. Not to all: ${reason}` : ""}`);
         openScreen("transfer", "active");
         void refreshSnapshot();
       } catch (err) {
         notify(err instanceof Error ? err.message : String(err));
       }
     },
-    [applySnapshotWithQr, notify, refreshSnapshot],
-  );
-
-  const sendStagedToMultiplePeers = useCallback(
-    async (deviceIds: string[]) => {
-      const snapshot = snapshotRef.current;
-      if (!snapshot || deviceIds.length === 0) return;
-      try {
-        let itemRefs = snapshot.staged_send_items.map((i) => i.file_id);
-        if (itemRefs.length === 0) {
-          const picked = await desktopApi.pickPaths(false);
-          if (picked.length === 0) return;
-          const staged = await desktopApi.stagePaths(picked, false);
-          applySnapshotWithQr(staged);
-          itemRefs = staged.snapshot.staged_send_items.map((i) => i.file_id);
-        }
-        const results = await Promise.allSettled(
-          deviceIds.map((id) => desktopApi.sendToPeer(id, itemRefs)),
-        );
-        const okCount = results.filter((r) => r.status === "fulfilled").length;
-        if (okCount > 0) {
-          notify(`Sending ${countOf(itemRefs.length, "file")} to ${countOf(okCount, "device")}`);
-          openScreen("transfer", "active");
-          void refreshSnapshot();
-        } else {
-          const firstRejected = results.find((r) => r.status === "rejected") as
-            | PromiseRejectedResult
-            | undefined;
-          notify(firstRejected ? String(firstRejected.reason) : "Could not send to selected devices.");
-        }
-      } catch (err) {
-        notify(err instanceof Error ? err.message : String(err));
-      }
-    },
-    [applySnapshotWithQr, notify, refreshSnapshot],
+    [applySnapshotWithQr, notify, openScreen, refreshSnapshot],
   );
 
   const handleRetryTransfer = useCallback(
@@ -727,8 +690,8 @@ export function NexSendDesktopApp({
       );
       return;
     }
-    await sendStagedToMultiplePeers(targetIds);
-  }, [notify, sendStagedToMultiplePeers]);
+    await sendToDevices(targetIds);
+  }, [notify, sendToDevices]);
 
   const copyText = useCallback(
     (value: string, label: string) => {
@@ -1390,9 +1353,7 @@ export function NexSendDesktopApp({
     setSearchQuery,
     selectedPeerId,
     setSelectedPeerId,
-    selectedMultiPeerIds,
-    onToggleMultiPeerId: toggleMultiPeerId,
-    onSendStagedToMultiplePeers: sendStagedToMultiplePeers,
+    onSendToDevices: sendToDevices,
     downloads,
     selectedCategory,
     setSelectedCategory,
@@ -1404,7 +1365,6 @@ export function NexSendDesktopApp({
     onPickAndStage: pickAndStage,
     onStagePaths: stagePaths,
     onShareStagedToWeb: shareStagedToWeb,
-    onSendStagedToPeer: sendStagedToPeer,
     onRetryTransfer: handleRetryTransfer,
     onShareStagedToRoom: handleShareStagedToRoom,
     onScanNetwork: handleScanNetwork,

@@ -24,6 +24,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -56,7 +57,13 @@ import app.nexsend.ui.art.rememberSceneryListState
 import app.nexsend.ui.components.FilePicture
 import app.nexsend.ui.components.HistoryAction
 import app.nexsend.ui.components.HistoryMenuButton
+import app.nexsend.ui.components.FloatingPageBar
 import app.nexsend.ui.components.LucideIcons
+import app.nexsend.ui.components.PageBar
+import app.nexsend.ui.components.SendBar
+import app.nexsend.ui.components.SendToSheet
+import app.nexsend.ui.components.clearOf
+import app.nexsend.ui.components.devicesToSendTo
 import app.nexsend.ui.components.countOf
 import app.nexsend.ui.components.trustLabel
 import app.nexsend.ui.soft.SoftAnimatedItem
@@ -82,6 +89,9 @@ import app.nexsend.ui.soft.SoftTransferHeroCard
 import app.nexsend.ui.theme.SoftType
 import app.nexsend.ui.theme.soft
 
+/** What the list shows down to the card with the devices. */
+private val SendCardAndAbove = setOf<Any>("title", "header", "stagingNotice", "stagedSendHub")
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TransferScreen(
@@ -105,9 +115,7 @@ fun TransferScreen(
         orderedTransfers.filter { !it.isTerminal }
     }
     val primaryActive = orderedTransfers.firstOrNull()
-    val reachablePeers = remember(state.nearbyPeers) {
-        state.nearbyPeers.filter { trustLabel(it.trustLevel) != "Blocked" }
-    }
+    val reachablePeers = remember(state.nearbyPeers) { devicesToSendTo(state.nearbyPeers) }
     var confirmClearHistory by remember { mutableStateOf(false) }
     // 0 = in progress, 1 = ready to send, 2 = history
     var selectedSegment by rememberSaveable {
@@ -129,10 +137,22 @@ fun TransferScreen(
         state.stagedItems.count { !it.isPaused }
     }
 
+    // Once the card with the devices has left the screen, a bar at the bottom takes over.
+    val listState = rememberSceneryListState()
+    val sendBar = remember { PageBar(replacesDock = false) }
+    val devicesOutOfSight by remember(listState) {
+        derivedStateOf {
+            val shown = listState.layoutInfo.visibleItemsInfo
+            shown.isNotEmpty() && shown.none { it.key in SendCardAndAbove }
+        }
+    }
+    val showSendBar = selectedSegment == 1 && state.stagedItems.isNotEmpty() && devicesOutOfSight
+    var choosingDevices by remember { mutableStateOf(false) }
+
     LazyColumn(
-        state = rememberSceneryListState(),
+        state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = contentPadding,
+        contentPadding = contentPadding.clearOf(sendBar.takeIf { selectedSegment == 1 && state.stagedItems.isNotEmpty() }),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item(key = "title") {
@@ -410,6 +430,16 @@ fun TransferScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        if (reachablePeers.size > 1) {
+                            SoftButton(
+                                label = "Several or all",
+                                leadingIcon = LucideIcons.TabletSmartphone,
+                                variant = SoftButtonVariant.OnPastelWhite,
+                                enabled = enabledStagedCount > 0,
+                                onClick = { choosingDevices = true },
+                                modifier = Modifier.testTag("send_several_btn"),
+                            )
+                        }
                         SoftButton(
                             label = "Scan QR",
                             leadingIcon = LucideIcons.QrCode,
@@ -631,6 +661,40 @@ fun TransferScreen(
                 }
             }
         }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        FloatingPageBar(visible = showSendBar, bar = sendBar) {
+            SendBar(
+                included = enabledStagedCount,
+                total = state.stagedItems.size,
+                totalBytes = state.stagedItems.filter { !it.isPaused }.sumOf { it.sizeBytes.coerceAtLeast(0L) },
+                onSend = { choosingDevices = true },
+            )
+        }
+    }
+
+    if (choosingDevices) {
+        SendToSheet(
+            nearby = state.nearbyPeers,
+            fileCount = enabledStagedCount,
+            totalBytes = state.stagedItems.filter { !it.isPaused }.sumOf { it.sizeBytes.coerceAtLeast(0L) },
+            onSend = { devices ->
+                choosingDevices = false
+                bridge.sendStagedToPeers(devices)
+                selectedSegment = 0
+            },
+            onWebLink = {
+                choosingDevices = false
+                if (!state.browserShareRunning) bridge.setBrowserShareStatus(true)
+                onOpenWebShare()
+            },
+            onPairWithQr = {
+                choosingDevices = false
+                onOpenQrScanner()
+            },
+            onDismiss = { choosingDevices = false },
+        )
     }
 
     if (confirmClearHistory) {

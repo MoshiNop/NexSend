@@ -24,6 +24,7 @@ import {
   LucideCheck,
   LucideFileText,
   LucideFolderPlus,
+  LucideGlobe,
   LucideHash,
   LucidePlus,
   LucideRotateCw,
@@ -38,7 +39,6 @@ import {
   EmptyState,
   HistoryPicture,
   PaneMenu,
-  SEND_MODE_OPTIONS,
   ScreenSharedProps,
   SectionHeader,
   StatusChip,
@@ -57,6 +57,7 @@ import {
   protocolName,
   trustLabel,
 } from "./shared";
+import { DeviceChoiceRows, SendToPopover, devicesToSendTo, sendToLabel, shareStagedAsLink, useDeviceChoice } from "./SendTo";
 
 /**
  * Memoized active transfer item row so 15 Hz progress ticks
@@ -365,8 +366,6 @@ export function TransferScreen(p: ScreenSharedProps) {
     .filter((t) => !autoClearedIds.includes(t.transfer_id))
     .sort((a, b) => Number(isTransferTerminalStatus(a.status)) - Number(isTransferTerminalStatus(b.status)));
   const primaryTransfer = active[0] ?? null;
-  const isMulti = snapshot.settings.send_mode === "MultipleRecipients";
-  const isWebLinkMode = snapshot.settings.send_mode === "ShareViaLink";
   const staged = snapshot.staged_send_items;
 
   // Opened without a choice, the screen shows what matters most right now.
@@ -958,29 +957,13 @@ export function TransferScreen(p: ScreenSharedProps) {
 /** The files waiting to go out, who gets them, and one button that sends. */
 function SendQueue(p: ScreenSharedProps) {
   const { theme, snapshot } = p;
-  const mode = snapshot.settings.send_mode;
-  const isMulti = mode === "MultipleRecipients";
-  const isWebLink = mode === "ShareViaLink";
   const staged = snapshot.staged_send_items;
   const totalBytes = staged.reduce((sum, item) => sum + item.size_bytes, 0);
-  const devices = snapshot.nearby_devices.filter((d) => d.trust_level !== "Blocked");
-  // With a single device around there is nothing to choose.
-  const target = devices.find((d) => d.profile.device_id === p.selectedPeerId) ?? (devices.length === 1 ? devices[0] : null);
-  const canSend = isWebLink || (isMulti ? p.selectedMultiPeerIds.length > 0 : target !== null);
-
-  const send = async () => {
-    if (isWebLink) {
-      await p.onShareStagedToWeb();
-      if (snapshot.browser_share.status !== "Running") {
-        await p.onDispatch({ command: "set_browser_share_status", status: "Running" });
-      }
-      p.onNavigateTab("connect", "web");
-    } else if (isMulti) {
-      await p.onSendStagedToMultiplePeers(p.selectedMultiPeerIds);
-    } else if (target) {
-      await p.onSendStagedToPeer(target.profile.device_id);
-    }
-  };
+  const devices = devicesToSendTo(snapshot);
+  const choice = useDeviceChoice(devices, p.selectedPeerId);
+  const ready = choice.chosen.length > 0;
+  // The button the choice of devices hangs on, while it is open.
+  const [sendAnchor, setSendAnchor] = useState<HTMLElement | null>(null);
 
   if (staged.length === 0) {
     return (
@@ -1052,89 +1035,63 @@ function SendQueue(p: ScreenSharedProps) {
 
       <section style={{ display: "grid", gap: 10 }}>
         <SectionHeader theme={theme} title="Send to">
-          {/* Stays visible while a non-default mode is active, so it can always be switched back. */}
-          {(p.showAdvanced || mode !== "SingleRecipient") && (
-            <ChoiceMenu
-              theme={theme}
-              label="Send to"
-              options={SEND_MODE_OPTIONS}
-              value={mode}
-              onPick={(next) => void p.onDispatch({ command: "set_send_mode", mode: next })}
-            />
-          )}
           <button className="ns-pressable" style={btnStyle(theme, "neutral")} onClick={() => p.onOpenModal({ type: "manual_connect" })}>
             <LucideHash size={15} />
             <span>Add by code or address</span>
           </button>
         </SectionHeader>
-        {isWebLink ? (
-          <div className="ns-list">
-            <div className="ns-row" style={{ fontSize: 13.5, color: theme.textMuted }}>
-              Anyone on your network with the link can open it in a browser. No app needed.
-            </div>
-          </div>
-        ) : devices.length === 0 ? (
+        {devices.length === 0 ? (
           <div className="ns-list">
             <div className="ns-row" style={{ fontSize: 13.5, color: theme.textMuted }}>
               No devices found yet. Open NexSend on the other device, on the same network.
             </div>
           </div>
         ) : (
-          <div className="ns-list" role={isMulti ? "group" : "radiogroup"} aria-label="Send to">
-            {devices.map((peer) => {
-              const id = peer.profile.device_id;
-              const chosen = isMulti ? p.selectedMultiPeerIds.includes(id) : target?.profile.device_id === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  role={isMulti ? "checkbox" : "radio"}
-                  aria-checked={chosen}
-                  data-peer-drop-id={id}
-                  className="ns-row ns-row-hover ns-row-btn"
-                  onClick={() => (isMulti ? p.onToggleMultiPeerId(id) : p.setSelectedPeerId(id))}
-                >
-                  <DeviceAvatar platform={peer.profile.platform} form={peer.profile.form_factor} seed={peer.profile.display_name} theme={theme} size={42} />
-                  <span style={{ flex: 1, minWidth: 0 }}>
-                    <span style={{ fontSize: 13.5, fontWeight: 500, ...clampLines(2) }}>{peer.profile.display_name}</span>
-                    <span style={{ display: "block", fontSize: 12.5, color: theme.textMuted }}>
-                      {peer.protocol_kind && peer.protocol_kind !== "NexSend"
-                        ? protocolName(peer.protocol_kind)
-                        : platformLabel(peer.profile.platform)}{" "}
-                      · {trustLabel(peer.trust_level)}
-                    </span>
-                  </span>
-                  <span className={chosen ? "ns-check is-on" : "ns-check"} aria-hidden="true">
-                    <LucideCheck size={14} />
-                  </span>
-                </button>
-              );
-            })}
+          <div className="ns-list" role="group" aria-label="Send to">
+            <DeviceChoiceRows theme={theme} devices={devices} choice={choice} rowClass="ns-row ns-row-hover ns-row-btn" />
           </div>
         )}
       </section>
 
       <div className="ns-send-bar" style={{ background: theme.bgCard, boxShadow: theme.shadowOverlay }}>
         <span style={{ flex: 1, minWidth: 0, fontSize: 13, color: theme.textMuted }}>
-          {canSend ? `${countOf(staged.length, "file")} · ${formatBytes(totalBytes)}` : "Choose who gets the files"}
+          {countOf(staged.length, "file")} · {formatBytes(totalBytes)}
         </span>
         <button
+          type="button"
+          className="ns-pressable ns-bar-action"
+          style={{ ...btnStyle(theme, "neutral"), minHeight: 44 }}
+          aria-label="Share as web link"
+          title="Share as web link"
+          onClick={() => void shareStagedAsLink(p)}
+        >
+          <LucideGlobe size={16} />
+          <span>Web link</span>
+        </button>
+        {/* The devices are below the files: with a long list they are chosen from here. */}
+        <button
+          type="button"
           className="ns-pressable"
-          style={{ ...btnStyle(theme, "primary", !canSend), minHeight: 44, padding: "0 22px", fontSize: 14.5, minWidth: 0 }}
-          disabled={!canSend}
-          onClick={() => void send()}
+          aria-haspopup={ready ? undefined : "dialog"}
+          style={{ ...btnStyle(theme, "primary"), minHeight: 44, padding: "0 22px", fontSize: 14.5, minWidth: 0 }}
+          onClick={(e) => {
+            const button = e.currentTarget;
+            if (ready) void p.onSendToDevices(choice.chosen);
+            else setSendAnchor((prev) => (prev ? null : button));
+          }}
         >
           <LucideSend size={16} />
-          <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-            {isWebLink
-              ? "Create web link"
-              : isMulti
-              ? `Send to ${countOf(p.selectedMultiPeerIds.length, "device")}`
-              : target
-              ? `Send to ${target.profile.display_name}`
-              : "Send"}
-          </span>
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{ready ? sendToLabel(devices, choice.chosen) : "Send to…"}</span>
         </button>
+        {sendAnchor && !ready && (
+          <SendToPopover
+            p={p}
+            anchor={sendAnchor}
+            onSend={(ids) => void p.onSendToDevices(ids)}
+            onWebLink={() => void shareStagedAsLink(p)}
+            onClose={() => setSendAnchor(null)}
+          />
+        )}
       </div>
     </>
   );

@@ -15,6 +15,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,6 +54,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -76,7 +78,13 @@ import app.nexsend.service.StorageAccess
 import app.nexsend.ui.art.PaperObject
 import app.nexsend.ui.art.rememberSceneryListState
 import app.nexsend.ui.components.FilePicture
+import app.nexsend.ui.components.FloatingPageBar
 import app.nexsend.ui.components.LucideIcons
+import app.nexsend.ui.components.PageBar
+import app.nexsend.ui.components.SelectionAction
+import app.nexsend.ui.components.SelectionBar
+import app.nexsend.ui.components.SendToSheet
+import app.nexsend.ui.components.clearOf
 import app.nexsend.ui.components.countOf
 import app.nexsend.ui.soft.SoftAnimatedItem
 import app.nexsend.ui.soft.SoftButton
@@ -122,8 +130,9 @@ fun FilesScreen(
     onSearchChange: (String) -> Unit,
     onOpenSafeVault: () -> Unit,
     onOpenTrash: () -> Unit,
-    onStageRecentFile: (RecentFileUiModel) -> Unit,
-    onBatchStaged: () -> Unit,
+    onOpenTransfers: () -> Unit,
+    onOpenWebShare: () -> Unit,
+    onOpenQrScanner: () -> Unit,
     onOpenReceivedFile: (RecentFileUiModel) -> Unit,
     onMoveReceivedToVault: (RecentFileUiModel) -> Unit,
     onMoveReceivedToTrash: (RecentFileUiModel) -> Unit,
@@ -148,10 +157,18 @@ fun FilesScreen(
     var multiSelect by remember { mutableStateOf(FileMultiSelectState()) }
     val isSelectionMode = selectionModeExplicit || multiSelect.isActive
 
-    BackHandler(enabled = isSelectionMode) {
+    fun stopSelecting() {
         selectionModeExplicit = false
         multiSelect = multiSelect.clear()
     }
+
+    BackHandler(enabled = isSelectionMode) { stopSelecting() }
+
+    // The files for which the choice of devices is open.
+    var filesToSend by remember { mutableStateOf<List<RecentFileUiModel>>(emptyList()) }
+    val selectionBar = remember { PageBar(replacesDock = true) }
+    // The row that was pressed to start the selection: the bar must not come to lie over it.
+    var firstSelectedRow by remember { mutableStateOf<String?>(null) }
 
     val activity = remember(context) { context.findActivity() }
     var hasFileAccess by remember { mutableStateOf(StorageAccess.isGranted(context)) }
@@ -317,11 +334,18 @@ fun FilesScreen(
     }
     val listState = rememberSceneryListState()
     val scope = rememberCoroutineScope()
+    val listPadding = contentPadding.clearOf(selectionBar.takeIf { isSelectionMode })
+    val listEnd = with(LocalDensity.current) { listPadding.calculateBottomPadding().roundToPx() }
+    LaunchedEffect(firstSelectedRow, listEnd) {
+        val row = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == firstSelectedRow } ?: return@LaunchedEffect
+        val hidden = row.offset + row.size - (listState.layoutInfo.viewportEndOffset - listEnd)
+        if (hidden > 0) listState.animateScrollBy(hidden.toFloat())
+    }
 
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = contentPadding,
+        contentPadding = listPadding,
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item(key = "title") {
@@ -369,119 +393,6 @@ fun FilesScreen(
                         selected = selectedCategoryFilter == cat,
                         onClick = { selectedCategoryFilter = cat },
                     )
-                }
-            }
-        }
-
-        // What can be done with the chosen files
-        if (isSelectionMode) {
-            item(key = "batchActionBar") {
-                val selectedEntries = remember(multiSelect.selectedIds, allVisibleById) {
-                    multiSelect.selectedIds.mapNotNull { allVisibleById[it] }
-                }
-                val selectedReceived = remember(selectedEntries, receivedIds) {
-                    selectedEntries.filter { it.id in receivedIds }
-                }
-                SoftCard(contentPadding = PaddingValues(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "${selectedEntries.size} selected",
-                            style = SoftType.sectionTitle,
-                            color = s.ink,
-                        )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            SoftPill(
-                                text = if (multiSelect.count == allVisibleById.size) "Select none" else "Select all",
-                                tone = SoftPillTone.Canvas,
-                                onClick = {
-                                    multiSelect = if (multiSelect.count == allVisibleById.size) {
-                                        multiSelect.clear()
-                                    } else {
-                                        multiSelect.selectAll(allVisibleById.keys)
-                                    }
-                                },
-                            )
-                            SoftCircleButton(
-                                icon = LucideIcons.Close,
-                                contentDescription = "Stop selecting",
-                                onClick = {
-                                    selectionModeExplicit = false
-                                    multiSelect = multiSelect.clear()
-                                },
-                                size = 34.dp,
-                                backgroundColor = s.canvas,
-                                iconSize = 15.dp,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        SoftButton(
-                            label = "Send",
-                            leadingIcon = LucideIcons.Send,
-                            variant = SoftButtonVariant.Primary,
-                            enabled = selectedEntries.isNotEmpty(),
-                            onClick = {
-                                bridge.stageRecentItemsBatch(selectedEntries)
-                                selectionModeExplicit = false
-                                multiSelect = multiSelect.clear()
-                                onBatchStaged()
-                            },
-                        )
-                        SoftButton(
-                            label = "Share",
-                            leadingIcon = LucideIcons.Share2,
-                            variant = SoftButtonVariant.Ink,
-                            enabled = selectedEntries.isNotEmpty(),
-                            onClick = { bridge.shareFilesExternally(selectedEntries) },
-                        )
-                        SoftButton(
-                            label = "To vault",
-                            leadingIcon = LucideIcons.Lock,
-                            variant = SoftButtonVariant.Soft,
-                            enabled = selectedEntries.isNotEmpty(),
-                            onClick = {
-                                if (!state.vaultUnlocked) {
-                                    onOpenSafeVault()
-                                    bridge.showToast("Unlock the Safe Vault first")
-                                } else {
-                                    if (selectedReceived.isNotEmpty()) {
-                                        bridge.moveReceivedFilesToVaultBatch(selectedReceived)
-                                    }
-                                    val nonReceivedUris = selectedEntries
-                                        .filter { it.id !in receivedIds && it.contentUriString.isNotBlank() }
-                                        .map { Uri.parse(it.contentUriString) }
-                                    if (nonReceivedUris.isNotEmpty()) {
-                                        bridge.lockContentUrisIntoSafeVault(nonReceivedUris)
-                                    }
-                                    selectionModeExplicit = false
-                                    multiSelect = multiSelect.clear()
-                                }
-                            },
-                        )
-                        SoftButton(
-                            label = "Delete",
-                            leadingIcon = LucideIcons.Trash2,
-                            variant = SoftButtonVariant.Danger,
-                            enabled = selectedEntries.isNotEmpty(),
-                            onClick = {
-                                triggerDeleteEntries(selectedEntries)
-                                selectionModeExplicit = false
-                                multiSelect = multiSelect.clear()
-                            },
-                        )
-                    }
                 }
             }
         }
@@ -547,14 +458,16 @@ fun FilesScreen(
                             if (state.enableSoundAndHaptics) {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             }
+                            firstSelectedRow = "recv-${rec.id}"
                             selectionModeExplicit = true
                             multiSelect = multiSelect.toggle(rec.id)
                         },
                         onSelectFromMenu = {
+                            firstSelectedRow = "recv-${rec.id}"
                             selectionModeExplicit = true
                             multiSelect = multiSelect.toggle(rec.id)
                         },
-                        onSendAction = { onStageRecentFile(rec) },
+                        onSendAction = { filesToSend = listOf(rec) },
                         onShareAction = { bridge.shareFilesExternally(listOf(rec)) },
                         onVaultAction = { onMoveReceivedToVault(rec) },
                         onDeleteAction = {
@@ -625,14 +538,16 @@ fun FilesScreen(
                             if (state.enableSoundAndHaptics) {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             }
+                            firstSelectedRow = "rec-${rec.id}"
                             selectionModeExplicit = true
                             multiSelect = multiSelect.toggle(rec.id)
                         },
                         onSelectFromMenu = {
+                            firstSelectedRow = "rec-${rec.id}"
                             selectionModeExplicit = true
                             multiSelect = multiSelect.toggle(rec.id)
                         },
-                        onSendAction = { onStageRecentFile(rec) },
+                        onSendAction = { filesToSend = listOf(rec) },
                         onShareAction = { bridge.shareFilesExternally(listOf(rec)) },
                         onVaultAction = if (rec.contentUriString.isNotBlank()) {
                             {
@@ -760,6 +675,77 @@ fun FilesScreen(
                 }
             }
         }
+    }
+
+    // What can be done with the chosen files, in place of the dock.
+    Box(Modifier.fillMaxSize()) {
+        FloatingPageBar(visible = isSelectionMode, bar = selectionBar) {
+            val selectedEntries = remember(multiSelect.selectedIds, allVisibleById) {
+                multiSelect.selectedIds.mapNotNull { allVisibleById[it] }
+            }
+            val allChosen = multiSelect.count > 0 && multiSelect.count == allVisibleById.size
+            SelectionBar(
+                count = selectedEntries.size,
+                totalBytes = selectedEntries.sumOf { it.sizeBytes.coerceAtLeast(0L) },
+                allChosen = allChosen,
+                onToggleAll = {
+                    // The list stays in selection mode when nothing is chosen any more.
+                    selectionModeExplicit = true
+                    multiSelect = if (allChosen) multiSelect.clear() else multiSelect.selectAll(allVisibleById.keys)
+                },
+                onClose = { stopSelecting() },
+                actions = listOf(
+                    SelectionAction("Send", LucideIcons.Send, SelectionAction.Tone.Main) { filesToSend = selectedEntries },
+                    SelectionAction("Share", LucideIcons.Share2) { bridge.shareFilesExternally(selectedEntries) },
+                    SelectionAction("To vault", LucideIcons.Lock) {
+                        if (!state.vaultUnlocked) {
+                            onOpenSafeVault()
+                            bridge.showToast("Unlock the Safe Vault first")
+                        } else {
+                            val (received, onPhone) = selectedEntries.partition { it.id in receivedIds }
+                            if (received.isNotEmpty()) bridge.moveReceivedFilesToVaultBatch(received)
+                            val uris = onPhone.filter { it.contentUriString.isNotBlank() }.map { Uri.parse(it.contentUriString) }
+                            if (uris.isNotEmpty()) bridge.lockContentUrisIntoSafeVault(uris)
+                            stopSelecting()
+                        }
+                    },
+                    SelectionAction("Delete", LucideIcons.Trash2, SelectionAction.Tone.Danger) {
+                        triggerDeleteEntries(selectedEntries)
+                        stopSelecting()
+                    },
+                ),
+            )
+        }
+    }
+
+    if (filesToSend.isNotEmpty()) {
+        val files = filesToSend
+        SendToSheet(
+            nearby = state.nearbyPeers,
+            fileCount = files.size,
+            totalBytes = files.sumOf { it.sizeBytes.coerceAtLeast(0L) },
+            onSend = { devices ->
+                filesToSend = emptyList()
+                stopSelecting()
+                bridge.stageRecentItemsBatch(files, sendTo = devices)
+                onOpenTransfers()
+            },
+            onWebLink = {
+                filesToSend = emptyList()
+                stopSelecting()
+                bridge.stageRecentItemsBatch(files)
+                if (!state.browserShareRunning) bridge.setBrowserShareStatus(true)
+                onOpenWebShare()
+            },
+            onPairWithQr = {
+                filesToSend = emptyList()
+                stopSelecting()
+                bridge.stageRecentItemsBatch(files)
+                onOpenTransfers()
+                onOpenQrScanner()
+            },
+            onDismiss = { filesToSend = emptyList() },
+        )
     }
 
     if (confirmClearReceived) {

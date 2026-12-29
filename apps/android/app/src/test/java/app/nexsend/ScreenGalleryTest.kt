@@ -1,5 +1,11 @@
 package app.nexsend
 
+import app.nexsend.ui.components.LucideIcons
+import app.nexsend.ui.components.SelectionAction
+import app.nexsend.ui.components.SelectionBar
+import app.nexsend.ui.components.PageBar
+import app.nexsend.ui.components.FloatingPageBar
+import app.nexsend.ui.components.SendToSheet
 import android.app.Application
 import android.content.pm.ActivityInfo
 import android.os.SystemClock
@@ -179,6 +185,28 @@ class ScreenGalleryTest {
             AppRoot(state, bridge, FiveScreenTab.HOME)
         },
         screen("files", FiveScreenTab.FILES),
+        // The bar for chosen files, over the page as it is while files are chosen.
+        Spec("files-chosen", "screens", overlay = false, variants = listOf(Variant("", rich.copy(stagedItems = emptyList())))) { state, bridge, _ ->
+            OverHome(state, bridge) {
+                Box(Modifier.fillMaxSize()) {
+                    FloatingPageBar(visible = true, bar = remember { PageBar(replacesDock = true) }) {
+                        SelectionBar(
+                            count = 3,
+                            totalBytes = 196_000_000,
+                            allChosen = false,
+                            onToggleAll = {},
+                            onClose = {},
+                            actions = listOf(
+                                SelectionAction("Send", LucideIcons.Send, SelectionAction.Tone.Main) {},
+                                SelectionAction("Share", LucideIcons.Share2) {},
+                                SelectionAction("To vault", LucideIcons.Lock) {},
+                                SelectionAction("Delete", LucideIcons.Trash2, SelectionAction.Tone.Danger) {},
+                            ),
+                        )
+                    }
+                }
+            }
+        },
         screen("transfer", FiveScreenTab.TRANSFER),
         // Waiting for a Quick Share device to accept: the code takes the place of the speed.
         Spec(
@@ -252,6 +280,24 @@ class ScreenGalleryTest {
                 onPickVideos = {},
                 onPasteClipboard = {},
                 onSendTextNote = {},
+                onDismiss = {},
+            )
+        },
+        sheet(
+            "sheet-to",
+            variants = listOf(
+                Variant("several", rich),
+                Variant("one", rich.copy(nearbyPeers = rich.nearbyPeers.take(1))),
+                Variant("none", rich.copy(nearbyPeers = emptyList())),
+            ),
+        ) { state, _, _ ->
+            SendToSheet(
+                nearby = state.nearbyPeers,
+                fileCount = 3,
+                totalBytes = 196_000_000,
+                onSend = {},
+                onWebLink = {},
+                onPairWithQr = {},
                 onDismiss = {},
             )
         },

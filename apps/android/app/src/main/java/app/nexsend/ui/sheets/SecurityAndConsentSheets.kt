@@ -177,6 +177,41 @@ fun IncomingTransferConsentDialog(
                 )
             }
         },
+        footer = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SoftButtonRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    spacing = 8.dp,
+                ) {
+                    SoftButton(
+                        label = "Decline",
+                        onClick = { submitDecision("Decline") },
+                        variant = SoftButtonVariant.Danger,
+                        large = true,
+                        modifier = Modifier
+                            .testTag("incoming_decline_btn"),
+                    )
+                    SoftButton(
+                        label = "Accept",
+                        onClick = { submitDecision("Accept") },
+                        enabled = canAccept,
+                        variant = SoftButtonVariant.Primary,
+                        large = true,
+                        modifier = Modifier
+                            .testTag("incoming_accept_btn"),
+                    )
+                }
+                SoftButton(
+                    label = "Always accept from ${prompt.senderName}",
+                    onClick = { submitDecision("AlwaysAcceptFromDevice") },
+                    enabled = canAccept,
+                    variant = SoftButtonVariant.Soft,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("incoming_always_accept_btn"),
+                )
+            }
+        },
     ) {
         Column(
             modifier = Modifier
@@ -254,6 +289,29 @@ fun IncomingTransferConsentDialog(
             }
         }
 
+        // Above the files: the answer is always in reach, and the code must be seen before it.
+        if (!effectiveSasDigits.isNullOrBlank() || effectiveSasEmojis.isNotEmpty()) {
+            SoftCard(
+                backgroundColor = soft.butter,
+                shape = RoundedCornerShape(18.dp),
+                contentPadding = PaddingValues(14.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SoftLabel("Security code")
+                    if (!effectiveSasDigits.isNullOrBlank()) {
+                        SoftCodeBoxes(code = effectiveSasDigits)
+                    }
+                    if (effectiveSasEmojis.isNotEmpty()) {
+                        Text(
+                            text = effectiveSasEmojis.joinToString("  "),
+                            style = SoftType.tileTitle,
+                            color = soft.ink,
+                        )
+                    }
+                }
+            }
+        }
+
         if (offerItems.isNotEmpty()) {
             SoftCard(
                 backgroundColor = s.card,
@@ -320,28 +378,6 @@ fun IncomingTransferConsentDialog(
             }
         }
 
-        if (!effectiveSasDigits.isNullOrBlank() || effectiveSasEmojis.isNotEmpty()) {
-            SoftCard(
-                backgroundColor = soft.butter,
-                shape = RoundedCornerShape(18.dp),
-                contentPadding = PaddingValues(14.dp),
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SoftLabel("Security code")
-                    if (!effectiveSasDigits.isNullOrBlank()) {
-                        SoftCodeBoxes(code = effectiveSasDigits)
-                    }
-                    if (effectiveSasEmojis.isNotEmpty()) {
-                        Text(
-                            text = effectiveSasEmojis.joinToString("  "),
-                            style = SoftType.tileTitle,
-                            color = soft.ink,
-                        )
-                    }
-                }
-            }
-        }
-
         SoftCard(
             backgroundColor = s.card,
             shape = RoundedCornerShape(16.dp),
@@ -372,40 +408,6 @@ fun IncomingTransferConsentDialog(
                     onClick = { customDestLauncher.launch(overrideTreeUri) },
                 )
             }
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SoftButtonRow(
-                modifier = Modifier.fillMaxWidth(),
-                spacing = 8.dp,
-            ) {
-                SoftButton(
-                    label = "Decline",
-                    onClick = { submitDecision("Decline") },
-                    variant = SoftButtonVariant.Danger,
-                    large = true,
-                    modifier = Modifier
-                        .testTag("incoming_decline_btn"),
-                )
-                SoftButton(
-                    label = "Accept",
-                    onClick = { submitDecision("Accept") },
-                    enabled = canAccept,
-                    variant = SoftButtonVariant.Primary,
-                    large = true,
-                    modifier = Modifier
-                        .testTag("incoming_accept_btn"),
-                )
-            }
-            SoftButton(
-                label = "Always accept from ${prompt.senderName}",
-                onClick = { submitDecision("AlwaysAcceptFromDevice") },
-                enabled = canAccept,
-                variant = SoftButtonVariant.Soft,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("incoming_always_accept_btn"),
-            )
         }
     }
 }
