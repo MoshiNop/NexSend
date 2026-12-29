@@ -187,12 +187,15 @@ Guidelines:
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on pushes and pull requests to `main`.
+`.github/workflows/ci.yml` runs on pushes to `main` and on every pull request. It only checks the code. Installers are built and signed by hand, as described above.
 
 | Job | Runs on | Steps |
 | :-- | :-- | :-- |
-| Workspace and desktop tests | Ubuntu and Windows | Desktop install, test and build; `cargo clippy -D warnings`; `cargo test`; a smoke test of the CLI commands |
-| Android | Ubuntu | Builds the engine for three ABIs with `cargo ndk`; unit tests, release lint, debug and release APKs |
+| Rust | Ubuntu and Windows | `cargo clippy -D warnings` and `cargo test` for the whole workspace, and a start of the command-line tool |
+| Desktop interface | Ubuntu | `tsc --noEmit` and `npm test` |
+| Android | Ubuntu | Unit tests and lint, without the Rust library |
+
+The Rust version is fixed in the workflow (`RUST_VERSION`). When you raise it, fix the new lints in the same change. Code that is compiled only for Android is not covered, so build the APK after changing it. Dependabot proposes updates of the actions once a month.
 
 ## Common problems
 

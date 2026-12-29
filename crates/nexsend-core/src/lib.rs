@@ -8559,6 +8559,12 @@ mod tests {
         let prof_b = core_b.local_identity().profile;
         let prof_stranger = core_stranger.local_identity().profile;
 
+        // The running engine forgets devices that were last seen long ago, by the real clock.
+        let seen_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+
         // BLE beacon discovery -> TransportManager::should_upgrade to LAN
         let b_beacon = BleFastBeacon {
             version: 1,
@@ -8574,7 +8580,7 @@ mod tests {
         .unwrap();
         core_a.verify_and_pin_peer_identity(&prof_b, 1_300).unwrap();
         let ble_dev = core_a
-            .notify_ble_beacon_received(&b_beacon, "AA:BB:CC:DD:EE:FF", 1_310)
+            .notify_ble_beacon_received(&b_beacon, "AA:BB:CC:DD:EE:FF", seen_at)
             .unwrap()
             .unwrap();
         assert_eq!(ble_dev.best_transport, Some(TransportKind::Bluetooth));
@@ -8588,7 +8594,7 @@ mod tests {
                     address: rt_b.transfer_addr.to_string(),
                     rtt_ms: Some(2),
                 }],
-                1_320,
+                seen_at + 10,
             )
             .unwrap();
         assert_eq!(lan_dev.best_transport, Some(TransportKind::Lan));
@@ -8601,7 +8607,7 @@ mod tests {
                 address: rt_a.transfer_addr.to_string(),
                 rtt_ms: Some(2),
             }],
-            1_320,
+            seen_at + 10,
         );
 
         // Reject ClipboardSyncPush from Unknown and Trusted peers

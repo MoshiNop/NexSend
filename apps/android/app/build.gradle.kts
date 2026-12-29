@@ -352,3 +352,24 @@ dependencies {
     testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation("androidx.test:core:1.6.1")
 }
+
+// Robolectric downloads the Android system it runs on by itself, once per test and without a second
+// try, and that fails now and then on the build servers. There Gradle fetches and caches it instead.
+if (System.getenv("CI") != null) {
+    // The versions that Robolectric 4.14.1 uses for the SDKs 34 and 35 named in the tests. Each is
+    // resolved on its own, because Gradle would keep only the newer of the two.
+    val robolectricSystem = listOf("14-robolectric-10818077-i7", "15-robolectric-12650502-i7").map { version ->
+        configurations.detachedConfiguration(
+            dependencies.create("org.robolectric:android-all-instrumented:$version")
+        ).apply { isTransitive = false }
+    }
+    val collectRobolectricSystem = tasks.register<Sync>("collectRobolectricSystem") {
+        from(*robolectricSystem.toTypedArray())
+        into(layout.buildDirectory.dir("robolectric"))
+    }
+    tasks.withType<Test>().configureEach {
+        dependsOn(collectRobolectricSystem)
+        systemProperty("robolectric.offline", "true")
+        systemProperty("robolectric.dependency.dir", layout.buildDirectory.dir("robolectric").get().asFile.absolutePath)
+    }
+}

@@ -9,6 +9,7 @@ use chacha20poly1305::{
 };
 use nexsend_core::error::{CoreError, CoreResult};
 use nexsend_core::identity::{DeviceFormFactor, DevicePlatform};
+#[cfg(windows)]
 use nexsend_core::persistence::{PersistedCoreState, StatePersistenceManager};
 use nexsend_core::settings::AppSettings;
 use nexsend_core::transfer::{resolve_name_conflict, sanitize_relative_path};

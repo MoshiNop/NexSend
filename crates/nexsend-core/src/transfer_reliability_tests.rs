@@ -1,6 +1,7 @@
 //! Transfers that break off, are answered late or meet files that are already there.
 
 use crate::boundary::{CoreCommand, CoreEvent};
+#[cfg(windows)]
 use crate::compat_io::{finalize_incoming_part_file, StagedIncomingFile};
 use crate::discovery::{NetworkInterfaceInfo, VisibilityMode};
 use crate::identity::{DeviceFormFactor, DevicePlatform, DeviceProfile, LocalDeviceIdentity};

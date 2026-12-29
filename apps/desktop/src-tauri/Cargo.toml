@@ -19,7 +19,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 nexsend-core = { path = "../../../crates/nexsend-core" }
 tauri = { version = "2", features = ["tray-icon"] }
-rfd = { version = "0.15", default-features = false, features = ["xdg-portal"] }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 dirs.workspace = true
 png.workspace = true
 uuid.workspace = true

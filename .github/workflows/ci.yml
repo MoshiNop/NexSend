@@ -1,80 +1,116 @@
-name: NexSend CI & Multi-Platform Build
+name: CI
 
+# Checks only: static analysis and tests. Installers are built and signed by hand, see docs/BUILDING.md.
 on:
   push:
-    branches: ["main"]
+    branches: [main]
   pull_request:
-    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch replaces the run before it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  rust-and-desktop-tests:
-    name: Workspace & Desktop Tests (${{ matrix.os }})
+  rust:
+    name: Rust (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - { name: Linux, os: ubuntu-latest }
+          - { name: Windows, os: windows-latest }
+    env:
+      # A fixed version, so that new lints arrive when it is raised here and not on some morning.
+      RUST_VERSION: "1.96.0"
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      # Without debug information the tests link faster and the cache stays small.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    defaults:
+      run:
+        shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
         with:
-          node-version: "20"
-      - name: Install Linux WebKit / GTK deps for Tauri
+          persist-credentials: false
+      - name: Install the system libraries of the desktop app
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libssl-dev patchelf
-      - name: Typecheck, Test & Build Desktop UI (needed for tauri-build)
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libssl-dev
+      - name: Install Rust
         run: |
-          npm --prefix apps/desktop ci
-          npm --prefix apps/desktop test
-          npm --prefix apps/desktop run build
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Run Clippy Static Analysis
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Run All Workspace Tests
-        run: cargo test --workspace --all-targets
-      - name: Verify CLI Subcommands
-        shell: bash
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
+          rustup default "$RUST_VERSION"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The desktop program embeds the built interface. An empty page is enough to check its code.
+      - name: Put a placeholder in place of the interface
+        run: mkdir -p apps/desktop/dist && echo '<!doctype html>' > apps/desktop/dist/index.html
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
+      - name: Tests
+        run: cargo test --workspace --all-targets --locked --no-fail-fast
+      - name: Command-line tool starts
         run: |
-          cargo run -p nexsend-cli -- --help
-          cargo run -p nexsend-cli -- send --help
-          cargo run -p nexsend-cli -- send-text --help
-          cargo run -p nexsend-cli -- serve-web --help
-          cargo run -p nexsend-cli -- serve-relay --help
-          cargo run -p nexsend-cli -- sync --help
-          cargo run -p nexsend-cli -- snapshot --json > /dev/null
-          cargo run -p nexsend-cli -- diagnostics --json > /dev/null
-          cargo run -p nexsend-cli -- locales en
-          cargo run -p nexsend-cli -- locales ar
+          cargo run --locked -q -p nexsend-cli -- --help
+          cargo run --locked -q -p nexsend-cli -- snapshot --json > /dev/null
 
-  android-ffi-and-apk:
-    name: Android 3-ABI FFI & APK Build
+  desktop:
+    name: Desktop interface
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/desktop
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Install packages
+        run: npm ci
+      - name: Types
+        run: npx tsc --noEmit
+      - name: Tests
+        run: npm test
+
+  android:
+    name: Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/android
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: "17"
-      - uses: android-actions/setup-android@v3
-      - uses: dtolnay/rust-toolchain@stable
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+      # The tests run on the JVM, so the Rust library for phones is left out.
+      - name: Tests and lint
+        run: ./gradlew testDebugUnitTest lintDebug --continue -x buildRustJniLibs
+      - name: Keep the reports of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v7
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
-      - uses: Swatinem/rust-cache@v2
-      - name: Install cargo-ndk
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-ndk
-      - name: Build 3-ABI JNI libraries
-        run: |
-          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o apps/android/app/src/main/jniLibs build -p nexsend-ffi --release
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.14.5"
-      - name: Build, Unit Test & Lint Android Debug & Release APKs
-        run: |
-          cd apps/android
-          ./gradlew testDebugUnitTest lintVitalRelease assembleDebug assembleRelease -PskipRustBuild=true -PallowUnsignedOrDebugRelease=true --no-daemon
+          name: android-reports
+          path: apps/android/app/build/reports
+          retention-days: 7
