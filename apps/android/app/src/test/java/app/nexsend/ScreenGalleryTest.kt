@@ -238,6 +238,23 @@ class ScreenGalleryTest {
             overlay = false,
             variants = listOf(Variant("", rich.copy(activeTransfers = rich.activeTransfers.filter { it.isTerminal }))),
         ) { state, bridge, _ -> AppRoot(state, bridge, FiveScreenTab.TRANSFER) },
+        // One that failed: it can be sent again or taken off the page.
+        Spec(
+            name = "transfer-failed",
+            group = "screens",
+            overlay = false,
+            variants = listOf(
+                Variant(
+                    "",
+                    rich.copy(
+                        activeTransfers = rich.activeTransfers.take(1).map {
+                            it.copy(isTerminal = true, statusLabel = "Failed: The other device left the network", etaSeconds = null)
+                        },
+                        retryableTransferIds = rich.activeTransfers.map { it.transferId }.toSet(),
+                    ),
+                ),
+            ),
+        ) { state, bridge, _ -> AppRoot(state, bridge, FiveScreenTab.TRANSFER) },
         // The landscape of every theme.
         Spec(
             name = "scenery",

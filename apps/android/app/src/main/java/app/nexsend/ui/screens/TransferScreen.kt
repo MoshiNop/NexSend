@@ -233,21 +233,19 @@ fun TransferScreen(
                                     val verb = if (primaryActive.direction.equals("Receiving", ignoreCase = true)) "received" else "sent"
                                     if (primaryActive.itemCount == 1) "File $verb" else "All ${countOf(primaryActive.itemCount, "file")} $verb"
                                 } else null,
-                                cancelLabel = when {
-                                    canRetryPrimary -> "Retry"
-                                    primaryActive.isTerminal -> "Dismiss"
-                                    else -> "Cancel"
-                                },
                                 onPauseOrResume = {
                                     bridge.controlTransfer(primaryActive.transferId, pause = !primaryActive.isPaused)
                                 },
-                                onCancelOrRetry = {
-                                    when {
-                                        canRetryPrimary -> bridge.retryOutgoingTransfer(primaryActive.transferId)
-                                        primaryActive.isTerminal -> bridge.dismissTransfer(primaryActive.transferId)
-                                        else -> bridge.cancelSingleTransfer(primaryActive.transferId)
+                                onCancelOrDismiss = {
+                                    if (primaryActive.isTerminal) {
+                                        bridge.dismissTransfer(primaryActive.transferId)
+                                    } else {
+                                        bridge.cancelSingleTransfer(primaryActive.transferId)
                                     }
                                 },
+                                onRetry = if (canRetryPrimary) {
+                                    { bridge.retryOutgoingTransfer(primaryActive.transferId) }
+                                } else null,
                             )
 
                             if (primaryActive.items.isNotEmpty()) {

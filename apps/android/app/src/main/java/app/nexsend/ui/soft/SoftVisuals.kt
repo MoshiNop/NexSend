@@ -1310,8 +1310,10 @@ fun SoftTransferHeroCard(
     isPaused: Boolean,
     isTerminal: Boolean,
     onPauseOrResume: () -> Unit,
-    onCancelOrRetry: () -> Unit,
-    cancelLabel: String = "Cancel",
+    /** Stops a transfer that runs, and takes one that has ended off the page. */
+    onCancelOrDismiss: () -> Unit,
+    /** Set when a transfer that failed or was cancelled can be sent again. */
+    onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     stateLabel: String? = if (isPaused) "Paused" else null,
     /** The device at the other end, drawn beside the title. */
@@ -1353,8 +1355,8 @@ fun SoftTransferHeroCard(
         }
     }
 
-    // Speed and time left mean nothing once everything has arrived, or before it starts.
-    val figures: (@Composable () -> Unit)? = if (doneText != null || codeToCompare != null) null else ({
+    // Speed and time left mean nothing once a transfer has ended, or before it starts.
+    val figures: (@Composable () -> Unit)? = if (isTerminal || doneText != null || codeToCompare != null) null else ({
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1378,11 +1380,22 @@ fun SoftTransferHeroCard(
             spacing = 10.dp,
         ) {
             SoftButton(
-                label = cancelLabel,
+                label = if (isTerminal) "Dismiss" else "Cancel",
                 variant = SoftButtonVariant.Soft,
                 large = true,
-                onClick = onCancelOrRetry,
+                onClick = onCancelOrDismiss,
+                modifier = Modifier.testTag("transfer_cancel_or_dismiss_btn"),
             )
+            if (isTerminal && onRetry != null) {
+                SoftButton(
+                    label = "Retry",
+                    leadingIcon = LucideIcons.RotateCw,
+                    variant = SoftButtonVariant.Primary,
+                    large = true,
+                    onClick = onRetry,
+                    modifier = Modifier.testTag("transfer_retry_btn"),
+                )
+            }
             if (!isTerminal) {
                 SoftButton(
                     label = if (isPaused) "Resume" else "Pause",

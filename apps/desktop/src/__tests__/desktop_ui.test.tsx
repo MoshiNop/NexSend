@@ -577,6 +577,37 @@ test("The choice of devices names who gets the files, and only a lone device is 
   assert.equal(ticked(queue(all, idOf(two))), 1);
 });
 
+test("A transfer that has ended can always be dismissed, also when it can be sent again", () => {
+  for (const status of ["Cancelled", "Declined", "Completed", { Failed: { user_reason: "Network unreachable" } }] as const) {
+    const ended = (transfer_id: string) => ({
+      transfer_id,
+      peer_device_id: "peer-1",
+      peer_display_name: "Pixel 9",
+      direction: "Sending" as const,
+      status,
+      active_transport: "Lan" as const,
+      transport_status_text: "Wi-Fi",
+      bytes_transferred: 0,
+      total_bytes: 50_000,
+      smoothed_bytes_per_sec: 0,
+      estimated_remaining_secs: null,
+      files_completed: 0,
+      total_files: 1,
+    });
+    const html = renderToStaticMarkup(
+      <TransferScreen
+        {...makeScreenProps(
+          { active_transfers: [ended("tx-1"), ended("tx-2")] },
+          { sections: { transfer: "active" }, retryableTransferIds: ["tx-1", "tx-2"] },
+        )}
+      />,
+    );
+    // The large card and the row under it.
+    assert.equal([...html.matchAll(/>Dismiss</g)].length, 2);
+    assert.equal([...html.matchAll(/>Retry</g)].length, status === "Completed" ? 0 : 2);
+  }
+});
+
 test("TransferScreen opens on what is moving and keeps history, with Retry, in its menu", () => {
   const props = makeScreenProps({
     active_transfers: [
