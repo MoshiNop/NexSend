@@ -1,0 +1,8 @@
+# What the phone compiles ahead of time, so the first start, the first scroll and the first turn
+# from page to page run as smoothly as the later ones.
+HSPLapp/nexsend/ui/**;->**(**)**
+HSPLapp/nexsend/bridge/AndroidUiState;->**(**)**
+HSPLapp/nexsend/bridge/*UiModel;->**(**)**
+PLapp/nexsend/bridge/**;->**(**)**
+Lapp/nexsend/ui/**;
+Lapp/nexsend/bridge/**;

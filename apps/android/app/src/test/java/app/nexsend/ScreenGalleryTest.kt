@@ -283,7 +283,13 @@ class ScreenGalleryTest {
         sheet("sheet-apps") { state, bridge, _ ->
             AppsPickerSheet(state = state, bridge = bridge, onStagedApp = {}, onDismiss = {})
         },
-        sheet("sheet-clone") { state, bridge, _ ->
+        sheet("sheet-clone", variants = listOf(Variant("ask", rich), Variant("choices", rich))) { state, bridge, variant ->
+            val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as android.app.Application
+            androidx.compose.runtime.remember {
+                val media = arrayOf(android.Manifest.permission.READ_MEDIA_IMAGES, android.Manifest.permission.READ_MEDIA_VIDEO)
+                shadowOf(app).run { if (variant == "ask") denyPermissions(*media) else grantPermissions(*media) }
+                true
+            }
             PhoneCloneSheet(state = state, bridge = bridge, onBundleCreated = {}, onDismiss = {})
         },
         sheet("sheet-lan") { state, bridge, _ ->

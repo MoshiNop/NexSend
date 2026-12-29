@@ -1,5 +1,6 @@
 package app.nexsend.service
 
+import app.nexsend.ui.components.countOf
 import app.nexsend.ui.components.visibilitySummary
 import android.Manifest
 import android.app.Notification
@@ -545,7 +546,7 @@ class NexSendTransferService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val detailText = buildString {
-            append("${prompt.itemCount} item(s) • ${NexSendAndroidBridge.formatShortSize(prompt.totalBytes)}")
+            append("${countOf(prompt.itemCount, "file")} • ${NexSendAndroidBridge.formatShortSize(prompt.totalBytes)}")
             if (!prompt.sasDigits.isNullOrBlank()) {
                 append(" • Code: ${prompt.sasDigits}")
             }
@@ -654,7 +655,7 @@ class NexSendTransferService : Service() {
             .setAutoCancel(true)
             .setContentIntent(openPending)
             .setContentTitle("Browser Upload from $clientLabel")
-            .setContentText("$fileCount file(s) • ${NexSendAndroidBridge.formatShortSize(totalBytes)}")
+            .setContentText("${countOf(fileCount, "file")} • ${NexSendAndroidBridge.formatShortSize(totalBytes)}")
             .addAction(buildApprovingAction("Accept", acceptPending))
             .addAction(Notification.Action.Builder(null, "Decline", declinePending).build())
             .build()

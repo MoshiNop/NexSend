@@ -190,16 +190,44 @@ input[type="radio"] {
 }
 
 .ns-toolbar {
+  position: relative;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 16px;
   min-height: 68px;
   padding: 12px 0 12px 10px;
 }
 
+/* The search box starts at the same place on every screen, whatever the screen is called. */
+.ns-toolbar-search {
+  position: relative;
+  flex: 1 1 auto;
+  max-width: 440px;
+  min-width: 0;
+}
+
+.ns-toolbar-search-icon {
+  position: absolute;
+  inset-inline-start: 15px;
+  top: 50%;
+  z-index: 1;
+  display: inline-flex;
+  color: var(--ns-muted);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.ns-toolbar-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
 .ns-toolbar-title {
   display: flex;
+  flex: 0 0 150px;
   align-items: center;
   gap: 10px;
   min-width: 0;
@@ -307,6 +335,12 @@ input[type="radio"] {
   min-height: 100%;
   margin: 0 auto;
   padding: 24px 18px 32px 28px;
+}
+
+/* Home uses a wide window: more room for the radar and for the list beside it. */
+.ns-view-body:has(> .ns-overview) {
+  max-width: 1460px;
+  padding-block: 18px;
 }
 
 .ns-view-narrow {
@@ -419,8 +453,67 @@ input[type="radio"] {
   transition: background-color 250ms var(--ns-ease);
 }
 
-.ns-device > input[type="checkbox"] {
-  margin-inline-start: 8px !important;
+/* A box to tick together with the picture beside it: all of the row's left part reacts. */
+.ns-pick {
+  align-self: stretch;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  padding-inline: 14px 2px;
+  border-radius: inherit;
+  cursor: pointer;
+}
+
+.ns-pick > input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  margin: 0;
+  cursor: inherit;
+}
+
+.ns-pick > :last-child {
+  transition: transform 300ms var(--ns-ease);
+}
+
+.ns-pick:hover > :last-child {
+  transform: scale(1.06);
+}
+
+.ns-pick:active > :last-child {
+  transform: scale(0.95);
+}
+
+.ns-device > .ns-pick {
+  gap: 9px;
+  padding-inline: 10px 0;
+}
+
+.ns-device-picture {
+  position: relative;
+  display: block;
+  flex: none;
+}
+
+.ns-device-picture::before {
+  content: "";
+  position: absolute;
+  inset: -8%;
+  border-radius: 50%;
+  background: var(--ns-accent);
+  opacity: 0;
+  transform: scale(0.7);
+  transition: opacity 260ms var(--ns-ease), transform 350ms var(--ns-ease);
+}
+
+.ns-device-picture.is-selected::before {
+  opacity: 0.3;
+  transform: none;
+}
+
+.ns-device-picture > svg {
+  position: relative;
 }
 
 .ns-device > button {
@@ -534,6 +627,32 @@ input[type="radio"] {
   border-radius: 24px;
 }
 
+/* On Home the box keeps low, so the radar under it fits in the window. */
+.ns-send-card-low {
+  gap: 12px;
+  padding: 17px 20px;
+}
+
+.ns-ready-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ns-ready-files.is-one-line {
+  flex-wrap: nowrap;
+}
+
+.ns-ready-files.is-one-line > * {
+  flex: none;
+}
+
+.ns-ready-files.is-one-line > .ns-file-chip {
+  flex: 0 1 auto;
+  min-width: 78px;
+  max-width: 220px;
+}
+
 .ns-side-card {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -556,7 +675,7 @@ input[type="radio"] {
 .ns-overview-col {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 18px;
+  gap: 14px;
 }
 
 @container (min-width: 620px) {
@@ -609,8 +728,8 @@ input[type="radio"] {
   align-items: center;
   gap: 4px;
   max-width: 260px;
-  height: 32px;
-  padding-inline: 13px 4px;
+  height: 36px;
+  padding-inline: 7px 2px;
   border: 1px solid var(--ns-border);
   border-radius: 999px;
   color: var(--ns-text);
@@ -620,8 +739,8 @@ input[type="radio"] {
 .ns-file-chip > button {
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 32px;
+  height: 32px;
   flex: none;
   padding: 0;
   border: 0;
@@ -632,6 +751,20 @@ input[type="radio"] {
 
 .ns-file-chip > button:hover {
   background: var(--ns-hover);
+}
+
+.ns-history-picture {
+  position: relative;
+  flex: none;
+}
+
+.ns-history-picture > .ns-state-mark {
+  position: absolute;
+  inset-inline-end: -4px;
+  bottom: -3px;
+  width: 18px;
+  height: 18px;
+  box-shadow: 0 0 0 2px var(--ns-card);
 }
 
 .ns-state-mark {
@@ -651,6 +784,194 @@ input[type="radio"] {
   border: 1px solid var(--ns-border);
   border-radius: 24px;
   text-align: center;
+  overflow: hidden;
+}
+
+.ns-empty:has(> .ns-paper-object) {
+  padding: 0 24px 32px;
+}
+
+/* ---------- Paper objects ---------- */
+
+/* The picture of an empty page. Every moving part is a layer of its own. */
+.ns-paper-object {
+  position: relative;
+  justify-self: stretch;
+  height: 176px;
+  margin: 0 -24px 14px;
+  overflow: hidden;
+}
+
+.ns-paper-stage {
+  position: absolute;
+  left: 50%;
+  top: 7px;
+  width: 370px;
+  height: 162px;
+  margin-left: -185px;
+}
+
+.ns-part {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+
+.ns-paper-ring {
+  position: absolute;
+  left: 50%;
+  top: 82px;
+  border-radius: 50%;
+  opacity: 0.08;
+  translate: -50% -50%;
+  animation: nsBreathe 7s ease-in-out infinite;
+}
+
+.ns-part[class*=" ns-part-"] {
+  will-change: transform;
+}
+
+.ns-part-orbit { animation: nsOrbit 7s linear infinite; }
+.ns-part-back { animation: nsOrbit 4s linear infinite reverse; }
+.ns-part-backslow { animation: nsOrbit 24s linear infinite reverse; }
+.ns-part-pulse { animation: nsPulse 2.4s ease-in-out infinite; }
+.ns-part-letter { animation: nsLetter 5s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+.ns-part-fan1 { --ns-turn: 9deg; animation: nsFan 6s ease-in-out infinite; }
+.ns-part-fan2 { --ns-turn: 18deg; animation: nsFan 6s ease-in-out infinite; }
+.ns-part-wave { opacity: 0.12; animation: nsWave 2.4s linear infinite; }
+.ns-part-seek { transform: translate(172px, 60px); animation: nsSeek 8s ease-in-out infinite; }
+.ns-part-peek { animation: nsPeek 6s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+.ns-part-peek2 { animation: nsPeek 6s cubic-bezier(0.4, 0, 0.2, 1) -2.6s infinite; }
+
+@keyframes nsBreathe { 50% { transform: scale(1.06); opacity: 0.05; } }
+@keyframes nsOrbit { to { transform: rotate(360deg); } }
+@keyframes nsPulse { 50% { opacity: 0.4; } }
+@keyframes nsLetter { 0%, 15%, 100% { transform: translateY(30px); } 45%, 75% { transform: translateY(-16px); } }
+@keyframes nsFan { 0%, 100% { transform: rotate(0deg); } 40%, 70% { transform: rotate(var(--ns-turn)); } }
+@keyframes nsWave { 0%, 60%, 100% { opacity: 0.12; } 20% { opacity: 1; } }
+@keyframes nsSeek {
+  0%, 100% { transform: translate(120px, 76px); }
+  30% { transform: translate(172px, 46px); }
+  60% { transform: translate(256px, 84px); }
+  80% { transform: translate(190px, 112px); }
+}
+@keyframes nsPeek { 0%, 18%, 82%, 100% { transform: translateY(24px); } 40%, 62% { transform: translateY(-14px) rotate(-2deg); } }
+
+/* ---------- About ---------- */
+
+.ns-about-card {
+  border: 1px solid var(--ns-border);
+  border-radius: 28px;
+  box-shadow: var(--ns-shadow);
+  overflow: hidden;
+}
+
+.ns-about-scene {
+  position: relative;
+  height: 196px;
+  overflow: hidden;
+}
+
+.ns-about-hills {
+  position: absolute;
+  inset-inline: 0;
+  bottom: -1px;
+  width: 100%;
+  height: 84px;
+}
+
+.ns-about-icon {
+  position: absolute;
+  left: 50%;
+  top: 40px;
+  margin-left: -46px;
+  border-radius: 24px;
+  box-shadow: 0 14px 30px -10px rgba(0, 0, 0, 0.42);
+  animation: nsFloat 5.2s ease-in-out infinite;
+  will-change: transform;
+}
+
+.ns-about-plane {
+  position: absolute;
+  left: 50%;
+  top: 34px;
+  width: 38px;
+  height: 36px;
+  transform: translate(150px, 0);
+  animation: nsGlide 15s linear infinite;
+  will-change: transform;
+}
+
+.ns-about-words {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding: 20px 24px 28px;
+  text-align: center;
+}
+
+.ns-about-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+}
+
+.ns-about-fact {
+  display: grid;
+  gap: 3px;
+  padding: 14px;
+  border: 1px solid var(--ns-border);
+  border-radius: 20px;
+  box-shadow: var(--ns-shadow);
+}
+
+.ns-about-fact > span {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  margin-bottom: 8px;
+  border-radius: 12px;
+}
+
+.ns-about-fact > strong {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.ns-about-fact > small {
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.ns-fine-print {
+  padding: 2px 18px 16px 48px;
+  color: var(--ns-muted);
+  font-family: var(--ns-mono);
+  font-size: 11.5px;
+  line-height: 1.6;
+  user-select: text;
+}
+
+.ns-fine-print > p {
+  margin: 0 0 9px;
+}
+
+.ns-fold-mark {
+  display: inline-flex;
+  transition: transform 300ms var(--ns-ease);
+}
+
+.ns-fold-mark.is-open {
+  transform: rotate(90deg);
+}
+
+@keyframes nsFloat { 50% { transform: translateY(-7px) rotate(-1.4deg); } }
+@keyframes nsGlide {
+  0% { transform: translate(-520px, 60px) rotate(8deg); }
+  35% { transform: translate(-190px, 6px) rotate(-4deg); }
+  60% { transform: translate(120px, 22px) rotate(10deg); }
+  100% { transform: translate(520px, -30px) rotate(2deg); }
 }
 
 .ns-confirm {
@@ -692,7 +1013,7 @@ input[type="radio"] {
 }
 
 .ns-file {
-  padding: 4px 8px 4px 16px;
+  padding: 4px 8px 4px 2px;
 }
 
 .ns-file.is-open {
@@ -798,6 +1119,12 @@ input[type="radio"] {
 
 .ns-row-hover:hover {
   background-image: linear-gradient(var(--ns-hover), var(--ns-hover));
+}
+
+/* Rows out of sight are neither laid out nor painted, so a long list scrolls like a short one. */
+.ns-list > .ns-file {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
 }
 
 /* One-of-many choice: a track with a thumb that slides under the chosen option. */
@@ -1149,12 +1476,18 @@ a:focus-visible,
 
 .ns-radar-canvas {
   position: relative;
-  height: 320px;
-  min-height: 320px;
-  border-radius: var(--ns-radius-card);
+  container-type: size;
+  /* As high as the window allows, so a large one shows a large radar. */
+  height: clamp(300px, calc(100vh - 384px), 640px);
+  border-radius: 20px;
   overflow: hidden;
   display: grid;
   place-items: center;
+}
+
+/* The files that wait to be sent need a line of their own above it. */
+.ns-overview-col:has(.ns-ready-files) .ns-radar-canvas {
+  height: clamp(300px, calc(100vh - 432px), 640px);
 }
 
 .ns-radar-ring {
@@ -1168,6 +1501,9 @@ a:focus-visible,
 /* The sweep is a conic gradient on its own layer; only its rotation changes. */
 .ns-radar-sweep {
   position: absolute;
+  width: 91cqmin;
+  height: 91cqmin;
+  pointer-events: none;
   inset: 0;
   margin: auto;
   border-radius: 50%;
@@ -1178,6 +1514,9 @@ a:focus-visible,
 
 .ns-radar-pulse {
   position: absolute;
+  width: 91cqmin;
+  height: 91cqmin;
+  pointer-events: none;
   inset: 0;
   margin: auto;
   border-radius: 50%;
@@ -1285,14 +1624,21 @@ a:focus-visible,
 }
 
 .ns-code-strip {
-  display: inline-flex;
+  display: flex;
+  width: 100%;
+  min-width: 0;
   gap: 6px;
   align-items: center;
   justify-content: center;
 }
 
+.ns-code-slot.is-second-half {
+  margin-inline-start: 10px;
+}
+
 .ns-code-slot {
-  width: 38px;
+  flex: 0 1 38px;
+  min-width: 0;
   height: 48px;
   border-radius: 12px;
   display: grid;
@@ -1465,6 +1811,56 @@ a:focus-visible,
   .ns-toolbar {
     padding-inline: 4px 0;
   }
+
+  .ns-toolbar-title {
+    flex: 0 1 auto;
+  }
+
+  /* The search is a round button that opens over the bar when it is used. */
+  .ns-toolbar-search {
+    flex: 0 0 40px;
+    order: 1;
+    margin-inline-start: auto;
+  }
+
+  .ns-toolbar-actions {
+    order: 2;
+    margin-inline-start: 0;
+  }
+
+  .ns-toolbar-search:not(:focus-within) {
+    cursor: pointer;
+  }
+
+  .ns-toolbar-search:not(:focus-within) > input {
+    padding-inline: 0 !important;
+    color: transparent !important;
+    cursor: pointer;
+  }
+
+  .ns-toolbar-search:not(:focus-within) > input::placeholder {
+    color: transparent;
+  }
+
+  .ns-toolbar-search:not(:focus-within) > button {
+    display: none;
+  }
+
+  .ns-toolbar-search:not(:focus-within) > .ns-toolbar-search-icon {
+    inset-inline-start: 12px;
+  }
+
+  .ns-toolbar-search.has-query:not(:focus-within) > .ns-toolbar-search-icon {
+    color: var(--ns-accent-text, var(--ns-accent));
+  }
+
+  .ns-toolbar-search:focus-within {
+    position: absolute;
+    inset-inline: 0;
+    z-index: 5;
+    max-width: none;
+    animation: nsFadeIn 160ms var(--ns-ease);
+  }
 }
 
 /* Only reached with a large display scale: the menu becomes a strip above the view. */
@@ -1481,15 +1877,6 @@ a:focus-visible,
     border-bottom: 1px solid var(--ns-border);
   }
 
-  .ns-toolbar {
-    flex-wrap: wrap;
-  }
-
-  .ns-toolbar-search {
-    order: 5;
-    flex: 1 1 100% !important;
-    max-width: none !important;
-  }
 }
 
 @media (max-width: 560px) {

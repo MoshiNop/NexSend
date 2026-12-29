@@ -29,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.NexSendAppHolder
 import app.nexsend.bridge.RecentFileUiModel
@@ -70,7 +71,8 @@ class NexSendActivity : ComponentActivity() {
                 ?: lastBridge[0]?.takeIf { isFinishing }
                 ?: viewModel.ensureLiveBridge()
             SideEffect { lastBridge[0] = activeBridge }
-            val uiState by viewModel.uiState.collectAsState()
+            // Nothing is drawn while the app is out of sight, so nothing is collected either.
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
             val currentTabName by viewModel.currentTabName.collectAsState()
             val searchQuery by viewModel.searchQuery.collectAsState()
             val currentTab = FiveScreenTab.entries.firstOrNull {

@@ -1487,7 +1487,7 @@ export function NexSendDesktopApp({
             }}
           >
             <LucidePlus size={19} color={theme.onAccent} />
-            <span>Send Files</span>
+            <span>Send files</span>
           </button>
 
           <nav aria-label="Primary navigation" style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 2 }}>
@@ -1556,9 +1556,10 @@ export function NexSendDesktopApp({
             >
               <DeviceAvatar
                 platform={snapshot.local_profile.platform}
+                form={snapshot.local_profile.form_factor}
                 seed={snapshot.local_profile.display_name}
                 theme={theme}
-                size={38}
+                size={42}
               />
               <div style={{ minWidth: 0, flex: 1 }}>
                 <div
@@ -1579,7 +1580,7 @@ export function NexSendDesktopApp({
                   {snapshot.server_running ? visibilitySummary(snapshot) : "Receiving is off"}
                 </div>
               </div>
-              <LucideSettings size={16} color={theme.textMuted} />
+              <LucidePencil size={16} color={theme.textMuted} />
             </button>
           </div>
         </aside>
@@ -1612,20 +1613,9 @@ export function NexSendDesktopApp({
               <h1 className="ns-page-title">{activeNavTitle}</h1>
             </div>
 
-            <div className="ns-toolbar-search" style={{ position: "relative", flex: 1, maxWidth: 440, minWidth: 160 }}>
-              <span
-                aria-hidden="true"
-                style={{
-                  position: "absolute",
-                  insetInlineStart: 15,
-                  top: "50%",
-                  transform: "translateY(-50%)",
-                  display: "inline-flex",
-                  pointerEvents: "none",
-                  zIndex: 1,
-                }}
-              >
-                <LucideSearch size={16} color={theme.textMuted} />
+            <div className={searchQuery ? "ns-toolbar-search has-query" : "ns-toolbar-search"}>
+              <span aria-hidden="true" className="ns-toolbar-search-icon">
+                <LucideSearch size={16} />
               </span>
               <input
                 ref={searchInputRef}
@@ -1657,17 +1647,17 @@ export function NexSendDesktopApp({
                   aria-label="Clear search"
                   style={{
                     position: "absolute",
-                    insetInlineEnd: 10,
+                    insetInlineEnd: 4,
                     top: "50%",
                     transform: "translateY(-50%)",
-                    width: 26,
-                    height: 26,
+                    width: 32,
+                    height: 32,
                     borderRadius: 999,
                     border: "none",
                     background: "transparent",
                     color: theme.textMuted,
                     cursor: "pointer",
-                    fontSize: 15,
+                    fontSize: 17,
                     lineHeight: 1,
                   }}
                 >
@@ -1676,7 +1666,7 @@ export function NexSendDesktopApp({
               )}
             </div>
 
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div className="ns-toolbar-actions">
               {snapshot.browser_share.status === "Running" && (
                 <button
                   className="ns-pressable ns-topbar-secondary"
@@ -1969,7 +1959,7 @@ export function NexSendDesktopApp({
               }
               if (picked.length > 0) {
                 void refreshFilesAndStorage();
-                notify(`Encrypted ${picked.length} file(s) into Safe Vault`);
+                notify(`${countOf(picked.length, "file")} moved into Safe Vault`);
               }
             } catch (err) {
               notify(err instanceof Error ? err.message : String(err));

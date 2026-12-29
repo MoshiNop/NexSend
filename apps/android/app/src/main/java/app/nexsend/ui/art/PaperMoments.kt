@@ -144,7 +144,7 @@ internal fun ArrivalScene(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun rememberRise(still: Boolean): Animatable<Float, *> {
+internal fun rememberRise(still: Boolean): Animatable<Float, *> {
     val rise = remember { Animatable(if (still) 1f else 0f) }
     LaunchedEffect(Unit) { if (rise.value < 1f) rise.animateTo(1f, tween(1200, easing = Settle)) }
     return rise
@@ -152,9 +152,12 @@ private fun rememberRise(still: Boolean): Animatable<Float, *> {
 
 // ---------------------------------------------------------------- the transfer dial
 
+/** How far the sun of the dial starts below the middle, on the circle of 230 it is drawn on. */
+private const val SUNRISE = 145f
+
 /**
- * The land inside the dial. The sun climbs as the transfer goes on. When everything has arrived it
- * comes to the middle, grows, and carries the check mark.
+ * The land inside the dial. While files move there are only the land and the plane. When everything
+ * has arrived the sun rises to the exact middle and carries the check mark.
  */
 @Composable
 internal fun DialLandscape(progress: () -> Float, done: Boolean, live: Boolean, modifier: Modifier = Modifier) {
@@ -163,7 +166,7 @@ internal fun DialLandscape(progress: () -> Float, done: Boolean, live: Boolean, 
     val clock = rememberSceneClock(running = live || done)
     val arrive by animateFloatAsState(
         targetValue = if (done) 1f else 0f,
-        animationSpec = if (still) snap() else tween(900, easing = Settle),
+        animationSpec = if (still) snap() else tween(1100, easing = Settle),
         label = "dial_done",
     )
     BoxWithConstraints(modifier.clip(CircleShape)) {
@@ -174,16 +177,14 @@ internal fun DialLandscape(progress: () -> Float, done: Boolean, live: Boolean, 
             derivedStateOf {
                 val p = progress().coerceIn(0f, 1f)
                 val a = arrive
-                val x = (203f - 8f * p) * u
-                val y = (186f - 104f * p) * u
                 val pan = (-150f - 26f * p) * u
                 ScenePose(
                     ground = 236f * u,
                     scrolled = 0f,
                     // In the middle, whatever the view's turn moves the sun by.
-                    sunX = x + (115f * u - pan * SUN_PAN - x) * a,
-                    sunY = y + (78f * u - y) * a,
-                    sunRadius = (17f + 17f * a) * u,
+                    sunX = 115f * u - pan * SUN_PAN,
+                    sunY = (115f + SUNRISE * (1f - a)) * u,
+                    sunRadius = (20f + 16f * a) * u,
                     planeX = 0f,
                     planeY = 0f,
                     planeSize = 0.01f,
@@ -209,9 +210,10 @@ internal fun DialLandscape(progress: () -> Float, done: Boolean, live: Boolean, 
             val mark = remember { Path() }
             val whole = remember(w) {
                 Path().apply {
-                    moveTo(99f * u, 79f * u)
-                    lineTo(110f * u, 90f * u)
-                    lineTo(131f * u, 67f * u)
+                    // Its middle is the middle of the dial.
+                    moveTo(99f * u, 116f * u)
+                    lineTo(110f * u, 127f * u)
+                    lineTo(131f * u, 104f * u)
                 }
             }
             val measure = remember(whole) { PathMeasure().apply { setPath(whole, false) } }

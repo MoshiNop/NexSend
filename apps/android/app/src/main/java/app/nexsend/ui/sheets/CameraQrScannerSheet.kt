@@ -325,7 +325,7 @@ fun CameraQrScannerSheet(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SoftLabel("Or enter pairing code or IP")
+                SoftLabel("Or enter a pairing code or address", caps = false)
                 SoftTextField(
                     value = manualCode,
                     onValueChange = {
@@ -588,7 +588,7 @@ private fun LiveCameraQrViewfinder(
             SoftPill(
                 text = when {
                     detectedFeedback != null -> "Matched!"
-                    isCameraReady -> "Live Camera"
+                    isCameraReady -> "Live camera"
                     else -> "Starting…"
                 },
                 tone = if (detectedFeedback != null) SoftPillTone.Ok else SoftPillTone.Ink,
@@ -792,7 +792,7 @@ private fun CameraPermissionRationaleCard(
                 spacing = 8.dp,
             ) {
                 SoftButton(
-                    label = if (permanentlyDenied) "Open Settings" else "Allow Camera",
+                    label = if (permanentlyDenied) "Open settings" else "Allow camera",
                     onClick = if (permanentlyDenied) onOpenSettings else onRequestPermission,
                     variant = SoftButtonVariant.OnPastelInk,
                 )

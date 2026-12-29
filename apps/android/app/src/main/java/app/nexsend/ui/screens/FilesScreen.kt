@@ -1,15 +1,5 @@
 package app.nexsend.ui.screens
 
-import app.nexsend.ui.components.FilePicture
-import app.nexsend.ui.art.rememberSceneryListState
-import app.nexsend.ui.soft.SoftSettingDivider
-import app.nexsend.ui.soft.SoftSettingRow
-import app.nexsend.ui.soft.SoftSettingGroup
-import app.nexsend.ui.components.countOf
-import app.nexsend.ui.soft.SoftTextWithPill
-import app.nexsend.ui.soft.SoftScreenTitle
-import app.nexsend.ui.soft.SoftAnimatedItem
-import androidx.compose.foundation.layout.heightIn
 import android.Manifest
 import android.app.Activity
 import android.content.Context
@@ -25,6 +15,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,8 +31,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
@@ -53,16 +44,21 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.ActivityCompat
@@ -77,7 +73,12 @@ import app.nexsend.bridge.RecentFileUiModel
 import app.nexsend.bridge.RecentFiles
 import app.nexsend.service.ApkBundleInstaller
 import app.nexsend.service.StorageAccess
+import app.nexsend.ui.art.PaperObject
+import app.nexsend.ui.art.rememberSceneryListState
+import app.nexsend.ui.components.FilePicture
 import app.nexsend.ui.components.LucideIcons
+import app.nexsend.ui.components.countOf
+import app.nexsend.ui.soft.SoftAnimatedItem
 import app.nexsend.ui.soft.SoftButton
 import app.nexsend.ui.soft.SoftButtonRow
 import app.nexsend.ui.soft.SoftButtonVariant
@@ -88,15 +89,21 @@ import app.nexsend.ui.soft.SoftEmptyState
 import app.nexsend.ui.soft.SoftPill
 import app.nexsend.ui.soft.SoftPillTone
 import app.nexsend.ui.soft.SoftRiseIn
+import app.nexsend.ui.soft.SoftScreenTitle
 import app.nexsend.ui.soft.SoftSectionHeader
+import app.nexsend.ui.soft.SoftSettingDivider
+import app.nexsend.ui.soft.SoftSettingGroup
+import app.nexsend.ui.soft.SoftSettingRow
 import app.nexsend.ui.soft.SoftSheetContainer
 import app.nexsend.ui.soft.SoftStorageBarItem
 import app.nexsend.ui.soft.SoftStorageBars
 import app.nexsend.ui.soft.SoftTextField
+import app.nexsend.ui.soft.SoftTextWithPill
+import app.nexsend.ui.theme.LocalSoftWindowLayout
 import app.nexsend.ui.theme.SoftType
 import app.nexsend.ui.theme.soft
 import java.io.File
-import java.util.Locale
+import kotlinx.coroutines.launch
 
 private val FILE_FILTER_CATEGORIES = listOf(FileCategory.ALL) + FileCategory.entries.map { it.label }
 
@@ -268,8 +275,51 @@ fun FilesScreen(
         }
     }
 
+    // How the files are sorted and the way to choose several: in the first heading over them.
+    val listControls: @Composable () -> Unit = {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box {
+                SoftPill(
+                    text = selectedSort.label,
+                    tone = SoftPillTone.Ghost,
+                    onClick = { sortMenuOpen = true },
+                    modifier = Modifier
+                        .testTag("files_sort")
+                        .semantics { contentDescription = "Sorted by ${selectedSort.label}. Change" },
+                )
+                DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                    FileSortOption.entries.forEach { opt ->
+                        DropdownMenuItem(
+                            text = { Text(opt.label, style = SoftType.body, color = s.ink) },
+                            trailingIcon = if (opt == selectedSort) {
+                                { Icon(LucideIcons.Check, contentDescription = "Chosen", tint = s.accentText, modifier = Modifier.size(17.dp)) }
+                            } else null,
+                            onClick = {
+                                selectedSortName = opt.name
+                                sortMenuOpen = false
+                            },
+                        )
+                    }
+                }
+            }
+            SoftPill(
+                text = if (isSelectionMode) "Done" else "Select",
+                tone = if (isSelectionMode) SoftPillTone.SoftOrange else SoftPillTone.Ghost,
+                onClick = {
+                    if (isSelectionMode) multiSelect = multiSelect.clear()
+                    selectionModeExplicit = !isSelectionMode
+                },
+            )
+        }
+    }
+    val listState = rememberSceneryListState()
+    val scope = rememberCoroutineScope()
+
     LazyColumn(
-        state = rememberSceneryListState(),
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -280,7 +330,7 @@ fun FilesScreen(
             }
         }
 
-        // 3. Search Bar
+        // Search
         item(key = "search") {
             SoftTextField(
                 value = searchQuery,
@@ -303,106 +353,15 @@ fun FilesScreen(
             )
         }
 
-        // Storage, vault and trash: one line each, so the files start on the first screen.
-        item(key = "places") {
-            SoftSettingGroup {
-                SoftSettingRow(
-                    icon = LucideIcons.Smartphone,
-                    iconBg = soft.sky,
-                    iconTint = soft.skyInk,
-                    title = "Storage",
-                    subtitle = "${state.storageFreeGb} GB free of ${state.storageTotalGb} GB",
-                    onClick = { showStorage = !showStorage },
-                    trailing = {
-                        Icon(
-                            imageVector = if (showStorage) LucideIcons.ChevronUp else LucideIcons.ChevronDown,
-                            contentDescription = if (showStorage) "Hide storage details" else "Show storage details",
-                            tint = s.ink3,
-                            modifier = Modifier.size(17.dp),
-                        )
-                    },
-                )
-                if (showStorage) {
-                    Column(modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 18.dp)) {
-                        SoftTextWithPill(
-                            label = "Used on device",
-                            pill = "${state.storageFreeGb} GB free",
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 10.dp, bottom = 12.dp),
-                            verticalAlignment = Alignment.Bottom,
-                        ) {
-                            Text(
-                                text = state.storageUsedGb.toString(),
-                                style = SoftType.heroNumber,
-                                color = s.ink,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier.alignByBaseline(),
-                            )
-                            Text(
-                                text = "GB",
-                                style = SoftType.heroNumberUnit,
-                                color = s.ink3,
-                                modifier = Modifier
-                                    .alignByBaseline()
-                                    .padding(start = 6.dp),
-                            )
-                            Text(
-                                text = "of ${state.storageTotalGb} GB",
-                                style = SoftType.meta.copy(fontSize = 13.5.sp),
-                                color = s.ink2,
-                                maxLines = 2,
-                                modifier = Modifier
-                                    .alignByBaseline()
-                                    .padding(start = 12.dp),
-                            )
-                        }
-                        SoftStorageBars(
-                            items = storageBars,
-                            onBarClick = { barLabel ->
-                                selectedCategoryFilter = when (barLabel) {
-                                    "Photos" -> "Photos"
-                                    "Videos" -> "Videos"
-                                    "Docs" -> "Documents"
-                                    else -> "All"
-                                }
-                            },
-                        )
-                    }
-                }
-                SoftSettingDivider()
-                SoftSettingRow(
-                    icon = LucideIcons.Lock,
-                    iconBg = soft.lavender,
-                    iconTint = soft.lavenderInk,
-                    title = "Safe Vault",
-                    subtitle = countOf(state.vaultItems.size, "file") + if (state.vaultUnlocked) " · Unlocked" else " · Locked",
-                    onClick = onOpenSafeVault,
-                    modifier = Modifier.testTag("files_vault_tile"),
-                )
-                SoftSettingDivider()
-                SoftSettingRow(
-                    icon = LucideIcons.Trash2,
-                    iconBg = soft.muted,
-                    iconTint = soft.ink2,
-                    title = "Trash",
-                    subtitle = if (state.trashItems.isEmpty()) "Empty" else countOf(state.trashItems.size, "file") + " you can restore",
-                    onClick = onOpenTrash,
-                    modifier = Modifier.testTag("files_trash_tile"),
-                )
-            }
-        }
-
-        // 4. Category Filter Chips
+        // One line of filters that scrolls sideways, to the very edge of the screen.
         item(key = "categoryChips") {
-            // Chips wrap, so no category is ever cut off at the edge of the screen.
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
+            val margin = LocalSoftWindowLayout.current.horizontalMargin
+            Row(
+                modifier = Modifier
+                    .bleed(margin)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = margin),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 FILE_FILTER_CATEGORIES.forEach { cat ->
                     SoftChip(
@@ -414,55 +373,7 @@ fun FilesScreen(
             }
         }
 
-        // 7. Sort Chips + Select Mode Toggle
-        item(key = "sortAndSelect") {
-            // Sort choices and the select toggle share one wrapping line.
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box {
-                    SoftChip(
-                        label = "Sort: ${selectedSort.label}",
-                        selected = false,
-                        leadingIcon = LucideIcons.ChevronDown,
-                        onClick = { sortMenuOpen = true },
-                    )
-                    DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
-                        FileSortOption.entries.forEach { opt ->
-                            DropdownMenuItem(
-                                text = { Text(opt.label, style = SoftType.body, color = s.ink) },
-                                trailingIcon = if (opt == selectedSort) {
-                                    { Icon(LucideIcons.Check, contentDescription = "Chosen", tint = s.accentText, modifier = Modifier.size(17.dp)) }
-                                } else null,
-                                onClick = {
-                                    selectedSortName = opt.name
-                                    sortMenuOpen = false
-                                },
-                            )
-                        }
-                    }
-                }
-                if (allVisibleById.isNotEmpty()) {
-                    SoftPill(
-                        modifier = Modifier.heightIn(min = 40.dp),
-                        text = if (isSelectionMode) "Done" else "Select",
-                        tone = if (isSelectionMode) SoftPillTone.SoftOrange else SoftPillTone.Ghost,
-                        onClick = {
-                            if (isSelectionMode) {
-                                selectionModeExplicit = false
-                                multiSelect = multiSelect.clear()
-                            } else {
-                                selectionModeExplicit = true
-                            }
-                        },
-                    )
-                }
-            }
-        }
-
-        // 8. Contextual Multi-Select Batch Action Bar
+        // What can be done with the chosen files
         if (isSelectionMode) {
             item(key = "batchActionBar") {
                 val selectedEntries = remember(multiSelect.selectedIds, allVisibleById) {
@@ -575,23 +486,10 @@ fun FilesScreen(
             }
         }
 
-        // 9. Without access to files the system shows the app next to nothing.
+        // Without access to files the system shows the app next to nothing.
         if (!hasFileAccess && searchQuery.isBlank()) {
             item(key = "fileAccessPrompt") {
-                SoftCard(contentPadding = PaddingValues(16.dp)) {
-                    Text("Show the recent files on this phone", style = SoftType.itemTitle, color = s.ink)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            "Turn on file access for NexSend in the phone's settings. " +
-                                "Without it you can still send files with the + button."
-                        } else {
-                            "Allow NexSend to read them. Without it you can still send files with the + button."
-                        },
-                        style = SoftType.meta.copy(fontSize = 13.sp),
-                        color = s.ink2,
-                    )
-                    Spacer(Modifier.height(12.dp))
+                val allow: @Composable () -> Unit = {
                     SoftButton(
                         label = "Allow",
                         variant = SoftButtonVariant.Ink,
@@ -605,29 +503,32 @@ fun FilesScreen(
                         modifier = Modifier.testTag("files_allow_access"),
                     )
                 }
+                val title = "Show the recent files on this phone"
+                val reason = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    "Turn on file access for NexSend in the phone's settings. " +
+                        "Without it you can still send files with the + button."
+                } else {
+                    "Allow NexSend to read them. Without it you can still send files with the + button."
+                }
+                if (state.receivedFiles.isEmpty()) {
+                    // The page has nothing else to show, so the picture of an empty page stands here.
+                    SoftEmptyState(picture = PaperObject.Files, title = title, subtitle = reason, action = allow)
+                } else {
+                    SoftCard(contentPadding = PaddingValues(16.dp)) {
+                        Text(title, style = SoftType.itemTitle, color = s.ink)
+                        Spacer(Modifier.height(4.dp))
+                        Text(text = reason, style = SoftType.meta.copy(fontSize = 13.sp), color = s.ink2)
+                        Spacer(Modifier.height(12.dp))
+                        allow()
+                    }
+                }
             }
         }
 
-        // 10. Received Downloads List
+        // The files that were received
         if (filteredReceived.isNotEmpty()) {
             item(key = "receivedHeader") {
-                SoftSectionHeader(
-                    title = "Received",
-                    trailing = {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            SoftPill("${filteredReceived.size}", tone = SoftPillTone.Ghost)
-                            SoftPill(
-                                text = "Clear received",
-                                tone = SoftPillTone.Bad,
-                                onClick = { confirmClearReceived = true },
-                                modifier = Modifier.testTag("files_clear_received"),
-                            )
-                        }
-                    },
-                )
+                SoftSectionHeader(title = "Received · ${filteredReceived.size}", trailing = listControls)
             }
             itemsIndexed(shownReceived, key = { _, r -> "recv-${r.id}" }) { _, rec ->
                 SoftAnimatedItem {
@@ -670,23 +571,36 @@ fun FilesScreen(
             }
         }
 
-        if (filteredReceived.size > RECEIVED_PREVIEW) {
+        if (filteredReceived.isNotEmpty()) {
             item(key = "receivedMore") {
-                SoftPill(
-                    text = if (showAllReceived) "Show fewer" else "Show all ${filteredReceived.size} received",
-                    tone = SoftPillTone.Ghost,
-                    onClick = { showAllReceived = !showAllReceived },
-                    modifier = Modifier.testTag("files_received_more"),
-                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (filteredReceived.size > RECEIVED_PREVIEW) {
+                        SoftPill(
+                            text = if (showAllReceived) "Show fewer" else "Show all ${filteredReceived.size}",
+                            tone = SoftPillTone.Ghost,
+                            onClick = { showAllReceived = !showAllReceived },
+                            modifier = Modifier.testTag("files_received_more"),
+                        )
+                    }
+                    SoftPill(
+                        text = "Clear received",
+                        tone = SoftPillTone.Bad,
+                        onClick = { confirmClearReceived = true },
+                        modifier = Modifier.testTag("files_clear_received"),
+                    )
+                }
             }
         }
 
-        // 11. Recent files of the phone
+        // The recent files of the phone
         if (filteredRecent.isNotEmpty()) {
             item(key = "recentHeader") {
                 SoftSectionHeader(
-                    title = "On this phone",
-                    trailing = { SoftPill("${filteredRecent.size}", tone = SoftPillTone.Ghost) },
+                    title = "On this phone · ${filteredRecent.size}",
+                    trailing = listControls.takeIf { filteredReceived.isEmpty() },
                 )
             }
             itemsIndexed(filteredRecent, key = { _, r -> "rec-${r.id}" }) { _, rec ->
@@ -744,9 +658,106 @@ fun FilesScreen(
         if (filteredReceived.isEmpty() && filteredRecent.isEmpty() && (hasFileAccess || narrowed)) {
             item(key = "emptyFiles") {
                 SoftEmptyState(
+                    picture = if (narrowed) PaperObject.Search else PaperObject.Files,
                     title = if (narrowed) "Nothing matches" else "No files yet",
                     subtitle = "Files you receive show up here. To send something, tap the + button.",
                 )
+            }
+        }
+
+        // The vault, the trash and the storage follow the files, one line each.
+        item(key = "placesHeader") { SoftSectionHeader(title = "Places") }
+        item(key = "places") {
+            SoftSettingGroup {
+                SoftSettingRow(
+                    icon = LucideIcons.Lock,
+                    iconBg = soft.lavender,
+                    iconTint = soft.lavenderInk,
+                    title = "Safe Vault",
+                    subtitle = countOf(state.vaultItems.size, "file") + if (state.vaultUnlocked) " · Unlocked" else " · Locked",
+                    onClick = onOpenSafeVault,
+                    modifier = Modifier.testTag("files_vault_tile"),
+                )
+                SoftSettingDivider()
+                SoftSettingRow(
+                    icon = LucideIcons.Trash2,
+                    iconBg = soft.muted,
+                    iconTint = soft.ink2,
+                    title = "Trash",
+                    subtitle = if (state.trashItems.isEmpty()) "Empty" else countOf(state.trashItems.size, "file") + " you can restore",
+                    onClick = onOpenTrash,
+                    modifier = Modifier.testTag("files_trash_tile"),
+                )
+                SoftSettingDivider()
+                SoftSettingRow(
+                    icon = LucideIcons.Smartphone,
+                    iconBg = soft.sky,
+                    iconTint = soft.skyInk,
+                    title = "Storage",
+                    subtitle = "${state.storageFreeGb} GB free of ${state.storageTotalGb} GB",
+                    onClick = { showStorage = !showStorage },
+                    trailing = {
+                        Icon(
+                            imageVector = if (showStorage) LucideIcons.ChevronUp else LucideIcons.ChevronDown,
+                            contentDescription = if (showStorage) "Hide storage details" else "Show storage details",
+                            tint = s.ink3,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    },
+                )
+                if (showStorage) {
+                    Column(modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 18.dp)) {
+                        SoftTextWithPill(
+                            label = "Used on device",
+                            pill = "${state.storageFreeGb} GB free",
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 10.dp, bottom = 12.dp),
+                            verticalAlignment = Alignment.Bottom,
+                        ) {
+                            Text(
+                                text = state.storageUsedGb.toString(),
+                                style = SoftType.heroNumber,
+                                color = s.ink,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.alignByBaseline(),
+                            )
+                            Text(
+                                text = "GB",
+                                style = SoftType.heroNumberUnit,
+                                color = s.ink3,
+                                modifier = Modifier
+                                    .alignByBaseline()
+                                    .padding(start = 6.dp),
+                            )
+                            Text(
+                                text = "of ${state.storageTotalGb} GB",
+                                style = SoftType.meta.copy(fontSize = 13.5.sp),
+                                color = s.ink2,
+                                maxLines = 2,
+                                modifier = Modifier
+                                    .alignByBaseline()
+                                    .padding(start = 12.dp),
+                            )
+                        }
+                        SoftStorageBars(
+                            items = storageBars,
+                            onBarClick = { barLabel ->
+                                selectedCategoryFilter = when (barLabel) {
+                                    "Photos" -> "Photos"
+                                    "Videos" -> "Videos"
+                                    "Docs" -> "Documents"
+                                    else -> "All"
+                                }
+                                // The files it narrows are further up.
+                                scope.launch { listState.animateScrollToItem(0) }
+                            },
+                        )
+                    }
+                }
             }
         }
     }
@@ -915,6 +926,15 @@ private fun SoftFileEntryRow(
             }
         }
     }
+}
+
+/** Lets an item run past the page's margin on both sides. */
+private fun Modifier.bleed(by: Dp): Modifier = layout { measurable, constraints ->
+    val extra = by.roundToPx()
+    val placed = measurable.measure(
+        constraints.copy(minWidth = constraints.maxWidth + extra * 2, maxWidth = constraints.maxWidth + extra * 2),
+    )
+    layout(constraints.maxWidth, placed.height) { placed.place(-extra, 0) }
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

@@ -2,15 +2,18 @@
 
 package app.nexsend.ui.screens
 
-import app.nexsend.ui.art.rememberSceneryListState
-import app.nexsend.ui.soft.SoftFitText
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,6 +34,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,14 +51,19 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.nexsend.bridge.AndroidUiState
+import app.nexsend.bridge.DiagnosticFindingUiModel
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.service.RealAndroidHardwareAdapter
+import app.nexsend.ui.art.rememberSceneryListState
 import app.nexsend.ui.components.LucideIcons
 import app.nexsend.ui.soft.SoftButton
+import app.nexsend.ui.soft.SoftButtonRow
 import app.nexsend.ui.soft.SoftButtonVariant
 import app.nexsend.ui.soft.SoftCard
 import app.nexsend.ui.soft.SoftChip
+import app.nexsend.ui.soft.SoftFitText
 import app.nexsend.ui.soft.SoftGroupHeader
+import app.nexsend.ui.soft.SoftIconBox
 import app.nexsend.ui.soft.SoftPill
 import app.nexsend.ui.soft.SoftPillTone
 import app.nexsend.ui.soft.SoftRiseIn
@@ -132,118 +141,19 @@ fun NetworkScreen(
             )
         }
 
-        // 2. Listening Ports Card with 3 Pastel Pills (matches NexSend Soft reference)
-        item(key = "portsCard") {
+        // 1. How the network is, in plain words, with the one thing to do about it.
+        item(key = "networkState") {
             SoftRiseIn(index = 0) {
-                SoftCard(contentPadding = PaddingValues(18.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Ports", style = SoftType.sectionTitle, color = s.ink)
-                            Text(
-                                text = "Allow these in a firewall, or change them if another app uses one",
-                                style = SoftType.meta,
-                                color = s.ink2,
-                            )
-                        }
-                        // Nothing is claimed before the network was checked.
-                        state.diagnosticOverallHealthy?.let { healthy ->
-                            SoftPill(
-                                text = if (healthy) "Working" else "Problem",
-                                tone = if (healthy) SoftPillTone.Ok else SoftPillTone.Bad,
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        PortPastelTile(
-                            label = "Discovery",
-                            port = state.discoveryPort.toString(),
-                            proto = "UDP",
-                            bg = soft.lavender,
-                            modifier = Modifier.weight(1f),
-                        )
-                        PortPastelTile(
-                            label = "Transfer",
-                            port = state.transferPort.toString(),
-                            proto = "TCP",
-                            bg = soft.mint,
-                            modifier = Modifier.weight(1f),
-                        )
-                        PortPastelTile(
-                            label = "Web",
-                            port = state.browserSharePort.toString(),
-                            proto = "HTTP",
-                            bg = soft.butter,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-
-                    SoftButton(
-                        label = "Change ports",
-                        variant = SoftButtonVariant.Ink,
-                        onClick = onOpenLanConfig,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("network_edit_ports_btn"),
-                    )
-                }
+                NetworkStateCard(
+                    state = state,
+                    onCheck = { bridge.runDiagnostics() },
+                    onIgnoreVpn = { bridge.setIgnoreVpn(state, true) },
+                    onCopyReport = { bridge.copyTextToClipboard("NexSend Diagnostics", state.diagnosticScrubbedLog) },
+                )
             }
         }
 
-        // 3. Speed Limits Card
-        item(key = "speedLimits") {
-            SoftCard(contentPadding = PaddingValues(18.dp)) {
-                Text("Speed limits", style = SoftType.sectionTitle, color = s.ink)
-                Spacer(Modifier.height(12.dp))
-
-                Text("Upload", style = SoftType.meta.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium), color = s.ink2)
-                Spacer(Modifier.height(8.dp))
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    NETWORK_BANDWIDTH_PRESETS.forEach { (label, bps) ->
-                        SoftChip(
-                            label = label,
-                            selected = state.maxUploadBytesPerSec == bps,
-                            onClick = { bridge.setBandwidthLimits(bps, state.maxDownloadBytesPerSec) },
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(16.dp))
-
-                Text("Download", style = SoftType.meta.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium), color = s.ink2)
-                Spacer(Modifier.height(8.dp))
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    NETWORK_BANDWIDTH_PRESETS.forEach { (label, bps) ->
-                        SoftChip(
-                            label = label,
-                            selected = state.maxDownloadBytesPerSec == bps,
-                            onClick = { bridge.setBandwidthLimits(state.maxUploadBytesPerSec, bps) },
-                        )
-                    }
-                }
-            }
-        }
-
-        // 4. Performance & Security Group
+        // 2. Performance and security
         item(key = "perfHeader") { SoftGroupHeader("Performance & security") }
         item(key = "perfGroup") {
             SoftSettingGroup {
@@ -291,18 +201,7 @@ fun NetworkScreen(
                         SoftSwitch(
                             checked = state.ignoreVpn,
                             contentDesc = "Ignore VPN adapters",
-                            onCheckedChange = { ignore ->
-                                val cmd = JSONObject().apply {
-                                    put("command", "update_network_config")
-                                    put("discovery_port", state.discoveryPort)
-                                    put("transfer_port", state.transferPort)
-                                    put("browser_share_port", state.browserSharePort)
-                                    put("multicast_address", state.multicastAddress)
-                                    put("encryption_enabled", state.encryptionEnabled)
-                                    put("ignore_vpn", ignore)
-                                }
-                                bridge.dispatchCommand(cmd.toString(), "Updated network adapter filter")
-                            },
+                            onCheckedChange = { ignore -> bridge.setIgnoreVpn(state, ignore) },
                         )
                     },
                 )
@@ -335,7 +234,7 @@ fun NetworkScreen(
             }
         }
 
-        // 5. Compatibility Group (LocalSend v2, PairDrop WebRTC, Relay Server)
+        // 3. Other apps and the relay
         item(key = "compatHeader") { SoftGroupHeader("Compatibility") }
         item(key = "compatGroup") {
             SoftSettingGroup {
@@ -575,125 +474,301 @@ fun NetworkScreen(
             }
         }
 
-        // 6. Network & Discovery Diagnostics
-        item(key = "diagHeader") { SoftGroupHeader("Something not working?") }
-        item(key = "diagCard") {
+        // 4. Speed limits
+        item(key = "speedLimits") {
             SoftCard(contentPadding = PaddingValues(18.dp)) {
-                Row(
+                Text("Speed limits", style = SoftType.sectionTitle, color = s.ink)
+                Spacer(Modifier.height(12.dp))
+
+                Text("Upload", style = SoftType.meta.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium), color = s.ink2)
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Check my network", style = SoftType.itemTitle, color = s.ink)
-                        Text(
-                            text = "Finds what stops devices from seeing each other",
-                            style = SoftType.meta,
-                            color = s.ink2,
-                        )
-                    }
-                    if (state.isRunningDiagnostics) {
-                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = s.accentText)
-                    } else {
-                        SoftButton(
-                            label = "Check",
-                            variant = SoftButtonVariant.Primary,
-                            onClick = { bridge.runDiagnostics() },
-                            modifier = Modifier.testTag("network_run_diag_btn"),
+                    NETWORK_BANDWIDTH_PRESETS.forEach { (label, bps) ->
+                        SoftChip(
+                            label = label,
+                            selected = state.maxUploadBytesPerSec == bps,
+                            onClick = { bridge.setBandwidthLimits(bps, state.maxDownloadBytesPerSec) },
                         )
                     }
                 }
 
-                state.diagnosticOverallHealthy?.let { healthy ->
-                    val confirmed = healthy && state.diagnosticOthersHeard
-                    Spacer(Modifier.height(12.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(
-                                when {
-                                    confirmed -> s.okSoft
-                                    healthy -> s.canvas
-                                    else -> s.badSoft
-                                },
-                                RoundedCornerShape(16.dp),
-                            )
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                Spacer(Modifier.height(16.dp))
+
+                Text("Download", style = SoftType.meta.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium), color = s.ink2)
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    NETWORK_BANDWIDTH_PRESETS.forEach { (label, bps) ->
+                        SoftChip(
+                            label = label,
+                            selected = state.maxDownloadBytesPerSec == bps,
+                            onClick = { bridge.setBandwidthLimits(state.maxUploadBytesPerSec, bps) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // 5. The port numbers, last: only a firewall or another app ever makes them matter.
+        item(key = "portsCard") {
+            SoftRiseIn(index = 0) {
+                SoftCard(contentPadding = PaddingValues(18.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = when {
-                                confirmed -> "Everything works"
-                                healthy -> "No problem found, but no other device was heard yet"
-                                else -> "Something needs your attention"
-                            },
-                            style = SoftType.meta.copy(fontWeight = FontWeight.Medium),
-                            color = when {
-                                confirmed -> s.ok
-                                healthy -> s.ink
-                                else -> s.bad
-                            },
-                        )
-                    }
-                }
-
-                if (state.diagnosticFindings.isNotEmpty()) {
-                    Spacer(Modifier.height(10.dp))
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        state.diagnosticFindings.forEach { finding ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(s.canvas, RoundedCornerShape(16.dp))
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = finding.title,
-                                        style = SoftType.body.copy(fontWeight = FontWeight.Medium),
-                                        color = s.ink,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    SoftPill(
-                                        text = when (finding.severity) {
-                                            "NotConfirmed" -> "Not confirmed"
-                                            "ActionRequired" -> "Action required"
-                                            else -> finding.severity
-                                        },
-                                        tone = when (finding.severity) {
-                                            "Healthy" -> SoftPillTone.Ok
-                                            "NotConfirmed" -> SoftPillTone.Ghost
-                                            else -> SoftPillTone.Bad
-                                        },
-                                    )
-                                }
-                                Text(finding.plainExplanation, style = SoftType.meta, color = s.ink2)
-                                finding.suggestedFix?.takeIf { it.isNotBlank() }?.let { fix ->
-                                    Text("Tip: $fix", style = SoftType.meta.copy(fontWeight = FontWeight.SemiBold), color = s.accentText)
-                                }
-                            }
+                        Column(Modifier.weight(1f)) {
+                            Text("Ports", style = SoftType.sectionTitle, color = s.ink)
+                            Text(
+                                text = "Allow these in a firewall, or change them if another app uses one",
+                                style = SoftType.meta,
+                                color = s.ink2,
+                            )
                         }
                     }
-                }
 
-                if (state.diagnosticScrubbedLog.isNotBlank()) {
-                    Spacer(Modifier.height(12.dp))
-                    SoftButton(
-                        label = "Copy report",
-                        leadingIcon = LucideIcons.Copy,
-                        variant = SoftButtonVariant.Soft,
-                        onClick = { bridge.copyTextToClipboard("NexSend Diagnostics", state.diagnosticScrubbedLog) },
+                    Spacer(Modifier.height(14.dp))
+
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PortPastelTile(
+                            label = "Discovery",
+                            port = state.discoveryPort.toString(),
+                            proto = "UDP",
+                            bg = soft.lavender,
+                            modifier = Modifier.weight(1f),
+                        )
+                        PortPastelTile(
+                            label = "Transfer",
+                            port = state.transferPort.toString(),
+                            proto = "TCP",
+                            bg = soft.mint,
+                            modifier = Modifier.weight(1f),
+                        )
+                        PortPastelTile(
+                            label = "Web",
+                            port = state.browserSharePort.toString(),
+                            proto = "HTTP",
+                            bg = soft.butter,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+
+                    SoftButton(
+                        label = "Change ports",
+                        variant = SoftButtonVariant.Ink,
+                        onClick = onOpenLanConfig,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("network_edit_ports_btn"),
                     )
                 }
             }
         }
+    }
+}
+
+private fun NexSendAndroidBridge.setIgnoreVpn(state: AndroidUiState, ignore: Boolean) {
+    val cmd = JSONObject().apply {
+        put("command", "update_network_config")
+        put("discovery_port", state.discoveryPort)
+        put("transfer_port", state.transferPort)
+        put("browser_share_port", state.browserSharePort)
+        put("multicast_address", state.multicastAddress)
+        put("encryption_enabled", state.encryptionEnabled)
+        put("ignore_vpn", ignore)
+    }
+    dispatchCommand(cmd.toString(), "Updated network adapter filter")
+}
+
+/** The finding to show first: something that must be done before something that might help. */
+internal fun firstProblem(findings: List<DiagnosticFindingUiModel>): DiagnosticFindingUiModel? =
+    findings.firstOrNull { it.severity == "ActionRequired" } ?: findings.firstOrNull { it.severity == "Warning" }
+
+/**
+ * Whether devices can find each other here. A problem comes first, in plain words and with one
+ * button that leads to its cause; everything that was checked opens on request.
+ */
+@Composable
+private fun NetworkStateCard(
+    state: AndroidUiState,
+    onCheck: () -> Unit,
+    onIgnoreVpn: () -> Unit,
+    onCopyReport: () -> Unit,
+) {
+    val s = soft
+    val context = LocalContext.current
+    var showsAll by rememberSaveable { mutableStateOf(false) }
+    val healthy = state.diagnosticOverallHealthy
+    val problem = if (healthy == false) firstProblem(state.diagnosticFindings) else null
+    val confirmed = healthy == true && state.diagnosticOthersHeard
+    val running = state.isRunningDiagnostics
+
+    val title = when {
+        running -> "Checking your network…"
+        problem != null -> problem.title
+        healthy == false -> "Something needs your attention"
+        confirmed -> "Everything works"
+        healthy == true -> "No problem found"
+        else -> "Devices do not find each other?"
+    }
+    val text = when {
+        running -> "This takes a few seconds."
+        problem != null -> problem.plainExplanation
+        confirmed -> "Other devices are heard on this network and can reach this phone."
+        healthy == true -> "But no other device was heard yet. Open NexSend on another one, then check again."
+        else -> "NexSend can look for what is in the way and tell you what to do."
+    }
+    SoftCard(contentPadding = PaddingValues(18.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val (icon, ground, ink) = when {
+                healthy == false && !running -> Triple(LucideIcons.TriangleAlert, s.badSoft, s.bad)
+                confirmed && !running -> Triple(LucideIcons.Check, s.okSoft, s.ok)
+                else -> Triple(LucideIcons.Wifi, s.accentSoft, s.accentText)
+            }
+            if (running) {
+                Box(Modifier.size(46.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.5.dp, color = s.accentText)
+                }
+            } else {
+                SoftIconBox(icon = icon, background = ground, tint = ink, size = 46.dp)
+            }
+            Text(text = title, style = SoftType.tileTitle, color = s.ink, modifier = Modifier.weight(1f))
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(text = text, style = SoftType.body, color = s.ink2)
+        problem?.suggestedFix?.takeIf { it.isNotBlank() && !running }?.let { fix ->
+            Spacer(Modifier.height(8.dp))
+            Text(text = fix, style = SoftType.body.copy(fontWeight = FontWeight.Medium), color = s.ink)
+        }
+        if (!running) {
+            Spacer(Modifier.height(14.dp))
+            // The button that fits the problem; checking is the way on from everything else.
+            val fix: Pair<String, () -> Unit>? = when {
+                problem?.checkId == "network.lan" ->
+                    "Open Wi-Fi settings" to { context.openSystemSettings(Settings.ACTION_WIFI_SETTINGS) }
+                problem?.checkId == "network.clock" ->
+                    "Open date and time" to { context.openSystemSettings(Settings.ACTION_DATE_SETTINGS) }
+                problem?.checkId == "android.multicast_lock" ->
+                    "Open app permissions" to { context.openAppSettings() }
+                problem?.checkId == "network.vpn" && !state.ignoreVpn -> "Ignore the VPN" to onIgnoreVpn
+                else -> null
+            }
+            SoftButtonRow(modifier = Modifier.fillMaxWidth(), spacing = 8.dp) {
+                if (fix != null) {
+                    SoftButton(
+                        label = fix.first,
+                        variant = SoftButtonVariant.Primary,
+                        onClick = fix.second,
+                        modifier = Modifier.testTag("network_fix_btn"),
+                    )
+                }
+                SoftButton(
+                    label = if (healthy == null) "Check my network" else "Check again",
+                    variant = if (fix == null) SoftButtonVariant.Primary else SoftButtonVariant.Soft,
+                    onClick = onCheck,
+                    modifier = Modifier.testTag("network_run_diag_btn"),
+                )
+            }
+        }
+
+        if (state.diagnosticFindings.isNotEmpty() && !running) {
+            Spacer(Modifier.height(12.dp))
+            SoftPill(
+                text = if (showsAll) "Hide the checks" else "All ${state.diagnosticFindings.size} checks",
+                tone = SoftPillTone.Ghost,
+                onClick = { showsAll = !showsAll },
+            )
+            AnimatedVisibility(visible = showsAll) {
+                Column(
+                    modifier = Modifier.padding(top = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    state.diagnosticFindings.forEach { FindingRow(it) }
+                    if (state.diagnosticScrubbedLog.isNotBlank()) {
+                        SoftButton(
+                            label = "Copy report",
+                            leadingIcon = LucideIcons.Copy,
+                            variant = SoftButtonVariant.Soft,
+                            onClick = onCopyReport,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** One thing that was checked, and how it stands. */
+@Composable
+private fun FindingRow(finding: DiagnosticFindingUiModel) {
+    val s = soft
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(s.canvas, RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = finding.title,
+                style = SoftType.body.copy(fontWeight = FontWeight.Medium),
+                color = s.ink,
+                modifier = Modifier.weight(1f),
+            )
+            SoftPill(
+                text = when (finding.severity) {
+                    "Healthy" -> "Fine"
+                    "NotConfirmed" -> "Not confirmed"
+                    "ActionRequired" -> "Fix this"
+                    else -> "Check this"
+                },
+                tone = when (finding.severity) {
+                    "Healthy" -> SoftPillTone.Ok
+                    "NotConfirmed" -> SoftPillTone.Ghost
+                    else -> SoftPillTone.Bad
+                },
+            )
+        }
+        Text(finding.plainExplanation, style = SoftType.meta, color = s.ink2)
+        finding.suggestedFix?.takeIf { it.isNotBlank() }?.let { fix ->
+            Text(fix, style = SoftType.meta.copy(fontWeight = FontWeight.SemiBold), color = s.accentText)
+        }
+    }
+}
+
+private fun Context.openSystemSettings(action: String) {
+    runCatching { startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+}
+
+private fun Context.openAppSettings() {
+    runCatching {
+        startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
     }
 }
 

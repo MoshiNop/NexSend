@@ -14,6 +14,7 @@ import {
   filterHistoryEntries,
   formatBandwidthLimitLabel,
   getTransferStatusVisual,
+  resolveThumbnailDataUrl,
 } from "../../utils/transferHelpers";
 import {
   LucideArrowDownLeft,
@@ -30,10 +31,12 @@ import {
   LucideTrash2,
   LucideX,
 } from "../LucideIcons";
+import { FilePicture } from "../PaperArt";
 import { DeviceAvatar, TransferDial } from "../ShowcaseArtwork";
 import {
   ChoiceMenu,
   EmptyState,
+  HistoryPicture,
   PaneMenu,
   SEND_MODE_OPTIONS,
   ScreenSharedProps,
@@ -93,6 +96,7 @@ export const ActiveTransferItemRow = React.memo(function ActiveTransferItemRow({
   return (
     <div className="ns-transfer-item-card">
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+        <FilePicture name={item.relative_path} dark={theme.isDark} size={34} />
         <div
           style={{
             fontSize: 13,
@@ -122,7 +126,7 @@ export const ActiveTransferItemRow = React.memo(function ActiveTransferItemRow({
           (item.status === "Transferring" || item.status === "Waiting" || item.status === "Paused") && (
             <button
               className="ns-pressable"
-              style={{ ...btnStyle(theme, "text"), minHeight: 28, fontSize: 12.5 }}
+              style={btnStyle(theme, "text")}
               onClick={() =>
                 void onDispatch({
                   command: "control_transfer",
@@ -656,6 +660,7 @@ export function TransferScreen(p: ScreenSharedProps) {
         ) : (
           <EmptyState
             theme={theme}
+            picture="progress"
             title="Nothing is moving right now"
             actions={
               <>
@@ -736,7 +741,7 @@ export function TransferScreen(p: ScreenSharedProps) {
             ))}
         </ViewHeader>
         {filteredHistory.length === 0 ? (
-          <EmptyState theme={theme} title={snapshot.history.length === 0 ? "No transfers yet" : "Nothing here"}>
+          <EmptyState theme={theme} picture={p.searchQuery.trim() ? "search" : "history"} title={snapshot.history.length === 0 ? "No transfers yet" : "Nothing here"}>
             {snapshot.history.length === 0
               ? "Everything you send and receive is listed here. The files themselves stay in your downloads folder."
               : "No transfer fits this view or your search."}
@@ -779,23 +784,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                     }}
                   >
                     <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 0, flex: "1 1 220px" }}>
-                      <div
-                        role="img"
-                        aria-label={visual.label}
-                        title={visual.detail ? `${visual.label}: ${visual.detail}` : visual.label}
-                        style={{
-                          width: 36,
-                          height: 36,
-                          borderRadius: "50%",
-                          background: badgeBg,
-                          color: badgeFg,
-                          display: "grid",
-                          placeItems: "center",
-                          flexShrink: 0,
-                        }}
-                      >
-                        <TransferStatusIcon kind={visual.kind} />
-                      </div>
+                      <HistoryPicture theme={theme} entry={h} />
                       <div style={{ minWidth: 0, flex: 1 }}>
                         <div
                           style={{
@@ -815,7 +804,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                       </div>
                     </div>
 
-                    <div style={{ display: "flex", gap: 2, flexShrink: 0, flexWrap: "wrap", alignItems: "center" }}>
+                    <div style={{ display: "flex", gap: 6, flexShrink: 0, flexWrap: "wrap", alignItems: "center" }}>
                       {canRetry && (
                         <button
                           type="button"
@@ -831,10 +820,10 @@ export function TransferScreen(p: ScreenSharedProps) {
                           <button
                             type="button"
                             className="ns-pressable"
-                            style={btnStyle(theme, isExpanded ? "soft" : "text")}
+                            style={btnStyle(theme, "text")}
                             onClick={() => toggleExpandedHistory(h.transfer_id)}
                           >
-                            {isExpanded ? "Hide Files" : `Files (${h.saved_paths.length})`}
+                            {isExpanded ? "Hide files" : `Files (${h.saved_paths.length})`}
                           </button>
                           <button
                             type="button"
@@ -842,7 +831,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                             style={btnStyle(theme, "text")}
                             onClick={() => void p.onRevealInFolder(h.saved_paths[0])}
                           >
-                            Show in Folder
+                            Show in folder
                           </button>
                         </>
                       ) : h.saved_paths[0] ? (
@@ -861,7 +850,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                             style={btnStyle(theme, "text")}
                             onClick={() => void p.onRevealInFolder(h.saved_paths[0])}
                           >
-                            Show in Folder
+                            Show in folder
                           </button>
                           <button
                             type="button"
@@ -869,7 +858,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                             style={btnStyle(theme, "text")}
                             onClick={() => p.onCopy(h.saved_paths[0], "Saved file path")}
                           >
-                            Copy Path
+                            Copy path
                           </button>
                         </>
                       ) : null}
@@ -891,7 +880,7 @@ export function TransferScreen(p: ScreenSharedProps) {
                     </div>
                   </div>
 
-                  {/* Expandable Multi-File Per-Item Open & Show in Folder */}
+                  {/* Expandable Multi-File Per-Item Open & Show in folder */}
                   {isMultiFile && isExpanded && (
                     <div
                       className="ns-history-file-sublist ns-reveal"
@@ -924,11 +913,11 @@ export function TransferScreen(p: ScreenSharedProps) {
                             >
                               {displayName}
                             </span>
-                            <div style={{ display: "flex", gap: 2, flexShrink: 0 }}>
+                            <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
                               <button
                                 type="button"
                                 className="ns-pressable"
-                                style={{ ...btnStyle(theme, "text"), minHeight: 30, fontSize: 12.5 }}
+                                style={btnStyle(theme, "text")}
                                 onClick={() => void p.onOpenFile(savedPath)}
                               >
                                 Open
@@ -936,18 +925,18 @@ export function TransferScreen(p: ScreenSharedProps) {
                               <button
                                 type="button"
                                 className="ns-pressable"
-                                style={{ ...btnStyle(theme, "text"), minHeight: 30, fontSize: 12.5 }}
+                                style={btnStyle(theme, "text")}
                                 onClick={() => void p.onRevealInFolder(savedPath)}
                               >
-                                Show in Folder
+                                Show in folder
                               </button>
                               <button
                                 type="button"
                                 className="ns-pressable"
-                                style={{ ...btnStyle(theme, "text"), minHeight: 30, fontSize: 12.5 }}
+                                style={btnStyle(theme, "text")}
                                 onClick={() => p.onCopy(savedPath, `Path for ${displayName}`)}
                               >
-                                Copy Path
+                                Copy path
                               </button>
                             </div>
                           </div>
@@ -999,6 +988,7 @@ function SendQueue(p: ScreenSharedProps) {
         <ViewHeader theme={theme} title="Ready to send" />
         <EmptyState
           theme={theme}
+          picture="send"
           title="No files chosen"
           actions={
             <>
@@ -1038,6 +1028,13 @@ function SendQueue(p: ScreenSharedProps) {
       <div className="ns-list">
         {staged.map((item) => (
           <div key={item.file_id} className="ns-row" style={{ minHeight: 48, padding: "6px 8px 6px 16px" }}>
+            <FilePicture
+              name={item.relative_path}
+              category={item.content_kind}
+              dark={theme.isDark}
+              size={36}
+              preview={resolveThumbnailDataUrl(item.thumbnail_base64, item.mime_type)}
+            />
             <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: 500, ...clampLines(2) }}>{item.relative_path}</span>
             <span className="ns-fact" style={{ color: theme.textMuted, flexShrink: 0 }}>{formatBytes(item.size_bytes)}</span>
             <button
@@ -1097,7 +1094,7 @@ function SendQueue(p: ScreenSharedProps) {
                   className="ns-row ns-row-hover ns-row-btn"
                   onClick={() => (isMulti ? p.onToggleMultiPeerId(id) : p.setSelectedPeerId(id))}
                 >
-                  <DeviceAvatar platform={peer.profile.platform} seed={peer.profile.display_name} theme={theme} size={36} />
+                  <DeviceAvatar platform={peer.profile.platform} form={peer.profile.form_factor} seed={peer.profile.display_name} theme={theme} size={42} />
                   <span style={{ flex: 1, minWidth: 0 }}>
                     <span style={{ fontSize: 13.5, fontWeight: 500, ...clampLines(2) }}>{peer.profile.display_name}</span>
                     <span style={{ display: "block", fontSize: 12.5, color: theme.textMuted }}>

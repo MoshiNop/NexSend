@@ -22,6 +22,8 @@ import {
   UtilityModals,
 } from "../components/Modals";
 import { NexSendDesktopApp } from "../App";
+import { deviceKindOf, fileKindOf } from "../components/PaperArt";
+import pkg from "../../package.json";
 import { TransferDial } from "../components/ShowcaseArtwork";
 import { differsOnlyInTransferProgress } from "../utils/snapshotStability";
 import {
@@ -968,7 +970,7 @@ test("Labels stay as designed when the core sends its own string catalog", () =>
   assert.equal(html, plain);
   assert.match(html, />Home</);
   assert.match(html, />Connect</);
-  assert.match(html, />Send Files</);
+  assert.match(html, />Send files</);
   assert.doesNotMatch(html, /Nearby Devices|Browser Share|Fast, private, encrypted file sharing/);
 
   const connect = renderToStaticMarkup(<CrossPlatformScreen {...makeScreenProps({ localized_bundle: withCatalog.localized_bundle })} />);
@@ -1199,7 +1201,7 @@ test("UtilitiesScreen hides LocalSend PIN by default, moves PairDrop settings to
   assert.match(pdDialogHtml, /role="dialog"/);
   assert.match(pdDialogHtml, /PairDrop Settings/);
   assert.match(pdDialogHtml, /aria-label="PairDrop Server URL"[^>]*value="http:\/\/127\.0\.0\.1:3000"/);
-  assert.match(pdDialogHtml, /Pair Code: 739204/);
+  assert.match(pdDialogHtml, /Pairing code: 739204/);
   assert.match(pdDialogHtml, /Public Room: abcde/);
 
   // Dynamic LocalSend PIN modal & modal priority queue
@@ -1509,7 +1511,41 @@ test("The shell paints in the chosen palette and accent", () => {
   assert.doesNotMatch(html, /163, 66, 63/);
 });
 
-test("Devices are drawn as platform icons on a tinted disc, never as emoji", () => {
+test("Devices and files are drawn as what they are, from their form, platform or name", () => {
+  assert.equal(deviceKindOf("Android", "Living room", "Tv"), "Tv");
+  assert.equal(deviceKindOf("Android", "Galaxy Tab S9", "Phone"), "Tablet");
+  assert.equal(deviceKindOf("Ios", "Nadia's iPhone", "Phone"), "IPhone");
+  assert.equal(deviceKindOf("MacOs", "MacBook Pro", "Desktop"), "Laptop");
+  assert.equal(deviceKindOf("Windows", "Studio PC", "Desktop"), "Desktop");
+  assert.equal(deviceKindOf("Browser", "Purple Otter", "Browser"), "Browser");
+
+  assert.equal(fileKindOf("IMG_1.HEIC"), "Photo");
+  assert.equal(fileKindOf("backup.tar.gz"), "Archive");
+  assert.equal(fileKindOf("Holiday photos", "Directory"), "Folder");
+  assert.equal(fileKindOf("notes"), "Page");
+});
+
+test("About shows the version, the licence and where the source code is", () => {
+  const html = renderToStaticMarkup(<UtilitiesScreen {...makeScreenProps()} sections={{ utilities: "about" }} />);
+  assert.match(html, new RegExp(`Version ${pkg.version.replaceAll(".", "\\.")}`));
+  assert.match(html, /MIT License/);
+  assert.match(html, /https:\/\/github\.com\/MoshiNop\/NexSend"/);
+  assert.match(html, /BLAKE3/);
+});
+
+test("Every empty page has a picture of its own", () => {
+  const empty = { active_transfers: [], staged_send_items: [], history: [] };
+  const pictureOf = (section: string) => {
+    const props = makeScreenProps();
+    const html = renderToStaticMarkup(
+      <TransferScreen {...props} snapshot={{ ...props.snapshot, ...empty }} sections={{ transfer: section }} />,
+    );
+    return /data-object="(\w+)"/.exec(html)?.[1];
+  };
+  assert.deepEqual(["active", "queue", "all"].map(pictureOf), ["progress", "send", "history"]);
+});
+
+test("Devices are drawn as pictures, never as emoji", () => {
   const html = renderToStaticMarkup(<StartScreen {...makeScreenProps()} />);
   assert.doesNotMatch(html, /\p{Extended_Pictographic}/u);
   assert.match(html, /Nearby devices/);

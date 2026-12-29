@@ -25,6 +25,7 @@ import {
   resolveThumbnailDataUrl,
 } from "../utils/transferHelpers";
 import { SegmentedCodeStrip } from "./ShowcaseArtwork";
+import { countOf } from "./screens/shared";
 
 export type ActiveModal =
   | null
@@ -399,7 +400,7 @@ export function LocalSendPinModal({
             disabled={!pinDraft.trim()}
             style={pillButtonStyle(theme, "primary", !pinDraft.trim())}
           >
-            Submit PIN
+            Send PIN
           </button>
         </div>
       </form>
@@ -549,7 +550,7 @@ export function IncomingConsentModal({
     <ModalShell
       theme={theme}
       title={`Incoming Transfer from ${prompt.sender.display_name}`}
-      subtitle={`${prompt.items.length} item(s) • ${formatBytes(prompt.total_bytes)}`}
+      subtitle={`${countOf(prompt.items.length, "file")} • ${formatBytes(prompt.total_bytes)}`}
       dismissOnBackdropClick={false}
       closeOnEscape={false}
       showCloseButton={false}
@@ -663,7 +664,7 @@ export function IncomingConsentModal({
       {prompt.items.length > 1 && (
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12 }}>
           <span style={{ color: theme.textMuted, fontWeight: 400 }}>
-            {selectedIds.length} of {prompt.items.length} file(s) selected ({formatBytes(selectedBytes)})
+            {selectedIds.length} of {countOf(prompt.items.length, "file")} selected ({formatBytes(selectedBytes)})
           </span>
           <button
             type="button"
@@ -834,7 +835,7 @@ export function BrowserUploadApprovalModal({
     <ModalShell
       theme={theme}
       title={`Browser Upload from ${request.visitor_label}`}
-      subtitle={`${request.file_names.length} file(s) • ${formatBytes(request.total_bytes)}`}
+      subtitle={`${countOf(request.file_names.length, "file")} • ${formatBytes(request.total_bytes)}`}
       dismissOnBackdropClick={false}
       closeOnEscape={false}
       showCloseButton={false}
@@ -1598,7 +1599,7 @@ export function UtilityModals(props: UtilityModalsProps) {
 
   if (modal.type === "trash") {
     return (
-      <ModalShell theme={theme} title="Trash & Restore" subtitle={`${props.trashItems.length} trashed item(s)`} onClose={props.onClose}>
+      <ModalShell theme={theme} title="Trash & Restore" subtitle={`${countOf(props.trashItems.length, "file")} in the trash`} onClose={props.onClose}>
         <div style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: 260, overflowY: "auto" }}>
           {props.trashItems.length === 0 ? (
             <div style={{ fontSize: 13, color: theme.textMuted }}>Trash is empty.</div>
@@ -1673,7 +1674,7 @@ export function UtilityModals(props: UtilityModalsProps) {
       <ModalShell
         theme={theme}
         title="PairDrop Settings"
-        subtitle="Signaling server, 6-digit device pairing & temporary public rooms"
+        subtitle="Connection server, pairing codes and public rooms"
         onClose={props.onClose}
       >
         {/* Live Connection Status Card */}
@@ -1699,8 +1700,8 @@ export function UtilityModals(props: UtilityModalsProps) {
             </div>
             <div style={{ fontSize: 12.5, color: theme.textMuted, marginTop: 2 }}>
               {isConnected && pdStatus?.display_name
-                ? `Visible as ${pdStatus.display_name} • ${pdStatus.paired_room_count ?? 0} paired room(s)`
-                : `${pdStatus?.paired_room_count ?? 0} paired room(s)${
+                ? `Visible as ${pdStatus.display_name} • ${countOf(pdStatus.paired_room_count ?? 0, "paired room")}`
+                : `${countOf(pdStatus?.paired_room_count ?? 0, "paired room")}${
                     pdStatus?.ws_fallback ? " • WS relay fallback active" : ""
                   }`}
             </div>
@@ -1730,7 +1731,7 @@ export function UtilityModals(props: UtilityModalsProps) {
 
         <InlineError theme={theme} message={pdStatus?.last_error ?? null} />
 
-        {/* Signaling Server Configuration */}
+        {/* Connection server */}
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -1749,7 +1750,7 @@ export function UtilityModals(props: UtilityModalsProps) {
           }}
         >
           <div style={{ fontSize: 13, fontWeight: 500, color: theme.accentText }}>
-            Signaling server URL
+            Connection server
           </div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
             <input
@@ -1798,23 +1799,23 @@ export function UtilityModals(props: UtilityModalsProps) {
           }}
         >
           <div style={{ fontSize: 13, fontWeight: 500, color: theme.accentText }}>
-            Pair new device (6-digit key)
+            Pair a new device
           </div>
           <div style={{ fontSize: 12.5, color: theme.textMuted }}>
             PairDrop only finds devices that share your internet address. If one is missing, pair it
-            once: press the link icon on its PairDrop page and enter this key there.
+            once: press the link icon on its PairDrop page and enter this code there.
           </div>
           <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
             {pdStatus?.active_pair_key ? (
               <>
                 <span style={{ fontSize: 13.5, fontWeight: 500, color: theme.accentText }}>
-                  Pair Code: {pdStatus.active_pair_key}
+                  Pairing code: {pdStatus.active_pair_key}
                 </span>
                 <button
                   type="button"
                   className="ns-modal-btn ns-pressable"
                   style={pillButtonStyle(theme, "secondary")}
-                  onClick={() => props.onCopy(pdStatus.active_pair_key!, "PairDrop Pair Code")}
+                  onClick={() => props.onCopy(pdStatus.active_pair_key!, "Pairing code")}
                 >
                   Copy
                 </button>
@@ -1824,7 +1825,7 @@ export function UtilityModals(props: UtilityModalsProps) {
                   style={pillButtonStyle(theme, "danger")}
                   onClick={() => void props.onDispatch({ command: "pairdrop_cancel_pair" })}
                 >
-                  Cancel Key
+                  Cancel
                 </button>
               </>
             ) : (
@@ -1834,7 +1835,7 @@ export function UtilityModals(props: UtilityModalsProps) {
                 style={pillButtonStyle(theme, "secondary")}
                 onClick={() => void props.onDispatch({ command: "pairdrop_initiate_pair" })}
               >
-                Generate 6-Digit Key ({pdStatus?.paired_room_count ?? 0} paired)
+                Create pairing code
               </button>
             )}
           </div>
@@ -1850,8 +1851,8 @@ export function UtilityModals(props: UtilityModalsProps) {
           >
             <input
               className="ns-input"
-              aria-label="PairDrop 6-digit key"
-              placeholder="Enter 6-digit key"
+              aria-label="PairDrop pairing code"
+              placeholder="Enter the 6-digit code"
               value={pdPairKeyInput}
               onChange={(e) => setPdPairKeyInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
               style={{ ...inputStyle(theme), flex: "1 1 160px" }}
@@ -1862,7 +1863,7 @@ export function UtilityModals(props: UtilityModalsProps) {
               style={pillButtonStyle(theme, "primary", pdPairKeyInput.length !== 6)}
               disabled={pdPairKeyInput.length !== 6}
             >
-              Join Key
+              Join
             </button>
           </form>
         </div>
@@ -2148,10 +2149,10 @@ export function UtilityModals(props: UtilityModalsProps) {
       >
         <div className="ns-split-2col">
           <div>
-            <div style={{ fontSize: 12.5, color: theme.textMuted, marginBottom: 4 }}>Multicast IPv4</div>
+            <div style={{ fontSize: 12.5, color: theme.textMuted, marginBottom: 4 }}>Discovery address</div>
             <input
               className="ns-input"
-              aria-label="Multicast IPv4"
+              aria-label="Discovery address"
               style={inputStyle(theme)}
               value={multicastAddr}
               onChange={(e) => setMulticastAddr(e.target.value)}

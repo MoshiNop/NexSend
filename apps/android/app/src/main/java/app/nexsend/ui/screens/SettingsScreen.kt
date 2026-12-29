@@ -1,86 +1,82 @@
 package app.nexsend.ui.screens
 
-import app.nexsend.ui.art.DevicePicture
-import app.nexsend.ui.art.SceneColors
-import app.nexsend.ui.art.StillLandscape
-import app.nexsend.ui.art.rememberMotionStill
-import androidx.compose.animation.core.snap
-import androidx.compose.foundation.Image
-import androidx.compose.ui.graphics.TransformOrigin
-import app.nexsend.ui.art.rememberSceneryListState
-import androidx.compose.runtime.saveable.rememberSaveable
-import app.nexsend.ui.soft.SoftSheetContainer
-import app.nexsend.ui.components.visibilitySummary
-import app.nexsend.ui.components.trustLabel
-import app.nexsend.ui.components.acceptLabel
-import app.nexsend.ui.components.ReceiveChoices
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.animateColorAsState
-import app.nexsend.ui.soft.SoftEase
-import app.nexsend.ui.soft.SoftLabel
-import app.nexsend.ui.theme.SoftAccent
-import app.nexsend.ui.theme.SoftSkin
-import app.nexsend.ui.soft.softMonogram
-import app.nexsend.ui.soft.softSeedTone
-import app.nexsend.ui.soft.softPlatformIcon
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.nexsend.bridge.AndroidUiState
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.TrustedDeviceUiModel
+import app.nexsend.ui.art.DevicePicture
+import app.nexsend.ui.art.SceneColors
+import app.nexsend.ui.art.StillLandscape
+import app.nexsend.ui.art.rememberMotionStill
+import app.nexsend.ui.art.rememberSceneryListState
 import app.nexsend.ui.components.LucideIcons
+import app.nexsend.ui.components.ReceiveChoices
+import app.nexsend.ui.components.acceptLabel
+import app.nexsend.ui.components.trustLabel
+import app.nexsend.ui.components.visibilitySummary
 import app.nexsend.ui.sheets.ClearDevicesSheet
 import app.nexsend.ui.sheets.PeerTrustDialog
+import app.nexsend.ui.sheets.appVersion
+import app.nexsend.ui.soft.SoftAvatar
 import app.nexsend.ui.soft.SoftButton
 import app.nexsend.ui.soft.SoftButtonVariant
 import app.nexsend.ui.soft.SoftCard
-import app.nexsend.ui.soft.SoftAvatar
+import app.nexsend.ui.soft.SoftEase
 import app.nexsend.ui.soft.SoftGroupHeader
+import app.nexsend.ui.soft.SoftLabel
 import app.nexsend.ui.soft.SoftPill
 import app.nexsend.ui.soft.SoftPillTone
 import app.nexsend.ui.soft.SoftRiseIn
@@ -90,9 +86,15 @@ import app.nexsend.ui.soft.SoftSettingDivider
 import app.nexsend.ui.soft.SoftSettingGroup
 import app.nexsend.ui.soft.SoftSettingRow
 import app.nexsend.ui.soft.SoftSettingValueChevron
+import app.nexsend.ui.soft.SoftSheetContainer
 import app.nexsend.ui.soft.SoftSubScreenTopBar
 import app.nexsend.ui.soft.SoftSwitch
+import app.nexsend.ui.soft.softMonogram
+import app.nexsend.ui.soft.softPlatformIcon
 import app.nexsend.ui.soft.softPressable
+import app.nexsend.ui.soft.softSeedTone
+import app.nexsend.ui.theme.SoftAccent
+import app.nexsend.ui.theme.SoftSkin
 import app.nexsend.ui.theme.SoftType
 import app.nexsend.ui.theme.soft
 import org.json.JSONObject
@@ -587,9 +589,9 @@ fun SettingsScreen(
                     iconBg = soft.lavender,
                     iconTint = soft.lavenderInk,
                     title = "About NexSend",
-                    subtitle = "Version, encryption, this device's fingerprint",
+                    subtitle = "Version, licence, source code, how files are protected",
                     onClick = onOpenInfo,
-                    trailing = { SoftSettingValueChevron("v0.1.1") },
+                    trailing = { SoftSettingValueChevron("v" + appVersion(LocalContext.current)) },
                 )
             }
         }

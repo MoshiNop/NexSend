@@ -1,6 +1,5 @@
 package app.nexsend.ui.theme
 
-import androidx.compose.runtime.remember
 import android.content.Context
 import android.os.Build
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,6 +17,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
@@ -473,6 +473,14 @@ object SoftType {
         fontSize = 13.5.sp,
         lineHeight = 17.sp,
     )
+    /** The name under an icon of the dock. */
+    val dockTab = TextStyle(
+        fontFamily = Geist,
+        fontWeight = FontWeight.Medium,
+        fontSize = 11.5.sp,
+        lineHeight = 14.sp,
+        letterSpacing = (-0.01).em,
+    )
     val micro = TextStyle(
         fontFamily = GeistMono,
         fontWeight = FontWeight.Medium,
@@ -550,6 +558,8 @@ data class SoftWindowLayout(
     val companionPaneWidth: Dp,
     val bottomBarClearance: Dp,
     val sheetMaxWidth: Dp,
+    /** The home page shows devices beside files and transfers. */
+    val twoColumnHome: Boolean = false,
 )
 
 fun resolveSoftWindowLayout(maxWidth: Dp, maxHeight: Dp): SoftWindowLayout {
@@ -585,6 +595,7 @@ fun resolveSoftWindowLayout(maxWidth: Dp, maxHeight: Dp): SoftWindowLayout {
         companionPaneWidth = companionPaneWidth,
         bottomBarClearance = 114.dp,
         sheetMaxWidth = 560.dp,
+        twoColumnHome = widthClass == SoftWindowWidthClass.Expanded && !isCompactHeight,
     )
 }
 

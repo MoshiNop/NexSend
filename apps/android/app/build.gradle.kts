@@ -304,6 +304,10 @@ tasks.register("buildRustJniLibs") {
     }
 }
 
+composeCompiler {
+    stabilityConfigurationFile = layout.projectDirectory.file("compose-stability.conf")
+}
+
 tasks.matching { it.name == "preBuild" }.configureEach {
     dependsOn("buildRustJniLibs")
 }

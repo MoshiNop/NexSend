@@ -2,19 +2,11 @@
 
 package app.nexsend.ui.sheets
 
-import app.nexsend.ui.art.DevicePicture
-import app.nexsend.ui.art.FileCover
-import app.nexsend.ui.components.FilePicture
-import app.nexsend.ui.components.trustLabel
-import app.nexsend.ui.components.countOf
-import app.nexsend.ui.soft.SoftLabel
-import app.nexsend.ui.soft.softMonogram
-import app.nexsend.ui.soft.SoftButtonRow
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
@@ -51,19 +43,27 @@ import androidx.compose.ui.unit.sp
 import app.nexsend.bridge.AndroidUiState
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.PeerUiModel
+import app.nexsend.ui.art.DevicePicture
+import app.nexsend.ui.art.FileCover
+import app.nexsend.ui.art.PaperObject
+import app.nexsend.ui.components.FilePicture
 import app.nexsend.ui.components.LucideIcons
 import app.nexsend.ui.components.RealQrCodeView
+import app.nexsend.ui.components.countOf
+import app.nexsend.ui.components.trustLabel
+import app.nexsend.ui.soft.SoftAvatar
 import app.nexsend.ui.soft.SoftButton
+import app.nexsend.ui.soft.SoftButtonRow
 import app.nexsend.ui.soft.SoftButtonVariant
 import app.nexsend.ui.soft.SoftCard
-import app.nexsend.ui.soft.SoftChip
 import app.nexsend.ui.soft.SoftEmptyState
-import app.nexsend.ui.soft.SoftAvatar
 import app.nexsend.ui.soft.SoftFloatingDialog
+import app.nexsend.ui.soft.SoftLabel
 import app.nexsend.ui.soft.SoftPill
 import app.nexsend.ui.soft.SoftPillTone
 import app.nexsend.ui.soft.SoftSheetContainer
 import app.nexsend.ui.soft.SoftTextField
+import app.nexsend.ui.soft.softMonogram
 import app.nexsend.ui.soft.softPressable
 import app.nexsend.ui.theme.SoftType
 import app.nexsend.ui.theme.soft
@@ -92,7 +92,7 @@ fun LanConfigSheet(
         subtitle = "Both devices must use the same discovery port.",
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            SoftLabel("Device name")
+            SoftLabel("Device name", caps = false)
             SoftTextField(
                 value = alias,
                 onValueChange = { alias = it.take(40) },
@@ -132,7 +132,7 @@ fun LanConfigSheet(
                 )
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Web HTTP", style = SoftType.meta, color = s.ink2)
+                Text("Web link", style = SoftType.meta, color = s.ink2)
                 SoftTextField(
                     value = webPort,
                     onValueChange = {
@@ -147,7 +147,7 @@ fun LanConfigSheet(
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Multicast group", style = SoftType.meta, color = s.ink2)
+            Text("Discovery address", style = SoftType.meta, color = s.ink2)
             SoftTextField(
                 value = multicast,
                 onValueChange = {
@@ -212,7 +212,7 @@ fun LanConfigSheet(
         HorizontalDivider(color = s.line)
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SoftLabel("Add a device by address")
+            SoftLabel("Add a device by address", caps = false)
             SoftTextField(
                 value = manualEndpoint,
                 onValueChange = {
@@ -300,7 +300,7 @@ fun GroupRoomSheet(
                         spacing = 8.dp,
                     ) {
                         SoftButton(
-                            label = "Copy Code",
+                            label = "Copy code",
                             onClick = { bridge.copyTextToClipboard("Room Code", activeRoom) },
                             variant = SoftButtonVariant.OnPastelWhite,
                             leadingIcon = LucideIcons.Copy,
@@ -324,7 +324,7 @@ fun GroupRoomSheet(
                     label = "Send ${countOf(state.stagedItems.size, "file")} to the room",
                     onClick = {
                         bridge.sendStagedToPeers(roomTargetPeers)
-                        val summary = "${state.stagedItems.size} file(s)"
+                        val summary = countOf(state.stagedItems.size, "file")
                         bridge.dropRoomItem(summary, state.stagedItems.sumOf { it.sizeBytes })
                     },
                     variant = SoftButtonVariant.Primary,
@@ -334,7 +334,7 @@ fun GroupRoomSheet(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SoftLabel("Drop message to room")
+                SoftLabel("Drop message to room", caps = false)
                 SoftTextField(
                     value = dropNote,
                     onValueChange = { dropNote = it },
@@ -361,7 +361,7 @@ fun GroupRoomSheet(
 
             if (state.roomDroppedItems.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SoftLabel("Room activity")
+                    SoftLabel("Room activity", caps = false)
                     state.roomDroppedItems.forEach { dropped ->
                         SoftCard(
                             backgroundColor = s.card,
@@ -397,7 +397,7 @@ fun GroupRoomSheet(
             )
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SoftLabel("Or join existing room")
+                SoftLabel("Or join existing room", caps = false)
                 SoftTextField(
                     value = roomCodeInput,
                     onValueChange = { roomCodeInput = it.uppercase().take(12) },
@@ -625,9 +625,10 @@ fun GlobalSearchSheet(
 
         if (allEmpty) {
             SoftEmptyState(
+                picture = PaperObject.Search,
                 title = if (q.isEmpty()) "Nothing here yet" else "No matches for \"$query\"",
                 subtitle = "Devices, files, apps and past transfers show up here.",
-                sceneHeight = 116.dp,
+                sceneHeight = 140.dp,
             )
         } else {
             LazyColumn(
@@ -844,95 +845,6 @@ fun AddManualPeerSheet(
     }
 }
 
-@Composable
-fun AppInfoDialog(
-    state: AndroidUiState,
-    bridge: NexSendAndroidBridge,
-    onEditDeviceProfile: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val s = soft
-
-    SoftSheetContainer(
-        onDismiss = onDismiss,
-        title = "About NexSend",
-        subtitle = "Version 0.1.1",
-    ) {
-        SoftCard(
-            backgroundColor = soft.lavender,
-            shape = RoundedCornerShape(20.dp),
-            contentPadding = PaddingValues(14.dp),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Security & Protocol", style = SoftType.itemTitle, color = soft.ink)
-                Text(
-                    text = "End-to-end encrypted peer transfers using X25519 key agreement, ChaCha20-Poly1305 AEAD, Ed25519 identity verification, and SHA-256 integrity checks.",
-                    style = SoftType.meta,
-                    color = soft.ink2,
-                )
-            }
-        }
-
-        SoftCard(
-            backgroundColor = s.card,
-            shape = RoundedCornerShape(20.dp),
-            contentPadding = PaddingValues(14.dp),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Local Node", style = SoftType.itemTitle, color = s.ink)
-                Text("Device Alias: ${state.alias}", style = SoftType.meta, color = s.ink)
-                Text(
-                    "LAN IP: ${state.localIps.joinToString(", ").ifBlank { "Offline / Loopback" }}",
-                    style = SoftType.mono,
-                    color = s.ink2,
-                )
-                Text(
-                    "Ports: UDP ${state.discoveryPort} • TCP ${state.transferPort} • Web ${state.browserSharePort}",
-                    style = SoftType.mono,
-                    color = s.ink2,
-                )
-                Text(
-                    "Fingerprint: ${state.fingerprintHex.take(24)}…",
-                    style = SoftType.mono,
-                    color = s.ink2,
-                )
-                Text(
-                    "Saved to: ${state.downloadDir}",
-                    style = SoftType.meta,
-                    color = s.ink2,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                SoftChip(
-                    label = "Copy fingerprint",
-                    selected = false,
-                    leadingIcon = LucideIcons.Copy,
-                    onClick = { bridge.copyTextToClipboard("Device Fingerprint", state.fingerprintHex) },
-                )
-            }
-        }
-
-        SoftButtonRow(
-            modifier = Modifier.fillMaxWidth(),
-            spacing = 8.dp,
-        ) {
-            SoftButton(
-                label = "This device",
-                onClick = {
-                    onDismiss()
-                    onEditDeviceProfile()
-                },
-                variant = SoftButtonVariant.Soft,
-            )
-            SoftButton(
-                label = "Close",
-                onClick = onDismiss,
-                variant = SoftButtonVariant.Primary,
-            )
-        }
-    }
-}
-
 /** Shows the QR code that lets an Android phone appear here through Quick Share. */
 @Composable
 fun QuickShareCodeDialog(
@@ -1009,8 +921,8 @@ fun PairDropSettingsDialog(
     }
 
     SoftFloatingDialog(
-        title = "PairDrop Settings",
-        subtitle = "Signaling server, 6-digit pair keys & temporary public rooms",
+        title = "PairDrop settings",
+        subtitle = "Connection server, pairing codes and public rooms",
         icon = LucideIcons.Globe,
         iconTint = soft.skyInk,
         iconBackground = soft.sky,
@@ -1029,7 +941,7 @@ fun PairDropSettingsDialog(
                 spacing = 8.dp,
             ) {
                 SoftButton(
-                    label = "Refresh Rooms",
+                    label = "Refresh rooms",
                     onClick = { bridge.scanCompatPeers() },
                     enabled = state.pairDropConnected,
                     variant = SoftButtonVariant.Soft,
@@ -1050,7 +962,7 @@ fun PairDropSettingsDialog(
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = state.pairDropDisplayName?.takeIf { it.isNotBlank() }
-                        ?: if (state.pairDropConnected) "PairDrop session active" else "Connecting to PairDrop signaling…",
+                        ?: if (state.pairDropConnected) "Connected to PairDrop" else "Connecting to PairDrop…",
                     style = SoftType.itemTitle,
                     color = s.ink,
                 )
@@ -1087,7 +999,7 @@ fun PairDropSettingsDialog(
             contentPadding = PaddingValues(14.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SoftLabel("Signaling Server")
+                SoftLabel("Connection server", caps = false)
                 SoftTextField(
                     value = serverUrlDraft,
                     onValueChange = { serverUrlDraft = it.take(128) },
@@ -1128,10 +1040,10 @@ fun PairDropSettingsDialog(
             contentPadding = PaddingValues(14.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SoftLabel("6-Digit Pair Key")
+                SoftLabel("Pairing code", caps = false)
                 Text(
                     text = "PairDrop only finds devices that share your internet address. If one is missing, " +
-                        "pair it once: press the link icon on its PairDrop page and enter this key there.",
+                        "pair it once: press the link icon on its PairDrop page and enter this code there.",
                     style = SoftType.meta,
                     color = s.ink2,
                 )
@@ -1168,7 +1080,7 @@ fun PairDropSettingsDialog(
                     }
                 } else {
                     SoftButton(
-                        label = "Generate 6-Digit Key (${state.pairDropPairedRoomCount} paired)",
+                        label = "Create pairing code",
                         onClick = { bridge.pairDropInitiatePair() },
                         enabled = state.pairDropConnected,
                         variant = SoftButtonVariant.Soft,
@@ -1179,7 +1091,7 @@ fun PairDropSettingsDialog(
                 SoftTextField(
                     value = joinKeyDraft,
                     onValueChange = { joinKeyDraft = it.filter(Char::isDigit).take(6) },
-                    placeholder = "Enter 6-digit partner key",
+                    placeholder = "Enter the 6-digit code",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     backgroundColor = s.canvas,
                     trailing = if (joinKeyDraft.length == 6 && state.pairDropConnected) {
@@ -1206,7 +1118,7 @@ fun PairDropSettingsDialog(
             contentPadding = PaddingValues(14.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SoftLabel("Temporary Public Room")
+                SoftLabel("Temporary public room", caps = false)
                 val activeRoomId = state.pairDropPublicRoomId
                 if (!activeRoomId.isNullOrBlank()) {
                     // The code keeps its full width; its actions drop to the next line when the

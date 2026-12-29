@@ -1,11 +1,12 @@
-import React, { useState } from "react";
-import type { CoreStateSnapshot, DiscoveredDevice, HistoryEntry, TransferItemManifest } from "../../bridge";
+import React, { useEffect, useState } from "react";
+import type { CoreStateSnapshot, DeviceFormFactor, DiscoveredDevice, HistoryEntry, TransferItemManifest } from "../../bridge";
 import { DesktopTheme, UI, formatBytes, formatDateTime, microLabel, withAlpha } from "../../theme";
 import {
   PairedDeviceViewEntry,
   buildPairedDevicesList,
   computeRadarPeerPositions,
   getTransferStatusVisual,
+  resolveThumbnailDataUrl,
   resolveLivePeerStatus,
 } from "../../utils/transferHelpers";
 import {
@@ -15,7 +16,6 @@ import {
   LucideHash,
   LucideKeyRound,
   LucideList,
-  LucideLock,
   LucideMessageSquare,
   LucidePlus,
   LucideQrCode,
@@ -26,17 +26,18 @@ import {
   LucideStar,
   LucideX,
 } from "../LucideIcons";
+import { FilePicture } from "../PaperArt";
 import { DeviceAvatar, SegmentedCodeStrip } from "../ShowcaseArtwork";
 import {
   AUTO_ACCEPT_OPTIONS,
   ActionMenu,
   ChoiceMenu,
   EmptyState,
+  HistoryPicture,
   SEND_MODE_OPTIONS,
   ScreenSharedProps,
   SectionHeader,
   StatusChip,
-  TransferStatusIcon,
   TrustMenu,
   ViewHeader,
   btnStyle,
@@ -60,19 +61,32 @@ export function ReadyFiles({
   theme,
   items,
   limit = 6,
+  oneLine = false,
   onRemove,
   onClear,
+  onShowAll,
 }: {
   theme: DesktopTheme;
   items: readonly TransferItemManifest[];
   limit?: number;
+  /** Shortens the names instead of starting another line. */
+  oneLine?: boolean;
   onRemove: (fileId: string) => void;
   onClear?: () => void;
+  /** Makes the count of the files that are not shown lead to all of them. */
+  onShowAll?: () => void;
 }) {
   return (
-    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+    <div className={oneLine ? "ns-ready-files is-one-line" : "ns-ready-files"}>
       {items.slice(0, limit).map((item) => (
         <span key={item.file_id} className="ns-file-chip" title={item.relative_path} style={{ background: theme.bgCard }}>
+          <FilePicture
+            name={item.relative_path}
+            category={item.content_kind}
+            dark={theme.isDark}
+            size={24}
+            preview={resolveThumbnailDataUrl(item.thumbnail_base64, item.mime_type)}
+          />
           <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
             {fileNameOf(item.relative_path)}
           </span>
@@ -83,17 +97,22 @@ export function ReadyFiles({
             onClick={() => onRemove(item.file_id)}
             style={{ color: theme.textMuted }}
           >
-            <LucideX size={13} />
+            <LucideX size={14} />
           </button>
         </span>
       ))}
-      {items.length > limit && (
+      {items.length > limit && onShowAll && (
+        <button type="button" className="ns-pressable" style={{ ...btnStyle(theme, "text"), minHeight: 36 }} onClick={onShowAll}>
+          +{items.length - limit} more
+        </button>
+      )}
+      {items.length > limit && !onShowAll && (
         <span style={{ ...microLabel(theme.textMuted), alignSelf: "center", paddingInlineStart: 6 }}>
           +{items.length - limit} more
         </span>
       )}
       {onClear && items.length > 1 && (
-        <button type="button" className="ns-pressable" style={{ ...btnStyle(theme, "text"), minHeight: 32 }} onClick={onClear}>
+        <button type="button" className="ns-pressable" style={{ ...btnStyle(theme, "text"), minHeight: 36 }} onClick={onClear}>
           Clear all
         </button>
       )}
@@ -108,12 +127,6 @@ function RecentList(p: ScreenSharedProps & { entries: readonly HistoryEntry[]; s
     <div className="ns-list">
       {entries.map((h) => {
         const visual = getTransferStatusVisual(h.status);
-        const tone =
-          visual.kind === "completed"
-            ? { bg: theme.okBg, fg: theme.okText }
-            : visual.kind === "failed"
-            ? { bg: theme.dangerBg, fg: theme.dangerText }
-            : { bg: theme.bgPill, fg: theme.textMuted };
         return (
           <div key={h.transfer_id} className="ns-row ns-row-hover ns-recent">
             <button
@@ -125,15 +138,7 @@ function RecentList(p: ScreenSharedProps & { entries: readonly HistoryEntry[]; s
                 else p.onNavigateTab("transfer", "all");
               }}
             >
-              <span
-                role="img"
-                aria-label={visual.label}
-                title={visual.detail ? `${visual.label}: ${visual.detail}` : visual.label}
-                className="ns-state-mark"
-                style={{ background: tone.bg, color: tone.fg }}
-              >
-                <TransferStatusIcon kind={visual.kind} />
-              </span>
+              <HistoryPicture theme={theme} entry={h} />
               <span style={{ minWidth: 0, flex: 1 }}>
                 <span style={{ fontSize: 13.5, fontWeight: 500, ...clampLines(2) }}>{h.file_names.join(", ") || "Transfer"}</span>
                 <span style={{ fontSize: 12.5, color: theme.textMuted, ...clampLines(2) }}>
@@ -156,6 +161,7 @@ interface DeviceEntry {
   id: string;
   name: string;
   platform: string;
+  form: DeviceFormFactor;
   trust: string;
   isFavorite: boolean;
   live: DiscoveredDevice | null;
@@ -169,6 +175,7 @@ function buildDeviceEntries(snapshot: CoreStateSnapshot, search: string): { here
     id: live.profile.device_id,
     name: live.profile.display_name,
     platform: live.profile.platform,
+    form: live.profile.form_factor,
     trust: live.trust_level,
     isFavorite: live.is_favorite,
     live,
@@ -181,6 +188,7 @@ function buildDeviceEntries(snapshot: CoreStateSnapshot, search: string): { here
       id,
       name: entry.profile.display_name,
       platform: entry.profile.platform,
+      form: entry.profile.form_factor,
       trust: entry.trustLevel,
       isFavorite: entry.isFavorite,
       live: null,
@@ -211,6 +219,7 @@ export function StartScreen(p: ScreenSharedProps) {
   const deviceRow = (entry: DeviceEntry) => {
     const active = entry.id === selected?.id;
     const isBlocked = entry.trust === "Blocked";
+    const picture = <DeviceAvatar platform={entry.platform} form={entry.form} seed={entry.name} theme={theme} size={40} />;
     return (
       <div
         key={entry.id}
@@ -219,16 +228,20 @@ export function StartScreen(p: ScreenSharedProps) {
         style={{ opacity: isBlocked ? 0.6 : 1 }}
       >
         {isMulti && entry.live && (
-          <input
-            type="checkbox"
-            disabled={isBlocked}
-            checked={p.selectedMultiPeerIds.includes(entry.id)}
-            onChange={() => p.onToggleMultiPeerId(entry.id)}
-            aria-label={`Select ${entry.name}`}
-          />
+          <label className="ns-pick" title={`Select ${entry.name}`}>
+            <input
+              type="checkbox"
+              disabled={isBlocked}
+              checked={p.selectedMultiPeerIds.includes(entry.id)}
+              onChange={() => p.onToggleMultiPeerId(entry.id)}
+              aria-label={`Select ${entry.name}`}
+              style={{ accentColor: theme.accentSolid }}
+            />
+            {picture}
+          </label>
         )}
         <button type="button" aria-current={active ? "true" : undefined} onClick={() => p.setSelectedPeerId(entry.id)}>
-          <DeviceAvatar platform={entry.platform} seed={entry.name} theme={theme} size={38} selected={active} />
+          {!(isMulti && entry.live) && picture}
           <span style={{ minWidth: 0, flex: 1 }}>
             <span style={{ fontSize: 13.5, fontWeight: 500, lineHeight: 1.3, ...clampLines(2) }}>{entry.name}</span>
             <span style={{ display: "block", fontSize: 12, color: theme.textMuted, marginTop: 1 }}>
@@ -366,7 +379,7 @@ function DeviceView(p: ScreenSharedProps & { entry: DeviceEntry }) {
   return (
     <>
       <div style={{ display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
-        <DeviceAvatar platform={entry.platform} seed={entry.name} theme={theme} size={60} />
+        <DeviceAvatar platform={entry.platform} form={entry.form} seed={entry.name} theme={theme} size={72} />
         <div style={{ minWidth: 0, flex: "1 1 200px" }}>
           <h2 className="ns-view-title" style={{ overflowWrap: "anywhere" }}>{entry.name}</h2>
           <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8, marginTop: 8, fontSize: 13, color: theme.textMuted }}>
@@ -530,6 +543,19 @@ function DeviceView(p: ScreenSharedProps & { entry: DeviceEntry }) {
 
 /* ---------- Overview ---------- */
 
+/** How many past transfers the window has room for beside the radar. */
+const recentThatFit = () => (typeof window === "undefined" ? 5 : Math.max(5, Math.min(14, Math.floor((window.innerHeight - 440) / 66))));
+
+function useRecentCount(): number {
+  const [count, setCount] = useState(recentThatFit);
+  useEffect(() => {
+    const measure = () => setCount(recentThatFit());
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, []);
+  return count;
+}
+
 function Overview(p: ScreenSharedProps & { here: DeviceEntry[] }) {
   const { theme, snapshot, here } = p;
   const [codeRevealed, setCodeRevealed] = useState(false);
@@ -540,6 +566,7 @@ function Overview(p: ScreenSharedProps & { here: DeviceEntry[] }) {
   const stagedBytes = staged.reduce((sum, item) => sum + item.size_bytes, 0);
   const chosen = p.selectedMultiPeerIds;
   const asList = p.nearbyView === "list";
+  const recentShown = useRecentCount();
 
   const publishToWeb = async () => {
     if (staged.length > 0) {
@@ -569,27 +596,35 @@ function Overview(p: ScreenSharedProps & { here: DeviceEntry[] }) {
     <div className="ns-overview">
       <div className="ns-overview-col">
         <section
-          className="ns-send-card"
+          className="ns-send-card ns-send-card-low"
           style={{ background: theme.primaryContainer, borderColor: theme.primaryEdge, color: theme.onPrimaryContainer }}
         >
           <div>
-            <div style={{ ...microLabel(theme.textMuted), display: "inline-flex", alignItems: "center", gap: 8 }}>
-              <LucideLock size={13} />
-              <span>Encrypted end to end</span>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+              <h2 style={{ margin: 0, fontSize: 24, fontWeight: 500, letterSpacing: "-0.04em", lineHeight: 1.1 }}>
+                {staged.length > 0 ? `${countOf(staged.length, "file")} ready to send` : "Send files"}
+              </h2>
+              {staged.length > 0 && (
+                <button
+                  type="button"
+                  className="ns-pressable"
+                  style={btnStyle(theme, "text")}
+                  onClick={() => void p.onDispatch({ command: "clear_staged_items" })}
+                >
+                  Clear all
+                </button>
+              )}
             </div>
-            <h2 style={{ margin: "12px 0 0", fontSize: 32, fontWeight: 500, letterSpacing: "-0.045em", lineHeight: 1.05 }}>
-              {staged.length > 0 ? `${countOf(staged.length, "file")} ready to send` : "Send files"}
-            </h2>
-            <p style={{ margin: "8px 0 0", fontSize: 13.5, lineHeight: 1.5, color: theme.textMuted }}>
+            <p style={{ margin: "6px 0 0", fontSize: 13.5, lineHeight: 1.45, color: theme.textMuted }}>
               {staged.length > 0
                 ? `${formatBytes(stagedBytes)}. ${
                     isWebLink ? "Publish them as a link." : isMulti ? "Tick the devices that should get them." : "Now click the device that should get them."
                   }`
-                : "Drop files on a device, drop them anywhere in this window, or choose them here."}
+                : "Drop them on a device or anywhere in this window. They travel encrypted, end to end."}
             </p>
           </div>
           {staged.length > 0 && (
-            <ReadyFiles theme={theme} items={staged} limit={4} onRemove={(file_id) => void p.onDispatch({ command: "remove_staged_item", file_id })} onClear={() => void p.onDispatch({ command: "clear_staged_items" })} />
+            <ReadyFiles theme={theme} items={staged} limit={2} oneLine onRemove={(file_id) => void p.onDispatch({ command: "remove_staged_item", file_id })} onShowAll={() => p.onNavigateTab("transfer", "queue")} />
           )}
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
             <button
@@ -604,9 +639,9 @@ function Overview(p: ScreenSharedProps & { here: DeviceEntry[] }) {
               <LucideFolderPlus size={16} />
               <span>Folder</span>
             </button>
-            <button className="ns-pressable" style={{ ...btnStyle(theme, "neutral"), minHeight: 46 }} onClick={() => p.onOpenModal({ type: "send_text" })}>
+            <button className="ns-pressable" aria-label="Text or link" title="Send a text or a link" style={{ ...btnStyle(theme, "neutral"), minHeight: 46 }} onClick={() => p.onOpenModal({ type: "send_text" })}>
               <LucideMessageSquare size={16} />
-              <span>Text or link</span>
+              <span>Text</span>
             </button>
           </div>
         </section>
@@ -616,7 +651,7 @@ function Overview(p: ScreenSharedProps & { here: DeviceEntry[] }) {
             <button
               type="button"
               className="ns-pressable"
-              style={{ ...btnStyle(theme, "text"), minHeight: 28 }}
+              style={btnStyle(theme, "text")}
               title={asList ? "Show the devices on the radar" : "Show the devices as a list"}
               onClick={() => p.onSetNearbyView(asList ? "radar" : "list")}
             >
@@ -624,7 +659,7 @@ function Overview(p: ScreenSharedProps & { here: DeviceEntry[] }) {
               <span>{asList ? "Radar" : "List"}</span>
             </button>
           </SectionHeader>
-          <div className="ns-glass-card ns-card" style={{ ...cardStyle(theme), padding: 16, display: "grid", gap: 12 }}>
+          <div className="ns-glass-card ns-card" style={{ ...cardStyle(theme), padding: 12, display: "grid", gap: 12 }}>
             {isMulti && here.length > 0 && (
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
                 <span style={{ fontSize: 13, fontWeight: 500 }}>{countOf(chosen.length, "device")} chosen</span>
@@ -720,7 +755,7 @@ function Overview(p: ScreenSharedProps & { here: DeviceEntry[] }) {
                   <SegmentedCodeStrip code={snapshot.browser_share.short_access_code} dark={theme.isDark} />
                   <button
                     className="ns-pressable"
-                    style={{ ...btnStyle(theme, "text"), minHeight: 32 }}
+                    style={btnStyle(theme, "text")}
                     onClick={() => p.onOpenModal({ type: "qr_connect" })}
                   >
                     <LucideQrCode size={15} />
@@ -734,14 +769,14 @@ function Overview(p: ScreenSharedProps & { here: DeviceEntry[] }) {
 
         <section style={{ display: "grid", gap: 10 }}>
           <SectionHeader theme={theme} title="Recent">
-            <button className="ns-pressable" style={{ ...btnStyle(theme, "text"), minHeight: 28 }} onClick={() => p.onNavigateTab("transfer", "all")}>
+            <button className="ns-pressable" style={btnStyle(theme, "text")} onClick={() => p.onNavigateTab("transfer", "all")}>
               All history
             </button>
           </SectionHeader>
           {snapshot.history.length === 0 ? (
             <div style={{ fontSize: 13, color: theme.textMuted, lineHeight: 1.55 }}>What you send and receive shows up here.</div>
           ) : (
-            <RecentList {...p} entries={snapshot.history.slice(0, 5)} showPeer />
+            <RecentList {...p} entries={snapshot.history.slice(0, recentShown)} showPeer />
           )}
         </section>
       </div>
@@ -769,7 +804,7 @@ function NearbyList(p: ScreenSharedProps & { here: DeviceEntry[] }) {
             style={{ opacity: isBlocked ? 0.6 : 1 }}
             onClick={() => (isMulti && !isBlocked ? p.onToggleMultiPeerId(entry.id) : p.setSelectedPeerId(entry.id))}
           >
-            <DeviceAvatar platform={entry.platform} seed={entry.name} theme={theme} size={40} selected={isTicked} />
+            <DeviceAvatar platform={entry.platform} form={entry.form} seed={entry.name} theme={theme} size={44} selected={isTicked} />
             <span style={{ minWidth: 0, flex: 1 }}>
               <span style={{ fontSize: 13.5, fontWeight: 500, lineHeight: 1.3, ...clampLines(2) }}>{entry.name}</span>
               <span style={{ display: "block", fontSize: 12.5, color: theme.textMuted, marginTop: 1 }}>
@@ -788,6 +823,9 @@ function NearbyList(p: ScreenSharedProps & { here: DeviceEntry[] }) {
   );
 }
 
+/** The positions are made for a radar 320 pixels high, and drawn a tenth further out. */
+const RADAR_SHARE = (1.1 / 320) * 100;
+
 /** The devices around this one. Click one to open it; in "several devices" mode, to tick it. */
 function Radar(p: ScreenSharedProps & { here: DeviceEntry[] }) {
   const { theme, snapshot, here } = p;
@@ -804,20 +842,20 @@ function Radar(p: ScreenSharedProps & { here: DeviceEntry[] }) {
         } as React.CSSProperties
       }
     >
-      {[292, 198, 106].map((d, i) => (
+      {[91, 62, 33].map((d, i) => (
         <div
           key={d}
           className="ns-radar-ring"
           style={{
-            width: d,
-            height: d,
+            width: `${d}cqmin`,
+            height: `${d}cqmin`,
             background: i === 0 ? withAlpha(theme.bgCard, 0.6) : undefined,
             pointerEvents: "none",
           }}
         />
       ))}
-      <div className="ns-radar-sweep" style={{ width: 292, height: 292, pointerEvents: "none" }} />
-      <div className="ns-radar-pulse" style={{ width: 292, height: 292, pointerEvents: "none" }} />
+      <div className="ns-radar-sweep" />
+      <div className="ns-radar-pulse" />
       <div
         title={snapshot.local_profile.display_name}
         style={{
@@ -857,13 +895,14 @@ function Radar(p: ScreenSharedProps & { here: DeviceEntry[] }) {
             aria-pressed={isMulti ? isTicked : undefined}
             style={{
               position: "absolute",
-              transform: `translate(${pos.x * 1.1}px, ${pos.y * 1.1 + 8}px)`,
+              // In shares of the radar, so the devices keep their places when it grows.
+              transform: `translate(${RADAR_SHARE * pos.x}cqmin, calc(${RADAR_SHARE * pos.y}cqmin + 8px))`,
               zIndex: 3,
               opacity: isBlocked ? 0.45 : 1,
             }}
           >
-            <span style={{ borderRadius: "50%", display: "block" }}>
-              <DeviceAvatar platform={entry.platform} seed={entry.name} theme={theme} size={46} selected={isTicked} plain />
+            <span style={{ display: "block" }}>
+              <DeviceAvatar platform={entry.platform} form={entry.form} seed={entry.name} theme={theme} size="clamp(52px, 15cqmin, 80px)" selected={isTicked} />
             </span>
             <span className="ns-radar-name" style={{ color: isTicked ? theme.accentText : theme.textPrimary }}>
               {entry.name}

@@ -161,11 +161,11 @@ fun AcceptFilesOptions(state: AndroidUiState, bridge: NexSendAndroidBridge) {
 @Composable
 fun ReceiveChoices(state: AndroidUiState, bridge: NexSendAndroidBridge) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SoftLabel("Who can find this device")
+        SoftLabel("Who can find this device", caps = false)
         VisibilityOptions(state, bridge)
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SoftLabel("When files arrive")
+        SoftLabel("When files arrive", caps = false)
         AcceptFilesOptions(state, bridge)
     }
 }

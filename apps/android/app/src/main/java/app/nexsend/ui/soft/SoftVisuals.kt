@@ -1,35 +1,10 @@
 package app.nexsend.ui.soft
 
-import app.nexsend.ui.art.DevicePicture
-import app.nexsend.ui.art.DialLandscape
-import app.nexsend.ui.art.DialPlane
-import app.nexsend.ui.art.FlightTo
-import app.nexsend.ui.art.PaperBurst
-import app.nexsend.ui.art.landing
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.semantics.progressBarRangeInfo
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.sizeIn
-import kotlinx.coroutines.delay
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.layout.layout
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.layout.Layout
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -47,63 +22,93 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import app.nexsend.bridge.PeerUiModel
+import app.nexsend.ui.art.DevicePicture
+import app.nexsend.ui.art.DialLandscape
+import app.nexsend.ui.art.DialPlane
+import app.nexsend.ui.art.FlightTo
+import app.nexsend.ui.art.PaperBurst
+import app.nexsend.ui.art.landing
 import app.nexsend.ui.components.LucideIcons
 import app.nexsend.ui.theme.LocalSoftMotion
+import app.nexsend.ui.theme.LocalSoftWindowLayout
 import app.nexsend.ui.theme.SoftType
+import app.nexsend.ui.theme.SoftWindowWidthClass
 import app.nexsend.ui.theme.soft
+import kotlinx.coroutines.delay
 
 /** The icon that stands for a device of the given platform. */
 fun softPlatformIcon(platform: String?): ImageVector {
@@ -298,10 +303,21 @@ data class SoftNavTabItem(
     val badge: String? = null,
 )
 
+/** How the dock is measured. The two halves are equally wide, so the plus is always in the middle. */
+private object Dock {
+    val height = 62.dp
+    val pad = 6.dp
+    val tab = 62.dp
+    val plus = 48.dp
+    /** The room the plus keeps on each side. */
+    val plusGap = 7.dp
+    val mark = 24.dp
+}
+
 /**
- * The dock: a floating pill with the four destinations and the Send action in the middle. The
- * chosen destination opens to show its name; on a screen too narrow for that, the dock keeps
- * to icons.
+ * The dock: a floating pill with the four destinations and the Send action exactly in its middle.
+ * Every destination shows its name, and a line of the accent slides to the chosen one. On a screen
+ * too narrow for the names, the dock keeps to icons.
  */
 @Composable
 fun SoftBottomBar(
@@ -317,23 +333,21 @@ fun SoftBottomBar(
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
     val tabs = leftTabs + rightTabs
-    val labelWidths = remember(tabs.map { it.label }, density.density, density.fontScale) {
-        tabs.associate { tab ->
-            val px = measurer.measure(tab.label, SoftType.tab, maxLines = 1, softWrap = false).size.width
-            tab.id to with(density) { px.toDp() + 1.dp }
+    val labels = tabs.map { it.label }
+    val widest = remember(labels, density.density, density.fontScale) {
+        with(density) {
+            labels.maxOfOrNull { measurer.measure(it, SoftType.dockTab, maxLines = 1, softWrap = false).size.width }
+                ?.toDp() ?: 0.dp
         }
     }
-    // The plus turns a quarter each time it is used.
     val reduced = LocalSoftMotion.current.reduced
+    // The plus turns a quarter each time it is used.
     var sends by remember { mutableIntStateOf(0) }
     val plusTurn by animateFloatAsState(
         targetValue = sends * 90f,
         animationSpec = if (reduced) snap() else spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.55f),
         label = "dock_plus",
     )
-    val slot = 48.dp
-    val gap = 2.dp
-    val pad = 6.dp
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
@@ -341,14 +355,19 @@ fun SoftBottomBar(
             .background(Brush.verticalGradient(0f to s.canvas.copy(alpha = 0f), 0.45f to s.canvas.copy(alpha = 0.92f), 1f to s.canvas))
             .navigationBarsPadding()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-            .padding(start = 14.dp, end = 14.dp, top = 22.dp, bottom = 14.dp),
+            .padding(start = 12.dp, end = 12.dp, top = 22.dp, bottom = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
-        val closed = slot * (tabs.size + 1) + gap * tabs.size + pad * 2
-        val widest = labelWidths.values.maxOrNull() ?: 0.dp
-        // An open destination is its label and the room around it wider than a closed one.
-        val showLabels = maxWidth >= closed + widest + SoftDockLabelRoom
-        Row(
+        val half = maxOf(leftTabs.size, rightTabs.size).coerceAtLeast(1)
+        val plusRoom = Dock.plus + Dock.plusGap * 2
+        val tabWidth = minOf(Dock.tab, (maxWidth - plusRoom - Dock.pad * 2) / (half * 2))
+        // All names share one size. They step down a little before they are left out.
+        val labelScale = if (widest > 0.dp) minOf(1f, (tabWidth - 7.dp) / widest) else 1f
+        val showLabels = labelScale >= 0.72f
+
+        val chosen = tabs.indexOfFirst { it.id == selectedTabId }
+        val slot = if (chosen < leftTabs.size) chosen + (half - leftTabs.size) else half + (chosen - leftTabs.size)
+        Box(
             modifier = Modifier
                 .shadow(
                     elevation = 14.dp,
@@ -356,61 +375,110 @@ fun SoftBottomBar(
                     ambientColor = Color.Black.copy(alpha = 0.30f),
                     spotColor = Color.Black.copy(alpha = 0.30f),
                 )
-                .softSurface(s.card, CircleShape, s.ink.copy(alpha = 0.14f))
-                .padding(pad),
-            horizontalArrangement = Arrangement.spacedBy(gap),
-            verticalAlignment = Alignment.CenterVertically,
+                .softSurface(s.card, CircleShape, s.ink.copy(alpha = 0.14f)),
         ) {
-            leftTabs.forEach { tab ->
-                SoftDockTab(
-                    tab = tab,
-                    selected = tab.id == selectedTabId,
-                    labelWidth = if (showLabels) labelWidths[tab.id] ?: 0.dp else 0.dp,
-                    onClick = { onSelectTab(tab.id) },
-                )
-            }
-            Box(
+            SoftDockMark(
+                slot = slot.coerceAtLeast(0),
+                shown = chosen >= 0,
+                half = half,
+                tabWidth = tabWidth,
+                modifier = Modifier.matchParentSize(),
+            )
+            Row(
                 modifier = Modifier
-                    .size(slot)
-                    .clip(CircleShape)
-                    .background(s.accent, CircleShape)
-                    .softPressable(
-                        pressedScale = 0.88f,
-                        onClick = {
-                            sends++
-                            onSendFabClick()
-                        },
-                    )
-                    .testTag("bottom_send_fab")
-                    .semantics {
-                        role = Role.Button
-                        contentDescription = "$sendLabel files"
-                    },
-                contentAlignment = Alignment.Center,
+                    .height(Dock.height)
+                    .padding(horizontal = Dock.pad),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = LucideIcons.Plus,
-                    contentDescription = null,
-                    tint = s.onAccent,
+                @Composable
+                fun side(items: List<SoftNavTabItem>, alignment: Alignment.Horizontal) = Row(
+                    modifier = Modifier.width(tabWidth * half),
+                    horizontalArrangement = Arrangement.aligned(alignment),
+                ) {
+                    items.forEach { tab ->
+                        SoftDockTab(
+                            tab = tab,
+                            selected = tab.id == selectedTabId,
+                            width = tabWidth,
+                            labelScale = if (showLabels) labelScale else 0f,
+                            onClick = { onSelectTab(tab.id) },
+                        )
+                    }
+                }
+                side(leftTabs, Alignment.End)
+                Box(
                     modifier = Modifier
-                        .size(22.dp)
-                        .graphicsLayer { rotationZ = plusTurn },
-                )
-            }
-            rightTabs.forEach { tab ->
-                SoftDockTab(
-                    tab = tab,
-                    selected = tab.id == selectedTabId,
-                    labelWidth = if (showLabels) labelWidths[tab.id] ?: 0.dp else 0.dp,
-                    onClick = { onSelectTab(tab.id) },
-                )
+                        .padding(horizontal = Dock.plusGap)
+                        .size(Dock.plus)
+                        .clip(CircleShape)
+                        .background(s.accent, CircleShape)
+                        .softPressable(
+                            pressedScale = 0.88f,
+                            onClick = {
+                                sends++
+                                onSendFabClick()
+                            },
+                        )
+                        .testTag("bottom_send_fab")
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "$sendLabel files"
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = LucideIcons.Plus,
+                        contentDescription = null,
+                        tint = s.onAccent,
+                        modifier = Modifier
+                            .size(23.dp)
+                            .graphicsLayer { rotationZ = plusTurn },
+                    )
+                }
+                side(rightTabs, Alignment.Start)
             }
         }
     }
 }
 
-/** What an open destination adds around its label: the gap after the icon and wider padding. */
-private val SoftDockLabelRoom = 14.dp
+/**
+ * The line under the chosen destination. Its front end leaves first and its back end follows, so it
+ * stretches on the way. Only its drawing changes while it slides.
+ */
+@Composable
+private fun SoftDockMark(slot: Int, shown: Boolean, half: Int, tabWidth: Dp, modifier: Modifier = Modifier) {
+    val reduced = LocalSoftMotion.current.reduced
+    val color = soft.accent
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val place = tabWidth * slot + if (slot >= half) Dock.plus + Dock.plusGap * 2 else 0.dp
+    val front by animateFloatAsState(
+        targetValue = place.value,
+        animationSpec = if (reduced) snap() else spring(stiffness = 620f, dampingRatio = 0.86f),
+        label = "dock_mark_front",
+    )
+    val back by animateFloatAsState(
+        targetValue = place.value,
+        animationSpec = if (reduced) snap() else spring(stiffness = 260f, dampingRatio = 0.92f),
+        label = "dock_mark_back",
+    )
+    val visible by animateFloatAsState(if (shown) 1f else 0f, tween(200), label = "dock_mark")
+    Spacer(
+        modifier.drawBehind {
+            if (visible <= 0f) return@drawBehind
+            val thick = 3.dp.toPx()
+            val inset = (Dock.pad + (tabWidth - Dock.mark) / 2).toPx()
+            val from = minOf(front, back).dp.toPx() + inset
+            val to = maxOf(front, back).dp.toPx() + inset + Dock.mark.toPx()
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(if (rtl) size.width - to else from, size.height - 4.5.dp.toPx() - thick),
+                size = Size(to - from, thick),
+                cornerRadius = CornerRadius(thick / 2f),
+                alpha = visible,
+            )
+        },
+    )
+}
 
 /** The small count on a destination's icon. */
 @Composable
@@ -432,52 +500,46 @@ private fun SoftNavBadge(text: String, modifier: Modifier = Modifier) {
     }
 }
 
+/** One destination of the dock: its icon, and its name beneath unless [labelScale] is 0. */
 @Composable
 private fun SoftDockTab(
     tab: SoftNavTabItem,
     selected: Boolean,
-    labelWidth: Dp,
+    width: Dp,
+    labelScale: Float,
     onClick: () -> Unit,
 ) {
     val s = soft
     val reduced = LocalSoftMotion.current.reduced
-    // The chosen destination opens to its label; the others close to their icon.
-    val open by animateFloatAsState(
-        targetValue = if (selected) 1f else 0f,
-        animationSpec = if (reduced) snap() else spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.86f),
-        label = "dock_open",
-    )
     val fg by animateColorAsState(
-        targetValue = if (selected) s.ink else s.ink.copy(alpha = 0.55f),
+        targetValue = if (selected) s.ink else s.ink2,
         animationSpec = tween(240),
         label = "dock_fg",
     )
-    Row(
+    // The icon hops as its destination opens.
+    val hop = remember { Animatable(0f) }
+    val before = remember { booleanArrayOf(selected) }
+    LaunchedEffect(selected) {
+        val opened = selected && !before[0]
+        before[0] = selected
+        if (opened && !reduced) {
+            hop.snapTo(0f)
+            hop.animateTo(1f, tween(420, easing = LinearOutSlowInEasing))
+        }
+    }
+    Column(
         modifier = Modifier
-            .height(48.dp)
-            .defaultMinSize(minWidth = 48.dp)
-            .clip(CircleShape)
-            .drawBehind {
-                if (open > 0f) {
-                    val radius = CornerRadius(size.height / 2f)
-                    drawRoundRect(color = s.muted, alpha = open, cornerRadius = radius)
-                    drawRoundRect(
-                        color = s.line.copy(alpha = s.line.alpha * open),
-                        cornerRadius = radius,
-                        style = Stroke(width = 1.dp.toPx()),
-                    )
-                }
-            }
-            .softPressable(onClick = onClick, role = Role.Tab, pressedScale = 0.94f)
+            .size(width = width, height = Dock.height - 6.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .softPressable(onClick = onClick, role = Role.Tab, pressedScale = 0.92f)
             .testTag("nav_tab_${tab.id.lowercase()}")
             .semantics(mergeDescendants = true) {
                 role = Role.Tab
                 this.selected = selected
                 contentDescription = if (tab.badge != null) "${tab.label}, ${tab.badge}" else tab.label
-            }
-            .padding(horizontal = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
+            },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
     ) {
         Box(contentAlignment = Alignment.TopEnd) {
             Icon(
@@ -487,39 +549,26 @@ private fun SoftDockTab(
                 modifier = Modifier
                     .size(22.dp)
                     .graphicsLayer {
-                        // The icon hops as its destination opens.
-                        val hop = (4f * open * (1f - open)).coerceIn(0f, 1f)
-                        translationY = if (selected) -5.dp.toPx() * hop else 0f
-                        rotationZ = if (selected) -10f * hop else 0f
+                        val lift = kotlin.math.sin(hop.value * Math.PI).toFloat()
+                        translationY = -5.dp.toPx() * lift
+                        rotationZ = -10f * lift
                     },
             )
             if (tab.badge != null) {
-                SoftNavBadge(tab.badge, modifier = Modifier.offset(x = 8.dp, y = (-7).dp))
+                SoftNavBadge(tab.badge, modifier = Modifier.offset(x = 9.dp, y = (-6).dp))
             }
         }
-        if (labelWidth > 0.dp && (selected || open > 0.01f)) {
-            // The label's slot grows with `open`; the label itself is laid out once at full
-            // width and revealed, so its letters never reflow while the slot moves.
-            Box(
-                modifier = Modifier
-                    .clipToBounds()
-                    .layout { measurable, _ ->
-                        val full = measurable.measure(Constraints())
-                        val width = (full.width * open.coerceIn(0f, 1f)).toInt()
-                        layout(width, full.height) { full.placeRelative(0, 0) }
-                    },
-            ) {
-                Text(
-                    text = tab.label,
-                    style = SoftType.tab,
-                    color = fg,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier
-                        .padding(start = if (tab.badge != null) 12.dp else 8.dp, end = 3.dp)
-                        .graphicsLayer { alpha = open.coerceIn(0f, 1f) },
-                )
-            }
+        if (labelScale > 0f) {
+            Text(
+                text = tab.label,
+                style = SoftType.dockTab.copy(
+                    fontSize = SoftType.dockTab.fontSize * labelScale,
+                    lineHeight = SoftType.dockTab.lineHeight * labelScale,
+                ),
+                color = fg,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
     }
 }
@@ -961,11 +1010,6 @@ fun SoftFileRow(
      * instead of `trailing` for more than one control, so the title keeps the row's width.
      */
     actions: (@Composable () -> Unit)? = null,
-    /**
-     * The details are set in small capitals. Turn this off when they hold data whose case
-     * matters, such as a package name, a path or an address, or the name of a device.
-     */
-    metaCaps: Boolean = true,
     /** A small control, such as a menu button, that stays at the end of the row whatever the title's length. */
     end: (@Composable () -> Unit)? = null,
 ) {
@@ -1008,18 +1052,14 @@ fun SoftFileRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (meta.isNotBlank()) {
-                        if (metaCaps) {
-                            SoftLabel(text = meta, maxLines = 4, modifier = Modifier.padding(top = 3.dp))
-                        } else {
-                            Text(
-                                text = meta,
-                                style = SoftType.meta,
-                                color = s.ink2,
-                                maxLines = 4,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 2.dp),
-                            )
-                        }
+                        Text(
+                            text = meta,
+                            style = SoftType.meta,
+                            color = s.ink2,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
                     }
                 }
             }
@@ -1148,10 +1188,10 @@ fun SoftStorageBars(
 val SoftEase = CubicBezierEasing(0.2f, 0.8f, 0.2f, 1f)
 
 /**
- * Progress as a dial: seventy-two ticks that light up in turn around a small landscape. The sun
- * climbs with the progress and the paper plane flies the ring. When everything has arrived the
- * ring fills with the accent, the sun comes to the middle with a check mark, and scraps of paper
- * fly. Only drawing and layers change as progress moves; nothing is laid out again.
+ * Progress as a dial: seventy-two ticks that light up in turn around a small landscape, and the
+ * paper plane that flies the ring. When everything has arrived the ring fills with the accent, the
+ * sun rises to the exact middle with a check mark, and scraps of paper fly. Only drawing and layers
+ * change as progress moves; nothing is laid out again.
  */
 @Composable
 fun SoftProgressDial(
@@ -1159,6 +1199,7 @@ fun SoftProgressDial(
     modifier: Modifier = Modifier,
     live: Boolean = true,
     done: Boolean = false,
+    maxSize: Dp = 300.dp,
     content: @Composable () -> Unit,
 ) {
     val s = soft
@@ -1180,7 +1221,7 @@ fun SoftProgressDial(
     val head = s.accent
     Box(
         modifier = modifier
-            .sizeIn(maxWidth = 300.dp, maxHeight = 300.dp)
+            .sizeIn(maxWidth = maxSize, maxHeight = maxSize)
             .fillMaxWidth()
             .aspectRatio(1f)
             .semantics(mergeDescendants = true) {
@@ -1240,8 +1281,8 @@ fun SoftProgressDial(
 private fun SoftStatCell(value: String, caption: String, modifier: Modifier = Modifier) {
     val s = soft
     Column(
-        modifier = modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+        modifier = modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         SoftFitText(
             text = value,
@@ -1283,12 +1324,9 @@ fun SoftTransferHeroCard(
 ) {
     val s = soft
     val clamped = percent.coerceIn(0, 100)
+    val window = LocalSoftWindowLayout.current
 
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    val header: @Composable () -> Unit = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1313,61 +1351,15 @@ fun SoftTransferHeroCard(
                 SoftLabel(text = subtitle, maxLines = 3)
             }
         }
+    }
 
-        SoftProgressDial(
-            progress = clamped / 100f,
-            live = !isTerminal && !isPaused,
-            done = doneText != null,
-        ) {
-            if (doneText != null) {
-                SoftFitText(
-                    text = doneText,
-                    style = SoftType.tileTitle,
-                    color = s.ink,
-                    minScale = 0.7f,
-                    modifier = Modifier
-                        .fillMaxWidth(0.62f)
-                        .padding(top = 40.dp),
-                )
-            } else Column(
-                modifier = Modifier.padding(bottom = 46.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                // Nothing moves before the other device accepts, so the code takes the dial.
-                if (codeToCompare != null) {
-                    SoftFitText(
-                        text = codeToCompare,
-                        style = SoftType.dialNumber,
-                        color = s.ink,
-                        minScale = 0.5f,
-                        modifier = Modifier.fillMaxWidth(0.56f),
-                    )
-                    SoftLabel(text = "Code", color = s.ink, maxLines = 1)
-                } else Row(verticalAlignment = Alignment.Top) {
-                    Text(
-                        text = clamped.toString(),
-                        style = SoftType.dialNumber,
-                        color = s.ink,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                    Text(
-                        text = "%",
-                        style = SoftType.heroNumberUnit.copy(fontSize = 20.sp, lineHeight = 24.sp),
-                        color = s.ink2,
-                        modifier = Modifier.padding(start = 3.dp, top = 12.dp),
-                    )
-                }
-                if (stateLabel != null) SoftLabel(text = stateLabel, color = s.ink, maxLines = 1)
-            }
-        }
-
-        // Speed and time left mean nothing once everything has arrived, or before it starts.
-        if (doneText == null && codeToCompare == null) Row(
+    // Speed and time left mean nothing once everything has arrived, or before it starts.
+    val figures: (@Composable () -> Unit)? = if (doneText != null || codeToCompare != null) null else ({
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(IntrinsicSize.Min)
-                .softSurface(s.card, RoundedCornerShape(26.dp), s.line),
+                .softSurface(s.card, RoundedCornerShape(24.dp), s.line),
         ) {
             SoftStatCell(value = speedText, caption = "Speed", modifier = Modifier.weight(1f))
             Box(
@@ -1378,7 +1370,9 @@ fun SoftTransferHeroCard(
             )
             SoftStatCell(value = etaText, caption = "Time", modifier = Modifier.weight(1f))
         }
+    })
 
+    val actions: @Composable () -> Unit = {
         SoftButtonRow(
             modifier = Modifier.fillMaxWidth(),
             spacing = 10.dp,
@@ -1400,7 +1394,103 @@ fun SoftTransferHeroCard(
             }
         }
     }
+
+    // Small enough that the figures and the buttons are on the screen with it.
+    val dialSize = when {
+        window.isCompactHeight -> 190.dp
+        window.widthClass == SoftWindowWidthClass.Compact -> 212.dp
+        else -> 236.dp
+    }
+    val dial: @Composable () -> Unit = {
+        SoftProgressDial(
+            progress = clamped / 100f,
+            live = !isTerminal && !isPaused,
+            done = doneText != null,
+            maxSize = dialSize,
+        ) {
+            val number = SoftType.dialNumber.scaled(dialSize / 300.dp)
+            if (doneText != null) {
+                SoftFitText(
+                    text = doneText,
+                    style = SoftType.sectionTitle,
+                    color = s.ink,
+                    minScale = 0.66f,
+                    modifier = Modifier
+                        .fillMaxWidth(0.6f)
+                        // Below the sun, which carries the check mark in the exact middle.
+                        .offset(y = dialSize * 0.205f),
+                )
+            } else {
+                // Nothing moves before the other device accepts, so the code takes the dial.
+                if (codeToCompare != null) {
+                    SoftFitText(
+                        text = codeToCompare,
+                        style = number,
+                        color = s.ink,
+                        minScale = 0.5f,
+                        modifier = Modifier.fillMaxWidth(0.56f),
+                    )
+                } else Row(verticalAlignment = Alignment.Top) {
+                    Text(
+                        text = clamped.toString(),
+                        style = number,
+                        color = s.ink,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Text(
+                        text = "%",
+                        style = SoftType.heroNumberUnit,
+                        color = s.ink,
+                        modifier = Modifier.padding(start = 3.dp, top = 8.dp),
+                    )
+                }
+                val below = if (codeToCompare != null) "Code" else stateLabel
+                if (below != null) {
+                    SoftLabel(
+                        text = below,
+                        color = s.ink,
+                        maxLines = 1,
+                        modifier = Modifier.offset(y = dialSize * 0.2f),
+                    )
+                }
+            }
+        }
+    }
+
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        if (maxWidth >= 540.dp) {
+            // Room for the dial beside what belongs to it.
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
+            ) {
+                Box(Modifier.width(dialSize)) { dial() }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    header()
+                    figures?.invoke()
+                    actions()
+                }
+            }
+        } else {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                header()
+                dial()
+                figures?.invoke()
+                actions()
+            }
+        }
+    }
 }
+
+/** The same style at another size. */
+private fun TextStyle.scaled(by: Float): TextStyle = copy(fontSize = fontSize * by, lineHeight = lineHeight * by)
 
 /**
  * Where a peer sits around this device on the radar: evenly spaced on an ellipse, starting at
@@ -1417,6 +1507,65 @@ fun softRadarSlot(index: Int, count: Int): Pair<Float, Float> {
 
 /** How many devices the radar has room for. */
 const val SoftRadarCapacity = 6
+
+/**
+ * The name under a device on the radar, on two lines at most. A longer one is shortened in the
+ * middle, because names often differ at their end ("Living room TV 2"). [whole] shows all of it.
+ */
+@Composable
+private fun SoftRadarName(name: String, whole: Boolean, chosen: Boolean) {
+    val s = soft
+    val style = SoftType.meta.copy(fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium)
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(contentAlignment = Alignment.TopCenter) {
+        val room = constraints.maxWidth - with(LocalDensity.current) { 8.dp.roundToPx() }
+        val shown = remember(name, whole, room, measurer) {
+            if (whole) {
+                name
+            } else {
+                shortenInMiddle(name) { text ->
+                    !measurer.measure(
+                        text,
+                        style.copy(textAlign = TextAlign.Center),
+                        maxLines = 2,
+                        constraints = Constraints(maxWidth = room.coerceAtLeast(1)),
+                    ).hasVisualOverflow
+                }
+            }
+        }
+        Text(
+            text = shown,
+            style = style,
+            color = if (chosen) s.accentText else s.ink,
+            maxLines = if (whole) 5 else 2,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .background(s.card, RoundedCornerShape(6.dp))
+                .padding(horizontal = 4.dp),
+        )
+    }
+}
+
+/** The longest form of [name] that [fits]: whole, or with an ellipsis in place of its middle. */
+internal fun shortenInMiddle(name: String, fits: (String) -> Boolean): String {
+    if (fits(name)) return name
+    fun cut(keep: Int): String {
+        var head = (keep + 1) / 2
+        var tail = name.length - keep / 2
+        // Never between the two halves of one character.
+        if (head in 1 until name.length && name[head].isLowSurrogate()) head--
+        if (tail in 1 until name.length && name[tail].isLowSurrogate()) tail++
+        return name.take(head).trimEnd() + "…" + name.drop(tail).trimStart()
+    }
+    var low = 2
+    var high = name.length - 1
+    while (low < high) {
+        val middle = (low + high + 1) / 2
+        if (fits(cut(middle))) low = middle else high = middle - 1
+    }
+    return cut(low.coerceAtMost(name.length))
+}
 
 /**
  * Nearby devices as a radar: this device is the dot in the middle and the others sit around
@@ -1436,6 +1585,7 @@ fun SoftNearbyArea(
     val shape = RoundedCornerShape(28.dp)
     val reduced = LocalSoftMotion.current.reduced
     val visiblePeers = peers.take(SoftRadarCapacity)
+    var tapped by remember { mutableStateOf<String?>(null) }
     val selectedPeer = visiblePeers.firstOrNull { it.deviceId == selectedPeerId }
     val areaHeight = if (peers.isEmpty()) 220.dp else 304.dp
     // Labels hang below their discs, so the radar sits a little above the middle of its area.
@@ -1538,6 +1688,7 @@ fun SoftNearbyArea(
             visiblePeers.forEachIndexed { idx, peer ->
                 val (fx, fy) = softRadarSlot(idx, visiblePeers.size)
                 val isSelected = peer.deviceId == selectedPeerId
+                val named = isSelected || peer.deviceId == tapped
                 val glow by animateFloatAsState(
                     targetValue = if (isSelected) 1f else 0f,
                     animationSpec = tween(300),
@@ -1558,6 +1709,8 @@ fun SoftNearbyArea(
                 }
                 Column(
                     modifier = Modifier
+                        // The one that was tapped shows its whole name, over its neighbours.
+                        .zIndex(if (named) 1f else 0f)
                         // The label hangs below the disc, so the disc itself sits on the ring.
                         .offset(x = radiusX * fx, y = radiusY * fy + 15.dp - lift)
                         .width(nodeWidth)
@@ -1567,8 +1720,12 @@ fun SoftNearbyArea(
                             scaleX = 0.4f + 0.6f * a
                             scaleY = 0.4f + 0.6f * a
                         }
-                        .clip(RoundedCornerShape(16.dp))
-                        .softPressable(onClick = { onPeerTap(peer) })
+                        // The whole name may pass the edge of its place.
+                        .then(if (named) Modifier else Modifier.clip(RoundedCornerShape(16.dp)))
+                        .softPressable(onClick = {
+                            tapped = peer.deviceId
+                            onPeerTap(peer)
+                        })
                         .semantics(mergeDescendants = true) {
                             role = Role.Button
                             selected = isSelected
@@ -1595,17 +1752,15 @@ fun SoftNearbyArea(
                     ) {
                         DevicePicture(peer.platform, peer.displayName, size = 54.dp, form = peer.formFactor)
                     }
-                    Text(
-                        text = peer.displayName,
-                        style = SoftType.meta.copy(fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium),
-                        color = if (isSelected) s.accentText else s.ink,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
+                    // Two lines high whatever the name, so the disc never moves.
+                    Box(
                         modifier = Modifier
-                            .background(s.card, RoundedCornerShape(4.dp))
-                            .padding(horizontal = 4.dp),
-                    )
+                            // Twice one line: large text sizes do not grow in step with small ones.
+                            .height(with(LocalDensity.current) { 15.sp.toDp() } * 2)
+                            .wrapContentHeight(Alignment.Top, unbounded = true),
+                    ) {
+                        SoftRadarName(peer.displayName, whole = named, chosen = isSelected)
+                    }
                 }
             }
 

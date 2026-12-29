@@ -1,26 +1,29 @@
 package app.nexsend
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import app.nexsend.bridge.DiagnosticFindingUiModel
 import app.nexsend.ui.art.DeviceKind
 import app.nexsend.ui.art.FileKind
 import app.nexsend.ui.art.SceneColors
 import app.nexsend.ui.art.deviceKindOf
 import app.nexsend.ui.art.fileKindOf
 import app.nexsend.ui.art.mix
-import app.nexsend.ui.soft.quickTileLabelFit
+import app.nexsend.ui.screens.firstProblem
 import app.nexsend.ui.soft.QuickTileLabelFit
-import androidx.compose.ui.graphics.Color
-import app.nexsend.ui.theme.softColors
-import app.nexsend.ui.theme.SoftAccent
-import app.nexsend.ui.theme.SoftSkin
-import androidx.compose.ui.unit.dp
+import app.nexsend.ui.soft.quickTileLabelFit
+import app.nexsend.ui.soft.shortenInMiddle
 import app.nexsend.ui.theme.AmoledSoftColors
 import app.nexsend.ui.theme.DarkSoftColors
 import app.nexsend.ui.theme.LightSoftColors
+import app.nexsend.ui.theme.SoftAccent
 import app.nexsend.ui.theme.SoftPalette
+import app.nexsend.ui.theme.SoftSkin
 import app.nexsend.ui.theme.SoftWindowWidthClass
 import app.nexsend.ui.theme.resolveIsDarkTheme
 import app.nexsend.ui.theme.resolveSoftColors
 import app.nexsend.ui.theme.resolveSoftWindowLayout
+import app.nexsend.ui.theme.softColors
 import app.nexsend.ui.viewmodel.FiveScreenTab
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -277,6 +280,31 @@ class SoftDesignSystemTest {
         assertEquals(720.dp, expandedTablet.maxContentWidth)
         assertTrue(expandedTablet.useNavigationRail)
         assertTrue(expandedTablet.showCompanionPane)
+
+        // Devices and files stand side by side on a tablet only.
+        assertTrue(expandedTablet.twoColumnHome)
+        listOf(narrowPhone, standardPhone, foldableMedium, landscapePhone).forEach { assertFalse(it.twoColumnHome) }
+    }
+
+    @Test
+    fun longNamesAreShortenedInTheMiddle() {
+        assertEquals("TV", shortenInMiddle("TV") { it.length <= 10 })
+        assertEquals("Livin…TV 2", shortenInMiddle("Living room TV 2") { it.length <= 10 })
+        // Never half of a character, and always an answer, even with no room at all.
+        val emoji = shortenInMiddle("\uD83D\uDCF1\uD83D\uDCF1\uD83D\uDCF1\uD83D\uDCF1\uD83D\uDCF1") { it.length <= 6 }
+        assertFalse(emoji.contains(Regex("[\\uD800-\\uDBFF](?![\\uDC00-\\uDFFF])|(?<![\\uD800-\\uDBFF])[\\uDC00-\\uDFFF]")))
+        assertTrue(shortenInMiddle("Galaxy S24") { false }.contains("…"))
+    }
+
+    @Test
+    fun theProblemThatNeedsActionIsShownFirst() {
+        fun finding(id: String, severity: String) = DiagnosticFindingUiModel(id, id, severity, "")
+        val fine = finding("a", "Healthy")
+        val warning = finding("b", "Warning")
+        val blocked = finding("c", "ActionRequired")
+        assertEquals(blocked, firstProblem(listOf(fine, warning, blocked)))
+        assertEquals(warning, firstProblem(listOf(fine, warning)))
+        assertEquals(null, firstProblem(listOf(fine)))
     }
 
     private fun argb(color: androidx.compose.ui.graphics.Color): Long {

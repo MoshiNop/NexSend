@@ -31,7 +31,8 @@ import {
   LucideUserRound,
   LucideZap,
 } from "../LucideIcons";
-import { DeviceAvatar, NexSendLogoMark } from "../ShowcaseArtwork";
+import { DeviceAvatar } from "../ShowcaseArtwork";
+import { About } from "./About";
 import {
   AUTO_ACCEPT_OPTIONS,
   ChoiceMenu,
@@ -87,7 +88,7 @@ const SECTIONS: readonly {
   { id: "relay", label: "Internet relay", icon: <LucideGlobe size={17} />, advanced: true, words: "server remote over the internet" },
   { id: "network", label: "Network", icon: <LucideSlidersHorizontal size={17} />, advanced: true, words: "port firewall lan diagnostics ip multicast vpn" },
   { id: "identity", label: "Security identity", icon: <LucideKeyRound size={17} />, advanced: true, words: "key regenerate id" },
-  { id: "about", label: "About", icon: <LucideShieldCheck size={17} />, words: "version nexsend encryption" },
+  { id: "about", label: "About", icon: <LucideShieldCheck size={17} />, words: "version nexsend encryption license licence mit github source code open" },
 ];
 
 const SIZE_LIMITS: readonly ChoiceOption<string>[] = [
@@ -351,6 +352,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
         listedPeers.length === 0 ? (
           <EmptyState
             theme={theme}
+            picture="devices"
             title="No paired devices yet"
             actions={
               <button className="ns-pressable" style={btnStyle(theme, "primary")} onClick={() => p.onNavigateTab("connect", "pair")}>
@@ -398,7 +400,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                 const live = resolveLivePeerStatus(nearbyById.get(id));
                 return (
                   <div key={id} className="ns-row" style={{ flexWrap: "wrap", rowGap: 8 }}>
-                    <DeviceAvatar platform={rec.profile.platform} seed={rec.profile.display_name} theme={theme} size={40} />
+                    <DeviceAvatar platform={rec.profile.platform} form={rec.profile.form_factor} seed={rec.profile.display_name} theme={theme} size={44} />
                     <div style={{ minWidth: 0, flex: "1 1 160px" }}>
                       <div style={{ ...rowTitle, ...clampLines(2) }}>{rec.profile.display_name}</div>
                       <div style={rowHint}>
@@ -775,7 +777,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
                       <button
                         type="button"
                         className="ns-pressable"
-                        style={{ ...btnStyle(theme, "text"), minHeight: 40 }}
+                        style={btnStyle(theme, "text")}
                         onClick={() => setShowLsPin((v) => !v)}
                       >
                         {showLsPin ? "Hide" : "Show"}
@@ -987,34 +989,7 @@ export function UtilitiesScreen(p: ScreenSharedProps) {
         </div>
       ),
     },
-    about: {
-      body: () => (
-        <>
-          <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
-            <NexSendLogoMark size={56} />
-            <div>
-              <div style={{ fontSize: 20, fontWeight: 500, letterSpacing: "-0.03em" }}>NexSend</div>
-              <div style={rowHint}>Version 0.1.1</div>
-            </div>
-          </div>
-          <div className="ns-list">
-            <div className="ns-row">
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={rowTitle}>Encryption</div>
-                <div style={rowHint}>Transfers between NexSend devices are encrypted end to end with ChaCha20-Poly1305</div>
-              </div>
-              <StatusChip theme={theme} tone="ok">Always on</StatusChip>
-            </div>
-            <div className="ns-row">
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={rowTitle}>Device identity</div>
-                <div style={rowHint}>Ed25519 keys, kept on this computer. No account.</div>
-              </div>
-            </div>
-          </div>
-        </>
-      ),
-    },
+    about: { body: () => <About theme={theme} onNotify={p.onNotify} /> },
   };
 
   const toItem = ({ id, label, icon }: (typeof SECTIONS)[number]) => ({

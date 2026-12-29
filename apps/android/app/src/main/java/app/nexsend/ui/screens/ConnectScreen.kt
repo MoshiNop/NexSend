@@ -1,28 +1,5 @@
 package app.nexsend.ui.screens
 
-import app.nexsend.ui.art.ConnectWay
-import app.nexsend.ui.art.DevicePicture
-import app.nexsend.ui.art.WayPicture
-import app.nexsend.ui.art.WebLinkFlight
-import app.nexsend.ui.art.landing
-import app.nexsend.ui.art.rememberSceneryListState
-import app.nexsend.ui.components.trustLabel
-import app.nexsend.ui.components.countOf
-import app.nexsend.ui.soft.SoftSegmentedControl
-import app.nexsend.ui.soft.SoftLabel
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.IntrinsicSize
-import app.nexsend.ui.soft.SoftScreenTitle
-import app.nexsend.ui.soft.SoftAnimatedItem
-import androidx.compose.foundation.layout.heightIn
-import app.nexsend.ui.soft.SoftButtonRow
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.LineBreak
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -36,12 +13,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -64,9 +45,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -76,22 +63,36 @@ import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.PeerUiModel
 import app.nexsend.bridge.TrustedDeviceUiModel
 import app.nexsend.service.RealAndroidHardwareAdapter
+import app.nexsend.ui.art.ConnectWay
+import app.nexsend.ui.art.DevicePicture
+import app.nexsend.ui.art.PaperObject
+import app.nexsend.ui.art.WayPicture
+import app.nexsend.ui.art.WebLinkFlight
+import app.nexsend.ui.art.landing
+import app.nexsend.ui.art.rememberSceneryListState
 import app.nexsend.ui.components.LucideIcons
 import app.nexsend.ui.components.RealQrCodeView
+import app.nexsend.ui.components.countOf
+import app.nexsend.ui.components.trustLabel
 import app.nexsend.ui.sheets.PeerTrustDialog
+import app.nexsend.ui.soft.SoftAnimatedItem
 import app.nexsend.ui.soft.SoftButton
+import app.nexsend.ui.soft.SoftButtonRow
 import app.nexsend.ui.soft.SoftButtonVariant
 import app.nexsend.ui.soft.SoftCard
 import app.nexsend.ui.soft.SoftChip
-import app.nexsend.ui.soft.SoftFitText
 import app.nexsend.ui.soft.SoftCircleButton
 import app.nexsend.ui.soft.SoftEmptyState
 import app.nexsend.ui.soft.SoftFileRow
+import app.nexsend.ui.soft.SoftFitText
+import app.nexsend.ui.soft.SoftLabel
 import app.nexsend.ui.soft.SoftPastelTile
 import app.nexsend.ui.soft.SoftPill
 import app.nexsend.ui.soft.SoftPillTone
 import app.nexsend.ui.soft.SoftRiseIn
+import app.nexsend.ui.soft.SoftScreenTitle
 import app.nexsend.ui.soft.SoftSectionHeader
+import app.nexsend.ui.soft.SoftSegmentedControl
 import app.nexsend.ui.soft.SoftSheetContainer
 import app.nexsend.ui.soft.SoftSwitch
 import app.nexsend.ui.soft.SoftTextField
@@ -99,8 +100,8 @@ import app.nexsend.ui.soft.softPressable
 import app.nexsend.ui.theme.SoftPalette
 import app.nexsend.ui.theme.SoftType
 import app.nexsend.ui.theme.soft
-import org.json.JSONObject
 import java.security.SecureRandom
+import org.json.JSONObject
 
 /** The two pages of the Connect screen. */
 const val CONNECT_WEB_LINK = 0
@@ -512,7 +513,7 @@ fun ConnectScreen(
                                     .padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                SoftLabel("Link works for")
+                                SoftLabel("Link works for", caps = false)
                                 FlowRow(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -619,13 +620,18 @@ fun ConnectScreen(
                             modifier = Modifier.fillMaxWidth(),
                             spacing = 10.dp,
                         ) {
-                            SoftButton(
-                                label = if (state.browserShareRunning) "Turn off" else "Turn on link",
-                                variant = SoftButtonVariant.OnPastelInk,
-                                onClick = { bridge.setBrowserShareStatus(!state.browserShareRunning) },
-                                modifier = Modifier
-                                    .testTag("connect_web_toggle_btn"),
-                            )
+                            // While the link is on, giving it to someone is what the page is for.
+                            if (canRenderWebQr) {
+                                SoftButton(
+                                    label = "Copy link",
+                                    leadingIcon = LucideIcons.Copy,
+                                    variant = SoftButtonVariant.OnPastelInk,
+                                    onClick = { bridge.copyTextToClipboard("Web link", state.browserShareUrl) },
+                                    modifier = Modifier.testTag("connect_web_copy_btn"),
+                                )
+                            } else {
+                                WebLinkSwitchButton(state, bridge, SoftButtonVariant.OnPastelInk)
+                            }
                             SoftButton(
                                 label = "Choose files",
                                 variant = SoftButtonVariant.OnPastelWhite,
@@ -645,20 +651,23 @@ fun ConnectScreen(
                                     variant = SoftButtonVariant.OnPastelWhite,
                                     onClick = { bridge.openUrlInBrowser(state.browserShareUrl) },
                                 )
-                                if (state.browserShareSlugUrl.isNotBlank()) {
-                                    SoftButton(
-                                        label = "Copy link that expires",
-                                        leadingIcon = LucideIcons.Link2,
-                                        variant = SoftButtonVariant.OnPastelWhite,
-                                        onClick = {
-                                            bridge.copyTextToClipboard(
-                                                label = "Link that expires",
-                                                text = state.browserShareSlugUrl,
-                                                isSensitive = true,
-                                            )
-                                        },
-                                    )
-                                }
+                                WebLinkSwitchButton(state, bridge, SoftButtonVariant.OnPastelWhite)
+                            }
+                            if (state.browserShareSlugUrl.isNotBlank()) {
+                                Spacer(Modifier.height(8.dp))
+                                SoftButton(
+                                    label = "Copy link that expires",
+                                    leadingIcon = LucideIcons.Link2,
+                                    variant = SoftButtonVariant.OnPastelWhite,
+                                    onClick = {
+                                        bridge.copyTextToClipboard(
+                                            label = "Link that expires",
+                                            text = state.browserShareSlugUrl,
+                                            isSensitive = true,
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
                             }
                         }
                     }
@@ -721,6 +730,7 @@ fun ConnectScreen(
             if (sortedNearbyPeers.isEmpty()) {
                 item(key = "emptyEndpoints") {
                     SoftEmptyState(
+                        picture = PaperObject.Devices,
                         title = "No devices found yet",
                         subtitle = "Open NexSend on the other device, on the same Wi-Fi. Or pair the two with a QR code.",
                     )
@@ -1141,4 +1151,19 @@ fun ConnectScreen(
             onDismiss = { trustTargetDevice = null },
         )
     }
+}
+
+/** Turns the web link on or off. */
+@Composable
+private fun WebLinkSwitchButton(
+    state: AndroidUiState,
+    bridge: NexSendAndroidBridge,
+    variant: SoftButtonVariant,
+) {
+    SoftButton(
+        label = if (state.browserShareRunning) "Turn off" else "Turn on link",
+        variant = variant,
+        onClick = { bridge.setBrowserShareStatus(!state.browserShareRunning) },
+        modifier = Modifier.testTag("connect_web_toggle_btn"),
+    )
 }

@@ -1,5 +1,6 @@
 package app.nexsend.bridge
 
+import app.nexsend.ui.components.countOf
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ClipData
@@ -2650,29 +2651,29 @@ class NexSendAndroidBridge(
                     !pendingDirectSharePeerId.isNullOrBlank()
                 val targetPeer = resolveDirectSharePeer(directSharePeerId)
                 val unreadableNote = if (unreadableCount > 0) {
-                    " ($unreadableCount item(s) could not be read)"
+                    " (${countOf(unreadableCount, "file")} could not be read)"
                 } else {
                     ""
                 }
                 if (batch.isEmpty()) {
                     refreshFromRustSuspend(
-                        if (unreadableCount > 0) "Could not read the shared item(s)" else null
+                        if (unreadableCount > 0) "Could not read the shared files" else null
                     )
                 } else if (targetPeer != null &&
                     (!peerChosenByIntent || isPeerTrustedForAutoSend(targetPeer.trustLevel, targetPeer.isFavorite))
                 ) {
                     refreshFromRustSuspend(
-                        "Sending ${batch.size} file(s) to ${targetPeer.displayName}...$unreadableNote"
+                        "Sending ${countOf(batch.size, "file")} to ${targetPeer.displayName}...$unreadableNote"
                     )
                     sendStagedToPeer(targetPeer)
                 } else if (targetPeer != null) {
                     _uiState.update { it.copy(pendingTargetPeer = targetPeer) }
                     refreshFromRustSuspend(
-                        "Ready to send ${batch.size} file(s) to ${targetPeer.displayName} - tap Send to confirm$unreadableNote"
+                        "Ready to send ${countOf(batch.size, "file")} to ${targetPeer.displayName} - tap Send to confirm$unreadableNote"
                     )
                 } else {
                     refreshFromRustSuspend(
-                        "Ready to send ${batch.size} file(s) via LAN or Web Link$unreadableNote"
+                        "Ready to send ${countOf(batch.size, "file")} via LAN or Web Link$unreadableNote"
                     )
                 }
             } finally {
@@ -2806,10 +2807,10 @@ class NexSendAndroidBridge(
                 }
                 val targetPeer = _uiState.value.pendingTargetPeer
                 if (targetPeer != null) {
-                    refreshFromRustSuspend("Sending ${batch.size} file(s) from $rootFolderName to ${targetPeer.displayName}...")
+                    refreshFromRustSuspend("Sending ${countOf(batch.size, "file")} from $rootFolderName to ${targetPeer.displayName}...")
                     sendStagedToPeer(targetPeer)
                 } else {
-                    refreshFromRustSuspend("Staged ${batch.size} file(s) from folder $rootFolderName")
+                    refreshFromRustSuspend("Staged ${countOf(batch.size, "file")} from folder $rootFolderName")
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -2891,10 +2892,10 @@ class NexSendAndroidBridge(
                     refreshStorageAndLocalCollections()
                     val targetPeer = _uiState.value.pendingTargetPeer
                     if (targetPeer != null) {
-                        refreshFromRustSuspend("Sending ${localBatch.size} file(s) to ${targetPeer.displayName}...")
+                        refreshFromRustSuspend("Sending ${countOf(localBatch.size, "file")} to ${targetPeer.displayName}...")
                         sendStagedToPeer(targetPeer)
                     } else {
-                        refreshFromRustSuspend("Staged ${localBatch.size} file(s) in transfer queue")
+                        refreshFromRustSuspend("Staged ${countOf(localBatch.size, "file")} in transfer queue")
                     }
                 }
             } finally {
@@ -3013,20 +3014,20 @@ class NexSendAndroidBridge(
                     refreshStorageAndLocalCollections()
                     val targetPeer = _uiState.value.pendingTargetPeer
                     if (targetPeer != null) {
-                        refreshFromRustSuspend("Sending ${batch.size} app package(s) to ${targetPeer.displayName}...")
+                        refreshFromRustSuspend("Sending ${countOf(batch.size, "app")} to ${targetPeer.displayName}...")
                         sendStagedToPeer(targetPeer)
                     } else {
-                        refreshFromRustSuspend("Staged ${batch.size} app package(s) for transfer")
+                        refreshFromRustSuspend("Staged ${countOf(batch.size, "app")} for transfer")
                     }
                     withContext(Dispatchers.Main) { onComplete() }
                 } else {
-                    showToast("Unable to read selected app APK(s)")
+                    showToast("Could not read the chosen apps")
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
                 NexSendDiagLog.error("CoreBridge", "stageInstalledAppsBatch failed", e)
-                showToast("Could not stage app(s): ${e.message ?: "Access denied"}")
+                showToast("Could not add the apps: ${e.message ?: "Access denied"}")
             } finally {
                 _uiState.update { it.copy(isStagingFiles = false, stagingFileCount = 0) }
             }
@@ -3384,9 +3385,9 @@ class NexSendAndroidBridge(
             }
             refreshStorageAndLocalCollections()
             val msg = if (keptSourceCount > 0) {
-                "Encrypted $lockedCount file(s) into Safe Vault ($keptSourceCount read-only source URI(s) kept by provider)"
+                "${countOf(lockedCount, "file")} locked in Safe Vault. ${countOf(keptSourceCount, "original")} could not be removed"
             } else {
-                "Encrypted and moved $lockedCount file(s) into Safe Vault"
+                "${countOf(lockedCount, "file")} moved into Safe Vault"
             }
             refreshFromRustSuspend(msg)
         }
@@ -3607,7 +3608,7 @@ class NexSendAndroidBridge(
                 safeCatching("CoreBridge", "delete trash file") { f.delete() }
             }
             refreshStorageAndLocalCollections()
-            refreshFromRustSuspend("Emptied Trash ($count file(s) permanently deleted)")
+            refreshFromRustSuspend("Trash emptied, ${countOf(count, "file")} deleted")
         }
     }
 
@@ -4061,12 +4062,12 @@ class NexSendAndroidBridge(
                     val effectivePeer = targetPeer ?: _uiState.value.pendingTargetPeer
                     if (effectivePeer != null) {
                         refreshFromRustSuspend(
-                            "Streaming ${batch.size} item(s) (${formatShortSize(totalBytes)}) directly to ${effectivePeer.displayName}..."
+                            "Streaming ${countOf(batch.size, "item")} (${formatShortSize(totalBytes)}) directly to ${effectivePeer.displayName}..."
                         )
                         sendStagedToPeer(effectivePeer)
                     } else {
                         refreshFromRustSuspend(
-                            "Staged ${batch.size} migration item(s) (${formatShortSize(totalBytes)}) — select a peer to stream"
+                            "Staged ${countOf(batch.size, "item")} (${formatShortSize(totalBytes)}) — select a peer to stream"
                         )
                     }
                     succeeded = true
@@ -4225,7 +4226,7 @@ class NexSendAndroidBridge(
                         retryableTransferIds = computeRetryableTransferIds()
                     )
                 }
-                refreshFromRustSuspend("Started transfer to $targetDesc (${paths.size} item(s))")
+                refreshFromRustSuspend("Started transfer to $targetDesc (${countOf(paths.size, "item")})")
             } else {
                 val firstPeer = peers.first()
                 _uiState.update {
@@ -4313,7 +4314,7 @@ class NexSendAndroidBridge(
                         retryableTransferIds = computeRetryableTransferIds()
                     )
                 }
-                refreshFromRustSuspend("Retrying ${existingPaths.size} file(s) to ${spec.peerName}...")
+                refreshFromRustSuspend("Retrying ${countOf(existingPaths.size, "file")} to ${spec.peerName}...")
             } else {
                 showToast("Could not connect to ${spec.peerName} ($targetAddr) — check Wi-Fi and retry")
             }
@@ -5056,7 +5057,7 @@ class NexSendAndroidBridge(
                 }
             }
             if (uris.isEmpty()) {
-                showToast("Selected file(s) are no longer accessible on disk")
+                showToast("The chosen files are no longer on this phone")
                 return@safeCatching
             }
             val effectiveMime = sharedMime ?: "*/*"
@@ -5133,7 +5134,7 @@ class NexSendAndroidBridge(
                 removeReceivedFileIndexAndLocal(entry.copy(contentUriString = "")) // OS already trashed the MediaStore URI
             }
             refreshStorageAndLocalCollections()
-            refreshFromRustSuspend("Moved ${trashedEntries.size} item(s) to system Trash")
+            refreshFromRustSuspend("Moved ${countOf(trashedEntries.size, "item")} to system Trash")
         }
     }
 
@@ -6119,8 +6120,8 @@ class NexSendAndroidBridge(
 
     fun setRequireSasOnFirstConnect(enabled: Boolean) {
         updateCoreSettings(
-            if (enabled) "SAS verification required on first connect"
-            else "First-connect SAS prompt relaxed"
+            if (enabled) "New devices are checked with a security code"
+            else "New devices are not checked with a security code"
         ) { settings ->
             settings.put("require_sas_verification_on_first_connect", enabled)
         }
@@ -6215,7 +6216,7 @@ class NexSendAndroidBridge(
             val cmdJson = buildQueueForOfflinePeerCommandJson(cleanId, paths)
             val (_, queueError) = dispatchCommandWithResult(
                 cmdJson,
-                "Queued ${paths.size} item(s) for $displayName — will deliver when online"
+                "Queued ${countOf(paths.size, "item")} for $displayName — will deliver when online"
             )
             if (queueError == null) {
                 // The delivery keeps the paths itself, so the files no longer wait in the queue.
@@ -7296,15 +7297,15 @@ class NexSendAndroidBridge(
             val mTrim = multicastAddr.trim()
             val octets = mTrim.split('.')
             if (octets.size != 4) {
-                return "Enter a valid IPv4 multicast address (224.0.0.0 – 239.255.255.255)."
+                return "Enter a discovery address between 224.0.0.0 and 239.255.255.255."
             }
             val parsedOctets = octets.map { part ->
-                if (part.isEmpty() || (part.length > 1 && part.startsWith('0'))) return "Invalid multicast IPv4 octet \"$part\"."
+                if (part.isEmpty() || (part.length > 1 && part.startsWith('0'))) return "\"$part\" is not a valid part of a discovery address."
                 part.toIntOrNull()?.takeIf { it in 0..255 }
-                    ?: return "Enter a valid IPv4 multicast address (224.0.0.0 – 239.255.255.255)."
+                    ?: return "Enter a discovery address between 224.0.0.0 and 239.255.255.255."
             }
             if (parsedOctets[0] !in 224..239) {
-                return "Multicast IPv4 first octet must be between 224 and 239 (got ${parsedOctets[0]})."
+                return "The discovery address must start with a number from 224 to 239, not ${parsedOctets[0]}."
             }
             return null
         }

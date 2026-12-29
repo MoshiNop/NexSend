@@ -1,10 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
-import { DesktopFileEntry, desktopApi, isTauriRuntime } from "../../bridge";
-import { DesktopTheme, UI, formatBytes, formatDateTime, iconBoxStyle } from "../../theme";
+import { DesktopFileEntry, isTauriRuntime } from "../../bridge";
+import { DesktopTheme, UI, formatBytes, formatDateTime } from "../../theme";
 import {
   BrowseSortMode,
   filterBrowseEntries,
-  getFileExtensionBadge,
   isPreviewableRasterImage,
   normalizeBrowseCategory,
   sortBrowseEntries,
@@ -29,6 +28,7 @@ import {
   LucideTrash2,
   LucideX,
 } from "../LucideIcons";
+import { FilePicture, loadPreview } from "../PaperArt";
 import {
   ChoiceMenu,
   ChoiceOption,
@@ -44,13 +44,13 @@ import {
 } from "./shared";
 
 const CATEGORIES = [
-  { name: "Photos", icon: <LucideImage size={17} />, tone: "blue" },
-  { name: "Videos", icon: <LucideFilm size={17} />, tone: "lavender" },
-  { name: "Audio", icon: <LucideHeadphones size={17} />, tone: "ice" },
-  { name: "Documents", icon: <LucideFileText size={17} />, tone: "honey" },
-  { name: "Apps", icon: <LucideLayoutGrid size={17} />, tone: "peach" },
-  { name: "Archives", icon: <LucideFileArchive size={17} />, tone: "blush" },
-  { name: "Other", icon: <LucideSparkles size={17} />, tone: "sage" },
+  { name: "Photos", icon: <LucideImage size={17} /> },
+  { name: "Videos", icon: <LucideFilm size={17} /> },
+  { name: "Audio", icon: <LucideHeadphones size={17} /> },
+  { name: "Documents", icon: <LucideFileText size={17} /> },
+  { name: "Apps", icon: <LucideLayoutGrid size={17} /> },
+  { name: "Archives", icon: <LucideFileArchive size={17} /> },
+  { name: "Other", icon: <LucideSparkles size={17} /> },
 ] as const;
 
 const SORT_OPTIONS: readonly ChoiceOption<BrowseSortMode>[] = [
@@ -61,48 +61,6 @@ const SORT_OPTIONS: readonly ChoiceOption<BrowseSortMode>[] = [
   { value: "size_desc", label: "Largest first" },
   { value: "size_asc", label: "Smallest first" },
 ];
-
-function badgeTone(theme: DesktopTheme, rawCategory: string): string {
-  const name = normalizeBrowseCategory(rawCategory);
-  const accent = theme.tones[CATEGORIES.find((cat) => cat.name === name)?.tone ?? "sage"].accent;
-  return accent.startsWith("#") ? accent : theme.accentSolid;
-}
-
-/** The picture of a file: its preview when there is one, its type otherwise. */
-function FileMark({ theme, file, preview, size }: { theme: DesktopTheme; file: DesktopFileEntry; preview?: string; size: number }) {
-  const radius = Math.round(size * 0.3);
-  if (preview) {
-    return (
-      <img
-        src={preview}
-        alt=""
-        width={size}
-        height={size}
-        style={{ width: size, height: size, borderRadius: radius, objectFit: "cover", flexShrink: 0 }}
-      />
-    );
-  }
-  return (
-    <span
-      aria-hidden="true"
-      style={{
-        ...iconBoxStyle(theme, badgeTone(theme, file.category)),
-        width: size,
-        height: size,
-        borderRadius: radius,
-        display: "grid",
-        placeItems: "center",
-        fontFamily: "var(--ns-mono)",
-        fontSize: size > 60 ? 15 : 10,
-        fontWeight: 500,
-        letterSpacing: "0.04em",
-        flexShrink: 0,
-      }}
-    >
-      {getFileExtensionBadge(file.name)}
-    </span>
-  );
-}
 
 /** How full the disk is, and what this app holds of it. */
 export function StorageMeter({ theme, storageReport, onCleanTempFiles }: Pick<ScreenSharedProps, "theme" | "storageReport" | "onCleanTempFiles">) {
@@ -190,7 +148,7 @@ export function FileDetails({
         </button>
       </div>
       <div style={{ display: "grid", justifyItems: "center", gap: 14, textAlign: "center" }}>
-        <FileMark theme={theme} file={file} preview={preview} size={preview ? 180 : 96} />
+        <FilePicture name={file.name} category={file.category} dark={theme.isDark} preview={preview} size={preview ? 180 : 112} />
         <div style={{ minWidth: 0, maxWidth: "100%" }}>
           <div style={{ fontSize: 15, fontWeight: 500, lineHeight: 1.35, overflowWrap: "anywhere" }}>{file.name}</div>
           <div style={{ fontSize: 12.5, color: theme.textMuted, marginTop: 5, lineHeight: 1.5 }}>
@@ -275,16 +233,12 @@ export function BrowseScreen(p: ScreenSharedProps) {
 
     for (const entry of candidates) {
       requestedPreviewsRef.current.add(entry.path);
-      desktopApi
-        .readImagePreview(entry.path)
-        .then((url) => {
-          if (previewsMountedRef.current && url) {
-            setPreviewUrls((prev) => ({ ...prev, [entry.path]: url }));
-          }
-        })
-        .catch(() => {
-          // A failed preview keeps the generic file glyph; the path stays marked so it is not retried.
-        });
+      // A failed preview keeps the drawn cover; the path stays marked so it is not retried.
+      void loadPreview(entry.path).then((url) => {
+        if (previewsMountedRef.current && url) {
+          setPreviewUrls((prev) => ({ ...prev, [entry.path]: url }));
+        }
+      });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the joined visible paths
   }, [visiblePathsKey]);
@@ -371,6 +325,7 @@ export function BrowseScreen(p: ScreenSharedProps) {
           {filtered.length === 0 ? (
             <EmptyState
               theme={theme}
+              picture={p.searchQuery.trim() ? "search" : "files"}
               title={p.downloads.length === 0 ? "No files received yet" : "No files here"}
               actions={
                 <button className="ns-pressable" style={btnStyle(theme, "primary")} onClick={() => void p.onPickAndStage(false)}>
@@ -477,13 +432,17 @@ export function BrowseScreen(p: ScreenSharedProps) {
                       className={isOpen ? "ns-row ns-row-hover ns-file is-open" : "ns-row ns-row-hover ns-file"}
                       style={checked ? { background: theme.primaryContainer, color: theme.onPrimaryContainer } : undefined}
                     >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => setSelectedPaths((prev) => toggleBrowsePathSelection(prev, file.path))}
-                        aria-label={`Select ${file.name}`}
-                        style={{ accentColor: theme.accentSolid, width: 16, height: 16, flexShrink: 0 }}
-                      />
+                      {/* The box and the picture beside it choose the file; its name opens it. */}
+                      <label className="ns-pick" title={`Select ${file.name}`}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => setSelectedPaths((prev) => toggleBrowsePathSelection(prev, file.path))}
+                          aria-label={`Select ${file.name}`}
+                          style={{ accentColor: theme.accentSolid }}
+                        />
+                        <FilePicture name={file.name} category={file.category} dark={theme.isDark} preview={previewUrls[file.path]} size={42} />
+                      </label>
                       <button
                         type="button"
                         className="ns-file-main"
@@ -495,7 +454,6 @@ export function BrowseScreen(p: ScreenSharedProps) {
                           void p.onOpenFile(file.path);
                         }}
                       >
-                        <FileMark theme={theme} file={file} preview={previewUrls[file.path]} size={42} />
                         <span style={{ minWidth: 0, flex: 1 }}>
                           <span style={{ fontSize: 13.5, fontWeight: 500, ...clampLines(2) }}>{file.name}</span>
                           <span style={{ display: "block", fontSize: 12.5, color: checked ? "inherit" : theme.textMuted, marginTop: 1 }}>

@@ -2,23 +2,6 @@
 
 package app.nexsend.ui.sheets
 
-import app.nexsend.ui.art.FileCover
-import app.nexsend.ui.art.FileKind
-import app.nexsend.ui.art.FileKindCover
-import app.nexsend.ui.art.landing
-import app.nexsend.ui.soft.SoftQuickTileRow
-import app.nexsend.ui.soft.SoftQuickAction
-import app.nexsend.ui.components.countOf
-import app.nexsend.ui.components.ReceiveChoices
-import app.nexsend.bridge.MigrationCountKeys
-import app.nexsend.ui.soft.softSurface
-import app.nexsend.ui.soft.SoftLabel
-import app.nexsend.ui.soft.SoftCheckMark
-import app.nexsend.ui.soft.SoftButtonRow
-import app.nexsend.ui.soft.SoftFileRow
-import app.nexsend.ui.soft.SoftAvatar
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -32,6 +15,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
@@ -72,19 +57,34 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import app.nexsend.bridge.AndroidUiState
+import app.nexsend.bridge.MigrationCountKeys
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.VaultFileUiModel
 import app.nexsend.service.StorageAccess
+import app.nexsend.ui.art.FileCover
+import app.nexsend.ui.art.FileKind
+import app.nexsend.ui.art.FileKindCover
+import app.nexsend.ui.art.PaperObject
+import app.nexsend.ui.art.landing
 import app.nexsend.ui.components.LucideIcons
 import app.nexsend.ui.components.RealQrCodeView
+import app.nexsend.ui.components.ReceiveChoices
+import app.nexsend.ui.components.countOf
+import app.nexsend.ui.soft.SoftAvatar
 import app.nexsend.ui.soft.SoftButton
+import app.nexsend.ui.soft.SoftButtonRow
 import app.nexsend.ui.soft.SoftButtonVariant
 import app.nexsend.ui.soft.SoftCard
+import app.nexsend.ui.soft.SoftCheckMark
 import app.nexsend.ui.soft.SoftChip
 import app.nexsend.ui.soft.SoftCodeBoxes
 import app.nexsend.ui.soft.SoftEmptyState
+import app.nexsend.ui.soft.SoftFileRow
+import app.nexsend.ui.soft.SoftLabel
 import app.nexsend.ui.soft.SoftPill
 import app.nexsend.ui.soft.SoftPillTone
+import app.nexsend.ui.soft.SoftQuickAction
+import app.nexsend.ui.soft.SoftQuickTileRow
 import app.nexsend.ui.soft.SoftSettingDivider
 import app.nexsend.ui.soft.SoftSettingGroup
 import app.nexsend.ui.soft.SoftSettingRow
@@ -92,6 +92,7 @@ import app.nexsend.ui.soft.SoftSheetContainer
 import app.nexsend.ui.soft.SoftSwitch
 import app.nexsend.ui.soft.SoftTextField
 import app.nexsend.ui.soft.softPressable
+import app.nexsend.ui.soft.softSurface
 import app.nexsend.ui.theme.SoftType
 import app.nexsend.ui.theme.soft
 import kotlinx.coroutines.Dispatchers
@@ -217,7 +218,7 @@ fun SendPickerSheet(
         )
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SoftLabel("Text or link")
+            SoftLabel("Text or link", caps = false)
             SoftTextField(
                 value = noteText,
                 onValueChange = { noteText = it },
@@ -292,7 +293,7 @@ fun ReceiveRadarSheet(
     ) {
         ReceiveChoices(state, bridge)
 
-        SoftLabel("Pair with a code")
+        SoftLabel("Pair with a code", caps = false)
         SoftCard(
             backgroundColor = soft.butter,
             shape = RoundedCornerShape(24.dp),
@@ -536,12 +537,12 @@ fun HotspotAndBluetoothSheet(
                         spacing = 8.dp,
                     ) {
                         SoftButton(
-                            label = "Copy Group",
+                            label = "Copy group",
                             onClick = { bridge.copyTextToClipboard("Wi-Fi Direct SSID", state.wifiDirectSsid) },
                             variant = SoftButtonVariant.OnPastelWhite,
                         )
                         SoftButton(
-                            label = "Copy Key",
+                            label = "Copy key",
                             onClick = {
                                 bridge.copyTextToClipboard("Wi-Fi Direct Key", state.wifiDirectPass, isSensitive = true)
                             },
@@ -660,7 +661,7 @@ fun SafeVaultSheet(
         onDismiss = onDismiss,
         title = "Safe Vault",
         subtitle = if (state.vaultUnlocked) {
-            "${state.vaultItems.size} encrypted file(s) • AES-256-GCM"
+            "${countOf(state.vaultItems.size, "encrypted file")} • AES-256-GCM"
         } else if (state.vaultPinInitialized) {
             "Enter your PIN to decrypt and manage vault files."
         } else {
@@ -675,7 +676,7 @@ fun SafeVaultSheet(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = if (state.vaultPinInitialized) "Unlock Vault" else "Set Up Vault PIN",
+                        text = if (state.vaultPinInitialized) "Unlock the vault" else "Choose a vault PIN",
                         style = SoftType.sectionTitle,
                         color = soft.ink,
                     )
@@ -688,7 +689,6 @@ fun SafeVaultSheet(
                         placeholder = if (state.vaultPinInitialized) "Your PIN" else "$pinMin–$pinMax digit PIN",
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        backgroundColor = Color.White,
                         modifier = Modifier.testTag("vault_pin_input"),
                     )
                     pinError?.let { err ->
@@ -697,7 +697,7 @@ fun SafeVaultSheet(
                     SoftButton(
                         label = when {
                             unlocking -> "Verifying…"
-                            state.vaultPinInitialized -> "Unlock Safe Vault"
+                            state.vaultPinInitialized -> "Unlock"
                             else -> "Create PIN & Unlock"
                         },
                         onClick = {
@@ -732,13 +732,13 @@ fun SafeVaultSheet(
                 spacing = 8.dp,
             ) {
                 SoftButton(
-                    label = "Lock Files",
+                    label = "Lock files",
                     onClick = onPickFilesForVault,
                     variant = SoftButtonVariant.Primary,
                     leadingIcon = LucideIcons.Plus,
                 )
                 SoftButton(
-                    label = "Lock Vault",
+                    label = "Lock vault",
                     onClick = { bridge.lockSafeVaultSession() },
                     variant = SoftButtonVariant.Soft,
                     leadingIcon = LucideIcons.Lock,
@@ -747,9 +747,10 @@ fun SafeVaultSheet(
 
             if (state.vaultItems.isEmpty()) {
                 SoftEmptyState(
+                    picture = PaperObject.Vault,
                     title = "Safe Vault is empty",
-                    subtitle = "Tap Lock Files above or move any received item here from the Files tab.",
-                    sceneHeight = 116.dp,
+                    subtitle = "Tap Lock files above, or move any received item here from the Files tab.",
+                    sceneHeight = 140.dp,
                 )
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -787,7 +788,7 @@ fun SafeVaultSheet(
     pendingDelete?.let { itemToDelete ->
         SoftSheetContainer(
             onDismiss = { pendingDelete = null },
-            title = "Delete Encrypted File?",
+            title = "Delete this locked file?",
             subtitle = "Permanently remove ${itemToDelete.name} from Safe Vault. This cannot be undone.",
         ) {
             SoftButtonRow(
@@ -800,7 +801,7 @@ fun SafeVaultSheet(
                     variant = SoftButtonVariant.Soft,
                 )
                 SoftButton(
-                    label = "Delete Permanently",
+                    label = "Delete forever",
                     onClick = {
                         bridge.deleteFromSafeVault(itemToDelete)
                         pendingDelete = null
@@ -828,9 +829,10 @@ fun TrashRestoreSheet(
     ) {
         if (state.trashItems.isEmpty()) {
             SoftEmptyState(
+                picture = PaperObject.Trash,
                 title = "Trash is empty",
                 subtitle = "Items deleted from NexSend appear here until you empty the bin.",
-                sceneHeight = 116.dp,
+                sceneHeight = 140.dp,
             )
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -849,7 +851,7 @@ fun TrashRestoreSheet(
                     )
                 }
                 SoftButton(
-                    label = if (confirmEmpty) "Confirm Empty Trash" else "Empty Trash",
+                    label = if (confirmEmpty) "Yes, empty the trash" else "Empty trash",
                     onClick = {
                         if (confirmEmpty) {
                             bridge.emptyTrash()
@@ -902,9 +904,10 @@ fun AppsPickerSheet(
 
         if (filteredApps.isEmpty()) {
             SoftEmptyState(
+                picture = PaperObject.Apps,
                 title = "No matching apps",
                 subtitle = "Try clearing the filter or installing user apps.",
-                sceneHeight = 116.dp,
+                sceneHeight = 140.dp,
             )
         } else {
             LazyColumn(
@@ -1088,7 +1091,24 @@ fun PhoneCloneSheet(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
         hasMediaPerm = result.values.any { it }
+        if (!hasMediaPerm) bridge.showToast("No access given. You can allow it in the phone's settings")
     }
+    val askForMedia = {
+        mediaPermLauncher.launch(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                arrayOf(
+                    Manifest.permission.READ_MEDIA_IMAGES,
+                    Manifest.permission.READ_MEDIA_VIDEO,
+                    Manifest.permission.READ_MEDIA_AUDIO,
+                )
+            } else {
+                arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+        )
+    }
+    // The switches say nothing true before the phone may look at its files, so access comes first.
+    var goesOnWithoutMedia by rememberSaveable { mutableStateOf(false) }
+    val showsChoices = hasMediaPerm || goesOnWithoutMedia
 
     LaunchedEffect(hasMediaPerm, hasContactsPerm, state.installedApps.size, state.vaultItems.size) {
         counts = bridge.queryLocalMediaCategoryCounts()
@@ -1097,8 +1117,15 @@ fun PhoneCloneSheet(
     val targetPeerObj = remember(state.nearbyPeers, selectedTargetPeerId) {
         state.nearbyPeers.firstOrNull { it.deviceId == selectedTargetPeerId }
     }
-    val hasAnySelection = includeContacts || includePhotos || includeVideos ||
-        includeAudio || includeDocs || (includeApps && selectedAppPackages.isNotEmpty()) || includeVault
+    // A switch counts only when there is something behind it that the phone may read.
+    fun taken(wanted: Boolean, key: String) = wanted && counts[key] != 0
+    val takesPhotos = hasMediaPerm && taken(includePhotos, MigrationCountKeys.PHOTOS)
+    val takesVideos = hasMediaPerm && taken(includeVideos, MigrationCountKeys.VIDEOS)
+    val takesAudio = hasMediaPerm && taken(includeAudio, MigrationCountKeys.AUDIO)
+    val takesDocs = taken(includeDocs, MigrationCountKeys.DOCUMENTS)
+    val takesApps = includeApps && selectedAppPackages.isNotEmpty()
+    val hasAnySelection = includeContacts || takesPhotos || takesVideos || takesAudio ||
+        takesDocs || takesApps || includeVault
 
     SoftSheetContainer(
         onDismiss = { if (!state.isBuildingCloneBundle) onDismiss() },
@@ -1106,47 +1133,47 @@ fun PhoneCloneSheet(
         title = "Move to a new phone",
         subtitle = "Choose what to take along. It goes straight to the other phone.",
     ) {
-        if (!hasMediaPerm) {
+        if (!showsChoices) {
             SoftCard(
                 backgroundColor = soft.butter,
                 shape = RoundedCornerShape(18.dp),
-                contentPadding = PaddingValues(14.dp),
+                contentPadding = PaddingValues(16.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Grant Media Access for Full Library Clone",
+                        "First, let NexSend see your photos, videos and music",
                         style = SoftType.itemTitle,
                         color = soft.ink,
                     )
                     Text(
-                        "Optional: allow library scan to include existing photos, videos, and audio in one tap.",
+                        "Then you choose what to take along. Nothing is sent before you say so.",
                         style = SoftType.meta,
                         color = soft.ink2,
                     )
                     SoftButton(
-                        label = "Allow Media Library Scan",
-                        onClick = {
-                            val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                arrayOf(
-                                    Manifest.permission.READ_MEDIA_IMAGES,
-                                    Manifest.permission.READ_MEDIA_VIDEO,
-                                    Manifest.permission.READ_MEDIA_AUDIO,
-                                )
-                            } else {
-                                arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-                            }
-                            mediaPermLauncher.launch(perms)
-                        },
+                        label = "Allow access",
+                        onClick = askForMedia,
                         variant = SoftButtonVariant.OnPastelInk,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("phone_clone_access_btn"),
+                    )
+                    SoftButton(
+                        label = "Go on without them",
+                        onClick = { goesOnWithoutMedia = true },
+                        variant = SoftButtonVariant.OnPastelWhite,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("phone_clone_skip_btn"),
                     )
                 }
             }
+            return@SoftSheetContainer
         }
 
         if (state.nearbyPeers.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                SoftLabel("Target device")
+                SoftLabel("Send to", caps = false)
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1168,8 +1195,8 @@ fun PhoneCloneSheet(
                 icon = LucideIcons.UserRound,
                 iconBg = soft.peach,
                 iconTint = soft.peachInk,
-                title = "Contacts (.vcf)",
-                count = counts[MigrationCountKeys.CONTACTS],
+                title = "Contacts",
+                count = counts[MigrationCountKeys.CONTACTS].takeIf { hasContactsPerm },
                 checked = includeContacts,
                 onToggle = { want ->
                     if (want && !hasContactsPerm) {
@@ -1177,7 +1204,7 @@ fun PhoneCloneSheet(
                             hasContactsPerm = granted
                             includeContacts = granted
                             if (!granted) {
-                                bridge.showToast("Contacts permission denied — Contacts (.vcf) skipped")
+                                bridge.showToast("No access to contacts, so they stay here")
                             }
                         }
                     } else {
@@ -1191,9 +1218,10 @@ fun PhoneCloneSheet(
                 iconBg = soft.lavender,
                 iconTint = soft.lavenderInk,
                 title = "Photos",
-                count = counts[MigrationCountKeys.PHOTOS],
-                checked = includePhotos,
-                onToggle = { includePhotos = it },
+                count = counts[MigrationCountKeys.PHOTOS].takeIf { hasMediaPerm },
+                checked = takesPhotos,
+                needsAccess = !hasMediaPerm,
+                onToggle = { if (hasMediaPerm) includePhotos = it else askForMedia() },
             )
             SoftSettingDivider()
             CloneToggleRow(
@@ -1201,28 +1229,30 @@ fun PhoneCloneSheet(
                 iconBg = soft.butter,
                 iconTint = soft.butterInk,
                 title = "Videos",
-                count = counts[MigrationCountKeys.VIDEOS],
-                checked = includeVideos,
-                onToggle = { includeVideos = it },
+                count = counts[MigrationCountKeys.VIDEOS].takeIf { hasMediaPerm },
+                checked = takesVideos,
+                needsAccess = !hasMediaPerm,
+                onToggle = { if (hasMediaPerm) includeVideos = it else askForMedia() },
             )
             SoftSettingDivider()
             CloneToggleRow(
                 icon = LucideIcons.Headphones,
                 iconBg = soft.mint,
                 iconTint = soft.ok,
-                title = "Audio & Music",
-                count = counts[MigrationCountKeys.AUDIO],
-                checked = includeAudio,
-                onToggle = { includeAudio = it },
+                title = "Music and audio",
+                count = counts[MigrationCountKeys.AUDIO].takeIf { hasMediaPerm },
+                checked = takesAudio,
+                needsAccess = !hasMediaPerm,
+                onToggle = { if (hasMediaPerm) includeAudio = it else askForMedia() },
             )
             SoftSettingDivider()
             CloneToggleRow(
                 icon = LucideIcons.FileText,
                 iconBg = soft.blush,
                 iconTint = soft.blushInk,
-                title = "Documents & Downloads",
+                title = "Documents and downloads",
                 count = counts[MigrationCountKeys.DOCUMENTS],
-                checked = includeDocs,
+                checked = takesDocs,
                 onToggle = { includeDocs = it },
             )
             SoftSettingDivider()
@@ -1230,7 +1260,7 @@ fun PhoneCloneSheet(
                 icon = LucideIcons.Smartphone,
                 iconBg = soft.sky,
                 iconTint = soft.skyInk,
-                title = "Installed Apps (${selectedAppPackages.size}/${state.installedApps.size})",
+                title = "Installed apps (${selectedAppPackages.size}/${state.installedApps.size})",
                 count = state.installedApps.size,
                 checked = includeApps,
                 onToggle = { includeApps = it },
@@ -1327,11 +1357,11 @@ fun PhoneCloneSheet(
             onClick = {
                 bridge.startPhoneCloneMigration(
                     includeContacts = includeContacts,
-                    includePhotos = includePhotos,
-                    includeVideos = includeVideos,
-                    includeAudio = includeAudio,
-                    includeDocs = includeDocs,
-                    includeApps = includeApps && selectedAppPackages.isNotEmpty(),
+                    includePhotos = takesPhotos,
+                    includeVideos = takesVideos,
+                    includeAudio = takesAudio,
+                    includeDocs = takesDocs,
+                    includeApps = takesApps,
                     selectedAppPackages = selectedAppPackages,
                     includeVault = includeVault,
                     targetPeer = targetPeerObj,
@@ -1360,6 +1390,7 @@ private fun CloneToggleRow(
     title: String,
     count: Int?,
     checked: Boolean,
+    needsAccess: Boolean = false,
     onToggle: (Boolean) -> Unit,
 ) {
     SoftSettingRow(
@@ -1367,11 +1398,17 @@ private fun CloneToggleRow(
         iconBg = iconBg,
         iconTint = iconTint,
         title = title,
-        subtitle = count?.let { "${countOf(it, "item")} found" } ?: "Tap to include",
+        subtitle = when {
+            needsAccess -> "Needs access first"
+            count == null -> "Tap to include"
+            count == 0 -> "Nothing found"
+            else -> "${countOf(count, "item")} found"
+        },
         trailing = {
             SoftSwitch(
                 checked = checked,
                 onCheckedChange = onToggle,
+                enabled = count != 0,
                 contentDesc = "Include $title",
             )
         },

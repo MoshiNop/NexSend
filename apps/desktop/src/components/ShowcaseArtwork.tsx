@@ -1,7 +1,8 @@
 import React from "react";
 import nexsendIconUrl from "../assets/nexsend-icon.png";
-import { DesktopTheme, iconBoxStyle } from "../theme";
-import { LucideGlobe, LucideLaptop, LucideMonitor, LucideSmartphone } from "./LucideIcons";
+import type { DeviceFormFactor } from "../bridge";
+import type { DesktopTheme } from "../theme";
+import { DevicePicture } from "./PaperArt";
 
 export function NexSendLogoMark({ size = 38 }: { size?: number }) {
   return (
@@ -16,73 +17,34 @@ export function NexSendLogoMark({ size = 38 }: { size?: number }) {
   );
 }
 
-function hashSeed(seed: string): number {
-  let h = 0;
-  for (let i = 0; i < seed.length; i += 1) {
-    h = (h * 31 + seed.charCodeAt(i)) | 0;
-  }
-  return Math.abs(h);
-}
-
-const AVATAR_TONES = ["lavender", "ice", "sage", "peach", "blush", "honey", "blue"] as const;
-
 /**
- * A device shown as a tinted disc with its platform's icon and a hairline ring. The tint is picked
- * from the device's name, so the same device keeps its color everywhere it appears.
+ * A device, drawn as what it is. Its screen has a color picked from its name, so the same device
+ * looks the same everywhere it appears. A chosen device stands on a disc of the accent.
  */
 export function DeviceAvatar({
   platform,
+  form,
   seed,
   theme,
   size = 40,
   selected = false,
-  plain = false,
 }: {
   platform: string;
+  form?: DeviceFormFactor | null;
+  /** The device's name. */
   seed: string;
   theme: DesktopTheme;
-  size?: number;
+  size?: number | string;
   selected?: boolean;
-  /** On the radar the disc is the card color with a hairline ring; only the icon is tinted. */
-  plain?: boolean;
 }) {
-  const tone = theme.tones[AVATAR_TONES[Math.abs(hashSeed(seed)) % AVATAR_TONES.length]];
-  const iconSize = Math.round(size * 0.46);
-  const box = iconBoxStyle(theme, tone.accent);
-  const fg = selected ? theme.onAccent : tone.accent;
-  const Icon =
-    platform === "Android" || platform === "Ios"
-      ? LucideSmartphone
-      : platform === "MacOs"
-      ? LucideLaptop
-      : platform === "Windows" || platform === "Linux"
-      ? LucideMonitor
-      : LucideGlobe;
   return (
-    <span
-      aria-hidden="true"
-      style={{
-        width: size,
-        height: size,
-        borderRadius: "50%",
-        background: selected ? theme.accentSolid : plain ? theme.bgCard : box.background,
-        boxShadow: selected
-          ? "none"
-          : plain
-          ? `inset 0 0 0 1px ${theme.outline}, ${theme.shadowCard}`
-          : box.boxShadow,
-        color: fg,
-        display: "grid",
-        placeItems: "center",
-        flexShrink: 0,
-        transition: "background-color 350ms cubic-bezier(0.2, 0.8, 0.2, 1)",
-      }}
-    >
-      <Icon size={iconSize} color={fg} />
+    <span aria-hidden="true" className={selected ? "ns-device-picture is-selected" : "ns-device-picture"} style={{ width: size, height: size }}>
+      <DevicePicture platform={platform} name={seed} form={form} dark={theme.isDark} size="100%" />
     </span>
   );
 }
 
+/** The pairing code, one box per character. The boxes shrink with the card they are in. */
 export function SegmentedCodeStrip({
   code,
   dark,
@@ -91,10 +53,16 @@ export function SegmentedCodeStrip({
   dark: boolean;
 }) {
   const digits = code.replace(/[^0-9A-Za-z]/g, "").slice(0, 8).split("");
+  // A code of an even length is read in two halves, so it is shown in two.
+  const second = digits.length % 2 === 0 ? digits.length / 2 : -1;
   return (
     <div className="ns-code-strip" aria-label={`Pairing code ${code}`}>
       {digits.map((ch, idx) => (
-        <span key={`${idx}-${ch}`} className="ns-code-slot" data-dark={dark ? "true" : "false"}>
+        <span
+          key={`${idx}-${ch}`}
+          className={idx === second ? "ns-code-slot is-second-half" : "ns-code-slot"}
+          data-dark={dark ? "true" : "false"}
+        >
           {ch}
         </span>
       ))}

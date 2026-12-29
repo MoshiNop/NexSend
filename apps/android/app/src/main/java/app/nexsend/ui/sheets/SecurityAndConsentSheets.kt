@@ -1,23 +1,5 @@
 package app.nexsend.ui.sheets
 
-import app.nexsend.ui.art.ArrivalScene
-import app.nexsend.ui.art.DevicePicture
-import app.nexsend.ui.art.landing
-import app.nexsend.ui.components.FilePicture
-import app.nexsend.ui.theme.LocalSoftWindowLayout
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.ImageBitmap
-import app.nexsend.bridge.TrustedDeviceUiModel
-import app.nexsend.ui.components.countOf
-import app.nexsend.ui.components.trustValue
-import app.nexsend.ui.components.TrustOptions
-import app.nexsend.ui.components.SoftOptionList
-import app.nexsend.ui.soft.SoftCheckMark
-import app.nexsend.ui.soft.SoftLabel
-import app.nexsend.ui.soft.SoftButtonRow
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -25,11 +7,14 @@ import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -50,7 +35,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
@@ -69,17 +56,30 @@ import app.nexsend.bridge.IncomingTransferPromptUiModel
 import app.nexsend.bridge.LocalSendPinPromptUiModel
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.SasPairingPromptUiModel
+import app.nexsend.bridge.TrustedDeviceUiModel
+import app.nexsend.ui.art.ArrivalScene
+import app.nexsend.ui.art.DevicePicture
+import app.nexsend.ui.art.landing
+import app.nexsend.ui.components.FilePicture
 import app.nexsend.ui.components.LucideIcons
+import app.nexsend.ui.components.SoftOptionList
+import app.nexsend.ui.components.TrustOptions
+import app.nexsend.ui.components.countOf
+import app.nexsend.ui.components.trustValue
 import app.nexsend.ui.soft.SoftButton
+import app.nexsend.ui.soft.SoftButtonRow
 import app.nexsend.ui.soft.SoftButtonVariant
 import app.nexsend.ui.soft.SoftCard
+import app.nexsend.ui.soft.SoftCheckMark
 import app.nexsend.ui.soft.SoftChip
 import app.nexsend.ui.soft.SoftCodeBoxes
 import app.nexsend.ui.soft.SoftFloatingDialog
+import app.nexsend.ui.soft.SoftLabel
 import app.nexsend.ui.soft.SoftPill
 import app.nexsend.ui.soft.SoftPillTone
 import app.nexsend.ui.soft.SoftSheetContainer
 import app.nexsend.ui.soft.SoftTextField
+import app.nexsend.ui.theme.LocalSoftWindowLayout
 import app.nexsend.ui.theme.SoftType
 import app.nexsend.ui.theme.soft
 
@@ -192,7 +192,7 @@ fun IncomingTransferConsentDialog(
                 textAlign = TextAlign.Center,
             )
             SoftPill(
-                text = "${selectedFileIds.size.coerceAtLeast(if (offerItems.isEmpty()) prompt.itemCount else 0)} of ${prompt.itemCount} item(s) • ${NexSendAndroidBridge.formatShortSize(selectedSizeBytes)}",
+                text = "${selectedFileIds.size.coerceAtLeast(if (offerItems.isEmpty()) prompt.itemCount else 0)} of ${countOf(prompt.itemCount, "file")} • ${NexSendAndroidBridge.formatShortSize(selectedSizeBytes)}",
                 tone = SoftPillTone.SoftOrange,
             )
             // The first files themselves, fanned out as if laid on the table.
@@ -327,7 +327,7 @@ fun IncomingTransferConsentDialog(
                 contentPadding = PaddingValues(14.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SoftLabel("Verify security code (SAS)")
+                    SoftLabel("Security code")
                     if (!effectiveSasDigits.isNullOrBlank()) {
                         SoftCodeBoxes(code = effectiveSasDigits)
                     }
@@ -448,7 +448,7 @@ fun SasPairingVerificationDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                SoftLabel("One-time SAS code")
+                SoftLabel("Security code")
                 if (prompt.sasDigits.isNotBlank()) {
                     SoftCodeBoxes(code = prompt.sasDigits, modifier = Modifier.fillMaxWidth())
                 }
@@ -462,24 +462,33 @@ fun SasPairingVerificationDialog(
             }
         }
 
-        SoftButtonRow(
-            modifier = Modifier.fillMaxWidth(),
-            spacing = 8.dp,
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SoftButton(
-                label = "No match",
-                onClick = { onDecision(false, false) },
-                variant = SoftButtonVariant.Danger,
-            )
-            SoftButton(
-                label = "Once",
-                onClick = { onDecision(true, false) },
-                variant = SoftButtonVariant.Soft,
-            )
-            SoftButton(
-                label = "Match, trust",
+                label = "Yes, and trust this device",
                 onClick = { onDecision(true, true) },
                 variant = SoftButtonVariant.Primary,
+                large = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("sas_trust"),
+            )
+            SoftButton(
+                label = "Yes, only this time",
+                onClick = { onDecision(true, false) },
+                variant = SoftButtonVariant.Soft,
+                large = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("sas_once"),
+            )
+            SoftButton(
+                label = "No, they are different",
+                onClick = { onDecision(false, false) },
+                variant = SoftButtonVariant.Danger,
+                large = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("sas_different"),
             )
         }
     }
@@ -638,7 +647,7 @@ fun BrowserUploadApprovalDialog(
         onDismiss = { /* Explicit decision required */ },
         dismissOnScrim = false,
         title = "A browser wants to send you files",
-        subtitle = "${approval.clientLabel} • ${approval.fileNames.size} file(s) • ${NexSendAndroidBridge.formatShortSize(approval.totalBytes)}",
+        subtitle = "${approval.clientLabel} • ${countOf(approval.fileNames.size, "file")} • ${NexSendAndroidBridge.formatShortSize(approval.totalBytes)}",
     ) {
         if (approval.fileNames.isNotEmpty()) {
             val displayed = if (showAll || approval.fileNames.size <= 5) approval.fileNames else approval.fileNames.take(5)
@@ -725,7 +734,7 @@ fun IncomingTextDialog(
                 variant = SoftButtonVariant.Soft,
             )
             SoftButton(
-                label = "Copy Text",
+                label = "Copy text",
                 onClick = { onCopy(); onDismiss() },
                 variant = SoftButtonVariant.Primary,
             )
@@ -744,7 +753,7 @@ fun LocalSendPinDialog(
     val canSubmit = pinDraft.trim().isNotEmpty()
 
     SoftFloatingDialog(
-        title = "LocalSend PIN Required",
+        title = "LocalSend asks for a PIN",
         subtitle = "${prompt.peerDisplayName} requires a PIN to accept this transfer.",
         icon = LucideIcons.Lock,
         iconTint = soft.lavenderInk,
@@ -763,7 +772,7 @@ fun LocalSendPinDialog(
                     variant = SoftButtonVariant.Soft,
                 )
                 SoftButton(
-                    label = "Submit PIN",
+                    label = "Send PIN",
                     onClick = { onRespond(pinDraft.trim()) },
                     enabled = canSubmit,
                     variant = SoftButtonVariant.Primary,

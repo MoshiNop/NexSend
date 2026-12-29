@@ -1,38 +1,21 @@
 package app.nexsend.ui
 
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.platform.LocalDensity
-import app.nexsend.ui.art.DevicePicture
-import app.nexsend.ui.art.LocalScenery
-import app.nexsend.ui.art.LocalSceneryPage
-import app.nexsend.ui.art.PageScenery
-import app.nexsend.ui.art.SceneryHost
-import app.nexsend.ui.art.SceneryPage
-import app.nexsend.ui.components.visibilityChoiceOf
-import app.nexsend.ui.components.VisibilityChoice
-import app.nexsend.ui.screens.CONNECT_WEB_LINK
-import app.nexsend.ui.screens.CONNECT_DEVICES
-import app.nexsend.ui.components.trustLabel
-import app.nexsend.ui.components.visibilitySummary
-import app.nexsend.ui.soft.SoftEase
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.CubicBezierEasing
-import app.nexsend.ui.soft.SoftButtonRow
 import android.content.IntentSender
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -75,19 +58,37 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import app.nexsend.bridge.AndroidUiState
+import app.nexsend.bridge.HistoryUiModel
 import app.nexsend.bridge.NexSendAndroidBridge
 import app.nexsend.bridge.PeerUiModel
 import app.nexsend.bridge.QrPayloadActionKind
 import app.nexsend.bridge.RecentFileUiModel
+import app.nexsend.ui.art.DevicePicture
+import app.nexsend.ui.art.LocalScenery
+import app.nexsend.ui.art.LocalSceneryPage
+import app.nexsend.ui.art.PageScenery
+import app.nexsend.ui.art.SceneryHost
+import app.nexsend.ui.art.SceneryPage
+import app.nexsend.ui.components.HistoryAction
 import app.nexsend.ui.components.LucideIcons
+import app.nexsend.ui.components.VisibilityChoice
+import app.nexsend.ui.components.trustLabel
+import app.nexsend.ui.components.visibilityChoiceOf
+import app.nexsend.ui.components.visibilitySummary
+import app.nexsend.ui.screens.CONNECT_DEVICES
+import app.nexsend.ui.screens.CONNECT_WEB_LINK
 import app.nexsend.ui.screens.ConnectScreen
 import app.nexsend.ui.screens.FilesScreen
 import app.nexsend.ui.screens.HomeScreen
@@ -108,29 +109,31 @@ import app.nexsend.ui.sheets.IncomingTransferConsentDialog
 import app.nexsend.ui.sheets.LanConfigSheet
 import app.nexsend.ui.sheets.LocalSendPinDialog
 import app.nexsend.ui.sheets.PairDropSettingsDialog
-import app.nexsend.ui.sheets.QuickShareCodeDialog
 import app.nexsend.ui.sheets.PhoneCloneSheet
 import app.nexsend.ui.sheets.ProfileSheet
+import app.nexsend.ui.sheets.QuickShareCodeDialog
 import app.nexsend.ui.sheets.ReceiveRadarSheet
 import app.nexsend.ui.sheets.SafeVaultSheet
 import app.nexsend.ui.sheets.SasPairingVerificationDialog
 import app.nexsend.ui.sheets.SendPickerSheet
 import app.nexsend.ui.sheets.TrashRestoreSheet
+import app.nexsend.ui.soft.LocalPageArrival
 import app.nexsend.ui.soft.SoftBottomBar
 import app.nexsend.ui.soft.SoftButton
+import app.nexsend.ui.soft.SoftButtonRow
 import app.nexsend.ui.soft.SoftButtonVariant
 import app.nexsend.ui.soft.SoftCard
 import app.nexsend.ui.soft.SoftCodeBoxes
+import app.nexsend.ui.soft.SoftEase
 import app.nexsend.ui.soft.SoftHeader
 import app.nexsend.ui.soft.SoftNavRail
 import app.nexsend.ui.soft.SoftNavTabItem
 import app.nexsend.ui.soft.SoftToastBanner
+import app.nexsend.ui.soft.rememberPageArrival
 import app.nexsend.ui.soft.softPressable
 import app.nexsend.ui.theme.LocalSoftMotion
 import app.nexsend.ui.theme.LocalSoftWindowLayout
 import app.nexsend.ui.theme.NexSendTheme
-import app.nexsend.bridge.HistoryUiModel
-import app.nexsend.ui.components.HistoryAction
 import app.nexsend.ui.theme.SoftMotionSettings
 import app.nexsend.ui.theme.SoftNearbyView
 import app.nexsend.ui.theme.SoftType
@@ -138,6 +141,12 @@ import app.nexsend.ui.theme.resolveSoftWindowLayout
 import app.nexsend.ui.theme.soft
 import app.nexsend.ui.viewmodel.FiveScreenTab
 import kotlinx.coroutines.delay
+
+/** How far the top of the dock is above the system's navigation bar. */
+private val DockTop = 76.dp
+
+/** The width of the home page where it has two columns. */
+private val TwoColumnWidth = 1080.dp
 
 /** Material 3 emphasized easing: quick to start, long to settle. */
 private val EmphasizedEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
@@ -299,7 +308,9 @@ fun NexSendComposeRoot(
                     resolveSoftWindowLayout(maxWidth = maxWidth, maxHeight = maxHeight)
                 }
                 val useNavigationRail = windowLayout.useNavigationRail
-                val showTabletSidePane = windowLayout.showCompanionPane && !isSubScreen
+                // The home page has two columns of its own there.
+                val showTabletSidePane = windowLayout.showCompanionPane && !isSubScreen &&
+                    currentTab != FiveScreenTab.HOME
                 val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                 val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
 
@@ -320,7 +331,9 @@ fun NexSendComposeRoot(
                     top = 10.dp,
                     bottom = maxOf(navBarBottom, imeBottom) + 28.dp,
                 )
-                val contentFrameMaxWidth = windowLayout.maxContentWidth + windowLayout.horizontalMargin * 2
+                fun contentWidth(tab: FiveScreenTab) =
+                    if (tab == FiveScreenTab.HOME && windowLayout.twoColumnHome) TwoColumnWidth else windowLayout.maxContentWidth
+                val contentFrameMaxWidth = contentWidth(currentTab) + windowLayout.horizontalMargin * 2
 
                 CompositionLocalProvider(LocalSoftWindowLayout provides windowLayout) {
                 // The landscape behind every page. It stands under the page's title and leaves with it.
@@ -388,7 +401,7 @@ fun NexSendComposeRoot(
                                         onOpenSearch = { showSearchSheet = true },
                                         onOpenSettings = { onSelectTab(FiveScreenTab.SETTINGS) },
                                         modifier = Modifier
-                                            .widthIn(max = windowLayout.maxContentWidth)
+                                            .widthIn(max = contentWidth(currentTab))
                                             .fillMaxWidth(),
                                     )
                                 }
@@ -457,6 +470,7 @@ fun NexSendComposeRoot(
                                 CompositionLocalProvider(
                                     LocalScenery provides scenery,
                                     LocalSceneryPage provides targetTab.scenery,
+                                    LocalPageArrival provides rememberPageArrival(),
                                 ) {
                                 Box(
                                     modifier = Modifier.fillMaxSize(),
@@ -464,7 +478,7 @@ fun NexSendComposeRoot(
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .widthIn(max = contentFrameMaxWidth)
+                                            .widthIn(max = contentWidth(targetTab) + windowLayout.horizontalMargin * 2)
                                             .fillMaxSize(),
                                     ) {
                                         saveableHolder.SaveableStateProvider(targetTab.name) {
@@ -499,6 +513,7 @@ fun NexSendComposeRoot(
                                                     bridge.copyTextToClipboard("Pairing Code", state.browserShareCode)
                                                 },
                                                 onOpenHistoryItem = openHistoryItem,
+                                                onRemoveStaged = bridge::removeOrTrashQueueItem,
                                                 onHistoryAction = onHistoryAction,
                                                 nearbyAsList = SoftNearbyView.asList,
                                                 onSetNearbyAsList = { SoftNearbyView.setAsList(context, it) },
@@ -634,7 +649,6 @@ fun NexSendComposeRoot(
                             }
                         }
 
-                        // Docked rounded-top Bottom Bar with protruding orange '+' FAB on compact phones
                         if (!useNavigationRail && !isSubScreen) {
                             SoftBottomBar(
                                 leftTabs = leftTabs,
@@ -681,27 +695,30 @@ fun NexSendComposeRoot(
                     }
                 }
 
-                // The toast: a black pill that drops in from the top and lifts away again.
+                // The toast: a black pill that rises just above the dock, clear of titles and lists.
                 val toastMessage = state.statusToast?.takeIf { it.isNotBlank() }
                 var shownToast by remember { mutableStateOf("") }
                 if (toastMessage != null) shownToast = toastMessage
+                val overDock = !useNavigationRail && !isSubScreen && imeBottom <= navBarBottom
                 AnimatedVisibility(
                     visible = toastMessage != null,
                     enter = if (LocalSoftMotion.current.reduced) {
                         fadeIn(tween(1))
                     } else {
-                        slideInVertically(tween(550, easing = SoftEase)) { -it * 2 } + fadeIn(tween(180))
+                        slideInVertically(spring(stiffness = 380f, dampingRatio = 0.78f)) { it + it / 2 } +
+                            scaleIn(tween(320, easing = SoftEase), initialScale = 0.92f) +
+                            fadeIn(tween(160))
                     },
                     exit = if (LocalSoftMotion.current.reduced) {
                         fadeOut(tween(1))
                     } else {
-                        slideOutVertically(tween(320, easing = SoftEase)) { -it * 2 } + fadeOut(tween(220))
+                        slideOutVertically(tween(260, easing = SoftEase)) { it } + fadeOut(tween(180))
                     },
                     modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                        .align(Alignment.BottomCenter)
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                         .padding(
-                            top = if (isSubScreen) 14.dp else 62.dp,
+                            bottom = if (overDock) DockTop + 12.dp else 18.dp,
                             start = windowLayout.horizontalMargin,
                             end = windowLayout.horizontalMargin,
                         )

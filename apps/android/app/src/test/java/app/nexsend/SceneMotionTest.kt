@@ -1,7 +1,5 @@
 package app.nexsend
 
-import androidx.compose.ui.test.onNodeWithTag
-import app.nexsend.ui.soft.SoftNearbyArea
 import android.app.Application
 import android.content.pm.ActivityInfo
 import androidx.activity.ComponentActivity
@@ -14,13 +12,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Composer
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.CompositionTracer
 import androidx.compose.runtime.InternalComposeTracingApi
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -31,12 +30,15 @@ import app.nexsend.ui.art.LandscapeBanner
 import app.nexsend.ui.art.LocalScenery
 import app.nexsend.ui.art.LocalSceneryPage
 import app.nexsend.ui.art.PageScenery
+import app.nexsend.ui.art.PaperObject
+import app.nexsend.ui.art.PaperObjectBanner
 import app.nexsend.ui.art.SceneClock
 import app.nexsend.ui.art.SceneryHost
 import app.nexsend.ui.art.SceneryPage
 import app.nexsend.ui.art.WebLinkFlight
 import app.nexsend.ui.art.rememberSceneClock
 import app.nexsend.ui.art.rememberSceneryListState
+import app.nexsend.ui.soft.SoftNearbyArea
 import app.nexsend.ui.soft.SoftProgressDial
 import app.nexsend.ui.soft.SoftScreenTitle
 import app.nexsend.ui.theme.LocalSoftMotion
@@ -106,6 +108,7 @@ class SceneMotionTest {
                                 WebLinkFlight(live = true, name = "Pixel")
                                 LandscapeBanner()
                                 ArrivalScene(Modifier.fillMaxWidth().height(160.dp))
+                                PaperObject.entries.forEach { PaperObjectBanner(it) }
                             }
                         }
                     }

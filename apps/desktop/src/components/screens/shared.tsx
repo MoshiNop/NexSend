@@ -29,6 +29,7 @@ import {
 } from "../LucideIcons";
 import { getTransferStatusVisual } from "../../utils/transferHelpers";
 import type { ActiveModal } from "../Modals";
+import { FilePicture, PaperObject, PaperObjectName, usePreview } from "../PaperArt";
 
 export interface ScreenSharedProps {
   theme: DesktopTheme;
@@ -124,7 +125,7 @@ export function cardStyle(theme: DesktopTheme, bg?: string): React.CSSProperties
 
 /**
  * Buttons, in the order of emphasis: `primary` is filled, `soft` is tonal, `neutral` is outlined
- * and `text` has no container. `danger` is the tonal form of a destructive action.
+ * and `text` is a small tonal button for side actions. `danger` is a destructive action.
  */
 export function btnStyle(
   theme: DesktopTheme,
@@ -136,19 +137,16 @@ export function btnStyle(
     neutral: { bg: theme.bgCard, fg: theme.textPrimary, border: theme.borderSubtle },
     danger: { bg: theme.bgCard, fg: theme.dangerText, border: theme.borderSubtle },
     soft: { bg: theme.bgPill, fg: theme.textPrimary, border: "transparent" },
-    text: { bg: "transparent", fg: theme.textPrimary, border: "transparent" },
+    text: { bg: theme.bgPill, fg: theme.textPrimary, border: "transparent" },
   }[tone];
-  // A text button is a quiet link: the small monospaced label, in ink.
-  const typography: React.CSSProperties =
-    tone === "text"
-      ? { ...microLabel(), lineHeight: 1.2 }
-      : { fontSize: 13.5, fontWeight: 400, lineHeight: 1.2 };
   return {
     border: `1px solid ${map.border}`,
     borderRadius: UI.radiusButton,
-    minHeight: UI.controlHeight,
-    padding: tone === "text" ? "0 10px" : "0 16px",
-    ...typography,
+    minHeight: tone === "text" ? 32 : UI.controlHeight,
+    padding: tone === "text" ? "0 13px" : "0 16px",
+    fontSize: tone === "text" ? 12.5 : 13.5,
+    fontWeight: tone === "text" ? 500 : 400,
+    lineHeight: 1.2,
     background: map.bg,
     color: map.fg,
     boxShadow: tone === "neutral" || tone === "danger" ? theme.shadowCard : "none",
@@ -158,7 +156,7 @@ export function btnStyle(
     display: "inline-flex",
     alignItems: "center",
     justifyContent: "center",
-    gap: 8,
+    gap: tone === "text" ? 6 : 8,
   };
 }
 
@@ -685,6 +683,33 @@ export function canRetryOutgoing(
   return (kind === "failed" || kind === "cancelled") && retryableIds.includes(transferId);
 }
 
+/** What was sent or received, with a small mark of how it ended. */
+export function HistoryPicture({ theme, entry }: { theme: DesktopTheme; entry: HistoryEntry }) {
+  const visual = getTransferStatusVisual(entry.status);
+  const single = entry.saved_paths.length === 1 ? entry.saved_paths[0] : null;
+  const preview = usePreview(single, entry.total_bytes);
+  const tone =
+    visual.kind === "completed"
+      ? { bg: theme.okBg, fg: theme.okText }
+      : visual.kind === "failed"
+      ? { bg: theme.dangerBg, fg: theme.dangerText }
+      : { bg: theme.bgPill, fg: theme.textMuted };
+  return (
+    <span className="ns-history-picture">
+      <FilePicture name={entry.file_names[0] ?? ""} dark={theme.isDark} size={40} preview={preview} />
+      <span
+        role="img"
+        aria-label={visual.label}
+        title={visual.detail ? `${visual.label}: ${visual.detail}` : visual.label}
+        className="ns-state-mark"
+        style={{ background: tone.bg, color: tone.fg }}
+      >
+        <TransferStatusIcon kind={visual.kind} size={11} />
+      </span>
+    </span>
+  );
+}
+
 /** What can be done with a past transfer: the same choices as in the history. */
 export function historyActions(p: ScreenSharedProps, entry: HistoryEntry): MenuAction[] {
   const [path] = entry.saved_paths;
@@ -922,16 +947,19 @@ export function ViewHeader({
 export function EmptyState({
   theme,
   title,
+  picture,
   children,
   actions,
 }: {
   theme: DesktopTheme;
   title: string;
+  picture?: PaperObjectName;
   children?: React.ReactNode;
   actions?: React.ReactNode;
 }) {
   return (
     <div className="ns-empty" style={{ background: theme.bgCard }}>
+      {picture && <PaperObject name={picture} theme={theme} />}
       <div style={{ fontSize: 19, fontWeight: 500, letterSpacing: "-0.025em" }}>{title}</div>
       {children && (
         <div style={{ fontSize: 13.5, color: theme.textMuted, lineHeight: 1.55, maxWidth: 440 }}>{children}</div>

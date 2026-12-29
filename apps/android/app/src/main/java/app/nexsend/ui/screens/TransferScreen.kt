@@ -1,18 +1,8 @@
 package app.nexsend.ui.screens
 
-import app.nexsend.ui.art.DevicePicture
-import app.nexsend.ui.components.FilePicture
-import androidx.compose.foundation.layout.Box
-import app.nexsend.ui.art.rememberSceneryListState
-import androidx.compose.runtime.LaunchedEffect
-import app.nexsend.ui.components.trustLabel
-import app.nexsend.ui.components.countOf
-import app.nexsend.ui.soft.SoftLabel
-import app.nexsend.ui.soft.SoftScreenTitle
-import app.nexsend.ui.soft.SoftAnimatedItem
-import app.nexsend.ui.soft.SoftButtonRow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -33,6 +23,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -51,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.nexsend.bridge.ActiveTransferUiModel
 import app.nexsend.bridge.AndroidUiState
 import app.nexsend.bridge.HistoryUiModel
 import app.nexsend.bridge.NexSendAndroidBridge
@@ -58,24 +50,32 @@ import app.nexsend.bridge.PeerUiModel
 import app.nexsend.bridge.TransferItemProgressUiModel
 import app.nexsend.bridge.isEverythingPaused
 import app.nexsend.service.ApkBundleInstaller
+import app.nexsend.ui.art.DevicePicture
+import app.nexsend.ui.art.PaperObject
+import app.nexsend.ui.art.rememberSceneryListState
+import app.nexsend.ui.components.FilePicture
 import app.nexsend.ui.components.HistoryAction
 import app.nexsend.ui.components.HistoryMenuButton
 import app.nexsend.ui.components.LucideIcons
+import app.nexsend.ui.components.countOf
+import app.nexsend.ui.components.trustLabel
+import app.nexsend.ui.soft.SoftAnimatedItem
 import app.nexsend.ui.soft.SoftButton
+import app.nexsend.ui.soft.SoftButtonRow
 import app.nexsend.ui.soft.SoftButtonVariant
 import app.nexsend.ui.soft.SoftCard
-import app.nexsend.ui.soft.SoftSettingDivider
-import app.nexsend.ui.soft.SoftSettingGroup
-import app.nexsend.bridge.ActiveTransferUiModel
 import app.nexsend.ui.soft.SoftCircleButton
 import app.nexsend.ui.soft.SoftEmptyState
 import app.nexsend.ui.soft.SoftFileRow
 import app.nexsend.ui.soft.SoftPill
-import app.nexsend.ui.soft.SoftProgressBar
 import app.nexsend.ui.soft.SoftPillTone
+import app.nexsend.ui.soft.SoftProgressBar
 import app.nexsend.ui.soft.SoftRiseIn
+import app.nexsend.ui.soft.SoftScreenTitle
 import app.nexsend.ui.soft.SoftSectionHeader
 import app.nexsend.ui.soft.SoftSegmentedControl
+import app.nexsend.ui.soft.SoftSettingDivider
+import app.nexsend.ui.soft.SoftSettingGroup
 import app.nexsend.ui.soft.SoftSheetContainer
 import app.nexsend.ui.soft.SoftTimelineStep
 import app.nexsend.ui.soft.SoftTransferHeroCard
@@ -182,21 +182,6 @@ fun TransferScreen(
 
         // ============ ACTIVE TAB ============
         if (selectedSegment == 0) {
-            val finishedCount = orderedTransfers.count { it.isTerminal }
-            if (finishedCount > 0) {
-                item(key = "clearFinished") {
-                    SoftSectionHeader(
-                        title = "$finishedCount finished",
-                        trailing = {
-                            SoftPill(
-                                text = "Clear finished",
-                                tone = SoftPillTone.Ghost,
-                                onClick = { bridge.dismissFinishedTransfers() },
-                            )
-                        },
-                    )
-                }
-            }
             item(key = "heroTransfer") {
                 SoftRiseIn(index = 1) {
                     if (primaryActive != null) {
@@ -269,13 +254,13 @@ fun TransferScreen(
                         }
                     } else {
                         SoftEmptyState(
+                            picture = PaperObject.Progress,
                             title = "Nothing in progress",
                             subtitle = if (state.stagedItems.isNotEmpty()) {
                                 "${countOf(state.stagedItems.size, "file")} waiting for you to choose a device."
                             } else {
                                 "Choose files or a folder, then the device that should get them."
                             },
-                            sceneHeight = 164.dp,
                             action = {
                             Column {
                             if (state.stagedItems.isNotEmpty()) {
@@ -314,27 +299,11 @@ fun TransferScreen(
                 }
             }
 
-            // Secondary active/finished transfers
-            if (orderedTransfers.size > 1) {
-                item(key = "otherTransfersHeader") {
-                    SoftSectionHeader(title = "More transfers")
-                }
-                item(key = "otherTransfers") {
-                    SoftSettingGroup {
-                        orderedTransfers.drop(1).forEachIndexed { index, t ->
-                            key(t.transferId) {
-                                if (index > 0) SoftSettingDivider()
-                                TransferListRow(
-                                    transfer = t,
-                                    canRetry = t.isTerminal &&
-                                        !t.statusLabel.equals("Completed", ignoreCase = true) &&
-                                        t.transferId in state.retryableTransferIds,
-                                    bridge = bridge,
-                                )
-                            }
-                        }
-                    }
-                }
+            // The one in focus stays on top; the others that run follow it, then the finished ones.
+            val (finished, running) = orderedTransfers.drop(1).partition { it.isTerminal }
+            if (running.isNotEmpty()) {
+                item(key = "otherTransfersHeader") { SoftSectionHeader(title = "More transfers") }
+                item(key = "otherTransfers") { TransferGroup(running, state, bridge) }
             }
 
             // Batch Controls for multiple transfers
@@ -358,6 +327,23 @@ fun TransferScreen(
                         )
                     }
                 }
+            }
+
+            if (finished.isNotEmpty()) {
+                val finishedCount = orderedTransfers.count { it.isTerminal }
+                item(key = "clearFinished") {
+                    SoftSectionHeader(
+                        title = "$finishedCount finished",
+                        trailing = {
+                            SoftPill(
+                                text = "Clear finished",
+                                tone = SoftPillTone.Ghost,
+                                onClick = { bridge.dismissFinishedTransfers() },
+                            )
+                        },
+                    )
+                }
+                item(key = "finishedTransfers") { TransferGroup(finished, state, bridge) }
             }
         }
 
@@ -392,7 +378,6 @@ fun TransferScreen(
                                 SoftFileRow(
                                     title = peer.displayName,
                                     meta = "${peer.platform} · ${trustLabel(peer.trustLevel)}",
-                                    metaCaps = false,
                                     onClick = if (canSend) ({ onSendToPeer(peer) }) else null,
                                     leading = {
                                         DevicePicture(peer.platform, peer.displayName, size = 46.dp, form = peer.formFactor)
@@ -477,6 +462,7 @@ fun TransferScreen(
             if (state.stagedItems.isEmpty()) {
                 item(key = "emptyQueue") {
                     SoftEmptyState(
+                        picture = PaperObject.ToSend,
                         title = "Nothing to send yet",
                         subtitle = "Choose files or a folder. They wait here until you pick a device.",
                         action = {
@@ -587,6 +573,7 @@ fun TransferScreen(
             if (shownHistory.isEmpty()) {
                 item(key = "emptyHistory") {
                     SoftEmptyState(
+                        picture = if (state.privacyNoHistoryMode) PaperObject.Vault else PaperObject.History,
                         title = if (state.privacyNoHistoryMode) "Private mode is on" else "No transfers yet",
                         subtitle = if (state.privacyNoHistoryMode) {
                             "Transfers are not recorded while it is on. Change it in Settings."
@@ -611,7 +598,6 @@ fun TransferScreen(
                             SoftFileRow(
                                 title = h.fileName,
                                 meta = "${h.direction} · ${h.peerName} · ${NexSendAndroidBridge.formatShortSize(h.totalBytes)} · ${h.formattedTime}",
-                                metaCaps = false,
                                 onClick = if (canOpenLocal) ({ onOpenHistoryItem(h) }) else null,
                                 leading = { FilePicture(h.fileName, saved = h.savedPaths.firstOrNull { it.isNotBlank() }, category = h.kind) },
                                 trailing = when {
@@ -676,6 +662,25 @@ fun TransferScreen(
                         confirmClearHistory = false
                         bridge.clearTransferHistory()
                     },
+                )
+            }
+        }
+    }
+}
+
+/** Transfers in one framed list. */
+@Composable
+private fun TransferGroup(transfers: List<ActiveTransferUiModel>, state: AndroidUiState, bridge: NexSendAndroidBridge) {
+    SoftSettingGroup {
+        transfers.forEachIndexed { index, t ->
+            key(t.transferId) {
+                if (index > 0) SoftSettingDivider()
+                TransferListRow(
+                    transfer = t,
+                    canRetry = t.isTerminal &&
+                        !t.statusLabel.equals("Completed", ignoreCase = true) &&
+                        t.transferId in state.retryableTransferIds,
+                    bridge = bridge,
                 )
             }
         }

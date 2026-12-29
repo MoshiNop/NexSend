@@ -1,29 +1,10 @@
 package app.nexsend.ui.soft
 
-import app.nexsend.ui.art.LandscapeBanner
-import app.nexsend.ui.art.LocalScenery
-import app.nexsend.ui.art.LocalSceneryPage
-import androidx.compose.ui.text.style.LineHeightStyle
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.foundation.layout.RowScope
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.animation.core.VisibilityThreshold
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.foundation.lazy.LazyItemScope
-import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.layout.Layout
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.ui.semantics.progressBarRangeInfo
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
-import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
@@ -42,8 +23,10 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -52,6 +35,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -68,15 +52,17 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.ripple
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -86,27 +72,44 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import app.nexsend.ui.art.LocalScenery
+import app.nexsend.ui.art.LocalSceneryPage
+import app.nexsend.ui.art.PaperObject
+import app.nexsend.ui.art.PaperObjectBanner
 import app.nexsend.ui.components.LucideIcons
 import app.nexsend.ui.theme.LocalSoftMotion
 import app.nexsend.ui.theme.LocalSoftWindowLayout
@@ -155,6 +158,26 @@ fun Modifier.softPressable(
         )
 }
 
+/** Whether the page has finished arriving. What is scrolled into view later is simply there. */
+@Stable
+class PageArrival {
+    var settled by mutableStateOf(false)
+        internal set
+}
+
+val LocalPageArrival = staticCompositionLocalOf { PageArrival() }
+
+/** Follows one visit of a page: its parts rise in during the first moments only. */
+@Composable
+fun rememberPageArrival(): PageArrival {
+    val arrival = remember { PageArrival() }
+    LaunchedEffect(arrival) {
+        delay(700)
+        arrival.settled = true
+    }
+    return arrival
+}
+
 /**
  * Subtle staggered vertical rise-in entrance for screen sections, disabled when Reduce Motion is on.
  */
@@ -164,8 +187,9 @@ fun SoftRiseIn(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    val reduced = LocalSoftMotion.current.reduced
-    if (reduced) {
+    val arrival = LocalPageArrival.current
+    val stands = LocalSoftMotion.current.reduced || remember { arrival.settled }
+    if (stands) {
         Box(modifier = modifier) { content() }
         return
     }
@@ -599,9 +623,9 @@ fun Modifier.softSurface(color: Color, shape: Shape, edge: Color): Modifier =
         .border(1.dp, edge, shape)
 
 /**
- * The small capital label: a section heading, a caption under a figure, the details of a row.
- * It is written in capitals unless `caps` is off, which is for data whose case matters (a file
- * name, an address, a code). Screen readers get the text as it was given.
+ * The small capital label: a section heading or a caption under a figure. Capitals are for a
+ * few words only. A phrase, a question or the name of a field is written with `caps` off, in
+ * normal letters. Screen readers get the text as it was given.
  */
 @Composable
 fun SoftLabel(
@@ -614,7 +638,7 @@ fun SoftLabel(
 ) {
     Text(
         text = if (caps) text.uppercase() else text,
-        style = SoftType.label,
+        style = if (caps) SoftType.label else SoftType.meta.copy(fontWeight = FontWeight.Medium),
         color = color,
         maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
@@ -1025,7 +1049,7 @@ fun SoftToastBanner(
     modifier: Modifier = Modifier,
 ) {
     val s = soft
-    // The black pill that drops from the top, with a dot of the accent.
+    // The black pill above the dock, with a dot of the accent.
     val shape = RoundedCornerShape(24.dp)
     Row(
         modifier = modifier
@@ -1363,20 +1387,21 @@ fun SoftProgressBar(
 }
 
 /**
- * A page or a list with nothing in it yet: a piece of the landscape, and under it what belongs
- * here and how to begin.
+ * A page or a list with nothing in it yet: the paper object of that page, and under it what
+ * belongs here and how to begin.
  */
 @Composable
 fun SoftEmptyState(
+    picture: PaperObject,
     title: String,
     subtitle: String,
     modifier: Modifier = Modifier,
-    sceneHeight: Dp = 148.dp,
+    sceneHeight: Dp = 162.dp,
     action: (@Composable () -> Unit)? = null,
 ) {
     val s = soft
     SoftCard(modifier = modifier, shape = RoundedCornerShape(28.dp), contentPadding = PaddingValues(0.dp)) {
-        LandscapeBanner(height = sceneHeight)
+        PaperObjectBanner(picture, height = sceneHeight)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
