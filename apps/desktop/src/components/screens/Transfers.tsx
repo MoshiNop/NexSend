@@ -32,7 +32,7 @@ import {
   LucideTrash2,
   LucideX,
 } from "../LucideIcons";
-import { FilePicture } from "../PaperArt";
+import { FilePicture, usePreview } from "../PaperArt";
 import { DeviceAvatar, TransferDial } from "../ShowcaseArtwork";
 import {
   ChoiceMenu,
@@ -59,6 +59,31 @@ import {
 } from "./shared";
 import { DeviceChoiceRows, SendToPopover, devicesToSendTo, sendToLabel, shareStagedAsLink, useDeviceChoice } from "./SendTo";
 
+/** Rows further down keep the drawn picture: each preview reads the whole photo. */
+const PREVIEWED_ROWS = 60;
+
+/**
+ * Where a file of a finished transfer is on this computer, found by its name among the paths the
+ * history keeps. Null when it is not there or not certain.
+ */
+export function savedPathOf(relativePath: string, savedPaths: readonly string[]): string | null {
+  const slashes = (path: string) => path.replace(/\\/g, "/");
+  const leafOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+  const name = slashes(relativePath);
+  const leaf = leafOf(name);
+  const sameName = (strip: boolean) =>
+    savedPaths.filter((path) => {
+      const other = leafOf(slashes(path));
+      // A received file gets a number when the folder has one of that name already.
+      return (strip ? other.replace(/ \(\d+\)(?=(\.[^.]*)?$)/, "") : other) === leaf;
+    });
+  const exact = sameName(false);
+  const same = exact.length > 0 ? exact : sameName(true);
+  if (same.length === 1) return same[0];
+  const sameFolder = same.filter((path) => slashes(path).endsWith(`/${name}`));
+  return sameFolder.length === 1 ? sameFolder[0] : null;
+}
+
 /**
  * Memoized active transfer item row so 15 Hz progress ticks
  * only re-render items whose progress changed.
@@ -67,16 +92,20 @@ export const ActiveTransferItemRow = React.memo(function ActiveTransferItemRow({
   item,
   transferId,
   parentTerminal,
+  savedPath = null,
   theme,
   onDispatch,
 }: {
   item: TransferItemProgress;
   transferId: string;
   parentTerminal: boolean;
+  /** The file on this computer, once the transfer has finished. */
+  savedPath?: string | null;
   theme: DesktopTheme;
   onDispatch: (cmd: CoreCommand) => Promise<boolean>;
 }) {
   const pct = Math.min(100, Math.max(0, Math.round(item.percent_complete)));
+  const preview = usePreview(savedPath, item.total_bytes);
   const itemToneBg =
     item.status === "Completed"
       ? theme.okBg
@@ -97,7 +126,7 @@ export const ActiveTransferItemRow = React.memo(function ActiveTransferItemRow({
   return (
     <div className="ns-transfer-item-card">
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
-        <FilePicture name={item.relative_path} dark={theme.isDark} size={34} />
+        <FilePicture name={item.relative_path} dark={theme.isDark} size={34} preview={preview} />
         <div
           style={{
             fontSize: 13,
@@ -366,6 +395,10 @@ export function TransferScreen(p: ScreenSharedProps) {
     .filter((t) => !autoClearedIds.includes(t.transfer_id))
     .sort((a, b) => Number(isTransferTerminalStatus(a.status)) - Number(isTransferTerminalStatus(b.status)));
   const primaryTransfer = active[0] ?? null;
+  const primarySavedPaths =
+    primaryTransfer?.status === "Completed"
+      ? snapshot.history.find((h) => h.transfer_id === primaryTransfer.transfer_id)?.saved_paths ?? []
+      : [];
   const staged = snapshot.staged_send_items;
 
   // Opened without a choice, the screen shows what matters most right now.
@@ -627,12 +660,13 @@ export function TransferScreen(p: ScreenSharedProps) {
                 Files ({primaryTransfer.items.length})
               </div>
               <div className="ns-list">
-                {primaryTransfer.items.map((item) => (
+                {primaryTransfer.items.map((item, index) => (
                   <ActiveTransferItemRow
                     key={item.file_id}
                     item={item}
                     transferId={primaryTransfer.transfer_id}
                     parentTerminal={isTransferTerminalStatus(primaryTransfer.status)}
+                    savedPath={index < PREVIEWED_ROWS ? savedPathOf(item.relative_path, primarySavedPaths) : null}
                     theme={theme}
                     onDispatch={p.onDispatch}
                   />

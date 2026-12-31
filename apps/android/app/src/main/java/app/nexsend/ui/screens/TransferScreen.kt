@@ -798,7 +798,7 @@ private fun TransferListRow(
         ) {
             FilePicture(
                 name = first?.relativePath ?: title,
-                saved = remember(first?.fileId, first?.statusLabel) { first?.let { bridge.outgoingPath(it.fileId) } },
+                saved = first?.localPath,
                 size = 42.dp,
             )
             Column(modifier = Modifier.weight(1f)) {
@@ -930,7 +930,7 @@ private fun SoftTransferItemProgressRow(
         ) {
             FilePicture(
                 name = item.relativePath,
-                saved = remember(item.fileId, item.statusLabel) { bridge.outgoingPath(item.fileId) },
+                saved = item.localPath,
                 size = 42.dp,
             )
             Text(

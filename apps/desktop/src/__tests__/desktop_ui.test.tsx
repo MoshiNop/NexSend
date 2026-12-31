@@ -35,6 +35,7 @@ import {
   UtilitiesScreen,
 } from "../components/Screens";
 import { FileDetails } from "../components/screens/Files";
+import { savedPathOf } from "../components/screens/Transfers";
 import { devicesToSendTo, sendToLabel } from "../components/screens/SendTo";
 import {
   ReceiveChoices,
@@ -606,6 +607,16 @@ test("A transfer that has ended can always be dismissed, also when it can be sen
     assert.equal([...html.matchAll(/>Dismiss</g)].length, 2);
     assert.equal([...html.matchAll(/>Retry</g)].length, status === "Completed" ? 0 : 2);
   }
+});
+
+test("The picture beside a transferred file comes from the right file, or from none", () => {
+  assert.equal(savedPathOf("photo.jpg", ["C:\\In\\photo.jpg"]), "C:\\In\\photo.jpg");
+  assert.equal(savedPathOf("photo.jpg", ["/in/photo (2).jpg"]), "/in/photo (2).jpg");
+  assert.equal(savedPathOf("photo.jpg", ["/in/photo (2).jpg", "/in/photo.jpg"]), "/in/photo.jpg");
+  const trip = ["C:\\In\\Trip\\day1\\a.jpg", "C:\\In\\Trip\\day2\\a.jpg"];
+  assert.equal(savedPathOf("Trip/day2/a.jpg", trip), trip[1]);
+  assert.equal(savedPathOf("a.jpg", trip), null);
+  assert.equal(savedPathOf("other.jpg", ["/in/photo.jpg"]), null);
 });
 
 test("TransferScreen opens on what is moving and keeps history, with Retry, in its menu", () => {

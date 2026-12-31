@@ -284,7 +284,9 @@ data class TransferItemProgressUiModel(
     val bytesTransferred: Long,
     val totalBytes: Long,
     val percentComplete: Float,
-    val statusLabel: String
+    val statusLabel: String,
+    /** The file on this phone: a path or a `content://` address. Empty while it is not known. */
+    val localPath: String = ""
 )
 
 data class ActiveTransferUiModel(
@@ -475,6 +477,37 @@ class SendingQueueTracker {
 
     private companion object {
         const val UNKNOWN_TRANSFER_GRACE_MS = 60_000L
+    }
+}
+
+/**
+ * Where the files of one transfer are on this phone. The engine gives the files of a transfer ids
+ * of their own, so they are found by name.
+ *
+ * @param files the name of each file, with as much of its folder as is known, and where it is
+ */
+class TransferredFiles(files: List<Pair<String, String>>) {
+    private val byLeaf = files.map { (name, path) -> name.replace('\\', '/') to path }
+        .groupBy { (name, _) -> name.substringAfterLast('/') }
+
+    /** Received files that got a number because the folder had one of that name already. */
+    private val byLeafWithoutNumber = byLeaf.entries
+        .groupBy({ it.key.replace(ADDED_NUMBER, "") }, { it.value })
+        .mapValues { (_, same) -> same.flatten() }
+
+    /** The file called [relativePath] in the transfer, or null when it is unknown or not certain. */
+    fun pathOf(relativePath: String): String? {
+        val name = relativePath.replace('\\', '/').trimStart('/')
+        val leaf = name.substringAfterLast('/')
+        val same = byLeaf[leaf] ?: byLeafWithoutNumber[leaf] ?: return null
+        val file = same.singleOrNull()
+            ?: same.singleOrNull { (known, _) -> known == name || known.endsWith("/$name") }
+        return file?.second?.takeIf { it.isNotBlank() }
+    }
+
+    private companion object {
+        /** As in "photo (2).jpg". */
+        val ADDED_NUMBER = Regex(""" \(\d+\)(?=(\.[^.]*)?$)""")
     }
 }
 
@@ -734,11 +767,8 @@ class NexSendAndroidBridge(
 
     private val localStagedPaths = ConcurrentHashMap<String, String>()
 
-    /** Where the files of recent sends are, kept after they leave the queue so they can be shown. */
-    private val sentPaths = android.util.LruCache<String, String>(512)
-
-    /** The file on this phone behind an item that is being sent, when it is known. */
-    fun outgoingPath(fileId: String): String? = localStagedPaths[fileId] ?: sentPaths.get(fileId)
+    /** The files of recent transfers by transfer id, so their pictures can be shown. */
+    private val transferredFiles = android.util.LruCache<String, TransferredFiles>(64)
     private val pausedFileIds = ConcurrentHashMap.newKeySet<String>()
     private val progressByFileId = ConcurrentHashMap<String, Float>()
     private val outgoingRetryRegistry = OutgoingRetryRegistry()
@@ -1327,6 +1357,12 @@ class NexSendAndroidBridge(
                         syncIncomingFilesToPublicDownloads(completedTransferId = completedId, transferSavedPaths = txSavedPaths)
                         if (completedId.isNotBlank()) {
                             perTransferSaveTreeUri.remove(completedId)
+                            // What was received is now where the user keeps it.
+                            if (txSavedPaths.isNotEmpty() && transferredFiles.get(completedId) == null) {
+                                val saved = txSavedPaths.take(MAX_PICTURED_FILES)
+                                    .map { it to resolveSavedPathToLiveTarget(it, transferId = completedId) }
+                                transferredFiles.put(completedId, TransferredFiles(saved))
+                            }
                         }
                         refreshFromRustSuspend("Transfer complete ✓")
                     }
@@ -4177,6 +4213,7 @@ class NexSendAndroidBridge(
                     startedCount++
                     activeOutgoingTransferId = startedId
                     sendingQueue.start(startedId, fileIds)
+                    transferredFiles.put(startedId, TransferredFiles(names.zip(paths)))
                     outgoingRetryRegistry.register(
                         OutgoingRetrySpec(
                             transferId = startedId,
@@ -4311,6 +4348,13 @@ class NexSendAndroidBridge(
 
             if (newId.isNotBlank()) {
                 sendingQueue.start(newId, spec.stagedFileIds)
+                transferredFiles.put(
+                    newId,
+                    TransferredFiles(
+                        if (spec.fileNames.size == spec.filePaths.size) spec.fileNames.zip(spec.filePaths)
+                        else existingPaths.map { it to it }
+                    )
+                )
                 outgoingRetryRegistry.rebindTransferId(transferId, newId)
                 localFailedHistory.remove(transferId)
                 dismissTransfer(transferId)
@@ -5645,7 +5689,7 @@ class NexSendAndroidBridge(
                             name = sObj.optString("relative_path"),
                             sizeBytes = sObj.optLong("size_bytes", 0L),
                             kind = sObj.optString("content_kind", "File"),
-                            localPath = localStagedPaths[fid]?.also { sentPaths.put(fid, it) } ?: "",
+                            localPath = localStagedPaths[fid].orEmpty(),
                             progressFraction = progressByFileId[fid] ?: 1.0f,
                             isPaused = pausedFileIds.contains(fid)
                         )
@@ -6043,12 +6087,14 @@ class NexSendAndroidBridge(
             else -> null
         }
         val itemsArr = tObj.optJSONArray("items")
+        val files = transferredFiles.get(tObj.optString("transfer_id"))
         val parsedItems = mutableListOf<TransferItemProgressUiModel>()
         if (itemsArr != null) {
             for (j in 0 until itemsArr.length()) {
                 val iObj = itemsArr.optJSONObject(j) ?: continue
                 val iTotal = iObj.optLong("total_bytes", 0L)
                 val iDone = iObj.optLong("bytes_transferred", 0L)
+                val iName = iObj.optString("relative_path", "File ${j + 1}")
                 val iPct = if (iObj.has("percent_complete")) {
                     (iObj.optDouble("percent_complete", 0.0).toFloat() / 100f).coerceIn(0f, 1f)
                 } else if (iTotal > 0L) {
@@ -6059,11 +6105,12 @@ class NexSendAndroidBridge(
                 parsedItems.add(
                     TransferItemProgressUiModel(
                         fileId = iObj.optString("file_id", "item-$j"),
-                        relativePath = iObj.optString("relative_path", "File ${j + 1}"),
+                        relativePath = iName,
                         bytesTransferred = iDone,
                         totalBytes = iTotal,
                         percentComplete = iPct,
-                        statusLabel = iObj.optString("status", "Waiting")
+                        statusLabel = iObj.optString("status", "Waiting"),
+                        localPath = files?.pathOf(iName).orEmpty()
                     )
                 )
             }
@@ -6814,6 +6861,8 @@ class NexSendAndroidBridge(
         private const val KEY_CLIPBOARD_SYNC_MIRROR = "clipboard_sync_mirror"
         private const val KEY_LOCALSEND_COMPAT_MIRROR = "localsend_compat_mirror"
         private const val KEY_PAIRDROP_COMPAT_MIRROR = "pairdrop_compat_mirror"
+        /** Each one asks Android whether the saved file is still there. */
+        private const val MAX_PICTURED_FILES = 200
         const val SYNC_PREF_PREFIX = "synced_"
         const val EXPORTED_URI_PREFIX = "exported_uri_"
         const val EXPORTED_ABS_PREFIX = "exported_abs_"
