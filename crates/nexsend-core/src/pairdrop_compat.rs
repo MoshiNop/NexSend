@@ -80,6 +80,9 @@ const REJOIN_PATIENCE: Duration = Duration::from_secs(12);
 const REJOIN_AFTER_CHECKS: u8 = 3;
 /// Pause before the second signalling connection is tried again.
 const SECOND_DOOR_RETRY: Duration = Duration::from_secs(60);
+/// A device without a connection that has said nothing for this long is not shown any more. Longer
+/// than two calls can be apart, which every device that is there answers.
+const SILENT_AFTER: Duration = Duration::from_secs(120);
 const PAIRDROP_TRANSFER_RESPONSE_TIMEOUT: Duration = Duration::from_secs(95);
 
 /// Extracts raw PairDrop `peer_id` from a `"pairdrop://<uuid>"` endpoint address.
@@ -577,8 +580,6 @@ async fn fetch_pairdrop_config(
 fn build_ws_endpoint_url(
     parsed: &ParsedUrl,
     cfg: Option<&PairDropHttpConfig>,
-    cached_peer_id: Option<&str>,
-    cached_peer_hash: Option<&str>,
 ) -> String {
     let ws_proto = if parsed.scheme == "https" {
         "wss"
@@ -609,14 +610,10 @@ fn build_ws_endpoint_url(
         .trim_start_matches("ws://")
         .trim_start_matches("https://")
         .trim_start_matches("http://");
-    let mut url = format!("{ws_proto}://{clean_domain}server?webrtc_supported=true");
-    if let (Some(pid), Some(phash)) = (cached_peer_id, cached_peer_hash) {
-        url.push_str("&peer_id=");
-        url.push_str(pid);
-        url.push_str("&peer_id_hash=");
-        url.push_str(phash);
-    }
-    url
+    // The server would give this connection an earlier id if asked, but it checks only one
+    // connection per id. The earlier one, lost when the network changed, would then stay in its
+    // room for good, as a device that nobody can reach.
+    format!("{ws_proto}://{clean_domain}server?webrtc_supported=true")
 }
 
 fn now_unix_ms() -> u64 {
@@ -778,6 +775,10 @@ struct PeerLink {
 #[derive(Clone)]
 struct PeerRoomTracker {
     link: Arc<PeerLink>,
+    /// Whether the app lists the device. The server also names devices that left without its
+    /// noticing, so one that was there before this device is listed once it has said something.
+    shown: bool,
+    heard_at: Instant,
     handle_tx: mpsc::UnboundedSender<PeerTaskMsg>,
     room_ids: BTreeMap<String, String>,
     shared_room: Arc<Mutex<(String, String)>>,
@@ -788,6 +789,26 @@ struct PeerRoomTracker {
 }
 
 impl PeerRoomTracker {
+    /// Notes that the device is there, and lists it if it is not yet.
+    fn heard(&mut self, core: &NexSendCore, peer_id: &str) {
+        self.heard_at = Instant::now();
+        if std::mem::replace(&mut self.shown, true) {
+            return;
+        }
+        core.notify_compat_peer_discovered(
+            self.base_profile.clone(),
+            DiscoveryMethod::PairDrop,
+            vec![TransportEndpoint {
+                kind: TransportKind::Relay,
+                address: format!("{PAIRDROP_ENDPOINT_PREFIX}{peer_id}"),
+                rtt_ms: Some(30),
+            }],
+            PeerProtocolKind::PairDrop,
+            Some(if self.use_ws { "PairDrop WS" } else { "PairDrop WebRTC" }.to_string()),
+            now_unix_ms(),
+        );
+    }
+
     fn primary_room(&self) -> Option<(String, String)> {
         if let Some(sec) = self.room_ids.get("secret") {
             return Some(("secret".to_string(), sec.clone()));
@@ -2791,8 +2812,6 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
         core.set_pairdrop_hub_tx(Some(hub_tx));
 
         let tls_cfg = build_webpki_tls_client_config();
-        let mut cached_peer_id: Option<String> = None;
-        let mut cached_peer_hash: Option<String> = None;
         let mut last_server_url = String::new();
         let mut backoff_secs: u64 = 4;
 
@@ -2856,8 +2875,6 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
             }
 
             if snap.settings.pairdrop_server_url != last_server_url {
-                cached_peer_id = None;
-                cached_peer_hash = None;
                 last_server_url = snap.settings.pairdrop_server_url.clone();
                 backoff_secs = 4;
             }
@@ -2920,12 +2937,7 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
                 }
                 cfg = fetch_pairdrop_config(&parsed, tls_cfg.clone(), ua) => cfg,
             };
-            let ws_url = build_ws_endpoint_url(
-                &parsed,
-                http_cfg.as_ref(),
-                cached_peer_id.as_deref(),
-                cached_peer_hash.as_deref(),
-            );
+            let ws_url = build_ws_endpoint_url(&parsed, http_cfg.as_ref());
 
             let origin = if (parsed.scheme == "https" && parsed.port == 443)
                 || (parsed.scheme == "http" && parsed.port == 80)
@@ -3105,6 +3117,16 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
                         if let Some(second) = second_door.as_mut() {
                             second.repair_lost_connections();
                         }
+                        let now = Instant::now();
+                        let mut silent = door.hide_silent(now);
+                        if let Some(second) = second_door.as_mut() {
+                            silent.extend(second.hide_silent(now));
+                        }
+                        for id in silent {
+                            if !door.shows(&id) && !second_door.as_ref().is_some_and(|second| second.shows(&id)) {
+                                core.notify_peer_lost(&pairdrop_device_id(&id));
+                            }
+                        }
                     }
                     Some(event) = second_events.recv() => {
                         let Some(second) = second_door.as_mut() else { continue };
@@ -3137,7 +3159,7 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
                                     .collect()
                             }
                         };
-                        for id in gone.iter().filter(|id| !door.peers.contains_key(*id)) {
+                        for id in gone.iter().filter(|id| !door.shows(id)) {
                             core.notify_peer_lost(&pairdrop_device_id(id));
                         }
                     }
@@ -3262,17 +3284,9 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
                             }
                             "display-name" => {
                                 let pid = val.get("peerId").and_then(|v| v.as_str()).map(ToString::to_string);
-                                let phash = val.get("peerIdHash").and_then(|v| {
-                                    v.as_str()
-                                        .map(ToString::to_string)
-                                        .or_else(|| v.as_i64().map(|n| n.to_string()))
-                                        .or_else(|| v.as_u64().map(|n| n.to_string()))
-                                });
                                 let dname = val.get("displayName").and_then(|v| v.as_str()).map(ToString::to_string);
                                 let devname = val.get("deviceName").and_then(|v| v.as_str()).map(ToString::to_string);
-                                cached_peer_id = pid.clone();
                                 door.own_id = pid.clone();
-                                cached_peer_hash = phash;
                                 core.patch_pairdrop_status(|st| {
                                     st.connected = true;
                                     st.peer_id = pid;
@@ -3371,7 +3385,7 @@ pub(crate) fn spawn_runtime_pairdrop_loop(
                             _ => {
                                 let gone = door.handle(&core, val, second_id.as_deref(), &place);
                                 let elsewhere = |id: &String| {
-                                    second_door.as_ref().is_some_and(|second| second.peers.contains_key(id))
+                                    second_door.as_ref().is_some_and(|second| second.shows(id))
                                 };
                                 if let Some(id) = gone.filter(|id| !elsewhere(id)) {
                                     core.notify_peer_lost(&pairdrop_device_id(&id));
@@ -3506,7 +3520,7 @@ impl RoomDoor {
                 }
             }
             "signal" => {
-                if let Some(tracker) = self.sender_of(&message) {
+                if let Some(tracker) = self.sender_of(core, &message) {
                     let _ = tracker.handle_tx.send(PeerTaskMsg::ServerSignal(message));
                 }
             }
@@ -3523,7 +3537,7 @@ impl RoomDoor {
             | "ws-chunk"
                 if self.config.ws_fallback =>
             {
-                let tracker = self.sender_of(&message)?;
+                let tracker = self.sender_of(core, &message)?;
                 if kind == "ws-chunk" {
                     let chunk = message.get("chunk").and_then(|v| v.as_str())?;
                     let raw = base64::engine::general_purpose::STANDARD.decode(chunk).ok()?;
@@ -3539,8 +3553,35 @@ impl RoomDoor {
         None
     }
 
-    fn sender_of(&self, message: &serde_json::Value) -> Option<&PeerRoomTracker> {
-        self.peers.get(message.pointer("/sender/id").and_then(|v| v.as_str())?)
+    /// The device that sent `message`, which is there without doubt.
+    fn sender_of(
+        &mut self,
+        core: &NexSendCore,
+        message: &serde_json::Value,
+    ) -> Option<&PeerRoomTracker> {
+        let id = message.pointer("/sender/id").and_then(|v| v.as_str())?;
+        let tracker = self.peers.get_mut(id)?;
+        tracker.heard(core, id);
+        Some(tracker)
+    }
+
+    fn shows(&self, peer_id: &str) -> bool {
+        self.peers.get(peer_id).is_some_and(|peer| peer.shown)
+    }
+
+    /// Stops listing devices that lost their connection and have not answered since. They are
+    /// still called, and are listed again when they answer. Returns their ids.
+    fn hide_silent(&mut self, now: Instant) -> Vec<String> {
+        let mut silent = Vec::new();
+        for (id, peer) in self.peers.iter_mut().filter(|(_, peer)| peer.shown) {
+            if peer.link.connected.load(Ordering::Relaxed) {
+                peer.heard_at = now;
+            } else if now.saturating_duration_since(peer.heard_at) >= SILENT_AFTER {
+                peer.shown = false;
+                silent.push(id.clone());
+            }
+        }
+        silent
     }
 
     fn is_busy(&self) -> bool {
@@ -3749,6 +3790,9 @@ fn register_or_update_pairdrop_peer(
     }
 
     if let Some(existing) = peers.get_mut(&peer.id) {
+        if !is_caller {
+            existing.heard(core, &peer.id);
+        }
         let had_room = existing
             .room_ids
             .insert(room_type.to_string(), room_id.to_string())
@@ -3789,37 +3833,23 @@ fn register_or_update_pairdrop_peer(
         link.clone(),
     );
 
-    let label = if use_ws {
-        "PairDrop WS"
-    } else {
-        "PairDrop WebRTC"
+    let mut tracker = PeerRoomTracker {
+        link,
+        shown: false,
+        heard_at: Instant::now(),
+        handle_tx,
+        room_ids,
+        shared_room,
+        use_ws,
+        display_name: peer.name.display_name,
+        device_name: peer.name.device_name,
+        base_profile: profile,
     };
-    core.notify_compat_peer_discovered(
-        profile.clone(),
-        DiscoveryMethod::PairDrop,
-        vec![TransportEndpoint {
-            kind: TransportKind::Relay,
-            address: format!("{PAIRDROP_ENDPOINT_PREFIX}{}", peer.id),
-            rtt_ms: Some(30),
-        }],
-        PeerProtocolKind::PairDrop,
-        Some(label.to_string()),
-        now_unix_ms(),
-    );
-
-    peers.insert(
-        peer.id,
-        PeerRoomTracker {
-            link,
-            handle_tx,
-            room_ids,
-            shared_room,
-            use_ws,
-            display_name: peer.name.display_name,
-            device_name: peer.name.device_name,
-            base_profile: profile,
-        },
-    );
+    // Coming in is a sign of life. One that was there first is called now and has to answer.
+    if !is_caller {
+        tracker.heard(core, &peer.id);
+    }
+    peers.insert(peer.id, tracker);
 }
 
 #[allow(dead_code)]
@@ -3896,6 +3926,38 @@ mod ws_peer_tests {
                 }
             }
         }
+    }
+
+    /// A device can also vanish later without the server noticing.
+    #[tokio::test]
+    async fn a_silent_device_is_hidden_until_it_answers() {
+        let core = start_peer().core;
+        let shown = || !core.state_snapshot(now_unix_ms()).nearby_devices.is_empty();
+        let place = DevicePlace {
+            local_ips: &[],
+            default_save_dir: Path::new("."),
+            loopback_mode: true,
+        };
+        let mut door = RoomDoor::new(mpsc::unbounded_channel().0);
+        let joined = serde_json::json!({
+            "type": "peer-joined", "roomType": "ip", "roomId": "room",
+            "peer": { "id": "p1", "name": { "displayName": "Blue Fox" }, "rtcSupported": true },
+        });
+        door.handle(&core, joined, None, &place);
+        assert!(shown());
+
+        let later = Instant::now() + SILENT_AFTER + Duration::from_secs(1);
+        door.peers["p1"].link.connected.store(true, Ordering::Relaxed);
+        assert!(door.hide_silent(later).is_empty(), "a connected device may be silent");
+        door.peers["p1"].link.connected.store(false, Ordering::Relaxed);
+        assert!(door.hide_silent(later).is_empty(), "the time runs from the lost connection");
+        assert_eq!(door.hide_silent(later + SILENT_AFTER), ["p1"]);
+        core.notify_peer_lost(&pairdrop_device_id("p1"));
+        assert!(!shown() && !door.shows("p1"));
+
+        let signal = serde_json::json!({ "type": "signal", "sender": { "id": "p1" } });
+        door.handle(&core, signal, None, &place);
+        assert!(shown());
     }
 
     #[tokio::test]

@@ -19,7 +19,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
+use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+/// Makes the server drop a client.
+const HANG_UP: &str = "hang up";
 
 #[derive(Default)]
 struct Rooms {
@@ -47,6 +51,13 @@ impl Rooms {
                 "type": "peer-left", "peerId": id, "roomType": "ip", "roomId": room, "disconnect": false,
             }));
         }
+    }
+
+    /// A device that died without the server noticing. Returns its id.
+    fn add_dead(&mut self, room: &str) -> String {
+        let id = format!("{:032x}", rand::random::<u128>());
+        self.members.entry(room.to_string()).or_default().push(id.clone());
+        id
     }
 
     /// Joining a room one is in already means leaving it first, for the others.
@@ -109,6 +120,7 @@ async fn start_server(one_room_for_all: bool) -> Option<Server> {
     Some(Server { port, rooms, tasks })
 }
 
+#[allow(clippy::result_large_err)] // The library fixes the type of the answer.
 async fn serve(mut tcp: TcpStream, room: String, rooms: Arc<Mutex<Rooms>>) {
     let mut head = [0u8; 64];
     let Ok(read) = tcp.peek(&mut head).await else { return };
@@ -119,16 +131,28 @@ async fn serve(mut tcp: TcpStream, room: String, rooms: Arc<Mutex<Rooms>>) {
         let _ = tcp.write_all(answer.as_bytes()).await;
         return;
     }
-    let Ok(ws) = tokio_tungstenite::accept_async(tcp).await else { return };
+    // Whoever names an earlier id gets it again.
+    let mut asked_id = None;
+    let Ok(ws) = tokio_tungstenite::accept_hdr_async(tcp, |request: &Request, response: Response| {
+        asked_id = request.uri().query().and_then(|query| {
+            query.split('&').find_map(|part| part.strip_prefix("peer_id=")).map(ToString::to_string)
+        });
+        Ok(response)
+    })
+    .await
+    else {
+        return;
+    };
     let (mut sink, mut read) = ws.split();
     let (out, mut out_rx) = mpsc::unbounded_channel::<String>();
-    let id = format!("{:032x}", rand::random::<u128>());
+    let id = asked_id.unwrap_or_else(|| format!("{:032x}", rand::random::<u128>()));
     let _ = out.send(json!({ "type": "ws-config", "wsConfig": { "rtcConfig": { "iceServers": [] }, "wsFallback": false } }).to_string());
     let _ = out.send(json!({ "type": "display-name", "displayName": "Red Owl", "deviceName": "x", "peerId": id, "peerIdHash": "h" }).to_string());
     rooms.lock().unwrap().clients.insert(id.clone(), out);
     loop {
         tokio::select! {
             Some(text) = out_rx.recv() => {
+                if text == HANG_UP { break }
                 if sink.send(WsMessage::Text(text.into())).await.is_err() { break }
             }
             message = read.next() => {
@@ -430,5 +454,48 @@ async fn searching_again_keeps_working_connections() {
     assert_eq!(*page.connections.lock().unwrap(), 1);
     device.text(&page, "t1").await;
     assert_eq!(*page.connections.lock().unwrap(), 1);
+    device.stop().await;
+}
+
+/// The server goes on naming devices that are long gone. They never answer, so they are not
+/// shown, unlike one that was there before too, and one that comes later.
+#[tokio::test]
+async fn devices_that_are_gone_are_not_shown() {
+    let server = server_or_skip!(false);
+    for room in ["127.0.0.1", "127.0.0.1", "::1"] {
+        server.rooms.lock().unwrap().add_dead(room);
+    }
+    let before = open_page("127.0.0.1".parse().unwrap(), server.port).await;
+    let device = Device::start(server.port).await;
+    eventually("the page is not shown", || device.sees() == HashSet::from([before.id.clone()])).await;
+    let after = open_page("127.0.0.1".parse().unwrap(), server.port).await;
+    let both = HashSet::from([before.id.clone(), after.id.clone()]);
+    eventually("the later page is not shown", || device.sees() == both).await;
+    // Joining again names the dead ones once more.
+    crate::pairdrop_compat::dispatch_pairdrop_control(
+        &device.core,
+        crate::engine::PairDropControlAction::RefreshRooms,
+    );
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(device.sees(), both);
+    device.stop().await;
+}
+
+/// See `build_ws_endpoint_url`: an id that is used twice leaves a dead device in a room.
+#[tokio::test]
+async fn every_connection_has_an_id_of_its_own() {
+    let server = server_or_skip!(false);
+    let device = Device::start(server.port).await;
+    let ids = || server.rooms.lock().unwrap().clients.keys().cloned().collect::<HashSet<_>>();
+    eventually("not on both addresses", || server.rooms.lock().unwrap().joins == 2).await;
+    let first = ids();
+    assert_eq!(first.len(), 2);
+    for client in server.rooms.lock().unwrap().clients.values() {
+        let _ = client.send(HANG_UP.to_string());
+    }
+    eventually("no new connections", || server.rooms.lock().unwrap().joins == 4).await;
+    let second = ids();
+    assert_eq!(second.len(), 2);
+    assert!(first.is_disjoint(&second), "an id was used again");
     device.stop().await;
 }
